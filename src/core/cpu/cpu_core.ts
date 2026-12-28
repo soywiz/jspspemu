@@ -288,6 +288,15 @@ function dotOperand(value: number) {
     return Math.abs(value) < minNormalFloat ? 0 : value;
 }
 
+function quadDot(values: Float32Array, registers: readonly number[], offset: number, x: number, y: number, z: number, w: number) {
+    return dotOperand(values[registers[offset]]) * x + dotOperand(values[registers[offset + 1]]) * y +
+        dotOperand(values[registers[offset + 2]]) * z + dotOperand(values[registers[offset + 3]]) * w;
+}
+
+function isFastDotResult(value: number) {
+    return Number.isFinite(value) && (value === 0 || Math.abs(value) >= minNormalFloat);
+}
+
 function compareVfpuLane(cond: VCondition, s: number, t: number) {
     switch (cond) {
         case VCondition.EQ: return s === t;
@@ -694,12 +703,23 @@ export class CpuState extends Instruction {
 
     vfpuCompareRegisters(cond: VCondition, source: number, target: number, size: VectorSize, pc: number) {
         const input = this.vfpr;
-        if (size === VectorSize.Single && this.fastVfpuWithoutPrefixes) {
+        const fast = this.fastVfpuWithoutPrefixes;
+        if (size === VectorSize.Single && fast) {
             const s = dotOperand(input[source & 127]), t = dotOperand(input[target & 127]);
             this.writeVfpuCondition(Number(compareVfpuLane(cond, s, t)), 1, pc);
             return;
         }
         const vs = getVectorRegs(source, size), vt = getVectorRegs(target, size);
+        if (fast) {
+            let cc = 0;
+            for (let lane = 0; lane < size; lane++) {
+                const s = dotOperand(input[vs[lane]]), t = dotOperand(input[vt[lane]]);
+                cc |= Number(compareVfpuLane(cond, s, t)) << lane;
+            }
+            this.writeVfpuCondition(cc, (1 << size) - 1, pc);
+            this.eatPrefixes();
+            return;
+        }
         if (this.vpfxs.enabled) this.readVfpuCompareOperand(vs, this.vpfxs, this.vector_vs, size);
         else for (let lane = 0; lane < size; lane++) this.vector_vs[lane] = input[vs[lane]];
         if (this.vpfxt.enabled) this.readVfpuCompareOperand(vt, this.vpfxt, this.vector_vt, size);
@@ -1626,6 +1646,24 @@ export class CpuState extends Instruction {
         return this.config.vfpuPrecision === 'fast' && !this.hasVfpuPrefix;
     }
 
+    private tryFastQuadTransform(destination: readonly number[], matrix: readonly number[], target: readonly number[]) {
+        const values = this.vfpr;
+        const x = dotOperand(values[target[0]]), y = dotOperand(values[target[1]]);
+        const z = dotOperand(values[target[2]]), w = dotOperand(values[target[3]]);
+        const row0 = quadDot(values, matrix, 0, x, y, z, w);
+        const row1 = quadDot(values, matrix, 4, x, y, z, w);
+        const row2 = quadDot(values, matrix, 8, x, y, z, w);
+        const row3 = quadDot(values, matrix, 12, x, y, z, w);
+        if (!isFastDotResult(row0) || !isFastDotResult(row1) || !isFastDotResult(row2) || !isFastDotResult(row3)) return false;
+        // A destination can alias either operand. Leave it intact until all four dots are valid.
+        values[destination[0]] = row0 === 0 ? 0 : row0;
+        values[destination[1]] = row1 === 0 ? 0 : row1;
+        values[destination[2]] = row2 === 0 ? 0 : row2;
+        values[destination[3]] = row3 === 0 ? 0 : row3;
+        this.eatPrefixes();
+        return true;
+    }
+
     private tryFastMatrixProduct(destination: readonly number[], source: readonly number[], target: readonly number[],
                                  size: VectorSize, inputSize: VectorSize, columns: number, scalarDots = false) {
         const values = this.vfpr;
@@ -1904,9 +1942,13 @@ export class CpuState extends Instruction {
     int_vmmul() { this.vfpuMatrixMultiply(this.VD, this.VS, this.VT, this.ONE_TWO); this.advance_pc(); }
 
     vfpuTransformVector(destination: number, source: number, target: number, size: VectorSize, inputSize: VectorSize) {
-        if (inputSize >= VectorSize.Pair && this.fastVfpuWithoutPrefixes &&
-            this.tryFastMatrixProduct(getVectorRegs(destination, size), getMatrixRegs(source, size),
-                getVectorRegs(target, size), size, inputSize, 1)) return;
+        if (inputSize >= VectorSize.Pair && this.fastVfpuWithoutPrefixes) {
+            const output = getVectorRegs(destination, size), matrix = getMatrixRegs(source, size), input = getVectorRegs(target, size);
+            const done = size === VectorSize.Quad && inputSize === VectorSize.Quad
+                ? this.tryFastQuadTransform(output, matrix, input)
+                : this.tryFastMatrixProduct(output, matrix, input, size, inputSize, 1);
+            if (done) return;
+        }
         const matrix = CpuState.vfpuMatrixLeft;
         this.readVfpuMatrix(source, size, matrix);
         const registers = getVectorRegs(target, size);

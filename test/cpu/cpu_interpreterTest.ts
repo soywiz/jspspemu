@@ -453,6 +453,56 @@ describe("cpu_interpreter", () => {
         });
     });
 
+    it('compares unprefixed vector registers directly while preserving CC and its read delay', () => {
+        const config = new CpuConfig();
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const pc = 0x100;
+        const compare = (cond: VCondition, size: VectorSize) => {
+            const source = getVectorRegs(0, size), target = getVectorRegs(4, size);
+            source.forEach((reg, lane) => state.vfpr_i[reg] = [1, 0x7f800001, 0xff800000, 0x3f800000][lane]);
+            target.forEach((reg, lane) => state.vfpr_i[reg] = [0x80000000, 0x3f800000, 0xff800000, 0x40000000][lane]);
+            state.writeVfpuControl(VFPU_CTRL.CC, 0x23);
+            state.vfpuCompareRegisters(cond, 0, 4, size, pc);
+            return [state.readVfpuControl(VFPU_CTRL.CC, pc + 4), state.readVfpuControl(VFPU_CTRL.CC, pc + 8)];
+        };
+        for (const size of [VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+            for (let cond = VCondition.FL; cond <= VCondition.NS; cond++) {
+                config.vfpuPrecision = 'accurate';
+                const expected = compare(cond, size);
+                assert.equal(expected[0], 0x23);
+                config.vfpuPrecision = 'fast';
+                Object_definePropertyTemporarilly(state, 'compareVfpuLanes', {
+                    configurable: true,
+                    value: () => { throw new Error('Unprefixed comparisons should read the register file directly'); },
+                }, () => assert.equal(compare(cond, size).join(), expected.join()));
+            }
+        }
+    });
+
+    it('transforms four lanes without intermediate stores and retries exceptional aliased results', () => {
+        const config = new CpuConfig();
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
+        const matrix = getMatrixRegs(0x20, VectorSize.Quad), input = getVectorRegs(4, VectorSize.Quad);
+        const transform = (precision: 'fast' | 'accurate', destination: number, last: number) => {
+            config.vfpuPrecision = precision;
+            matrix.forEach((reg, i) => { state.vfpr[reg] = i + 1; });
+            state.vfpr[matrix[15]] = last;
+            input.forEach((reg, lane) => { state.vfpr[reg] = [1, -2, 3, 0][lane]; });
+            state.vfpuTransformVector(destination, 0x20, 4, VectorSize.Quad, VectorSize.Quad);
+            return getVectorRegs(destination, VectorSize.Quad).map(reg => state.vfpr_i[reg] >>> 0);
+        };
+        for (const destination of [4, 0]) {
+            for (const last of [16, Infinity]) {
+                const expected = transform('accurate', destination, last);
+                if (last === Infinity) assert.equal(expected[3], 0x7f800001);
+                Object_definePropertyTemporarilly(state, 'tryFastMatrixProduct', {
+                    configurable: true,
+                    value: () => { throw new Error('A full quad transform should use the dedicated dot products'); },
+                }, () => assert.equal(transform('fast', destination, last).join(), expected.join()));
+            }
+        }
+    });
+
     it('uses the fast matrix path with aliased registers and honors prefixes and exceptional values', () => {
         const config = new CpuConfig();
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), config);
