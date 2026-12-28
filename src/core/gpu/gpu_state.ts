@@ -372,6 +372,12 @@ export class Lightning {
 	get ambientLightColor() { return new Color().setRGB_A(this.data[Op.AMBIENTCOLOR], this.data[Op.AMBIENTALPHA]); }
 	
 	get enabled() { return bool1(this.data[Op.LIGHTINGENABLE]); }
+
+    get enabledMask() {
+        const data = this.data;
+        return (data[Op.LIGHTENABLE0] & 1) | ((data[Op.LIGHTENABLE1] & 1) << 1) |
+            ((data[Op.LIGHTENABLE2] & 1) << 2) | ((data[Op.LIGHTENABLE3] & 1) << 3);
+    }
 }
 
 export class MipmapState {

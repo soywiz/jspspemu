@@ -511,7 +511,7 @@ export class Commands {
         }
         if (seedAlpha) this.frame.copyStencilToAlpha(this.encoder, rect);
         if (writesStencil) this.frame.markStencilWritten();
-        const words = this.params.packedWords(Effect.Lighting | Effect.Environment);
+        const words = this.params.packedWords(Effect.Lighting, Effect.Environment);
         this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
         const pipeline = this.pipeline(state);

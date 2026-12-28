@@ -1706,7 +1706,9 @@ export class WebGpuPspDrawDriver {
         params.matrix('view', this.viewMatrix);
         params.float('carriedNormal', this.carriedNormal[0], this.carriedNormal[1], this.carriedNormal[2]);
         params.float('fog', state.fog.far, state.fog.dist, state.lightning.specularPower);
-        params.int('lighting', vs.hasColor ? state.materialUpdate : 0, state.lightning.lightModel, Number(vs.reversedNormal));
+        const enabledLights = effects & Effect.Lighting ? state.lightning.enabledMask : 0;
+        params.int('lighting', vs.hasColor ? state.materialUpdate : 0, state.lightning.lightModel,
+            Number(vs.reversedNormal), enabledLights);
         const {shadeU, shadeV, textureProjectionMapMode} = state.texture;
         params.int('shade', shadeU, shadeV, textureProjectionMapMode);
         if (effects & Effect.Fog) color('fogColor', state.fog.color);
@@ -1716,20 +1718,17 @@ export class WebGpuPspDrawDriver {
             color('specular', state.specularModelColor);
             color('emissive', state.emissiveModelColor);
         }
-        if (effects & (Effect.Lighting | Effect.Environment)) {
+        // Environment mapping also reads the selected disabled lights.
+        const requiredLights = enabledLights | (effects & Effect.Environment ? (1 << shadeU) | (1 << shadeV) : 0);
+        if (requiredLights) {
             for (const light of state.lightning.lights) {
+                if (!(requiredLights & (1 << light.index))) continue;
                 const i = light.index * 6;
-                const enabled = light.enabled;
-                // Environment mapping uses the selected light registers even when the light is disabled.
-                if (!enabled && (!(effects & Effect.Environment) || (light.index !== shadeU && light.index !== shadeV))) {
-                    params.float('lights', 0, 0, 0, 0, i + 3);
-                    continue;
-                }
                 params.float('lights', light.px, light.py, light.pz, light.type, i);
                 params.float('lights', light.dx, light.dy, light.dz, light.spotCutoff, i + 1);
                 params.float('lights', light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation, light.spotExponent, i + 2);
                 const a = light.ambientColor, d = light.diffuseColor, s = light.specularColor;
-                params.float('lights', a.r,a.g,a.b,Number(enabled),i + 3);
+                params.float('lights', a.r,a.g,a.b,0,i + 3);
                 params.float('lights', d.r,d.g,d.b,light.kind,i + 4);
                 params.float('lights', s.r,s.g,s.b,1,i + 5);
             }

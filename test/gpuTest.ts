@@ -2201,7 +2201,7 @@ describe('gpu', () => {
         const full = commands.params.words.byteLength;
         const align = (bytes: number) => (bytes + 255) & ~255;
         const base = align(full - 8 * 64 - 4 * 96);
-        const lit = align(full - 8 * 64);
+        const lit = align(full - 8 * 64 - 3 * 96);
         assert.equal(offsets.join(), [0, base, base + lit, base + lit + align(full)].join());
     });
 
@@ -2224,21 +2224,30 @@ describe('gpu', () => {
         data[op.LXP2] = float24(5);
         data[op.LIGHTTYPE2] = 0x101;
         data[op.LIGHTENABLE0] = 1;
+        const full = params.words.byteLength;
+        const packed = (effects: number) => {
+            params.int('geometry', 0, 0, 0, effects);
+            return params.packedWords(Effect.Lighting, Effect.Environment).byteLength;
+        };
         driver['vertexEffects'](format, Effect.Lighting);
-        assert.equal(uploaded.size, 9);
+        assert.equal(uploaded.size, 6);
         assert.equal(uploaded.get(0)?.[0], 3);
-        assert.equal(uploaded.get(3)?.[3], 1);
         assert.equal(uploaded.has(12), false);
+        assert.equal(packed(Effect.Lighting), full - 8 * 64 - 3 * 96);
 
         uploaded.clear();
         data[op.LIGHTENABLE0] = 0;
+        driver['vertexEffects'](format, Effect.Lighting);
+        assert.equal(uploaded.size, 0);
+        assert.equal(packed(Effect.Lighting), full - 8 * 64 - 4 * 96);
+
         data[op.TEXTURE_ENV_MAP_MATRIX] = 2 | (2 << 8);
         driver['vertexEffects'](format, Effect.Lighting | Effect.Environment);
-        assert.equal(uploaded.get(3)?.[3], 0);
+        assert.equal(uploaded.size, 6);
         assert.equal(uploaded.has(0), false);
         assert.equal(uploaded.get(12)?.join(), '5,0,0,1');
-        assert.equal(uploaded.get(15)?.[3], 0);
         assert.equal(uploaded.get(16)?.[3], 1);
+        assert.equal(packed(Effect.Lighting | Effect.Environment), full - 8 * 64 - 96);
     });
 
     it('reuses unchanged bounding transforms while testing the current vertices', () => {

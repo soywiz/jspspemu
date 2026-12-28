@@ -42,13 +42,16 @@ struct Draw {
 
 export class DrawParameters {
     readonly words = new Uint32Array(size);
-    private readonly baseWords = this.words.subarray(0, offsets.lights);
-    private readonly lightWords = this.words.subarray(0, offsets.bones);
+    private readonly lightWords = Array.from({length: 5}, (_, count) =>
+        this.words.subarray(0, offsets.lights + count * ((offsets.bones - offsets.lights) / 4)));
     private floats = new Float32Array(this.words.buffer);
 
-    packedWords(lightingEffects: number) {
+    packedWords(lightingEffect: number, environmentEffect: number) {
         if (this.words[offsets.weights]) return this.words;
-        return (this.words[offsets.geometry + 3] & lightingEffects) ? this.lightWords : this.baseWords;
+        const effects = this.words[offsets.geometry + 3];
+        let lights = effects & lightingEffect ? this.words[offsets.lighting + 3] : 0;
+        if (effects & environmentEffect) lights |= (1 << this.words[offsets.shade]) | (1 << this.words[offsets.shade + 1]);
+        return this.lightWords[32 - Math.clz32(lights)];
     }
 
     int(name: Field, x: number, y = 0, z = 0, w = 0) {

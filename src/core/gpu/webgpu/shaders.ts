@@ -197,9 +197,10 @@ fn illuminate(pos: vec3f, sourceNormal: vec3f, eye: vec3f, result: ptr<function,
     let primary = lightProduct(p.globalAmbient, ambient);
     var rgb = primary.rgb + vec3i(round(p.emissive.rgb * 255.0));
     var secondary = vec3i(0);
-    for (var i = 0; i < 4; i++) {
-        let light = p.lights[i];
-        if (light.ambient.w == 0.0) { continue; }
+    var enabled = u32(p.lighting.w);
+    while (enabled != 0u) {
+        let light = p.lights[firstTrailingBit(enabled)];
+        enabled &= enabled - 1u;
         let kind = light.position.w;
         var direction = lightDirection(light.position.xyz);
         var attenuation = 1.0;
