@@ -13,8 +13,11 @@ The audit keeps both exports partial because the current tag model covers main R
 ## Verification
 
 - The guest regression originally failed at the missing export in both JavaScript engines. During verification, the first kernel lookup appeared to miss because the fixture wrote its import stub into the same set. Moving the test data to its own set removed that interference. Both engines now verify misses, uncached loads and fills, residency across a guest alias, eviction, writeback, invalidation and disabled cache mode.
-- A MIPS ELF resolved the user and kernel imports through the usual headless loader. JavaScript JIT, interpreter and Wasm all verified replacement order, the visibility of dirty data through the uncached mirror, writeback and line removal after invalidation.
+- A MIPS ELF resolved the user and kernel imports through the usual headless loader. JavaScript JIT, interpreter and Wasm all verified replacement order, the visibility of dirty data through the uncached mirror, writeback and line removal after invalidation. An instrumented replay confirmed that both guest prefetch instructions ran from compiled Wasm regions.
 - The build, 1,178 unit tests and 12 serving tests passed. Four PSP captures covering cache maintenance, cache instructions, instruction cache invalidation and DMA passed in each backend. The interpreter used the project `test_interpreted` command.
+- After incorporating the concurrent Wasm VFPU change at `f34a76df`, the published `dec0e5d8` passed the same build, unit and serving checks. The ELF and the four captures passed again in all three backends.
+- A portable save made by `6fea9be1` retained a clean and a dirty line. Each current backend probed both restored tags, found an unrelated line absent, and preserved the old backing bytes until an explicit writeback.
+- The six full JIT shards on the initial cache build passed 810 of 811 cases. `threads/scheduling/callcosts` reproduced the earlier lower-priority CPU share mismatch during the second mono ATRAC decode. The same fixture passed on an isolated rerun from `dec0e5d8`. [Earlier timing comparison](2026-12-28-hle-np-profile-lifecycle.md)
 - The audit records 365 unregistered pairs, eight local placeholders and 39 partial implementations. The kernel-library alias adds one row to the reviewed pending total of 412. The user import moved from unregistered to partial.
 
 ## Execution metadata
