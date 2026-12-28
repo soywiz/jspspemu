@@ -12,7 +12,7 @@ import {
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
-import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, type WlanIpv4Settings, type WlanProfile} from "../config";
+import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanProxyCredentialSize, type WlanIpv4Settings, type WlanProfile} from "../config";
 import {formatIPv4} from "../manager/inet_lan";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
@@ -1733,6 +1733,14 @@ export class sceUtility {
 	private readNetParam(id: number, param: NetParam, output: Stream | null) {
 		const profile = this.netProfile(id);
 		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		const credential = netParamProxyCredentials[param];
+		if (credential) {
+			const bytes = profile.proxyCredentials?.[credential]?.subarray(0, wlanProxyCredentialSize - 1);
+			if (!output || output.available <= (bytes?.length ?? 0)) return SceKernelErrors.ERROR_INVALID_POINTER;
+			if (bytes) output.writeBytes(bytes);
+			output.writeUInt8(0);
+			return 0;
+		}
 		const addressField = netParamAddressFields[param];
 		const length = addressField === undefined ? netParamStringLengths[param] : apctlAddressLength;
 		if (length !== undefined) {
@@ -1926,6 +1934,16 @@ export class sceUtility_netparam_internal {
 		if (!input) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const config = this.context.config;
 		const profile = config.wlanProfile(0) ?? {name: '', ssid: ''};
+		const credential = netParamProxyCredentials[param];
+		if (credential) {
+			if (!input.available) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const bytes = input.readBytes(Math.min(wlanProxyCredentialSize, input.available));
+			const end = bytes.indexOf(0);
+			if (end < 0) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			const proxyCredentials = {...profile.proxyCredentials, [credential]: bytes.slice(0, end)};
+			config.wlanProfiles[0] = {...profile, proxyCredentials};
+			return 0;
+		}
 		const key = netParamIpv4Fields[param];
 		if (param === NetParam.StaticIp) return this.setIpv4(profile, input, 'manual');
 		if (param === NetParam.ManualDns) return this.setIpv4(profile, input, 'manualDns');
@@ -2002,6 +2020,8 @@ enum NetParam {
 	ManualDns = 8,
 	PrimaryDns = 9,
 	SecondaryDns = 10,
+	ProxyUser = 11,
+	ProxyPass = 12,
 	UseProxy = 13,
 	ProxyServer = 14,
 	ProxyPort = 15,
@@ -2010,6 +2030,11 @@ enum NetParam {
 	StartBrowser = 23,
 	WifiConfig = 24,
 }
+
+const netParamProxyCredentials: Partial<Record<NetParam, 'username' | 'password'>> = {
+	[NetParam.ProxyUser]: 'username',
+	[NetParam.ProxyPass]: 'password',
+};
 
 const netParamAddressFields: Partial<Record<NetParam, ApctlAddressField>> = {
 	[NetParam.Ip]: ApctlAddressField.Ip,

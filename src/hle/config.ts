@@ -38,15 +38,20 @@ export interface WlanProfile {
 	name: string;
 	ssid: string;
 	proxy?: WlanProxy;
+	proxyCredentials?: {username?: Uint8Array; password?: Uint8Array};
 	ipv4?: WlanIpv4Settings;
 	startBrowser?: boolean;
 }
 
+export const wlanProxyCredentialSize = 128;
+
 export type WlanProfiles = Partial<Record<number, string | WlanProfile>>;
 
 export function copyWlanProfile(profile: WlanProfile): WlanProfile {
-	const {proxy, ipv4} = profile;
-	return {...profile, proxy: proxy && {...proxy}, ipv4: ipv4 && {...ipv4}};
+	const {proxy, proxyCredentials, ipv4} = profile;
+	return {...profile, proxy: proxy && {...proxy}, ipv4: ipv4 && {...ipv4}, proxyCredentials: proxyCredentials && {
+		username: proxyCredentials.username?.slice(), password: proxyCredentials.password?.slice(),
+	}};
 }
 
 export function normalizeProxyHostname(hostname: string) {

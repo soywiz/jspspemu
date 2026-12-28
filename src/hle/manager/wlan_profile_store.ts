@@ -1,5 +1,5 @@
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
-import {copyWlanProfile, type Config, type WlanProfile, type WlanProfiles} from '../config';
+import {copyWlanProfile, wlanProxyCredentialSize, type Config, type WlanProfile, type WlanProfiles} from '../config';
 import type {MyStorage} from '../vfs/indexeddb';
 import {isIPv4} from './inet_lan';
 
@@ -36,7 +36,7 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             continue;
         }
         if (typeof profile?.name !== 'string' || typeof profile.ssid !== 'string') throw new TypeError('Invalid wireless profile');
-        const {name, ssid, proxy, ipv4, startBrowser} = profile;
+        const {name, ssid, proxy, proxyCredentials, ipv4, startBrowser} = profile;
         if (proxy !== undefined && (typeof proxy?.hostname !== 'string' || typeof proxy.enabled !== 'boolean' ||
             !Number.isInteger(proxy.port) || proxy.port < 0 || proxy.port > 0xffff)) throw new TypeError('Invalid wireless profile proxy');
         if (ipv4 !== undefined && (typeof ipv4?.manual !== 'boolean' ||
@@ -46,7 +46,12 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             throw new TypeError('Invalid wireless profile IPv4 settings');
         }
         if (startBrowser !== undefined && typeof startBrowser !== 'boolean') throw new TypeError('Invalid wireless profile browser setting');
-        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, ipv4, startBrowser});
+        if (proxyCredentials !== undefined && (!proxyCredentials || typeof proxyCredentials !== 'object' ||
+            [proxyCredentials.username, proxyCredentials.password].some(bytes => bytes !== undefined &&
+                (!(bytes instanceof Uint8Array) || bytes.length >= wlanProxyCredentialSize || bytes.includes(0))))) {
+            throw new TypeError('Invalid wireless profile proxy credentials');
+        }
+        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, proxyCredentials, ipv4, startBrowser});
     }
     return saved;
 }

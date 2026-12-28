@@ -10,7 +10,7 @@ import {syscallFixture} from './syscallFixture';
 const output = 0x08830000;
 type GuestSyscall = (library: string, nid: number, ...args: number[]) => Promise<number>;
 
-async function withGuestProfiles(interpreted: boolean, open: () => Promise<MyStorage>, test: (guest: {
+interface GuestProfiles {
     invoke: GuestSyscall;
     memory: Emulator['context']['memory'];
     seedLegacySelection(id: number): void;
@@ -21,7 +21,10 @@ async function withGuestProfiles(interpreted: boolean, open: () => Promise<MySto
     number(value: number): void;
     readText(): string;
     readNumber(): number;
-}) => Promise<void>, openRegistry?: () => Promise<MyStorage>) {
+}
+
+async function withGuestProfiles(interpreted: boolean, open: () => Promise<MyStorage>,
+    test: (guest: GuestProfiles) => Promise<void>, openRegistry?: () => Promise<MyStorage>) {
     const emulator = new Emulator(createMemory());
     emulator.interpreted = interpreted;
     emulator.config.wlanProfiles[2] = 'Built-in PSP network';
@@ -63,6 +66,49 @@ async function withGuestProfiles(interpreted: boolean, open: () => Promise<MySto
 describe('PSP network profile persistence', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`preserves PSP proxy login bytes across saved profile copies on the ${backend}`, async () => {
+            const storage = await indexedDbOpenAsync(`test-wlan-proxy-login-${backend}`, 3, ['items']);
+            const open = async () => storage;
+            const username = Uint8Array.of(0x75, 0x80, 0xff);
+            const password = new Uint8Array(127).fill(0xa6);
+            const readLogin = async (guest: GuestProfiles, id: number, field: number, bytes: Uint8Array) => {
+                guest.memory.memset(output, 0x5a, 129);
+                assert.equal(await guest.get(id, field), 0);
+                assert.ok(guest.memory.readBytes(output, bytes.length).every((byte, i) => byte === bytes[i]));
+                assert.equal(guest.memory.lbu(output + bytes.length), 0);
+                assert.equal(guest.memory.lbu(output + bytes.length + 1), 0x5a);
+            };
+
+            await withGuestProfiles(interpreted, open, async guest => {
+                await readLogin(guest, 2, 11, new Uint8Array());
+                assert.equal(await guest.edit(0x6B1BC62C, 4), 0);
+                guest.memory.writeUint8Array(output, username);
+                guest.memory.sb(output + username.length, 0);
+                assert.equal(await guest.edit(0x5D63AA06, 11, output), 0);
+                guest.memory.writeUint8Array(output, password);
+                guest.memory.sb(output + password.length, 0);
+                assert.equal(await guest.edit(0xFC4516F3, 12, output), 0);
+                guest.memory.memset(output, 0x55, 128);
+                assert.equal(await guest.edit(0x5D63AA06, 12, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                assert.equal(await guest.get(0, 12), 0);
+                assert.ok(guest.memory.readBytes(output, password.length).every(byte => byte === 0xa6));
+                assert.equal(await guest.edit(0x4CB183A4, 0, 4), 0);
+                guest.memory.sb(output, 0);
+                assert.equal(await guest.edit(0x5D63AA06, 11, output), 0);
+                await readLogin(guest, 0, 11, new Uint8Array());
+            });
+
+            await withGuestProfiles(interpreted, open, async guest => {
+                await readLogin(guest, 4, 11, username);
+                await readLogin(guest, 4, 12, password);
+                assert.equal(await guest.invoke('sceUtility', 0x434D4B3A, 4, 12, 0), Errors.ERROR_INVALID_POINTER);
+                assert.equal(await guest.edit(0x4CB183A4, 4, 5), 0);
+                assert.equal(await guest.edit(0x61D0686E, 4), 0);
+                await readLogin(guest, 5, 11, username);
+                await readLogin(guest, 5, 12, password);
+            });
+        });
+
         it(`commits saved slots independently of temporary edits on the ${backend}`, async () => {
             const storage = await indexedDbOpenAsync(`test-wlan-profiles-${backend}`, 3, ['items']);
             const open = async () => storage;
