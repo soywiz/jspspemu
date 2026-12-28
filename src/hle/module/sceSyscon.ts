@@ -17,6 +17,7 @@ type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2C
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 const enum ResetDevice { Psp = 1, Wlan = 4 }
+const enum PowerSupplyStatus { BatteryEquipped = 0x02, LowBattery = 0x20, BatteryCharging = 0x80 }
 const wlanIndicator = 1;
 
 export class sceSyscon_driver {
@@ -45,6 +46,19 @@ export class sceSyscon_driver {
     constructor(private context: EmulatorContext) { }
 
     private get rtc() { return this.context.moduleManager.getByName('sceRtc').getInstance(sceRtc)!; }
+
+    @nativeFunction(0xFC32141A, 150)
+    @nativeFunction(0x22240B41, 660)
+    @I32 sceSysconGetPowerSupplyStatus(@PTR output: Stream | null) {
+        const {battery, memory} = this.context;
+        let status = 0;
+        if (battery.isPresent) {
+            status |= PowerSupplyStatus.BatteryEquipped;
+            if (battery.isChargingOnAc) status |= PowerSupplyStatus.BatteryCharging;
+            if (battery.isLowBattery && pspModelForMemory(memory).series >= 2) status |= PowerSupplyStatus.LowBattery;
+        }
+        return this.writeWord(output, status);
+    }
 
     @nativeFunction(0x19D5A97A, 100)
     @nativeFunction(0x89A2024D, 660)
@@ -119,12 +133,12 @@ export class sceSyscon_driver {
 
     @nativeFunction(0x7EC5A957, 150)
     @I32 sceSysconGetBaryonVersion(@PTR output: Stream | null) {
-        return this.writeRevision(output, this._sceSysconGetBaryonVersion());
+        return this.writeWord(output, this._sceSysconGetBaryonVersion());
     }
 
     @nativeFunction(0xE7E87741, 150)
     @I32 sceSysconGetPommelVersion(@PTR output: Stream | null) {
-        return this.writeRevision(output, pspModelForMemory(this.context.memory).pommel);
+        return this.writeWord(output, pspModelForMemory(this.context.memory).pommel);
     }
 
     @nativeFunction(0x99BBB24C, 100)
@@ -424,9 +438,9 @@ export class sceSyscon_driver {
         this.context.interruptManager.enqueue(handler);
     }
 
-    private writeRevision(output: Stream | null, revision: number) {
+    private writeWord(output: Stream | null, value: number) {
         if (!output || (output.byteOffset & 3) !== 0 || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-        output.writeUInt32(revision);
+        output.writeUInt32(value);
         return 0;
     }
 }

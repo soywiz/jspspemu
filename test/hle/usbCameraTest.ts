@@ -62,6 +62,22 @@ describe('USB camera', () => {
                     assert.equal(charging(), 0);
                     emulator.setBatteryInfo({charging: false, level: 0.6, lifetime: 3600});
                     assert.equal(call('scePower', 0xB4432BC8), Number(slim));
+                    const supplyStatus = bus + 32;
+                    emulator.setBatteryInfo({charging: false, present: false, level: 0.1, lifetime: 3600});
+                    assert.equal(call('scePower', 0x27F3292C), 0);
+                    while (emulator.context.threadManager.clock.runDue()) { }
+                    assert.equal(call('scePower', 0xB4432BC8), SceKernelErrors.PSP_POWER_ERROR_NO_BATTERY);
+                    assert.equal(call('sceSyscon_driver', 0x22240B41, supplyStatus), 0);
+                    assert.equal(memory.lwu(supplyStatus), 0);
+                    emulator.setBatteryInfo({charging: false, present: true, level: 0.1, lifetime: 3600});
+                    assert.equal(call('sceSyscon_driver', 0x22240B41, supplyStatus), 0);
+                    assert.equal(memory.lwu(supplyStatus), slim ? 0x22 : 0x02);
+                    assert.equal(call('scePower', 0x27F3292C), 0);
+                    while (emulator.context.threadManager.clock.runDue()) { }
+                    assert.equal(charging(), SceKernelErrors.PSP_POWER_ERROR_DETECTING);
+                    emulator.context.threadManager.clock.advanceMicroseconds(21_000);
+                    while (emulator.context.threadManager.clock.runDue()) { }
+                    assert.equal(charging(), Number(slim));
                     assert.equal(usb(0x586DB82C, product), 0);
                     assert.equal(charging(), 0);
                     assert.equal(usb(0xE20B23A6, product, 1), 0);

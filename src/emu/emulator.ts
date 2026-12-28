@@ -548,20 +548,25 @@ export class Emulator {
     setBatteryInfo(info: BatteryInfo) {
         const {battery} = this;
         const wasAcSupplied = battery.isAcSupplied;
+        const wasPresent = battery.isPresent;
         const wasLow = battery.isLowBattery;
         const previousPercent = battery.percent;
+        if (info.present !== undefined) battery.present = info.present;
         battery.charging = info.charging;
         battery.acSupplied = info.acSupplied;
         battery.level = info.level;
         battery.lifetime = info.lifetime;
         const acChanged = battery.isAcSupplied !== wasAcSupplied;
+        const presenceChanged = battery.isPresent !== wasPresent;
         const lowChanged = battery.isLowBattery !== wasLow;
-        if (!this.threadManager?.running || !(acChanged || lowChanged || previousPercent !== battery.percent)) return;
+        if (!this.threadManager?.running || !(acChanged || presenceChanged || lowChanged || previousPercent !== battery.percent)) return;
         const modules = this.moduleManager.initializedModules;
         if ((acChanged || lowChanged) && modules.includes('sceSyscon_driver')) {
             this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
         }
-        if (modules.includes('scePower')) this.moduleManager.getByName('scePower').getInstance(scePower)!.batteryChanged(acChanged);
+        if (presenceChanged || modules.includes('scePower')) {
+            this.moduleManager.getByName('scePower').getInstance(scePower)!.batteryChanged(acChanged, wasPresent);
+        }
     }
 
     setUsbHostConnection(connected: boolean, powered = connected) {

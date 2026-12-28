@@ -638,6 +638,109 @@ describe('PSP power idle timers', () => {
             } finally { emulator.stop(); }
         });
 
+        it(`polls a removed and reinserted battery through Power and Syscon on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('Battery detection fixture', 0, 0x20, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, context, thread.state);
+                const power = (nid: number) => call('scePower', nid);
+                const driver = (nid: number) => call('scePower_driver', nid);
+                const kernel = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const code = 0x08830000, record = code + 32, name = record + 32;
+                const supplyStatus = name + 32;
+                new MipsAssembler().assembleToMemory(memory, code, ['sw r5, 0(r6)', 'jr r31', 'addu r2, r0, r0']);
+                memory.getPointerStream(name, 32)!.writeStringz('battery detection');
+                const battery = (present?: boolean, acSupplied = true, level = 0.6) =>
+                    emulator.setBatteryInfo({present, acSupplied, charging: acSupplied, level, lifetime: 3600});
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                };
+                const expectCallback = (flags: number) => {
+                    assert.equal(kernel(0x349D6D6C), 1);
+                    for (let step = 0; step < 4 && thread.inCallback; step++) CpuExecutor.executeAtPCAsync(thread.state);
+                    assert.ok(!thread.inCallback);
+                    assert.equal(memory.lwu(record), flags);
+                };
+                const expectStatus = (expected: number) => {
+                    for (const nid of [0xFC32141A, 0x22240B41]) {
+                        assert.equal(call('sceSyscon_driver', nid, supplyStatus), 0);
+                        assert.equal(memory.lwu(supplyStatus), expected);
+                    }
+                };
+                const expectError = (error: number, exists: number) => {
+                    assert.equal(power(0x0AFD0D8B), exists);
+                    assert.equal(driver(0x8C873AA7), exists);
+                    for (const nid of [0xB4432BC8, 0x1E490401, 0x2085D15D, 0x483CE86B, 0xFD18A0FF, 0x94F5A53F, 0x28E12023]) {
+                        assert.equal(power(nid), error);
+                    }
+                    for (const nid of [0x67492C52, 0x7A9EA6DE, 0x31AEA94C, 0xF7DE0E81, 0x003B1E03, 0x41ADFF48, 0x40870DAC]) {
+                        assert.equal(driver(nid), error);
+                    }
+                    assert.equal(power(0xD3075926), 0);
+                    assert.equal(driver(0xFA651CE1), 0);
+                };
+
+                battery(true);
+                const callback = kernel(0xE81CAF8F, name, code, record);
+                assert.equal(call('scePower', 0x04B7766E, 0, callback), 0);
+                expectCallback(0x10BC);
+                expectStatus(0x82);
+                assert.equal(call('sceSyscon_driver', 0x22240B41, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(power(0x8EFB3FA2), 0);
+                assert.equal(driver(0xC79F9157), 0);
+
+                battery(false);
+                battery();
+                expectStatus(0);
+                assert.equal(power(0x0AFD0D8B), 1);
+                assert.equal(power(0x27F3292C), 0);
+                advance(0);
+                expectError(0x802B0100, 0);
+                expectCallback(0x1000);
+                assert.equal(power(0x87440F5E), 1);
+                assert.equal(driver(0x872F4ECE), 1);
+
+                battery(true, true, 0.1);
+                expectStatus(0x82);
+                assert.equal(power(0x0AFD0D8B), 0);
+                assert.equal(driver(0x0DA940D2), 0);
+                advance(0);
+                expectError(0x802B0101, 1);
+                assert.equal(power(0x27F3292C), 0);
+                advance(18_000);
+                expectError(0x802B0101, 1);
+                battery(false, true, 0.1);
+                advance(4_000);
+                expectError(0x802B0100, 0);
+                expectCallback(0x1000);
+
+                battery(true, true, 0.1);
+                advance(5_000_000);
+                expectError(0x802B0101, 1);
+                advance(21_000);
+                assert.equal(power(0x2085D15D), 10);
+                assert.equal(driver(0x31AEA94C), 10);
+                assert.equal(power(0xB4432BC8), 0x80);
+                assert.equal(power(0xD3075926), 1);
+                assert.equal(driver(0xFA651CE1), 1);
+                expectCallback(0x118A);
+                battery(true, false, 0.03);
+                assert.equal(power(0x8EFB3FA2), 60);
+                assert.equal(driver(0xC79F9157), 60);
+                assert.equal(power(0x78A1A796), 1);
+                assert.equal(driver(0x88C79735), 1);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`controls AC charging through nested Power requests and the Syscon driver on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

@@ -2,6 +2,7 @@ export class Battery {
     static readonly capacityMAh = 1800;
     static readonly lowPercent = 12;
     static readonly suspendPercent = 4;
+	present = true;
 	public charging: boolean = true
     acSupplied?: boolean;
     acChargingAllowed = true;
@@ -10,11 +11,13 @@ export class Battery {
 	public lifetime: number = 3 * 3600
 	
     get percent() { return Math.floor(this.level * 100); }
-    get isLowBattery() { return this.percent <= Battery.lowPercent; }
+    get isPresent() { return this.present !== false; }
+    get isLowBattery() { return this.isPresent && this.percent <= Battery.lowPercent; }
     get isAcSupplied() { return this.acSupplied ?? this.charging; }
     get isChargingOnAc() { return this.isAcSupplied && this.charging && this.acChargingAllowed !== false; }
 	
 	get chargingType() {
+		if (!this.isPresent) return ChargingEnum.NotCharging;
 		const charging = this.isAcSupplied ? this.isChargingOnAc : this.usbPower && this.level < 1;
 		return charging ? ChargingEnum.Charging : ChargingEnum.NotCharging;
 	}
@@ -42,6 +45,7 @@ export enum BatteryStatusEnum {
 
 export interface BatteryInfo {
 	charging: boolean;
+    present?: boolean;
     acSupplied?: boolean;
 	level: number;
 	lifetime: number;

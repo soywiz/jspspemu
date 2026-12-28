@@ -33,6 +33,8 @@ const IDLE_IGNORE_TICK = 0x200;
 const SYSCON_BATTERY_CHARGING = 0x80;
 const AC_CHARGING_FORBIDDEN = 2;
 const PERMIT_CHARGING_DELAY_US = 5_000_000;
+const BATTERY_POLL_INTERVAL_US = 5_000_000;
+const BATTERY_DETECTION_INTERVAL_US = 20_000;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
 const POWER_SWITCH_PRESS_US = 150_000;
 const SUSPEND_POLL_US = 10_000;
@@ -53,6 +55,7 @@ const POWER_EVENT_NAME_STRIDE = 12;
 const POWER_EVENT_NAMES = ['query', 'phase2', 'phase1', 'freeze', 'phase0', 'melt', 'completed'] as const;
 const enum PowerEventName { Query, Phase2, Phase1, Freeze, Phase0, Melt, Completed }
 const enum IdlePhase { Registered, Counting, Expired }
+const enum BatteryAvailability { Absent, Detecting, Available }
 type PowerLockOwner = 'user' | 'kernel';
 type PowerPhase = 'preparing' | 'sleeping' | 'resuming' | 'off';
 
@@ -79,6 +82,7 @@ export class scePower {
         power.cancelPermitCharging = undefined;
         power.context.battery.acChargingAllowed = true;
     });
+    private static readonly pollBattery = registerStateCallback('power.pollBattery', (power: scePower) => power.pollBattery());
     private static readonly prepareIdleCall = registerStateCallback('power.prepareIdleCall',
         ({gp, common}: {gp: number; common: number}, state: CpuState) => {
             state.GP = gp;
@@ -91,6 +95,8 @@ export class scePower {
     private powerLocks?: Record<PowerLockOwner, number>;
     private chargingInhibitions = 0;
     private cancelPermitCharging?: () => void;
+    private polledBatteryAvailability?: BatteryAvailability;
+    private cancelBatteryPoll?: () => void;
     private phase?: PowerPhase;
     private switchMode?: number;
     private powerFlags?: number;
@@ -257,18 +263,53 @@ export class scePower {
 
     private batteryCallbackFlags() {
         const {battery} = this.context;
-        return PowerFlagsSet.BatteryExists |
-            (this.powerFlags ?? 0) |
-            (battery.isAcSupplied ? PowerFlagsSet.AcPower : 0) |
-            (battery.isLowBattery ? PowerFlagsSet.BatteryLow : 0) |
-            (battery.percent & PowerFlagsSet.BatteryPower);
+        let flags = (this.powerFlags ?? 0) | (battery.isAcSupplied ? PowerFlagsSet.AcPower : 0);
+        const availability = this.batteryAvailability;
+        if (availability !== BatteryAvailability.Absent) flags |= PowerFlagsSet.BatteryExists;
+        if (availability === BatteryAvailability.Available) {
+            if (battery.isLowBattery) flags |= PowerFlagsSet.BatteryLow;
+            flags |= battery.percent & PowerFlagsSet.BatteryPower;
+        }
+        return flags;
     }
 
-    batteryChanged(acChanged: boolean) {
-        if (acChanged && this.context.battery.isAcSupplied && this.chargingInhibitions > 0) {
-            this.context.battery.acChargingAllowed = false;
+    batteryChanged(acChanged: boolean, wasPresent: boolean) {
+        const {battery} = this.context;
+        if (acChanged && battery.isAcSupplied && this.chargingInhibitions > 0) battery.acChargingAllowed = false;
+        const presenceChanged = wasPresent !== battery.isPresent;
+        if (presenceChanged) {
+            this.polledBatteryAvailability ??= wasPresent ? BatteryAvailability.Available : BatteryAvailability.Absent;
+            this.cancelBatteryPoll ??= this.context.threadManager.clock.schedule(BATTERY_POLL_INTERVAL_US, scePower.pollBattery(this));
         }
-        if (this.phase !== 'sleeping') this.notifyPowerChange();
+        if (this.phase !== 'sleeping' && (acChanged || (!presenceChanged && this.batteryAvailability === BatteryAvailability.Available))) {
+            this.notifyPowerChange();
+        }
+    }
+
+    private get batteryAvailability() {
+        return this.polledBatteryAvailability ?? (this.context.battery.isPresent ? BatteryAvailability.Available : BatteryAvailability.Absent);
+    }
+
+    private get batteryError() {
+        const availability = this.batteryAvailability;
+        if (availability === BatteryAvailability.Absent) return SceKernelErrors.PSP_POWER_ERROR_NO_BATTERY;
+        if (availability === BatteryAvailability.Detecting) return SceKernelErrors.PSP_POWER_ERROR_DETECTING;
+        return 0;
+    }
+
+    private pollBattery() {
+        this.cancelBatteryPoll = undefined;
+        const previous = this.batteryAvailability;
+        if (!this.context.battery.isPresent) {
+            this.polledBatteryAvailability = BatteryAvailability.Absent;
+        } else if (previous === BatteryAvailability.Absent) {
+            this.polledBatteryAvailability = BatteryAvailability.Detecting;
+            this.cancelBatteryPoll = this.context.threadManager.clock.schedule(BATTERY_DETECTION_INTERVAL_US, scePower.pollBattery(this));
+            return;
+        } else {
+            this.polledBatteryAvailability = BatteryAvailability.Available;
+        }
+        if (this.polledBatteryAvailability !== previous && this.phase !== 'sleeping') this.notifyPowerChange();
     }
 
     private notifyPowerChange(extra = 0) {
@@ -701,11 +742,11 @@ export class scePower {
     @I32 scePowerGetBacklightMaximum() { return 4; }
 
     @nativeFunction(0xFD18A0FF, 150)
-    @I32 scePowerGetBatteryFullCapacity() { return Battery.capacityMAh; }
+    @I32 scePowerGetBatteryFullCapacity() { return this.batteryError || Battery.capacityMAh; }
 
     @nativeFunction(0x94F5A53F, 150)
     @I32 scePowerGetBatteryRemainCapacity() {
-        return Math.floor(this.context.battery.percent * Battery.capacityMAh / 100);
+        return this.batteryError || Math.floor(this.context.battery.percent * Battery.capacityMAh / 100);
     }
 
     @nativeFunction(0xB999184C, 150)
@@ -715,34 +756,53 @@ export class scePower {
     @I32 scePowerGetForceSuspendCapacity() { return Battery.suspendPercent * Battery.capacityMAh / 100; }
 
     @nativeFunction(0x78A1A796, 150)
-    @I32 scePowerIsSuspendRequired() { return Number(this.context.battery.percent <= Battery.suspendPercent); }
+    @I32 scePowerIsSuspendRequired() {
+        const {battery} = this.context;
+        return Number(!battery.isAcSupplied && this.batteryAvailability === BatteryAvailability.Available && battery.percent <= Battery.suspendPercent);
+    }
 
     @nativeFunction(0x2085D15D, 150)
-    @I32 scePowerGetBatteryLifePercent() { return this.context.battery.percent; }
+    @I32 scePowerGetBatteryLifePercent() { return this.batteryError || this.context.battery.percent; }
 	
 	@nativeFunction(0x87440F5E, 150)
     @I32 scePowerIsPowerOnline() { return Number(this.context.battery.isAcSupplied); }
 	
 	@nativeFunction(0x0AFD0D8B, 150)
-    @I32 scePowerIsBatteryExist() { return 1; }
+    @I32 scePowerIsBatteryExist() { return Number(this.batteryAvailability !== BatteryAvailability.Absent); }
 	
 	@nativeFunction(0xD3075926, 150)
-    @I32 scePowerIsLowBattery() { return +this.context.battery.isLowBattery; }
+    @I32 scePowerIsLowBattery() {
+        return Number(this.batteryAvailability === BatteryAvailability.Available && this.context.battery.isLowBattery);
+    }
 	
 	@nativeFunction(0x1E490401, 150)
     @I32 scePowerIsBatteryCharging() {
         const status = this.scePowerGetBatteryChargingStatus();
+        if (status > 0x7FFFFFFF) return status;
         return status === AC_CHARGING_FORBIDDEN ? 0 : Number(status !== 0);
     }
 	
 	// in minutes
 	@nativeFunction(0x8EFB3FA2, 150)
-    @I32 scePowerGetBatteryLifeTime() { return (this.context.battery.lifetime / 60) | 0; }
+    @I32 scePowerGetBatteryLifeTime() {
+        const {battery} = this.context;
+        if (battery.isAcSupplied) return 0;
+        return this.batteryError || ((battery.lifetime / 60) | 0);
+    }
 	
 	@nativeFunction(0x483CE86B, 150)
-    @I32 scePowerGetBatteryVolt() { return 4135; }
+    @I32 scePowerGetBatteryVolt() { return this.batteryError || 4135; }
 	@nativeFunction(0x28E12023, 150)
-    @I32 scePowerGetBatteryTemp() { return 28; }
+    @I32 scePowerGetBatteryTemp() { return this.batteryError || 28; }
+
+    @nativeFunction(0x27F3292C, 150)
+    @I32 scePowerBatteryUpdateInfo() {
+        if (this.batteryAvailability !== BatteryAvailability.Detecting || !this.context.battery.isPresent) {
+            this.cancelBatteryPoll?.();
+            this.cancelBatteryPoll = this.context.threadManager.clock.schedule(0, scePower.pollBattery(this));
+        }
+        return 0;
+    }
 
     changePowerLock(type: number, owner: PowerLockOwner, adjustment: 1 | -1, thread?: Thread) {
         // The firmware's kernel unlock ignores the type, unlike its user wrapper.
@@ -795,6 +855,8 @@ export class scePower {
 	@nativeFunction(0xB4432BC8, 150)
     @I32 scePowerGetBatteryChargingStatus() {
         const {battery} = this.context;
+        const error = this.batteryError;
+        if (error !== 0) return error;
         if (!battery.isAcSupplied) return battery.chargingType;
         if (this.chargingInhibitions > 0) return AC_CHARGING_FORBIDDEN;
         return battery.isChargingOnAc ? SYSCON_BATTERY_CHARGING : 0;
@@ -841,6 +903,42 @@ export class scePower_driver {
 
     @nativeFunction(0x67492C52, 150)
     @I32 scePowerGetBatteryChargingStatus() { return this.power.scePowerGetBatteryChargingStatus(); }
+
+    @nativeFunction(0x0DA940D2, 660)
+    @I32 scePowerBatteryUpdateInfo() { return this.power.scePowerBatteryUpdateInfo(); }
+
+    @nativeFunction(0x8C873AA7, 660)
+    @I32 scePowerIsBatteryExist() { return this.power.scePowerIsBatteryExist(); }
+
+    @nativeFunction(0x7A9EA6DE, 660)
+    @I32 scePowerIsBatteryCharging() { return this.power.scePowerIsBatteryCharging(); }
+
+    @nativeFunction(0xFA651CE1, 660)
+    @I32 scePowerIsLowBattery() { return this.power.scePowerIsLowBattery(); }
+
+    @nativeFunction(0x88C79735, 660)
+    @I32 scePowerIsSuspendRequired() { return this.power.scePowerIsSuspendRequired(); }
+
+    @nativeFunction(0x872F4ECE, 660)
+    @I32 scePowerIsPowerOnline() { return this.power.scePowerIsPowerOnline(); }
+
+    @nativeFunction(0x31AEA94C, 660)
+    @I32 scePowerGetBatteryLifePercent() { return this.power.scePowerGetBatteryLifePercent(); }
+
+    @nativeFunction(0xC79F9157, 660)
+    @I32 scePowerGetBatteryLifeTime() { return this.power.scePowerGetBatteryLifeTime(); }
+
+    @nativeFunction(0x003B1E03, 660)
+    @I32 scePowerGetBatteryFullCapacity() { return this.power.scePowerGetBatteryFullCapacity(); }
+
+    @nativeFunction(0x41ADFF48, 660)
+    @I32 scePowerGetBatteryRemainCapacity() { return this.power.scePowerGetBatteryRemainCapacity(); }
+
+    @nativeFunction(0xF7DE0E81, 660)
+    @I32 scePowerGetBatteryVolt() { return this.power.scePowerGetBatteryVolt(); }
+
+    @nativeFunction(0x40870DAC, 660)
+    @I32 scePowerGetBatteryTemp() { return this.power.scePowerGetBatteryTemp(); }
 
     @nativeFunction(0x166922EC, 100)
     @nativeFunction(0x10CE273F, 660)
