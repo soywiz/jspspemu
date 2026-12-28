@@ -110,9 +110,13 @@ export class ModuleMgrForUser {
 	@nativeFunction(0xE3CCC6EA, 600)
 	@nativeFunction(0xFFB9B760, 630)
 	@nativeFunction(0x939E4270, 660)
-	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+	@U32 sceKernelLoadModule(@STRING path: string | null, @U32 _flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
+		return this.loadModule(path, optionAddress, thread);
+	}
+
+	loadModule(path: string | null, optionAddress: number, thread: Thread, kernelAddresses = false) {
 		if (path === null) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		const position = this.getLoadPosition(optionAddress);
+		const position = this.getLoadPosition(optionAddress, kernelAddresses);
 		if (position !== 0 && position !== 1) return position;
 		const canWait = this.canWaitForLoad(thread);
 		const resident = canWait ? this.readResidentModule(path) : undefined;
@@ -184,8 +188,11 @@ export class ModuleMgrForUser {
 		return this.context.moduleManager.findGuestModuleIdByName(name) ?? SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 	}
 
-	private getLoadPosition(optionAddress: number) {
-		if (optionAddress && !this.validUserRange(optionAddress, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+	private getLoadPosition(optionAddress: number, kernelAddresses = false) {
+		if (optionAddress) {
+			const valid = kernelAddresses ? this.context.memory.isValidRange(optionAddress, 0x14) : this.validUserRange(optionAddress, 0x14);
+			if (!valid) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
 		const position = optionAddress ? this.context.memory.readUInt8(optionAddress + 0x10) : 0;
 		if (position > 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
 		if (position >= 3) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
@@ -441,8 +448,13 @@ export class ModuleMgrForUser {
 
 	@nativeFunction(0x748CBED9, 150)
 	@U32 sceKernelQueryModuleInfo(@I32 id: number, @U32 address: number) {
-		if (!this.validUserRange(address, 0x40)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		return this.queryModuleInfo(id, address, false);
+	}
+
+	queryModuleInfo(id: number, address: number, kernelAddresses: boolean) {
 		const memory = this.context.memory;
+		const available = memory.isValidAddress(address) ? memory.availableAfterAddress(address) : 0;
+		if ((!kernelAddresses && address >= 0x80000000) || available < 0x40) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		const requested = memory.readUInt32(address);
 		if ((this.context.compiledSdkVersion >>> 16) > 0x0207 && requested !== 0x40 && requested !== 0x60) {
 			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
@@ -450,7 +462,7 @@ export class ModuleMgrForUser {
 		const module = this.context.moduleManager.getGuestModule(id);
 		if (!module) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 		const extended = requested === 0x60;
-		if (extended && !this.validUserRange(address, 0x60)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (extended && available < 0x60) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
 		const output = memory.getPointerStream(address, extended ? 0x60 : 0x40)!;
 		const segments = module.segments.slice(0, 4);
 		output.position = 4;
@@ -483,5 +495,23 @@ export class ModuleMgrForUser {
 		const position = this.getLoadPosition(optionAddress);
 		if (position !== 0 && position !== 1) return position;
 		return this.waitForModuleLoad('sceKernelLoadModuleByID', fileId, () => this.readModuleDescriptor(file), position === 1, thread, 0);
+	}
+}
+
+export class ModuleMgrForKernel {
+	constructor(private readonly context: EmulatorContext) { }
+
+	private get loader() {
+		return this.context.moduleManager.getByName('ModuleMgrForUser').getInstance(ModuleMgrForUser)!;
+	}
+
+	@nativeFunction(0x22BDBEFF, 660)
+	@U32 sceKernelQueryModuleInfo(@I32 id: number, @U32 address: number, @THREAD thread: Thread) {
+		return this.loader.queryModuleInfo(id, address, thread.isKernelMode);
+	}
+
+	@nativeFunction(0xCE0A74A5, 660)
+	@U32 sceKernelLoadModuleForLoadExecVSHDisc(@STRING path: string | null, @U32 _flags: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.loader.loadModule(path, options, thread, thread.isKernelMode);
 	}
 }

@@ -225,7 +225,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(IoFileMgrForUser);
     manager.registerAlias('IoFileMgrForKernel', 'IoFileMgrForUser');
     manager.registerReexports('LoadExecForKernel', 'LoadExecForUser', [0x05572A5F, 0x2AC9954B, 0xBD2F1094, 0x4AC57943, 0x362A956B]);
-    manager.registerAlias('ModuleMgrForKernel', 'ModuleMgrForUser');
+    manager.registerReexports('ModuleMgrForKernel', 'ModuleMgrForUser');
     manager.registerAlias('ThreadManForKernel', 'ThreadManForUser');
 	manager.registerModule(ThreadManForUser);
 	manager.registerModule(ThreadManForUser_callbacks);

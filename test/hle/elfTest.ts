@@ -16,6 +16,7 @@ import {HleFile} from "../../src/hle/manager/file";
 import {SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {ModuleManager} from "../../src/hle/manager/module";
+import {PspThreadAttributes} from '../../src/hle/manager/thread';
 import {ModuleMgrForUser} from "../../src/hle/module/ModuleMgrForUser";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -221,6 +222,57 @@ describe('elf', () => {
                     assert.equal(call(kernel, 0x2E0911AA, id), id);
                     assert.equal(call(kernel, search, name), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
                 }
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`loads a disc PRX and queries its info through the kernel-only 6.60 imports on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, moduleManager, threadManager} = emulator.context;
+                const disc = new MemoryVfs();
+                disc.addFile('/child.prx', image);
+                fileManager.mount('disc0', disc);
+                const thread = threadManager.create('Kernel module manager', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const kernel = 'ModuleMgrForKernel', user = 'ModuleMgrForUser';
+                const load = 0xCE0A74A5, query = 0x22BDBEFF;
+                const path = 0x08830000, low = path + 0x100;
+                const high = emulator.context.memoryManager.kernelPartition.allocateLow(0x100, 'Kernel module query').low;
+                const options = high + 0x80;
+                memory.memset(options, 0, 0x14);
+                memory.sw(options, 0x14);
+                const loadDisc = async () => {
+                    call(kernel, load, path, 0, options);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return state.V0 >>> 0;
+                };
+
+                memory.getPointerStream(path, 64)!.writeStringz('disc0:/missing.prx');
+                assert.equal(await loadDisc(), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                memory.getPointerStream(path, 64)!.writeStringz('disc0:/child.prx');
+                const id = await loadDisc();
+                assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(moduleManager.getByName(user).getByNid(load), undefined);
+                assert.equal(moduleManager.getByName(user).getByNid(query), undefined);
+                assert.equal(moduleManager.getByName(kernel).getInstance(ModuleMgrForUser), moduleManager.getByName(user).getInstance(ModuleMgrForUser));
+
+                memory.memset(low, 0xA5, 0x61);
+                memory.memset(high, 0xA5, 0x61);
+                memory.sw(low, 0x60);
+                memory.sw(high, 0x60);
+                assert.equal(call(user, 0x748CBED9, id, high), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(user, 0x748CBED9, id, low), 0);
+                assert.equal(call(kernel, query, id, high), 0);
+                const expected = memory.readBytes(low, 0x60);
+                assert.ok(memory.readBytes(high, 0x60).every((byte, index) => byte === expected[index]));
+                assert.equal(memory.lbu(high + 0x60), 0xA5);
+                assert.equal(call(kernel, 0x2E0911AA, id), id);
+                assert.equal(call(kernel, query, id, high), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
             } finally {
                 emulator.stop();
             }

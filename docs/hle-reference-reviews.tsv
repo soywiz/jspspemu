@@ -31,8 +31,8 @@ IoFileMgrForUser	0x13370001	Emulator internal helper	PPSSPP installs __IoAsyncFi
 KDebugForKernel	0x7CEB2C09	Reference placeholder	Both pinned references omit debug formatter registration. uOFW defines a callback and work-buffer ABI.
 LoadExecForKernel	0x00745486	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 LoadExecForKernel	0x7CABED9B	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
-ModuleMgrForUser	0x22BDBEFF	Different firmware library	The uOFW modulemgr export table places QueryModuleInfo and LoadModuleForLoadExecVSHDisc under ModuleMgrForKernel for these NIDs.
-ModuleMgrForUser	0xCE0A74A5	Different firmware library	The uOFW modulemgr export table places QueryModuleInfo and LoadModuleForLoadExecVSHDisc under ModuleMgrForKernel for these NIDs.
+ModuleMgrForUser	0x22BDBEFF	Different firmware library	QueryModuleInfo resolves in ModuleMgrForKernel as specified by the uOFW modulemgr export table.
+ModuleMgrForUser	0xCE0A74A5	Different firmware library	LoadModuleForLoadExecVSHDisc resolves in ModuleMgrForKernel as specified by the uOFW modulemgr export table.
 mp4msv	0x3C2183C7	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 20-byte configuration and performs only general MP4 initialization.
 mp4msv	0x9CA13D1A	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 68-byte configuration and performs only general MP4 initialization.
 sceATRAC3plus_Library	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.

@@ -57,13 +57,18 @@ export class ModuleWrapper {
         return new ModuleWrapper(name, this._modules, exports);
     }
 
-    includeExports(source: ModuleWrapper, nids: readonly number[]) {
-        for (const nid of nids) {
+    includeExports(source: ModuleWrapper, nids?: readonly number[]) {
+        for (const nid of nids ?? Object.keys(source.nids).map(Number)) {
             if (this.nids[nid]) continue;
             const fn = source.getByNid(nid);
             if (!fn) throw new Error(`Missing export ${source.moduleName}/0x${nid.toString(16)}`);
             this.nids[nid] = fn;
             this.names[fn.name] ??= fn;
+        }
+        if (!nids) {
+            for (const provider of source._modules) {
+                if (!this._modules.includes(provider)) this._modules.push(provider);
+            }
         }
     }
 }
@@ -72,7 +77,7 @@ const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleW
 const moduleRegistrations = new WeakMap<ModuleManager, {
     aliasNids: Map<string, readonly number[]>;
     aliasWrappers: Map<string, ModuleWrapper>;
-    reexports: Map<string, {source: string, nids: readonly number[]}[]>;
+    reexports: Map<string, {source: string, nids?: readonly number[]}[]>;
 }>();
 
 export class ModuleManager {
@@ -165,10 +170,10 @@ export class ModuleManager {
         else aliasNids.delete(name);
     }
 
-    registerReexports(name: string, source: string, nids: readonly number[]) {
+    registerReexports(name: string, source: string, nids?: readonly number[]) {
         const {reexports} = this.registrations;
         const entries = reexports.get(name) ?? [];
-        entries.push({source, nids: nids.slice()});
+        entries.push({source, nids: nids?.slice()});
         reexports.set(name, entries);
         this.moduleWrappers[name]?.includeExports(this.getByName(source), nids);
     }
