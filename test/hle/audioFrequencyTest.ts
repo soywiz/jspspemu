@@ -3,6 +3,108 @@ import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
+describe('PSP Vaudio automatic level control', () => {
+    for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
+        it(`normalizes accepted Vaudio PCM through both firmware libraries on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = mode;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const thread = threadManager.create('Vaudio normalizer', 0, 0x20, 0x2000);
+                const {call, memory, modules} = syscallFixture(emulator.interpreted, context, thread.state);
+                const user = 'sceVaudio', driver = 'sceVaudio_driver', size = 256, address = 0x08830000;
+                const reserve = 0x03B6807D, output = 0x8986295E, alc = 0xCBD4AC51;
+                let pcm: Int16Array | undefined;
+                emulator.audio.onPlayDataAsync.add((_id, _channels, samples) => {
+                    pcm = samples.slice();
+                    return Promise.resolve(0);
+                });
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const write = (peak: number) => {
+                    for (let frame = 0; frame < size; frame++) {
+                        const left = frame & 1 ? -peak : peak;
+                        memory.sh(address + frame * 4, left);
+                        memory.sh(address + frame * 4 + 2, -left / 2);
+                    }
+                };
+                const play = (library: string, nid = output, frames = size) => {
+                    pcm = undefined;
+                    assert.equal(call(library, nid, 0x8000, address), frames);
+                    const samples = pcm!;
+                    assert.equal(samples.length, frames * 2);
+                    advance(14000);
+                    return samples;
+                };
+                const begin = () => {
+                    call(driver, reserve, size, 44100, 2);
+                    advance(500);
+                    assert.equal(thread.state.V0, 0);
+                };
+
+                assert.equal(modules.getByName(driver).getByNid(alc), modules.getByName(user).getByNid(alc));
+                assert.equal(call(user, alc, -1), SceKernelErrors.ERROR_INVALID_INDEX);
+                assert.equal(call(user, alc, 1), 0);
+                assert.equal(call(driver, output, 0x8000, address), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED);
+                begin();
+
+                write(600);
+                const quiet = play(driver);
+                assert.equal(quiet[0], 600);
+                assert.ok(Math.abs(quiet[quiet.length - 2]) > 600);
+                assert.equal(call(driver, alc, 2), SceKernelErrors.ERROR_INVALID_INDEX);
+                assert.equal(call(driver, alc, 1), 0); // Keep the gain envelope across repeated settings.
+                const next = play(user);
+                assert.ok(Math.abs(next[0]) > Math.abs(quiet[0]));
+                assert.ok(Math.abs(next[0] + 2 * next[1]) <= 1);
+                assert.equal(memory.lh(address), 600);
+                assert.equal(memory.lh(address + 2), -300);
+
+                write(30000);
+                const loud = play(user);
+                assert.ok(loud.every(sample => Math.abs(sample) <= 32767));
+                assert.ok(Math.abs(loud[loud.length - 2]) < 30000);
+                assert.equal(memory.lh(address), 30000);
+                write(0);
+                assert.ok(play(user).every(sample => sample === 0));
+
+                write(600);
+                const src = play('sceAudio', 0x2D53F36E);
+                assert.equal(src[0], 600);
+                assert.equal(src[1], -300);
+                assert.equal(call(driver, alc, 0), 0);
+                const bypass = play(user);
+                assert.equal(bypass[0], 600);
+                assert.equal(bypass[bypass.length - 2], -600);
+
+                assert.equal(call(user, alc, 1), 0);
+                play(user);
+                assert.equal(call(driver, 0x67585DFD), 0);
+                begin();
+                const reopened = play(user);
+                assert.equal(reopened[0], 600);
+                assert.ok(Math.abs(reopened[reopened.length - 2]) > 600);
+
+                assert.equal(call(user, 0x67585DFD), 0);
+                assert.equal(call('sceAudio', 0x38553111, size + 1, 44100, 2), 0);
+                const odd = play(user, output, size + 1);
+                assert.equal(odd[0], 600);
+                assert.equal(odd[(size - 1) * 2], -600);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+});
+
 describe('PSP audio frequency and aliases', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';

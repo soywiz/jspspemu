@@ -25,19 +25,23 @@ export const cancelAudioWait = registerStateCallback('audio.cancelWait', (
     channel.waiting = false;
 });
 
-function queueSrc(audio: PspAudio, channel: SrcChannel, now: number, volume: number, buffer: Stream) {
+type SrcPcmFilter = (samples: Int16Array, frequency: number, channelId: number) => Int16Array;
+
+function queueSrc(audio: PspAudio, channel: SrcChannel, now: number, volume: number, buffer: Stream, filter?: SrcPcmFilter) {
 	if (!channel.queuedUntil.length) channel.completion = true;
 	const count = channel.sampleCount;
-	channel.playbackEnd = Math.max(now, channel.playbackEnd) + count * 1000000 / (channel.frequency || audio.outputFrequency);
+	const frequency = channel.frequency || audio.outputFrequency;
+	channel.playbackEnd = Math.max(now, channel.playbackEnd) + count * 1000000 / frequency;
 	// The DMA frees a descriptor before the codec finishes playing its last samples.
 	channel.queuedUntil.push(channel.playbackEnd - 100);
 	if (volume >= 0) channel.volume = volume;
 	const gain = MathUtils.clamp01(channel.volume / 32768);
-	void channel.channel.playAsync(2, buffer.slice().readInt16Array(count * 2), gain, gain);
+	const samples = buffer.slice().readInt16Array(count * 2);
+	void channel.channel.playAsync(2, filter ? filter(samples, frequency, channel.channel.id) : samples, gain, gain);
 	return count;
 }
 
-export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null, thread: Thread) {
+export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null, thread: Thread, filter?: SrcPcmFilter) {
 	const clock = thread.manager.clock;
 	const queued = audio.getSrcChannel(clock.microseconds)?.queuedUntil.length ?? 0;
 	clock.advance(queued >= 2 ? 10000 : 25000);
@@ -46,7 +50,7 @@ export function outputSrc(audio: PspAudio, volume: number, buffer: Stream | null
 	if (!channel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED;
 	if (channel.queuedUntil.length >= 2 || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 	if (buffer && buffer.available < channel.sampleCount * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-	const result = buffer ? queueSrc(audio, channel, now, volume, buffer) : 0;
+	const result = buffer ? queueSrc(audio, channel, now, volume, buffer, filter) : 0;
 	// A second drain can arrive after the DMA descriptor was freed, while its final samples are still playing.
 	const deadline = channel.queuedUntil[0] ?? channel.playbackEnd;
 	if (deadline <= now) return 0;

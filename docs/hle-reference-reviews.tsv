@@ -326,12 +326,12 @@ sceUtility	0x78A2FE0C	Different firmware library	The applet unloader resolves in
 sceVaudio	0x27ACC20B	Partial local behavior	The guest import reserves and drains the shared SRC channel and submits stereo PCM. The firmware buffering flag's effect on queue depth and playback timing is unverified.
 sceVaudio	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0x504E4745	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
-sceVaudio	0xCBD4AC51	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio	0xCBD4AC51	Partial local behavior	Validates the two modes and applies real linked-stereo level control to eligible Vaudio PCM. The Media Engine envelope and sample-exact output remain unverified.
 sceVaudio	0xE8E78DC8	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio_driver	0x27ACC20B	Partial local behavior	The verified driver export shares reservation, PCM, and release with sceVaudio. The firmware buffering flag's effect on queue depth and playback timing is unverified.
 sceVaudio_driver	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio_driver	0x504E4745	Different firmware library	The firmware catalog exports this parameter control through sceVaudio only. PPSSPP includes it in both HLE tables. The ME processing served by the user export remains unverified. See https://pspdev.github.io/psplibdoc/modules/vaudio.prx_sceVaudio.html.
-sceVaudio_driver	0xCBD4AC51	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio_driver	0xCBD4AC51	Partial local behavior	The driver alias shares the level setting and PCM envelope with the user import. Exact firmware output and timing remain unverified.
 sceVaudio_driver	0xE8E78DC8	Different firmware library	The firmware catalog exports this ME reservation through sceVaudio only. PPSSPP includes it in both HLE tables. The ME effect served by the user export remains unverified. See https://pspdev.github.io/psplibdoc/modules/vaudio.prx_sceVaudio.html.
 sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations return success without reporting the coded frame crop.
 sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
