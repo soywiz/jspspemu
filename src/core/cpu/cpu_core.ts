@@ -777,6 +777,7 @@ export class CpuState extends Instruction {
 	HI: number = 0;
     private loadLinkSequence = -1;
     private readonly cop0 = new Uint32Array(32);
+    private cop0Control?: Uint32Array;
 
     private get interruptSequence() { return this.syscallManager?.context.interruptManager?.interruptSequence ?? 0; }
 
@@ -796,6 +797,10 @@ export class CpuState extends Instruction {
 
     readCop0(register: number) { return this.cop0[register]; }
     writeCop0(register: number, value: number) { this.cop0[register] = value; }
+    readCop0Control(register: number) { return this.cop0Control?.[register] ?? 0; }
+    writeCop0Control(register: number, value: number) {
+        (this.cop0Control ??= new Uint32Array(32))[register] = value;
+    }
 
     returnFromException() {
         const status = this.cop0[12];
@@ -887,6 +892,8 @@ export class CpuState extends Instruction {
 		this.insideInterrupt = other.insideInterrupt;
 		this.gpr.set(other.gpr)
         this.cop0.set(other.cop0);
+        if (other.cop0Control) (this.cop0Control ??= new Uint32Array(32)).set(other.cop0Control);
+        else this.cop0Control = undefined;
         this.fpr_i.set(other.fpr_i)
         this.fcr31 = other.fcr31
         this.vfpr.set(other.vfpr)
@@ -1471,9 +1478,28 @@ export class CpuState extends Instruction {
 	//	}
 	//}
 
-	break() {
+	break(pc: number, inDelaySlot = false) {
         this.clearLoadLink();
-	    this.throwEndCycles()
+        const handler = this.thread?.manager.defaultExceptionHandler;
+        if (!handler) return this.throwEndCycles();
+
+        const status = this.cop0[12] | 2;
+        let cause = (this.cop0[13] & ~0x7c) | (9 << 2);
+        if (!(this.cop0[12] & 2)) {
+            cause = (cause & 0x7fffffff) | (inDelaySlot ? 0x80000000 : 0);
+            this.cop0[14] = inDelaySlot ? pc - 4 : pc;
+        }
+        this.cop0[12] = status;
+        this.cop0[13] = cause;
+        // The ExceptionMan dispatcher saves these before reusing v0 and v1.
+        this.writeCop0Control(0, this.cop0[14]);
+        this.writeCop0Control(2, status);
+        this.writeCop0Control(3, cause);
+        this.writeCop0Control(4, this.V0);
+        this.writeCop0Control(5, this.V1);
+        this.V0 = handler;
+        this.jumpCall = null;
+        this.setPC(handler);
 	}
 	
 	private cycles: number = 0;
@@ -1579,6 +1605,8 @@ export class CpuState extends Instruction {
     int_mfic() { this.RT = this.IC; this.advance_pc() }
     int_mfc0() { this.RT = this.readCop0(this.rd); this.advance_pc() }
     int_mtc0() { this.writeCop0(this.rd, this.RT); this.advance_pc() }
+    int_cfc0() { this.RT = this.readCop0Control(this.rd); this.advance_pc() }
+    int_ctc0() { this.writeCop0Control(this.rd, this.RT); this.advance_pc() }
     int_eret() { this.returnFromException(); }
     int_mtlo() { this.LO = this.RS; this.advance_pc() }
     int_mthi() { this.HI = this.RS; this.advance_pc() }
@@ -1612,7 +1640,11 @@ export class CpuState extends Instruction {
     // Guest memory accesses finish synchronously before the next instruction runs.
     int_sync() { this.advance_pc(); }
     int_syscall() { this.advance_pc(); this.syscall(this.vsyscall) }
-    int_break() { this.advance_pc(); this.break() }
+    int_break() {
+        const pc = this.PC, inDelaySlot = this.delaySlot !== DelaySlot.None;
+        this.advance_pc();
+        this.break(pc, inDelaySlot);
+    }
     int_dbreak() { debugger; this.advance_pc() }
 
     // MEMORY
@@ -3385,7 +3417,7 @@ export class FunctionGenerator {
                 this.instructionAst.forgetPrefixes();
 			}
 
-            if (type.name === 'eret') {
+            if (type.name === 'eret' || type.name === 'break') {
                 func.add(createCycles(PC, 1));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
@@ -3400,7 +3432,9 @@ export class FunctionGenerator {
                     PC += 4;
                     continue;
                 }
-                delayedSlotInstruction = this.generatePspInstruction(di2);
+                delayedSlotInstruction = di2.type.name === 'break'
+                    ? new PspInstructionStm(di2, ast.raw(`return state.${CpuStateFields.break}(${di2.PC}, true);`))
+                    : this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
                 const delayedCode = ast.stm(di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction);
 

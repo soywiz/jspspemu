@@ -820,6 +820,8 @@ export class InstructionAst {
 	mfic(i: Instruction) { return assignGpr(i.rt, ic()); }
     mfc0(i: Instruction) { return assignGpr(i.rt, call(`state.${CpuStateFields.readCop0}`, [imm32(i.rd)])); }
     mtc0(i: Instruction) { return stm(call(`state.${CpuStateFields.writeCop0}`, [imm32(i.rd), gpr(i.rt)])); }
+    cfc0(i: Instruction) { return assignGpr(i.rt, call(`state.${CpuStateFields.readCop0Control}`, [imm32(i.rd)])); }
+    ctc0(i: Instruction) { return stm(call(`state.${CpuStateFields.writeCop0Control}`, [imm32(i.rd), gpr(i.rt)])); }
     eret() { return stms([stm(call(`state.${CpuStateFields.returnFromException}`, [])), ast.raw_stm('return;')]); }
     sync() { return ast.stm(); }
 
@@ -874,7 +876,7 @@ export class InstructionAst {
 	cache(i: Instruction) { return stm(call(`state.${CpuStateFields.cache}`, [gpr(i.rs), imm32(i.rt), imm32(i.imm16)])); }
 
 	syscall(i: Instruction) { return stm(call(`state.${CpuStateFields.syscall}`, [imm32(i.vsyscall)])); }
-	"break"(i: Instruction) { return stm(call(`state.${CpuStateFields.break}`, [])); }
+	"break"(i: Instruction) { return ast.raw_stm(`return state.${CpuStateFields.break}(${i.PC});`); }
 	dbreak(i: Instruction) { return ast.debugger("dbreak"); }
 
 	_storePC(_pc: number) {

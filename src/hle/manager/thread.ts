@@ -694,6 +694,7 @@ export class ThreadManager implements Component {
     readonly messagePipes: MessagePipeManager;
     readonly tlsPools: TlsPoolManager;
     kernelTls?: KernelTlsManager;
+    defaultExceptionHandlers?: number[];
     readonly semaphores: SemaphoreManager;
     readonly eventFlags: EventFlagManager;
     exitWhenThreadsFinish = false;
@@ -717,6 +718,12 @@ export class ThreadManager implements Component {
     private interruptIdleThread?: Thread;
     private idleSince?: number;
     private vfpuOwner?: number;
+
+    get defaultExceptionHandler() {
+        const header = this.defaultExceptionHandlers?.[0];
+        return header === undefined ? 0 : (header + 8) >>> 0;
+    }
+
     private static newCounters() {
         return {idleMicroseconds: 0, idleWakes: 0, threadSwitches: 0, vfpuSwitches: 0};
     }

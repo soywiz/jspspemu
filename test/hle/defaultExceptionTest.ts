@@ -1,0 +1,95 @@
+import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {Emulator} from '../../src/emu/emulator';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {PspThreadAttributes} from '../../src/hle/manager/thread';
+import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
+
+describe('PSP default exception handler', () => {
+    for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
+        it(`registers PSP handler records and dispatches BREAK with EPC and Cause on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = mode;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = threadManager.create('exception manager', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const guest = threadManager.create('exception guest', 0, 0x21, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, kernel.state);
+                const {call: userCall, state} = syscallFixture(emulator.interpreted, context, guest.state);
+                const library = 'ExceptionManagerForKernel', result = 0x08830000, entry = result + 0x100;
+                const first = result + 0x400, second = result + 0x600, resume = entry + 0x20;
+                const install = (address: number, tag: number) => {
+                    const words = [
+                        0, 0, // ExceptionMan owns the link word, and enters at address + 8.
+                        0x3c080883,                          // lui t0, 0x0883
+                        0x24090000 | tag, 0xad090014,         // Store the handler tag.
+                        0x40097000, 0xad090000,               // mfc0 t1, EPC
+                        0x40096800, 0xad090004,               // mfc0 t1, Cause
+                        0x40096000, 0xad090008,               // mfc0 t1, Status
+                        0x40492000, 0xad09000c,               // cfc0 t1, $4 (v0)
+                        0x40492800, 0xad090010,               // cfc0 t1, $5 (v1)
+                        0x40907000, 0x42000018,               // mtc0 s0, EPC; eret
+                    ];
+                    words.forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                const get = () => call(library, 0x27E6A663);
+                const release = (address: number) => call(library, 0x409DBB53, address);
+                const run = (address: number, cause: number, tag: number) => {
+                    memory.memset(result, 0, 28);
+                    state.setPC(address);
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setGPR(16, resume);
+                    state.V0 = 0x12345678;
+                    state.V1 = 0x87654321;
+                    CpuExecutor.executeAtPC(state);
+                    assert.equal(memory.lwu(result), address);
+                    assert.equal(memory.lwu(result + 4), cause);
+                    assert.equal(memory.lwu(result + 8) & 2, 2);
+                    assert.equal(memory.lwu(result + 0x0c), 0x12345678);
+                    assert.equal(memory.lwu(result + 0x10), 0x87654321);
+                    assert.equal(memory.lwu(result + 0x14), tag);
+                    assert.equal(memory.lwu(result + 0x18), 1);
+                    assert.equal(state.readCop0(12) & 2, 0);
+                };
+                const brk = 0x0000000d;
+                memory.sw(entry, brk);
+                memory.sw(entry + 8, 0x10000003); // Taken branch with BREAK in its delay slot.
+                memory.sw(entry + 12, brk);
+                memory.sw(entry + 0x20, 0x3c080883);
+                memory.sw(entry + 0x24, 0x24090001);
+                memory.sw(entry + 0x28, 0xad090018);
+                memory.sw(entry + 0x2c, 0x03e00008);
+                memory.sw(entry + 0x30, 0);
+                install(first, 1);
+                install(second, 2);
+                assert.equal(get(), 0);
+                assert.equal(userCall(library, 0x565C0B0E, first), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL);
+                assert.equal(call(library, 0x565C0B0E, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(library, 0x565C0B0E, first), 0);
+                assert.equal(get(), first + 8);
+                run(entry, 9 << 2, 1);
+                assert.equal(call(library, 0x0A998599, second), 0);
+                assert.equal(get(), second + 8);
+                assert.equal(memory.lwu(second), first + 8);
+                assert.equal(call(library, 0x565C0B0E, second), 0x80020034);
+                run(entry, 9 << 2, 2);
+                run(entry + 8, 0x80000024, 2);
+                assert.equal(release(first), 0);
+                assert.equal(memory.lwu(second), 0);
+                assert.equal(release(first), 0x80020033);
+                assert.equal(call(library, 0x565C0B0E, first), 0);
+                assert.equal(release(first), 0);
+                run(entry, 9 << 2, 2);
+                assert.equal(release(second), 0);
+                assert.equal(get(), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+});
