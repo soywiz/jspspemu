@@ -1,7 +1,9 @@
-﻿import {EmulatorContext} from "../../emu/context";
+﻿import type {Memory} from "../../core/memory";
+import {EmulatorContext} from "../../emu/context";
 import type {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {I32, nativeFunction, PTR, U32} from "../utils";
+import {sha1Hash} from "../manager/hash";
+import {I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
 
 // Use a stable virtual console ID, as in Jpcsp. The ad hoc MAC can change
 // between boots and when the relay assigns an address.
@@ -27,5 +29,15 @@ export class sceOpenPSID_driver {
 		if (!output || output.available < openPSID.length) return SceKernelErrors.ERROR_INVALID_POINTER;
 		output.writeBytes(openPSID);
 		return 0;
+	}
+}
+
+export class sceDdrdb_driver {
+	@nativeFunction(0x40CB752A, 200)
+	@I32 sceDdrdbHash(@U32 data: number, @U32 size: number, @U32 output: number, @MEMORY memory: Memory) {
+		const operationFailed = 0x80530300;
+		if (size > 2048 || (size !== 0 && !memory.isValidRange(data, size)) || !memory.isValidRange(output, 20)) return operationFailed;
+		const input = size === 0 ? null : memory.getPointerStream(data, size);
+		return sha1Hash.digest(input, size, memory.getPointerStream(output, 20)) === 0 ? 0 : operationFailed;
 	}
 }
