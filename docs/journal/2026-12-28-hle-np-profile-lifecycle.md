@@ -16,6 +16,8 @@ The nickname supplies the local identity. An authenticated NP session and ticket
 - A MIPS ELF opened through the emulator's normal loader and resolved the PSP library imports. It checked the configured identity, three pinned record queries, termination, invalid identity handling and refresh on JavaScript JIT, interpreter and Wasm.
 - The production build, 1,169 unit tests and 12 serving tests passed. The PSP captures for NP ticket parameter parsing, ad hoc APCTL initialization, ad hoc control initialization and system parameters passed on all three engines. The pinned audit reports 412 pending pairs, with 368 unregistered entries, eight local placeholders and 36 partial implementations.
 - After incorporating the concurrent UMD compatibility change, the build, 1,171 unit tests and 12 serving tests passed. The MIPS ELF and five PSP captures covering NP ticket parameters, APCTL initialization, system parameters, UMD API and UMD waits passed again on each engine.
+- A portable state restored the initialized ID in a fresh emulator. With a different configured nickname in that instance, the guest read the saved ID until termination, then read the current nickname.
+- The six full JIT shards on the initial NP build passed 810 of 811 cases. `threads/scheduling/callcosts` again measured the lower-priority thread's CPU share at 50–90% across the second mono ATRAC decode, compared with more than 90% in the PSP capture. The actual and expected decodes both succeeded after roughly 700 µs. Alternating two isolated runs each on the published parent `4d6b50b6` and the NP build `06fca627` reproduced the same mismatch once in the parent and twice in the NP build. [Earlier timing results](2026-12-28-hle-umd-drive-event.md)
 
 ## Execution metadata
 
