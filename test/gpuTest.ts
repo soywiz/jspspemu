@@ -21,7 +21,7 @@ import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReferen
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
-import {geMatrixDot, gePositionTransform, geTexturePlane, geTriangleSetup} from "../src/core/gpu/gpu_math";
+import {geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
@@ -2531,9 +2531,17 @@ describe('gpu', () => {
         const bytes = new Uint8Array(input.buffer);
         const indices = Uint32Array.of(0, 1, 2, 3);
         const frame = {ratio: 4, capacity: 272};
+        const textureTriangleSetup = new GeTriangleSetup();
+        const setTriangle = textureTriangleSetup.set;
+        let triangleSetups = 0;
+        textureTriangleSetup.set = function (vertices) {
+            triangleSetups++;
+            return setTriangle.call(this, vertices);
+        };
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
             state, frame, getScaleRatio: () => frame.ratio, preciseBlending: false,
             texturePlaneIndices: new Uint32Array(3), texturePlaneNormal: new Float32Array(3), texturePlaneVertices: new Map(),
+            textureTriangleSetup,
         }) as {
             preciseBlending: boolean;
             triangleTexturePlanes(input: Uint8Array, vertex: VertexInfo, indices: Uint32Array, primitive: PrimitiveType,
@@ -2550,7 +2558,9 @@ describe('gpu', () => {
         const first = planes(PrimitiveType.TriangleStrip, indices);
         assert.equal(first?.length, 2);
         assert.equal(transforms, 4);
+        assert.equal(triangleSetups, 2);
         assert.ok(first!.every(plane => plane.raster && plane.raster.expansion === undefined));
+        const firstPlanes = JSON.stringify(first);
         const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
         assert.equal(JSON.stringify(first), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
 
@@ -2558,6 +2568,8 @@ describe('gpu', () => {
         transforms = 0;
         const updated = planes(PrimitiveType.TriangleStrip, indices);
         assert.equal(transforms, 4);
+        assert.equal(triangleSetups, 6);
+        assert.equal(JSON.stringify(first), firstPlanes);
         assert.notEqual(JSON.stringify(updated), JSON.stringify(first));
         assert.equal(JSON.stringify(updated), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
 

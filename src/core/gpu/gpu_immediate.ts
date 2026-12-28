@@ -37,13 +37,13 @@ export interface ImmediateColorPlane {
 }
 
 export function geColorPlane(vertices: readonly Pick<ImmediateVertex, 'x' | 'y' | 'color'>[]): ImmediateColorPlane | undefined {
-    const plane = geTriangleSetup(vertices)?.plane;
-    if (!plane) return;
+    const setup = geTriangleSetup(vertices);
+    if (!setup) return;
     const base: ColorComponents = [0, 0, 0, 0];
     const dx: ColorComponents = [0, 0, 0, 0];
     const dy: ColorComponents = [0, 0, 0, 0];
     for (let channel = 0; channel < 4; channel++) {
-        const component = plane(vertices.map(vertex => (vertex.color >>> (channel * 8)) & 0xff));
+        const component = setup.plane(vertices.map(vertex => (vertex.color >>> (channel * 8)) & 0xff));
         if (!component) return;
         base[channel] = component.base;
         dx[channel] = component.dx;

@@ -17,7 +17,7 @@ import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
-import {addViewportCenter, geMatrixDot, geReciprocal, geTexturePlane, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -834,6 +834,7 @@ export class WebGpuPspDrawDriver {
     private readonly texturePlaneIndices = new Uint32Array(3);
     private readonly texturePlaneNormal = new Float32Array(3);
     private readonly texturePlaneVertices = new Map<number, {x: number; y: number; stq: number[]}>();
+    private readonly textureTriangleSetup = new GeTriangleSetup();
     private readonly texturePlaneBuffer = new Int32Array(maxTexturePlaneTriangles * texturePlaneWords);
     private readonly texturePlaneScales = new Float32Array(this.texturePlaneBuffer.buffer);
 
@@ -860,6 +861,7 @@ export class WebGpuPspDrawDriver {
         // Adjacent strip and fan triangles reuse a vertex under the same GE state.
         const sharedVertices = connected && count > 1 ? this.texturePlaneVertices : undefined;
         sharedVertices?.clear();
+        const setup = this.textureTriangleSetup;
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
@@ -891,11 +893,11 @@ export class WebGpuPspDrawDriver {
                 sharedVertices?.set(index, sample);
                 points.push(sample);
             }
-            const setup = geTriangleSetup(points);
-            if (!setup) return;
+            if (!setup.set(points)) return;
+            const [a, b, c] = points;
             const components = [];
             for (let axis = 0; axis < 3; axis++) {
-                const plane = geTexturePlane(setup, points.map(point => point.stq[axis]));
+                const plane = setup.texturePlane(a.stq[axis], b.stq[axis], c.stq[axis]);
                 if (!plane) return;
                 // Through-mode vertices carry texel coordinates. Normalize only after setting up the plane.
                 if (vertex.transform2D && axis < 2) plane.scale /= axis ? mip.textureHeight : rowWidth;
@@ -916,7 +918,6 @@ export class WebGpuPspDrawDriver {
                     points.map(point => (point.x + offset.x - viewport.x) / Math.abs(viewport.width));
                 const y = vertex.transform2D ? points.map(point => 1 - point.y * 2 / this.frame.capacity) :
                     points.map(point => (viewport.y - point.y - offset.y) / Math.abs(viewport.height));
-                const [a, b, c] = points;
                 const twiceArea = Math.abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y));
                 const longestEdge = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y),
                     Math.hypot(c.x - b.x, c.y - b.y));
