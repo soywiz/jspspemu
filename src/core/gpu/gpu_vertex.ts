@@ -3,7 +3,7 @@ import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
 import {PixelFormat} from "../pixelformat";
-import {alignSpriteSpan} from "./gpu_math";
+import {alignSpriteSpan, GeTriangleSetup} from "./gpu_math";
 import type {DisplayFrameBuffer} from "../display";
 import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureLevelMode, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
 import {GpuOpCodes as Op} from "./gpu_opcodes";
@@ -1076,7 +1076,9 @@ export class OptimizedBatch {
             const blitRows = scale ? this.nearestBlitRows(state, scale) : undefined;
             const copyRows = primType === PrimitiveType.TriangleStrip && scale
                 ? this.nearestStripRows(state, scale) : blitRows;
-            const rows = renderer && (footprint?.endRow ?? copyRows ?? this.sampledTextureRows(state));
+            const filteredRows = copyRows === undefined && primType === PrimitiveType.TriangleStrip && scale
+                ? this.sampledThroughStripRows(state, scale) : undefined;
+            const rows = renderer && (footprint?.endRow ?? copyRows ?? filteredRows ?? this.sampledTextureRows(state));
             const skipWrappedRow = footprint?.filtered ? footprint.wrappedRow === undefined :
                 copyRows !== undefined || (typeof rows === 'object' && rows.skipWrappedRow === true);
             const resident = renderer?.captureTexture(state.texture, typeof rows === 'object' ? rows.end : rows,
@@ -1392,6 +1394,51 @@ export class OptimizedBatch {
             lastX = column;
         }
         return height;
+    }
+
+    // Through-mode reductions can declare a power-of-two texture height
+    // greater than the packed image. Bilinear repeat still needs the last
+    // declared row for samples near V=0.
+    private sampledThroughStripRows(state: GpuState, scale: number) {
+        const {texture, vertex} = state, mip = texture.mipmap;
+        if (!vertex.transform2D || scale > 4 || !Memory.isVramAddress(mip.address) ||
+            texture.pixelFormat !== PixelFormat.RGBA_8888 || texture.mipmapMaxLevel || texture.swizzled ||
+            texture.wrapU !== WrapMode.Clamp || !(texture.filterMinification & 1) || !(texture.filterMagnification & 1) ||
+            mip.rowStride >= mip.textureWidth || mip.sampledHeight !== mip.textureHeight ||
+            this.indexCount < 4 || this.indexCount > 128) return;
+        const format = new VertexInfo().setState(state);
+        if (format.position !== NumericEnum.Short || format.texture !== NumericEnum.Short ||
+            format.hasIndex || format.hasWeight || format.realMorphingVertexCount !== 1) return;
+        const data = this.drawBuffer.getData();
+        const view = new DataView(data.buffer, data.byteOffset + this.dataLow, this.dataHigh - this.dataLow);
+        const indices = this.drawBuffer.indices;
+        const points = [{x: 0, y: 0, v: 0}, {x: 0, y: 0, v: 0}, {x: 0, y: 0, v: 0}];
+        const setup = new GeTriangleSetup();
+        let rows = 0;
+        for (let i = this.indexLow + 2; i < this.indexHigh; i++) {
+            for (let corner = 0; corner < 3; corner++) {
+                const base = indices[i - 2 + corner] * format.size;
+                if (base + format.size > view.byteLength) return;
+                const point = points[corner], position = base + format.positionOffset;
+                point.x = view.getInt16(position, true);
+                point.y = view.getInt16(position + 2, true);
+                point.v = view.getUint16(base + format.textureOffset + 2, true);
+            }
+            if (!setup.set(points)) continue;
+            const [a, b, c] = points;
+            const bottom = Math.max(a.y, b.y, c.y), last = Math.max(a.v, b.v, c.v);
+            if (Math.min(a.y, b.y, c.y) !== 0 || bottom > 272 || last === 0 || last > 2 * bottom ||
+                points.some(({x, y, v}) => x < 0 || x > 512 || (y === 0 ? v !== 0 : y !== bottom || v !== last))) return;
+            // The plane is horizontal in X. Check its GE rounding at the
+            // extremes, with a subpixel of margin around the rasterized edges.
+            const plane = setup.texturePlane(a.v, b.v, c.v);
+            if (!plane || plane.dx !== 0 || plane.dy < 0) return;
+            const top = ((plane.base - plane.dy) >> 14) * plane.scale;
+            const end = ((plane.base + plane.dy * (bottom * 16 + 1)) >> 14) * plane.scale;
+            if ((texture.wrapV === WrapMode.Repeat && top < -0.25) || end >= last + 1) return;
+            rows = Math.max(rows, last + 2);
+        }
+        if (rows > 0 && rows < mip.sampledHeight) return rows;
     }
 
     // A post-processing strip can cover the viewport with pairs of top and

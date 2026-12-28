@@ -5317,6 +5317,85 @@ describe('gpu', () => {
         releaseResidentTexture(repeat);
     });
 
+    it('keeps the sampled rows and wrapped filter tap of a packed framebuffer strip', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0x154000, width = 480, pitch = width * 4;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+        });
+        const address = base + offset;
+        let snapshotReads = 0, unrelatedReads = 0;
+        const pixels = Uint32Array.from({length: drawWidth * 272}, (_, i) => 0xff000000 + i);
+        const snapshot = new FramebufferSnapshot(() => { snapshotReads++; return pixels; }, undefined, {} as GPUBuffer);
+        frame['storeColor']({address, width, stride: width, rows: 272, size: pitch * 272,
+            format: PixelFormat.RGBA_8888, bytes: 4, truncated: false}, snapshot, 0, 272);
+        snapshot.release();
+        const edge = 0xff5684d3, wrapped = 0xff9a1735;
+        memory.sw(address + 272 * pitch, edge);
+        memory.sw(memory.mapVramAddress(address + 511 * pitch), wrapped);
+        memory.deferVramWrite(address + 300 * pitch, pitch, pitch, () => { unrelatedReads++; });
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = offset;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.TWRAP] = 1;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        const vertices = new Uint16Array([
+            0,0,0,0,0, 0,272,0,136,0,
+            128,0,64,0,0, 128,272,64,136,0,
+            256,0,128,0,0, 256,272,128,136,0,
+            384,0,192,0,0, 384,272,192,136,0,
+            480,0,240,0,0, 480,272,240,136,0,
+        ]);
+        const strip = () => {
+            draw.reset();
+            draw.addVertices(new Uint8Array(vertices.buffer), 10, vertices.byteLength);
+            return draw.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+        const batch = strip();
+        const resident = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(resident);
+        assert.equal(resident['capturedRows'], 274);
+        assert.equal(resident['wrapLast'], true);
+        assert.equal(snapshotReads, 0);
+        assert.equal(unrelatedReads, 0);
+        const captured = new Uint32Array(resident.read().buffer);
+        assert.equal(captured[271 * width + 479], pixels[271 * drawWidth + 479]);
+        assert.equal(captured[272 * width], edge);
+        assert.equal(captured[511 * width], wrapped);
+        assert.equal(unrelatedReads, 0);
+        releaseResidentTexture(batch);
+
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x107; // Mipmap filtering with only level zero.
+        const clamped = strip();
+        const clampedTexture = getResidentTexture(clamped) as ResidentFramebufferTexture;
+        assert.ok(clampedTexture);
+        assert.equal(clampedTexture['capturedRows'], 274);
+        assert.equal(clampedTexture['wrapLast'], false);
+        releaseResidentTexture(clamped);
+        assert.equal(unrelatedReads, 0);
+
+        let rows: number | undefined;
+        draw.setRenderer({fastTextureScale: 4, captureTexture: (_, end) => { rows = end; return undefined; }});
+        vertices[3] = 1; // An intermediate Y can change the GE's V gradient.
+        strip();
+        assert.equal(rows, undefined);
+        vertices[3] = 0;
+        vertices[1] = 1; // A mismatched top edge is outside the column rule.
+        strip();
+        assert.equal(rows, undefined);
+        vertices[1] = 0;
+        draw.setRenderer({fastTextureScale: 0, captureTexture: (_, end) => { rows = end; return undefined; }});
+        strip();
+        assert.equal(rows, undefined);
+    });
+
     it('keeps the filtered taps of an interior 2:1 sprite inside the resident texture', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000, pitch = drawWidth * 4;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
