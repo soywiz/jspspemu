@@ -1,8 +1,8 @@
 ﻿import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import type {WlanAccessPoint, WlanProfile} from "../config";
-import {formatIPv4} from '../manager/inet_lan';
+import {copyWlanProfile, type WlanAccessPoint, type WlanProfile} from "../config";
+import {formatIPv4, type InetLanLease} from '../manager/inet_lan';
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -119,6 +119,12 @@ export class sceNetApctl {
         const settings = config.wlanProfile(profile);
         if (!settings) return Errors.ERROR_NETPARAM_BAD_NETCONF;
         if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
+        let requested: InetLanLease | undefined;
+        if (settings.ipv4?.manual) {
+            const {ip, mask, gateway} = settings.ipv4;
+            if (ip === undefined || mask === undefined || gateway === undefined) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
+            requested = {ip, mask, gateway};
+        }
         const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === settings.ssid);
         const known = accessPoint !== undefined && this.knownAccessPoints.has(accessPoint);
         const association = accessPoint?.localNetwork ? known ? 2420000 : 2570000 : 350000;
@@ -130,8 +136,12 @@ export class sceNetApctl {
                     ? Errors.ERROR_WLAN_ALREADY_IN_USE : 0x80410a07);
                 return;
             }
+            if (requested && !accessPoint.localNetwork) {
+                this.notify(State.Disconnected, Event.Error, Errors.ERROR_NET_APCTL_NOT_CONNECTED);
+                return;
+            }
             this.connected = accessPoint;
-            this.connectedProfile = {...settings, proxy: settings.proxy && {...settings.proxy}};
+            this.connectedProfile = copyWlanProfile(settings);
             this.connectedProfileId = profile;
             network.infrastructureActive = true;
             this.notify(State.GettingIp, Event.Established);
@@ -139,18 +149,19 @@ export class sceNetApctl {
                 if (this.connected !== accessPoint) return;
                 if (lease) {
                     if (this.cancelOperation) return;
-                    const dhcp = known ? 1150000 : 4050000;
-                    this.schedule(dhcp, () => {
+                    const ready = () => {
                         this.knownAccessPoints.add(accessPoint);
                         this.notify(State.GotIp, Event.GotIp);
-                    });
+                    };
+                    if (requested) ready();
+                    else this.schedule(known ? 1150000 : 4050000, ready);
                 } else {
                     this.cancelOperation?.();
                     this.cancelOperation = undefined;
                     this.connected = undefined;
                     this.notify(State.Disconnected, Event.Error, Errors.ERROR_NET_APCTL_NOT_CONNECTED);
                 }
-            });
+            }, requested);
         });
         return accessPoint?.localNetwork && thread ? thread.runKernelWork(11150, 0, false) : 0;
     }

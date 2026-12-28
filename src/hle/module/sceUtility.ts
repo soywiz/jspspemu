@@ -12,7 +12,8 @@ import {
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
-import {memoryStickClusterBytes, normalizeProxyHostname} from "../config";
+import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, type WlanIpv4Settings, type WlanProfile} from "../config";
+import {formatIPv4} from "../manager/inet_lan";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {applyWlanProfileEdit, type WlanProfileEdit} from "../manager/wlan_profile_store";
@@ -26,6 +27,7 @@ import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
 import {ModuleMgrForUser} from "./ModuleMgrForUser";
 import {sceNetAdhocctl} from "./sceNetAdhocctl";
 import {ApctlAddressField, apctlAddressLength, sceNetApctl} from "./sceNetApctl";
+import {parseIPv4} from "./sceNetInet";
 import {sceReg} from "./sceReg";
 import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
@@ -1679,23 +1681,31 @@ export class sceUtility {
 		return this.withNetProfile(id, profileId => this.netProfile(profileId) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
 	}
 
-	private netParamValue(ssid: string, param: NetParam) {
+	private netParamValue(profile: WlanProfile, param: NetParam) {
 		switch (param) {
 			case NetParam.Security: {
-				const security = this.context.config.wlanAccessPoints.find(entry => entry.ssid === ssid)?.security;
+				const security = this.context.config.wlanAccessPoints.find(entry => entry.ssid === profile.ssid)?.security;
 				// APCTL uses 2 for WPA. The utility format reserves 2 for 128-bit WEP.
 				if (security === 2) return 3;
 				if (security === 0 || security === 1) return security;
 				break;
 			}
 			case NetParam.Version: return 2;
-			// The emulated access points assign addresses by DHCP and use no enterprise authentication.
-			case NetParam.StaticIp:
+			case NetParam.StaticIp: return Number(profile.ipv4?.manual ?? false);
 			case NetParam.ManualDns:
 			case NetParam.AuthType:
 			case NetParam.StartBrowser:
 			case NetParam.WifiConfig: return 0;
 		}
+	}
+
+	private netParamAddress(profile: WlanProfile, id: number, param: NetParam, addressField: ApctlAddressField) {
+		const key = netParamStaticFields[param];
+		if (key && profile.ipv4?.manual) {
+			const address = profile.ipv4[key];
+			return address === undefined ? '' : formatIPv4(address);
+		}
+		return this.apctl.getAddressInfo(addressField, id) ?? '';
 	}
 
 	@nativeFunction(0x434D4B3A, 150)
@@ -1711,14 +1721,14 @@ export class sceUtility {
 		if (length !== undefined) {
 			if (!output || output.available < length) return SceKernelErrors.ERROR_INVALID_POINTER;
 			const field = new Uint8Array(length);
-			const text = addressField !== undefined ? this.apctl.getAddressInfo(addressField, id) ?? '' :
+			const text = addressField !== undefined ? this.netParamAddress(profile, id, param, addressField) :
 				param === NetParam.Name ? profile.name : param === NetParam.Ssid ? profile.ssid : profile.proxy?.hostname ?? '';
 			new TextEncoder().encodeInto(text, field.subarray(0, param === NetParam.Ssid ? length : length - 1));
 			output.writeBytes(field);
 			return 0;
 		}
 		const value = param === NetParam.UseProxy ? Number(profile.proxy?.enabled ?? false) :
-			param === NetParam.ProxyPort ? profile.proxy?.port ?? 0 : this.netParamValue(profile.ssid, param);
+			param === NetParam.ProxyPort ? profile.proxy?.port ?? 0 : this.netParamValue(profile, param);
 		if (value === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
 		if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
 		output.writeInt32(value);
@@ -1877,7 +1887,7 @@ export class sceUtility_netparam_internal {
 		const draft = source === 0 ? config.wlanProfile(0) : undefined;
 		const copy: WlanProfileEdit = profiles => {
 			const profile = source === 0 ? draft : config.wlanProfile(source, profiles);
-			return profile ? {id: target, profile: {...profile, proxy: profile.proxy && {...profile.proxy}}} :
+			return profile ? {id: target, profile: copyWlanProfile(profile)} :
 				SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
 		};
 		if (target === 0) return this.context.withWlanProfiles(() => applyWlanProfileEdit(config, copy(config.wlanProfiles ?? {})));
@@ -1899,6 +1909,8 @@ export class sceUtility_netparam_internal {
 		if (!input) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const config = this.context.config;
 		const profile = config.wlanProfile(0) ?? {name: '', ssid: ''};
+		const key = netParamStaticFields[param];
+		if (param === NetParam.StaticIp || key) return this.setIpv4(profile, input, key);
 		const length = netParamStringLengths[param];
 		const proxy = {...(profile.proxy ?? {enabled: false, hostname: '', port: 0})};
 		if (length !== undefined) {
@@ -1929,6 +1941,28 @@ export class sceUtility_netparam_internal {
 		config.wlanProfiles[0] = {...profile, proxy};
 		return 0;
 	}
+
+	private setIpv4(profile: WlanProfile, input: Stream, key?: WlanIpv4Field) {
+		const ipv4 = {...(profile.ipv4 ?? {manual: false})};
+		if (key === undefined) {
+			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const mode = input.readUInt32();
+			if (mode > 1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			ipv4.manual = mode === 1;
+		} else {
+			const data = input.readBytes(Math.min(apctlAddressLength, input.available));
+			const terminator = data.indexOf(0);
+			if (terminator === -1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			const text = new TextDecoder().decode(data.subarray(0, terminator));
+			const guestAddress = parseIPv4(text, true);
+			if (guestAddress === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			const address = Stream.fromSize(4).writeUInt32(guestAddress).sliceWithLength(0, 4).readUInt32BE();
+			if (formatIPv4(address) !== text) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			ipv4[key] = address;
+		}
+		this.context.config.wlanProfiles[0] = {...profile, ipv4};
+		return 0;
+	}
 }
 
 enum NetParam {
@@ -1957,6 +1991,13 @@ const netParamAddressFields: Partial<Record<NetParam, ApctlAddressField>> = {
 	[NetParam.Gateway]: ApctlAddressField.Gateway,
 	[NetParam.PrimaryDns]: ApctlAddressField.PrimaryDns,
 	[NetParam.SecondaryDns]: ApctlAddressField.SecondaryDns,
+};
+
+type WlanIpv4Field = Exclude<keyof WlanIpv4Settings, 'manual'>;
+const netParamStaticFields: Partial<Record<NetParam, WlanIpv4Field>> = {
+	[NetParam.Ip]: 'ip',
+	[NetParam.Netmask]: 'mask',
+	[NetParam.Gateway]: 'gateway',
 };
 
 const netParamStringLengths: Partial<Record<NetParam, number>> = {

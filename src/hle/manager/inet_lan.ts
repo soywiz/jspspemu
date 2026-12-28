@@ -17,7 +17,7 @@ export interface InetLanPacket {
 
 export const inetBroadcast = 0xffffffff;
 
-function isIPv4(value: number) {
+export function isIPv4(value: number) {
     return Number.isInteger(value) && (value >>> 0) === value;
 }
 

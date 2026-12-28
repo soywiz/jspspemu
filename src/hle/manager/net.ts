@@ -100,13 +100,30 @@ export class NetManager {
 			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
 	}
 
-	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void) {
+	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void, requested?: InetLanLease) {
 		this.lan?.close();
-		const socket = this.openRelay(new URLSearchParams({lan: mac2string(bssid)}));
-		if (!socket) return;
+		const params = new URLSearchParams({lan: mac2string(bssid)});
+		if (requested) {
+			params.set('ip', String(requested.ip));
+			params.set('mask', String(requested.mask));
+			params.set('gateway', String(requested.gateway));
+		}
+		const socket = this.openRelay(params);
+		if (!socket) {
+			if (requested) {
+				this.leaveInfrastructure();
+				onLease();
+			}
+			return;
+		}
 		this.lan = new InetLan(socket, lease => {
-			if (!lease) this.leaveInfrastructure();
-			onLease(lease);
+			// A relay without static address support may still offer an automatic lease.
+			if (!lease || requested && (lease.ip !== requested.ip || lease.mask !== requested.mask || lease.gateway !== requested.gateway)) {
+				this.leaveInfrastructure();
+				onLease();
+			} else {
+				onLease(lease);
+			}
 		});
 		this.inet?.attachLan(this.lan);
 	}

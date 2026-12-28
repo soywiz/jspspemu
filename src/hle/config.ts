@@ -24,13 +24,26 @@ export interface WlanProxy {
 	port: number;
 }
 
+export interface WlanIpv4Settings {
+	manual: boolean;
+	ip?: number;
+	mask?: number;
+	gateway?: number;
+}
+
 export interface WlanProfile {
 	name: string;
 	ssid: string;
 	proxy?: WlanProxy;
+	ipv4?: WlanIpv4Settings;
 }
 
 export type WlanProfiles = Partial<Record<number, string | WlanProfile>>;
+
+export function copyWlanProfile(profile: WlanProfile): WlanProfile {
+	const {proxy, ipv4} = profile;
+	return {...profile, proxy: proxy && {...proxy}, ipv4: ipv4 && {...ipv4}};
+}
 
 export function normalizeProxyHostname(hostname: string) {
 	if (!hostname || /[\s\x00-\x1f\x7f:/?#[\]@%\\]/.test(hostname)) return undefined;

@@ -66,6 +66,7 @@ describe('PSP network profile persistence', () => {
         it(`commits saved slots independently of temporary edits on the ${backend}`, async () => {
             const storage = await indexedDbOpenAsync(`test-wlan-profiles-${backend}`, 3, ['items']);
             const open = async () => storage;
+            const staticFields = [[5, '192.168.77.42'], [6, '255.255.255.0'], [7, '192.168.77.1']] as const;
             await withGuestProfiles(interpreted, open, async guest => {
                 assert.equal(await guest.edit(0x072DEBF2, 4), 0);
                 guest.text('Saved access point');
@@ -76,9 +77,21 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.edit(0xFC4516F3, 14, output), 0);
                 guest.number(8080);
                 assert.equal(await guest.edit(0xFC4516F3, 15, output), 0);
+                guest.number(2);
+                assert.equal(await guest.edit(0x5D63AA06, 4, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                guest.number(1);
+                assert.equal(await guest.edit(0x5D63AA06, 4, output), 0);
+                for (const [field, address] of staticFields) {
+                    guest.text(address);
+                    assert.equal(await guest.edit(0xFC4516F3, field, output), 0);
+                }
+                guest.text('192.168.77.256');
+                assert.equal(await guest.edit(0x5D63AA06, 5, output), Errors.ERROR_NETPARAM_BAD_PARAM);
                 assert.equal(await guest.edit(0xFB0C4840, 0, 4), 0);
                 guest.text('Temporary edit');
                 assert.equal(await guest.edit(0xFC4516F3, 0, output), 0);
+                guest.text('192.168.77.43');
+                assert.equal(await guest.edit(0x5D63AA06, 5, output), 0);
             });
 
             await withGuestProfiles(interpreted, open, async guest => {
@@ -88,6 +101,14 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.readText(), 'proxy.psp.test');
                 assert.equal(await guest.get(4, 15), 0);
                 assert.equal(guest.readNumber(), 8080);
+                assert.equal(await guest.get(2, 4), 0);
+                assert.equal(guest.readNumber(), 0);
+                assert.equal(await guest.get(4, 4), 0);
+                assert.equal(guest.readNumber(), 1);
+                for (const [field, address] of staticFields) {
+                    assert.equal(await guest.get(4, field), 0);
+                    assert.equal(guest.readText(), address);
+                }
                 assert.equal(await guest.edit(0x4CB183A4, 4, 5), 0);
                 assert.equal(await guest.edit(0x61D0686E, 4), 0);
                 assert.equal(await guest.edit(0x61D0686E, 2), 0);
@@ -110,6 +131,8 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.check(4), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.check(5), 0);
                 assert.equal(await guest.check(6), Errors.ERROR_NETPARAM_BAD_NETCONF);
+                assert.equal(await guest.get(5, 5), 0);
+                assert.equal(guest.readText(), '192.168.77.42');
             });
         });
 

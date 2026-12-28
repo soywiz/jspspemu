@@ -1,6 +1,7 @@
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
-import type {Config, WlanProfile, WlanProfiles} from '../config';
+import {copyWlanProfile, type Config, type WlanProfile, type WlanProfiles} from '../config';
 import type {MyStorage} from '../vfs/indexeddb';
+import {isIPv4} from './inet_lan';
 
 const profileKey = 'wlan-profiles-v1';
 type SavedProfiles = Partial<Record<number, WlanProfile | null>>;
@@ -35,10 +36,14 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             continue;
         }
         if (typeof profile?.name !== 'string' || typeof profile.ssid !== 'string') throw new TypeError('Invalid wireless profile');
-        const {name, ssid, proxy} = profile;
+        const {name, ssid, proxy, ipv4} = profile;
         if (proxy !== undefined && (typeof proxy?.hostname !== 'string' || typeof proxy.enabled !== 'boolean' ||
             !Number.isInteger(proxy.port) || proxy.port < 0 || proxy.port > 0xffff)) throw new TypeError('Invalid wireless profile proxy');
-        saved[Number(id)] = {name, ssid, proxy: proxy && {hostname: proxy.hostname, port: proxy.port, enabled: proxy.enabled}};
+        if (ipv4 !== undefined && (typeof ipv4?.manual !== 'boolean' ||
+            [ipv4.ip, ipv4.mask, ipv4.gateway].some(address => address !== undefined && !isIPv4(address)))) {
+            throw new TypeError('Invalid wireless profile IPv4 settings');
+        }
+        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, ipv4});
     }
     return saved;
 }

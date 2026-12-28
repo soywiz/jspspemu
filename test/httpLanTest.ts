@@ -36,9 +36,16 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 if (!address || typeof address === 'string') throw new Error('The local relay has no TCP address');
                 const endpoint = `127.0.0.1:${address.port}`;
                 const origin = `http://${endpoint}`;
+                let ignoreStaticAddress = false;
                 class LocalRelaySocket extends RelaySocket {
                     constructor(url: string, protocol: string) {
-                        super(url, protocol, {origin});
+                        const relayUrl = new URL(url);
+                        if (ignoreStaticAddress) {
+                            relayUrl.searchParams.delete('ip');
+                            relayUrl.searchParams.delete('mask');
+                            relayUrl.searchParams.delete('gateway');
+                        }
+                        super(relayUrl.toString(), protocol, {origin});
                         this.on('error', () => this.close());
                     }
                 }
@@ -74,6 +81,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const profile = (nid: number, ...args: number[]) => clientFixture.call('sceUtility_netparam_internal', nid, ...args);
                 const utility = (nid: number, ...args: number[]) => clientFixture.call('sceUtility', nid, ...args);
                 const apctl = (nid: number, ...args: number[]) => clientFixture.call('sceNetApctl', nid, ...args);
+                const hostApctl = (nid: number, ...args: number[]) => hostFixture.call('sceNetApctl', nid, ...args);
                 const settle = async (thread: Thread) => {
                     await waitFor(() => !thread.waitingPromise);
                     return thread.state.V0 >>> 0;
@@ -350,10 +358,78 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 respond(directPeer, close);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(inet(0x8D7284EA, directPeer), 0);
-                assert.equal(apctl(0xB3EDD0EC), 0);
+                const dynamicAddress = client.context.netManager.lan!.lease!.ip;
+                assert.equal(apctl(0x24FE91A1), 0);
+                clock.advanceMicroseconds(1_100_000);
+                while (clock.runDue()) { }
                 assert.equal(profileAddress(7, 5), '');
+
+                assert.equal(profile(0x4CB183A4, 7, 0), 0);
+                clientFixture.memory.sw(param, 1);
+                assert.equal(profile(0x5D63AA06, 4, param), 0);
+                assert.equal(apctl(0xCFB957C6, 0), Errors.ERROR_NET_APCTL_INVALID_ARGUMENT);
+                for (const [field, address] of [[5, '192.168.77.42'], [6, '255.255.255.0'], [7, '192.168.77.1']] as const) {
+                    clientFixture.memory.getPointerStream(param, 16)!.writeStringz(address);
+                    assert.equal(profile(0x5D63AA06, field, param), 0);
+                }
+                assert.equal(profile(0x4CB183A4, 0, 7), 0);
+                assert.equal(profileAddress(7, 5), '192.168.77.42');
+                apctl(0xCFB957C6, 7);
+                assert.equal(await settle(clientThread), 0);
+                clock.advanceMicroseconds(2_500_000);
+                while (clock.runDue()) { }
+                await waitFor(() => !!client.context.netManager.lan?.lease);
+                assert.equal(apctl(0x5DEAC81B, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 4);
+                const staticAddress = client.context.netManager.lan!.lease!.ip;
+                assert.equal(formatIPv4(staticAddress), '192.168.77.42');
+                assert.ok(staticAddress !== dynamicAddress);
+                assert.equal(apctl(0x2BEFDF23, 8, param), 0);
+                assert.equal(clientFixture.memory.getPointerStream(param, 16)!.readStringz(), '192.168.77.42');
+                const {request: staticRequest} = makeRequest('guest.psp.test', '/static-address');
+                http(0xBB70706F, staticRequest, 0, 0);
+                const staticPeer = await accept();
+                hostFixture.memory.sw(base + 512, 16);
+                assert.equal(inet(0xE247B6D6, staticPeer, base + 528, base + 512), 0);
+                assert.equal(hostFixture.memory.getPointerStream(base + 532, 4)!.readUInt32BE(), staticAddress);
+                assert.ok((await receive(staticPeer)).startsWith('GET /static-address HTTP/1.1\r\n'));
+                respond(staticPeer, close);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(inet(0x8D7284EA, staticPeer), 0);
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);
+
+                // A competing PSP can request the slot again as soon as the owner disconnects.
+                host.config.wlanAccessPoints = client.config.wlanAccessPoints;
+                host.config.wlanProfiles[7] = client.config.wlanProfile(7)!;
+                assert.equal(hostApctl(0xE2F91F9B, 0x1600, 0x30), 0);
+                const hostClock = host.context.threadManager.clock;
+                const requestStaticAddress = async () => {
+                    hostApctl(0xCFB957C6, 7);
+                    assert.equal(await settle(hostThread), 0);
+                    hostClock.advanceMicroseconds(2_600_000);
+                    while (hostClock.runDue()) { }
+                };
+                await requestStaticAddress();
+                assert.ok(host.context.netManager.lan);
+                await waitFor(() => !host.context.netManager.lan);
+                assert.equal(hostApctl(0x5DEAC81B, buffer), 0);
+                assert.equal(hostFixture.memory.lwu(buffer), 0);
+                assert.equal(client.context.netManager.lan!.lease!.ip, staticAddress);
+                assert.equal(apctl(0xB3EDD0EC), 0);
+                await waitFor(() => relay.clients.size === 0);
+
+                ignoreStaticAddress = true;
+                await requestStaticAddress();
+                await waitFor(() => !host.context.netManager.lan);
+                assert.equal(hostApctl(0x5DEAC81B, buffer), 0);
+                assert.equal(hostFixture.memory.lwu(buffer), 0);
+                await waitFor(() => relay.clients.size === 0);
+                ignoreStaticAddress = false;
+                await requestStaticAddress();
+                await waitFor(() => !!host.context.netManager.lan?.lease);
+                assert.equal(host.context.netManager.lan!.lease!.ip, staticAddress);
+                assert.equal(hostApctl(0xB3EDD0EC), 0);
             } finally {
                 for (const emulator of consoles) emulator.stop();
                 for (const resume of resumes) resume();

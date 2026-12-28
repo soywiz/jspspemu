@@ -6,6 +6,9 @@ const broadcast = '00:00:00:00:00:00';
 const serverMac = 'ff:ff:ff:ff:ff:ff';
 const macPattern = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/;
 const lanSubnet = 0xc0a84d00;
+const lanPrefixLength = 24;
+const lanMask = 0xffffff00;
+const lanGateway = lanSubnet + 1;
 const lanBroadcast = 0xffffffff;
 
 async function resolveLanName(name, reverse) {
@@ -13,16 +16,25 @@ async function resolveLanName(name, reverse) {
     return records[0] ?? null;
 }
 
-function registerLanPeer(rooms, socket, bssid, resolveName) {
+function registerLanPeer(rooms, socket, bssid, params, resolveName) {
     if (!macPattern.test(bssid)) return socket.close(1008, 'Invalid access point');
     const peers = rooms.get(bssid) ?? new Map();
-    let host = 2;
-    while (host < 255 && peers.has(lanSubnet + host)) host++;
-    if (host === 255) return socket.close(1013, 'No free addresses');
-    const ip = lanSubnet + host;
+    const requested = params.get('ip');
+    let ip = lanSubnet + 2;
+    if (requested === null) {
+        while (ip < lanSubnet + 255 && peers.has(ip)) ip++;
+        if (ip === lanSubnet + 255) return socket.close(1013, 'No free addresses');
+    } else {
+        ip = Number(requested);
+        if (!Number.isInteger(ip) || String(ip) !== requested || ip <= lanGateway || ip >= lanSubnet + 255 ||
+            params.get('mask') !== String(lanMask) || params.get('gateway') !== String(lanGateway)) {
+            return socket.close(1008, 'Static address outside the virtual subnet');
+        }
+        if (peers.has(ip)) return socket.close(1008, 'Static address already in use');
+    }
     peers.set(ip, socket);
     rooms.set(bssid, peers);
-    socket.send(JSON.stringify({type: 'lease', ip, prefixLength: 24, gateway: lanSubnet + 1}));
+    socket.send(JSON.stringify({type: 'lease', ip, prefixLength: lanPrefixLength, gateway: lanGateway}));
 
     const lookups = new Set();
     socket.on('message', (bytes, binary) => {
@@ -122,7 +134,7 @@ function connectToServer(server, {resolveName = resolveLanName} = {}) {
         socket.on('error', () => socket.terminate());
         const url = new URL(request.url, 'http://localhost');
         const accessPoint = url.searchParams.get('lan');
-        if (accessPoint !== null) return registerLanPeer(lanRooms, socket, accessPoint, resolveName);
+        if (accessPoint !== null) return registerLanPeer(lanRooms, socket, accessPoint, url.searchParams, resolveName);
         const product = url.searchParams.get('product') ?? '';
         if (!/^[0-9a-f]{0,32}$/.test(product)) {
             socket.close(1008, 'Invalid product');
