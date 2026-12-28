@@ -171,3 +171,43 @@ describe('PSP audio input', () => {
         });
     }
 });
+
+describe('PSP P3DA bridge', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`mixes guest mono PCM into bounded interleaved stereo on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const {state} = threadManager.create('P3DA mixer', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, call} = syscallFixture(interpreted, emulator.context, state);
+                const table = 0x08830000, left = table + 16, right = left + 16, output = right + 16, core = output + 32;
+                const first = [1000, -1001, 32767, 1];
+                memory.getPointerU16Array(left, 8).set(first);
+                memory.getPointerU16Array(right, 8).set([-200, 1, -1, 1000]);
+                memory.getPointerU32Array(table, 12).set([left, right, 0]);
+                const readSamples = () => Array.from(memory.getPointerU16Array(output, 16), sample => sample << 16 >> 16);
+                memory.memset(output - 1, 0xA5, 18);
+                const mix = (channels: number, samples: number, destination = output) => call('sceP3da', 0x013016F3,
+                    core, channels, samples, table, destination);
+                assert.equal(mix(3, 4), 0);
+                assert.equal(readSamples().join(), '400,400,-501,-501,16382,16382,500,500');
+                assert.equal(memory.lbu(output - 1), 0xA5);
+                assert.equal(memory.lbu(output + 16), 0xA5);
+                memory.sw(table + 8, 0xDEADBEEF);
+                assert.equal(mix(3, 4), 0);
+                assert.equal(readSamples().join(), '400,400,-501,-501,16382,16382,500,500');
+                assert.equal(mix(1, 4), 0);
+                assert.equal(readSamples().join(), first.flatMap(sample => [sample, sample]).join());
+                assert.equal(mix(1, -1), 0);
+                assert.equal(mix(1, 4, output + 1), 0);
+                assert.equal(readSamples().join(), first.flatMap(sample => [sample, sample]).join());
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+});

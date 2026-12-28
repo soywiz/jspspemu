@@ -69,6 +69,9 @@ sceImpose_driver	0xB497314D	Reference placeholder	References clear the 64-bit ou
 sceImpose_driver	0xBB12F974	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0xC10C3D39	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0xC860DB52	Reference placeholder	PPSSPP SetStatus returns success without setting status.
+sceJpeg	0x0425B986	Reference placeholder	PPSSPP logs the decompression entry as unimplemented. Jpcsp marks it unimplemented.
+sceJpeg	0x9B36444C	Reference placeholder	PPSSPP logs the unknown operation as unimplemented. Jpcsp marks it unimplemented.
+sceJpeg	0xA06A75C4	Reference placeholder	The references do not apply the color options or convert a frame from this import.
 sceMeCore_driver	0x051C1601	Partial reference behavior	PPSSPP stores the boot mode for AAC flags. The firmware also selects and starts a Media Engine image. JSPspEmu currently boots its built-in secondary CPU program.
 sceMeCore_driver	0x3A2E60BB	Partial reference behavior	PPSSPP stores the boot mode for AAC flags. The firmware also selects and starts a Media Engine image. JSPspEmu currently boots its built-in secondary CPU program.
 sceMeCore_driver	0x47DB48C2	Partial reference behavior	PPSSPP stores the boot mode for AAC flags. The firmware also selects and starts a Media Engine image. JSPspEmu currently boots its built-in secondary CPU program.
@@ -84,6 +87,8 @@ sceMePower	0x1862B784	Reference placeholder	Jpcsp sends ignored Media Engine pow
 sceMePower	0x984E2608	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
 sceMePower	0xB37562AA	Different firmware library	The operation resolves in sceMePower_driver and sceMeWrapper_driver. See the uOFW me_wrapper export table.
 sceMePower	0xE9F69ACF	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
+sceMp3	0x732B042A	Reference placeholder	PPSSPP logs the MP3 end entry as unimplemented and changes no state.
+sceMp3	0x8AB81558	Reference placeholder	PPSSPP logs the MP3 start entry as unimplemented and changes no state.
 sceMp4	0x113E9E7B	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
 sceMp4	0x4ED4AB1E	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
 sceMp4	0xB4B400D1	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
@@ -134,10 +139,13 @@ sceNpService	0xA670D3A3	Reference placeholder	PPSSPP logs unimplemented operatio
 sceNpService	0xBE22EEA3	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceNpService	0xC76F55ED	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceOpenPSID	0x19D579F0	Different firmware library	This export resolves in sceOpenPSID_driver, as documented by the firmware export catalog.
+sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
+sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0x7FA406DD	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0xAC32C9CC	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+scePsmfPlayer	0x05B193B7	Emulator internal helper	The PPSSPP table identifies this as its private player-finish function.
 sceSuspendForKernel	0x090CCB3F	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
 sceSuspendForKernel	0x3AEE7261	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
 sceSuspendForKernel	0xEADB1BD7	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
