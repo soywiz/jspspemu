@@ -4,11 +4,11 @@ import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {httpCookieHeader, receiveHttpCookies} from "../manager/http_cookies";
 import {httpFieldName, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import type {MyStorage} from "../vfs/indexeddb";
 import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
 
 const methods = ['GET', 'POST', 'HEAD'];
@@ -20,6 +20,8 @@ const defaultResolveTimeout = 5_000_000;
 const defaultConnectTimeout = 30_000_000;
 const defaultSendTimeout = 30_000_000;
 const defaultReceiveTimeout = 30_000_000;
+const systemCookieHeapSize = 130 * 1024;
+const systemCookieKey = 'system-v1';
 
 const enum HttpKind {
     Template = 0x00000000,
@@ -103,19 +105,23 @@ interface HttpMessage {
 
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
 const operations = new WeakMap<HttpRequest, HttpOperation>();
+const cookieOperations = new WeakMap<sceHttp, object>();
 
 export class sceHttp {
     private initialized = false;
+    private poolSize?: number;
     private cookieJar?: SerializedCookieJar;
+    private systemCookiesLoaded = false;
     private readonly objects = new Map<number, HttpObject>();
     private idleSockets?: Map<number, {origin: string; proxy?: HttpProxy; client: InetTcpClient}>;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
     @nativeFunction(0xAB1ABE07, 150)
-    @I32 sceHttpInit(@U32 _poolSize: number) {
+    @I32 sceHttpInit(@U32 poolSize: number) {
         if (this.initialized) return Errors.ERROR_HTTP_ALREADY_INIT;
         this.initialized = true;
+        this.poolSize = poolSize;
         return 0;
     }
 
@@ -131,7 +137,10 @@ export class sceHttp {
         }
         for (const connectionId of this.idleSockets?.keys() ?? []) this.closeIdleSocket(connectionId);
         this.objects.clear();
+        cookieOperations.delete(this);
         this.cookieJar = undefined;
+        this.systemCookiesLoaded = false;
+        this.poolSize = undefined;
         this.initialized = false;
     }
 
@@ -242,6 +251,47 @@ export class sceHttp {
     }
 
     private cookieTime() { return new Date(this.context.rtc.getCurrentUnixMicroseconds() / 1000); }
+
+    @nativeFunction(0xF1657B22, 150)
+    @I32 sceHttpLoadSystemCookie() {
+        if (!this.initialized) return Errors.ERROR_HTTP_NOT_INIT;
+        if (this.systemCookiesLoaded) return Errors.ERROR_HTTP_ALREADY_INIT;
+        if (this.poolSize !== undefined && this.poolSize < systemCookieHeapSize) return Errors.ERROR_HTTP_NO_MEMORY;
+        return this.accessSystemCookies(async (database, active) => {
+            const {loadHttpCookies} = await import('../manager/http_cookies');
+            const saved = await database.getAsync(systemCookieKey);
+            if (!active()) return Errors.ERROR_HTTP_ABORTED;
+            this.cookieJar = loadHttpCookies(this.cookieJar, saved, this.cookieTime());
+            this.systemCookiesLoaded = true;
+            return 0;
+        });
+    }
+
+    @nativeFunction(0x76D1363B, 150)
+    @I32 sceHttpSaveSystemCookie() {
+        if (!this.initialized) return Errors.ERROR_HTTP_NOT_INIT;
+        if (!this.systemCookiesLoaded) return Errors.ERROR_HTTP_SYSTEM_COOKIE_NOT_LOADED;
+        const cookies = this.cookieJar?.cookies ?? [];
+        const now = this.cookieTime();
+        return this.accessSystemCookies(async (database, active) => {
+            const {persistentHttpCookies} = await import('../manager/http_cookies');
+            if (!active()) return Errors.ERROR_HTTP_ABORTED;
+            await database.replaceAsync([[systemCookieKey, persistentHttpCookies(cookies, now)]], []);
+            return active() ? 0 : Errors.ERROR_HTTP_ABORTED;
+        });
+    }
+
+    private accessSystemCookies(operation: (database: MyStorage, active: () => boolean) => Promise<number>) {
+        if (cookieOperations.has(this)) return Errors.ERROR_HTTP_BUSY;
+        const storage = this.context.httpCookieStorage;
+        if (!storage) return Errors.ERROR_ERRNO_IO_ERROR;
+        const token = {};
+        cookieOperations.set(this, token);
+        const active = () => cookieOperations.get(this) === token;
+        return storage.then(database => active() ? operation(database, active) : Errors.ERROR_HTTP_ABORTED)
+            .catch(() => active() ? Errors.ERROR_ERRNO_IO_ERROR : Errors.ERROR_HTTP_ABORTED)
+            .finally(() => { if (active()) cookieOperations.delete(this); });
+    }
 
     @nativeFunction(0x78A0D3EC, 150)
     @I32 sceHttpEnableKeepAlive(@I32 id: number) { return this.setKeepAlive(id, true); }
@@ -536,7 +586,9 @@ export class sceHttp {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
             const proxy = manualProxy(connection);
             const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
-            const cookieHeader = connection.cookies ? httpCookieHeader(this.cookieJar, url, this.cookieTime()) : undefined;
+            const cookieHelpers = connection.cookies ? await import('../manager/http_cookies') : undefined;
+            if (operation.error !== undefined) throw operation.error;
+            const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
             const idle = this.takeIdleSocket(request.connectionId);
             let client: InetTcpClient | undefined;
@@ -556,8 +608,8 @@ export class sceHttp {
             }
             const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
-            if (connection.cookies && response.setCookies?.length) {
-                this.cookieJar = receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
+            if (connection.cookies && cookieHelpers && response.setCookies?.length) {
+                this.cookieJar = cookieHelpers.receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
             }
             if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
                 request.input = input;
@@ -735,7 +787,9 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
         if (!proxy && name === 'proxy-authorization') continue;
         for (const value of values) header += `${name}: ${value}\r\n`;
     }
-    if (cookieHeader && (!includePrivateHeaders || !request.headers.has('cookie'))) header += `Cookie: ${cookieHeader}\r\n`;
+    if (cookieHeader && validFieldValue(cookieHeader) && (!includePrivateHeaders || !request.headers.has('cookie'))) {
+        header += `Cookie: ${cookieHeader}\r\n`;
+    }
     const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';

@@ -75,7 +75,7 @@ sceHttp	0x2A6C3296	Reference placeholder	The pinned handlers omit the requested 
 sceHttp	0x569A1481	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x59E6D16F	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x68AB0F86	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
-sceHttp	0x76D1363B	Partial reference behavior	PPSSPP leaves system cookies untouched. Jpcsp models load and save preconditions without persisting the cookie store.
+sceHttp	0x76D1363B	Partial local behavior	Commits unexpired persistent cookies to the console profile and reports failed writes. Guest TCP verifies the next HTTP session transmits the saved cookies. Physical PSP cookie.dat interoperability remains unverified.
 sceHttp	0x78A0D3EC	Verified local behavior	The PSP SDK enables persistence on a template or connection. Guest tests verify use of the same TCP socket for sequential requests.
 sceHttp	0x78B54C09	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
 sceHttp	0x87797BDD	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
@@ -92,7 +92,7 @@ sceHttp	0xD081EC8F	Verified local behavior	Returns the socket errno recorded by 
 sceHttp	0xD70D4847	Verified local behavior	Reads the proxy setting inherited by a guest connection, including the 16-bit port and NUL-terminated hostname. Short buffers leave the guest outputs intact.
 sceHttp	0xE4D21302	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
 sceHttp	0xF0F46C62	Partial local behavior	The PSP SDK manual setting routes HTTP requests through a virtual TCP proxy. The automatic setting has no configured wireless profile proxy in the emulator.
-sceHttp	0xF1657B22	Partial reference behavior	PPSSPP leaves system cookies untouched. Jpcsp models load and save preconditions without persisting the cookie store.
+sceHttp	0xF1657B22	Partial local behavior	Loads the console profile's persistent cookies and implements Jpcsp's heap and once-per-session checks. Browser IndexedDB and guest TCP tests verify a reload. Physical PSP cookie.dat interoperability remains unverified.
 sceHttp	0xF49934F6	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0xF9D8EB63	Partial reference behavior	PPSSPP tracks an initialization flag without creating a TLS session or HTTP cache. Jpcsp supplies no working implementation for these calls.
 sceImpose_driver	0x01EF0650	Reference placeholder	PPSSPP SetStatus returns success without setting status.

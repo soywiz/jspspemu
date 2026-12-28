@@ -100,6 +100,7 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
 export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
     private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
+    private static readonly httpCookieDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly powerDevices = new WeakMap<EmulatorContext, {suspend: () => boolean; resume: () => number}>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
@@ -133,6 +134,9 @@ export class EmulatorContext {
 
     get registryStorage() { return EmulatorContext.registryDatabases.get(this)?.(); }
     setRegistryStorage(open: () => Promise<MyStorage>) { EmulatorContext.registryDatabases.set(this, open); }
+
+    get httpCookieStorage() { return EmulatorContext.httpCookieDatabases.get(this)?.(); }
+    setHttpCookieStorage(open: () => Promise<MyStorage>) { EmulatorContext.httpCookieDatabases.set(this, open); }
 
     get powerDevice() { return EmulatorContext.powerDevices.get(this); }
     setPowerDevice(suspend: () => boolean, resume: () => number) {

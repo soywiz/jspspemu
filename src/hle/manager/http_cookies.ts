@@ -1,11 +1,13 @@
-import {Cookie, CookieJar, type SerializedCookieJar} from 'tough-cookie';
+import {Cookie, CookieJar, type SerializedCookie, type SerializedCookieJar} from 'tough-cookie';
 
 const maxCookieLength = 4096;
 const maxCookies = 128;
 const latestDate = 8.64e15;
 
+function newCookieJar() { return new CookieJar(undefined, {allowSecureOnLocal: false}); }
+
 export function receiveHttpCookies(state: SerializedCookieJar | undefined, url: URL, fields: string[], now: Date) {
-    const jar = state ? CookieJar.deserializeSync(state) : new CookieJar(undefined, {allowSecureOnLocal: false});
+    const jar = state ? CookieJar.deserializeSync(state) : newCookieJar();
     for (const field of fields) {
         if (field.length > maxCookieLength) continue;
         const cookie = Cookie.parse(field);
@@ -33,4 +35,20 @@ export function httpCookieHeader(state: SerializedCookieJar | undefined, url: UR
     return jar.getCookiesSync(url, {expire: false, sort: true})
         .filter(cookie => (cookie.expiryTime() ?? Infinity) > now.getTime())
         .map(cookie => cookie.cookieString()).join('; ');
+}
+
+export function persistentHttpCookies(cookies: SerializedCookie[], now: Date) {
+    return cookies.filter(cookie => typeof cookie?.expires === 'string' && Date.parse(cookie.expires) > now.getTime());
+}
+
+export function loadHttpCookies(state: SerializedCookieJar | undefined, saved: unknown, now: Date) {
+    if (saved === undefined) return state;
+    if (!Array.isArray(saved) || saved.length > maxCookies) throw new TypeError('Invalid system cookie store');
+    const base = state ?? newCookieJar().serializeSync();
+    const entries = new Map<string, SerializedCookie>();
+    const activeCookies = base.cookies.filter(cookie => !isExpiredHttpCookie(cookie.expires, now));
+    for (const cookie of [...persistentHttpCookies(saved, now), ...activeCookies]) {
+        entries.set(JSON.stringify([cookie.domain, cookie.path, cookie.key]), cookie);
+    }
+    return CookieJar.deserializeSync({...base, cookies: Array.from(entries.values()).slice(-maxCookies)}).serializeSync();
 }

@@ -142,6 +142,7 @@ export class Emulator {
     // @ts-ignore
 	private storageVfs: StorageVfs;
     private registryDatabase?: Promise<MyStorage>;
+    private httpCookieDatabase?: Promise<MyStorage>;
 	public config: Config = new Config();
 	public cpuConfig = new CpuConfig()
     // @ts-ignore
@@ -560,6 +561,11 @@ export class Emulator {
         this.context.setRegistryStorage(() => this.registryDatabase ??=
             indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {
                 this.registryDatabase = undefined;
+                throw error;
+            }));
+        this.context.setHttpCookieStorage(() => this.httpCookieDatabase ??=
+            indexedDbOpenAsync(this.storageKey + '_http_cookies', 3, ['items']).catch(error => {
+                this.httpCookieDatabase = undefined;
                 throw error;
             }));
         if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;

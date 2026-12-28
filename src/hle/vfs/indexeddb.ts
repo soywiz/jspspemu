@@ -228,7 +228,7 @@ class MyStorageIndexedDb extends MyStorage {
 					console.log('getAsync', key, undefined);
 					resolve(undefined);
 				} else {
-					console.log('getAsync', key, result.value);
+					console.log('getAsync', key);
 					resolve(result.value);
 				}
 			};
@@ -276,7 +276,7 @@ class MyStorageFake extends MyStorage {
             return Promise.resolve(this.staged.get(id));
         }
         const result = this.items[key];
-        console.log('getAsync', key, result);
+        console.log('getAsync', key);
 		return Promise.resolve(result);
 	}
 

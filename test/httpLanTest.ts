@@ -74,8 +74,40 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const listener = inet(0x8B7B220F, 2, 1, 0);
                 assert.equal(inet(0x1A33F9AE, listener, base, 16), 0);
                 assert.equal(inet(0xD10A1A7A, listener, 4), 0);
+                const accept = async () => {
+                    inet(0xDB094E1B, listener, 0, 0);
+                    const socket = await settle(hostThread);
+                    assert.ok(socket > 0 && socket <= 255);
+                    return socket;
+                };
+                const receive = async (socket: number) => {
+                    inet(0xCDA85C99, socket, buffer, 1024, 0);
+                    const bytes = await settle(hostThread);
+                    assert.ok(bytes > 0 && bytes <= 1024);
+                    return hostFixture.memory.getPointerStream(buffer, bytes)!.readString(bytes);
+                };
+                const respond = (socket: number, response: string) => {
+                    hostFixture.memory.getPointerStream(buffer, response.length)!.writeString(response);
+                    assert.equal(inet(0x7AA671BC, socket, buffer, response.length, 0), response.length);
+                };
+                assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NOT_INIT);
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
-                const template = http(0x9B1F1F36, 0, 1, 0);
+                assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NO_MEMORY);
+                assert.equal(http(0xD1C8945E), 0);
+                assert.equal(http(0xAB1ABE07, 0x30000), 0);
+                assert.equal(http(0x76D1363B), Errors.ERROR_HTTP_SYSTEM_COOKIE_NOT_LOADED);
+                const cookieStorage = client.context.httpCookieStorage!;
+                client.context.setHttpCookieStorage(() => Promise.reject(new Error('Simulated cookie storage error')));
+                try {
+                    http(0xF1657B22);
+                    assert.equal(await settle(clientThread), Errors.ERROR_ERRNO_IO_ERROR);
+                } finally {
+                    client.context.setHttpCookieStorage(() => cookieStorage);
+                }
+                http(0xF1657B22);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_ALREADY_INIT);
+                let template = http(0x9B1F1F36, 0, 1, 0);
                 assert.equal(http(0x0DAFA58F, template), 0);
                 const makeRequest = (hostname: string, path = '/hello', existing?: number) => {
                     clientFixture.memory.getPointerStream(base, 256)!.writeStringz(`http://${hostname}:8080${path}`);
@@ -87,20 +119,16 @@ describe('PSP HTTP on the infrastructure relay', () => {
 
                 const {connection, request} = makeRequest('guest.psp.test');
                 http(0xBB70706F, request, 0, 0);
-                inet(0xDB094E1B, listener, 0, 0);
-                const peer = await settle(hostThread);
-                assert.ok(peer > 0 && peer <= 255);
-                inet(0xCDA85C99, peer, buffer, 1024, 0);
-                const bytes = await settle(hostThread);
-                const header = hostFixture.memory.getPointerStream(buffer, bytes)!.readString(bytes);
+                const peer = await accept();
+                const header = await receive(peer);
                 assert.ok(header.startsWith('GET /hello HTTP/1.1\r\n'), header);
                 assert.ok(header.includes('\r\nHost: guest.psp.test:8080\r\n'), header);
                 const reply = 'HTTP/1.1 200 OK\r\nContent-Length: 3\r\nSet-Cookie: session=psp; Path=/\r\n' +
                     'Set-Cookie: scoped=path; Path=/reused\r\nSet-Cookie: secure=hidden; Secure\r\n' +
                     'Set-Cookie: unrelated=hidden; Domain=outside.psp.test\r\n' +
-                    'Set-Cookie: expired=hidden; Max-Age=0\r\nSet-Cookie: short=lived; Max-Age=1\r\n\r\nPSP';
-                hostFixture.memory.getPointerStream(buffer, reply.length)!.writeString(reply);
-                assert.equal(inet(0x7AA671BC, peer, buffer, reply.length, 0), reply.length);
+                    'Set-Cookie: expired=hidden; Max-Age=0\r\nSet-Cookie: short=lived; Max-Age=1\r\n' +
+                    'Set-Cookie: durable=psp; Max-Age=120; Path=/persisted\r\n\r\nPSP';
+                respond(peer, reply);
                 assert.equal(await settle(clientThread), 0);
                 http(0xEDEEB999, request, buffer, 20);
                 assert.equal(await settle(clientThread), 3);
@@ -109,30 +137,23 @@ describe('PSP HTTP on the infrastructure relay', () => {
 
                 const {request: reused} = makeRequest('guest.psp.test', '/reused', connection);
                 http(0xBB70706F, reused, 0, 0);
-                inet(0xCDA85C99, peer, buffer, 1024, 0);
-                const reusedBytes = await settle(hostThread);
-                const reusedHeader = hostFixture.memory.getPointerStream(buffer, reusedBytes)!.readString(reusedBytes);
+                const reusedHeader = await receive(peer);
                 assert.ok(reusedHeader.startsWith('GET /reused HTTP/1.1\r\n'));
                 assert.ok(reusedHeader.includes('\r\nCookie: scoped=path; session=psp; short=lived\r\n'), reusedHeader);
                 const close = 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n';
-                hostFixture.memory.getPointerStream(buffer, close.length)!.writeString(close);
-                assert.equal(inet(0x7AA671BC, peer, buffer, close.length, 0), close.length);
+                respond(peer, close);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(http(0xA5512E01, reused), 0);
                 assert.equal(http(0x0B12ABFB, connection), 0);
                 const {request: disabled} = makeRequest('guest.psp.test', '/disabled', connection);
                 assert.equal(http(0x0DAFA58F, disabled), Errors.ERROR_HTTP_INVALID_ID);
                 http(0xBB70706F, disabled, 0, 0);
-                inet(0xDB094E1B, listener, 0, 0);
-                const disabledPeer = await settle(hostThread);
-                inet(0xCDA85C99, disabledPeer, buffer, 1024, 0);
-                const disabledBytes = await settle(hostThread);
-                const disabledHeader = hostFixture.memory.getPointerStream(buffer, disabledBytes)!.readString(disabledBytes);
+                const disabledPeer = await accept();
+                const disabledHeader = await receive(disabledPeer);
                 assert.ok(disabledHeader.startsWith('GET /disabled HTTP/1.1\r\n'));
                 assert.ok(!/\r\ncookie:/i.test(disabledHeader), disabledHeader);
                 const disabledResponse = 'HTTP/1.1 204 No Content\r\nSet-Cookie: ignored=disabled\r\nConnection: close\r\n\r\n';
-                hostFixture.memory.getPointerStream(buffer, disabledResponse.length)!.writeString(disabledResponse);
-                assert.equal(inet(0x7AA671BC, disabledPeer, buffer, disabledResponse.length, 0), disabledResponse.length);
+                respond(disabledPeer, disabledResponse);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(http(0xA5512E01, disabled), 0);
                 assert.equal(inet(0x8D7284EA, disabledPeer), 0);
@@ -141,15 +162,11 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const {request: enabled} = makeRequest('guest.psp.test', '/enabled', connection);
                 assert.equal(http(0x0DAFA58F, connection), 0);
                 http(0xBB70706F, enabled, 0, 0);
-                inet(0xDB094E1B, listener, 0, 0);
-                const enabledPeer = await settle(hostThread);
-                inet(0xCDA85C99, enabledPeer, buffer, 1024, 0);
-                const enabledBytes = await settle(hostThread);
-                const enabledHeader = hostFixture.memory.getPointerStream(buffer, enabledBytes)!.readString(enabledBytes);
+                const enabledPeer = await accept();
+                const enabledHeader = await receive(enabledPeer);
                 assert.ok(enabledHeader.startsWith('GET /enabled HTTP/1.1\r\n'));
                 assert.ok(enabledHeader.includes('\r\nCookie: session=psp\r\n'), enabledHeader);
-                hostFixture.memory.getPointerStream(buffer, close.length)!.writeString(close);
-                assert.equal(inet(0x7AA671BC, enabledPeer, buffer, close.length, 0), close.length);
+                respond(enabledPeer, close);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(http(0xA5512E01, enabled), 0);
                 assert.equal(inet(0x8D7284EA, enabledPeer), 0);
@@ -165,19 +182,32 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(http(0xF0F46C62, template, 1, 1, base + 512, 8080), 0);
                 const {request: proxied} = makeRequest('via-proxy.psp.test', '/proxy');
                 http(0xBB70706F, proxied, 0, 0);
-                inet(0xDB094E1B, listener, 0, 0);
-                const proxyPeer = await settle(hostThread);
-                assert.ok(proxyPeer > 0 && proxyPeer <= 255);
-                inet(0xCDA85C99, proxyPeer, buffer, 1024, 0);
-                const proxyBytes = await settle(hostThread);
-                const target = hostFixture.memory.getPointerStream(buffer, proxyBytes)!.readString(proxyBytes);
+                const proxyPeer = await accept();
+                const target = await receive(proxyPeer);
                 assert.ok(target.startsWith('GET http://via-proxy.psp.test:8080/proxy HTTP/1.1\r\n'), target);
                 assert.ok(!/\r\ncookie:/i.test(target), target);
-                hostFixture.memory.getPointerStream(buffer, close.length)!.writeString(close);
-                assert.equal(inet(0x7AA671BC, proxyPeer, buffer, close.length, 0), close.length);
+                respond(proxyPeer, close);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(requests.join(','), 'guest.psp.test,guest.psp.test,guest.psp.test,outside.psp.test,guest.psp.test');
                 assert.equal(inet(0x8D7284EA, proxyPeer), 0);
+
+                http(0x76D1363B);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(http(0xD1C8945E), 0);
+                assert.equal(http(0xAB1ABE07, 0x30000), 0);
+                http(0xF1657B22);
+                assert.equal(await settle(clientThread), 0);
+                template = http(0x9B1F1F36, 0, 1, 0);
+                assert.equal(http(0x0DAFA58F, template), 0);
+                const {request: persisted} = makeRequest('guest.psp.test', '/persisted');
+                http(0xBB70706F, persisted, 0, 0);
+                const persistedPeer = await accept();
+                const persistedHeader = await receive(persistedPeer);
+                assert.ok(persistedHeader.startsWith('GET /persisted HTTP/1.1\r\n'));
+                assert.ok(persistedHeader.includes('\r\nCookie: durable=psp\r\n'), persistedHeader);
+                respond(persistedPeer, close);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(inet(0x8D7284EA, persistedPeer), 0);
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);
             } finally {
