@@ -2,9 +2,10 @@
 import {CpuState} from '../../core/cpu/cpu_core';
 import { EmulatorContext } from '../../emu/context';
 import {PixelConverter, PixelFormat} from '../../core/pixelformat';
-import type {Memory} from '../../core/memory';
+import {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
+import {readMp4AvcSample} from '../../format/mp4';
 import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfPrivateDataReader, PsmfProgramReader,
 	PsmfUserdataReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfAccessUnit, PsmfPacket} from '../../format/psmf';
@@ -59,6 +60,12 @@ interface AvcWait {
 	stride: number;
 	cancelled: boolean;
 	cancelWait?: () => void;
+}
+
+interface AvcNalAu {
+	address: number;
+	size: number;
+	bytes: Uint8Array;
 }
 
 export class sceMpeg {
@@ -205,9 +212,43 @@ export class sceMpeg {
 	}
 	
 	@nativeFunction(0x167AFD9E, 150)
-    @U32 sceMpegInitAu(@U32 mpegAddr: number, @U32 bufferAddr: number, @PTR auPointer: Stream) {
-		if (!this.getMpeg(mpegAddr) || !auPointer || auPointer.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
-		auPointer.slice().writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(bufferAddr).writeUInt32(0);
+    @U32 sceMpegInitAu(@U32 mpegAddr: number, @U32 bufferAddr: number, @U32 auAddr: number) {
+		const mpeg = this.getMpeg(mpegAddr);
+		const au = this.context.memory.getPointerStream(auAddr);
+		if (!mpeg || !au || au.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		mpeg.nalUnits?.delete(auAddr & Memory.MASK);
+		au.writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(bufferAddr).writeUInt32(0);
+		return 0;
+	}
+
+	@nativeFunction(0x11F95CF1, 150)
+	@U32 sceMpegGetAvcNalAu(@U32 mpegAddr: number, @PTR descriptor: Stream | null, @U32 auAddr: number) {
+		const {memory} = this.context;
+		const mpeg = this.getMpeg(mpegAddr);
+		const au = memory.getPointerStream(auAddr);
+		if (!mpeg || !descriptor || descriptor.available < 32 || !au || au.available < 24) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const sps = descriptor.readUInt32(), spsSize = descriptor.readUInt32();
+		const pps = descriptor.readUInt32(), ppsSize = descriptor.readUInt32();
+		const lengthSize = descriptor.readUInt32(), address = descriptor.readUInt32();
+		const size = descriptor.readUInt32(), mode = descriptor.readUInt32();
+		if (!size || !memory.isValidRange(address, size) || mode > 3) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const headers = [];
+		for (const [flag, pointer, length] of [[1, sps, spsSize], [2, pps, ppsSize]]) {
+			if (!(mode & flag)) continue;
+			if (!length || length > 0xFFFF || !memory.isValidRange(pointer, length)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+			headers.push(memory.readBytes(pointer, length));
+		}
+		let bytes: Uint8Array;
+		try { bytes = readMp4AvcSample(memory.readBytes(address, size), lengthSize, headers); }
+		catch (error) {
+			if (!(error instanceof RangeError)) throw error;
+			return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		}
+		// Keep the packet's PSP AU metadata separate from the Annex B data consumed by OpenH264.
+		(mpeg.nalUnits ??= new Map()).set(auAddr & Memory.MASK, {address, size, bytes});
+		mpeg.units.delete(auAddr);
+		writeAuTimestamps(au, 0, 0);
+		au.sliceFrom(16).writeUInt32(address).writeUInt32(size);
 		return 0;
 	}
 
@@ -723,17 +764,21 @@ export class sceMpeg {
 		}
 		const auSize = au.sliceWithLength(20, 4);
 		const size = auSize.slice().readUInt32();
-		if (!size || (!prepared?.track.video && !mpeg.rawVideo)) return SceKernelErrors.ERROR_AVC_VIDEO_FATAL;
+		const es = au.sliceFrom(16).readUInt32();
+		const input = mpeg.nalUnits?.get(auAddr & Memory.MASK);
+		const nalBytes = input?.size === size && input.address === es ? input.bytes : undefined;
+		if (!size || (!prepared?.track.video && !mpeg.rawVideo && !nalBytes)) return SceKernelErrors.ERROR_AVC_VIDEO_FATAL;
 		if (!thread.state.IC || thread.state.insideInterrupt || !thread.manager.dispatchEnabled) {
 			return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		}
-		let bytes = prepared?.unit.bytes.subarray(0, size);
+		let bytes = nalBytes ?? prepared?.unit.bytes.subarray(0, size);
 		let readyAt: number | undefined;
-		if (!bytes && mpeg.rawVideo) {
-			const es = au.sliceFrom(16).readUInt32();
-			const memory = this.context.memory;
-			if (!memory.isValidAddress(es) || size > memory.availableAfterAddress(es)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
-			bytes = memory.readBytes(es, size).slice();
+		if (mpeg.rawVideo && (nalBytes || !bytes)) {
+			if (!bytes) {
+				const memory = this.context.memory;
+				if (!memory.isValidRange(es, size)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+				bytes = memory.readBytes(es, size).slice();
+			}
 			try { readyAt = mpeg.rawVideo.submit(bytes); }
 			catch { return SceKernelErrors.ERROR_AVC_VIDEO_FATAL; }
 		}
@@ -742,6 +787,7 @@ export class sceMpeg {
 		const generation = mpeg.videoGeneration;
 		const streamGeneration = mpeg.generation;
 		mpeg.units.delete(auAddr);
+		mpeg.nalUnits?.delete(auAddr & Memory.MASK);
 		auSize.writeUInt32(0);
 		status.slice().writeUInt32(0);
 		thread.manager.clock.paceFrame();
@@ -902,6 +948,7 @@ class Mpeg {
 
 	readonly streams = new Map<number, MpegTrack>();
 	readonly units = new Map<number, {track: MpegTrack; unit: PsmfAccessUnit}>();
+	nalUnits?: Map<number, AvcNalAu>;
 	readonly avcBuffers = new Set<number>();
 	pictures: AvcFrame[] = [];
 	pixelFormat = PixelFormat.RGBA_8888;
@@ -1080,6 +1127,7 @@ class Mpeg {
 		for (const track of this.streams.values()) track.active = false;
 		this.streams.clear();
 		this.units.clear();
+		this.nalUnits?.clear();
 	}
 
 	resetVideo() {
@@ -1088,6 +1136,7 @@ class Mpeg {
 		this.decoder?.close();
 		this.decoder = this.opening = undefined;
 		this.rawVideo?.reset();
+		this.nalUnits?.clear();
 		this.videoCodec?.resetOutput();
 	}
 
@@ -1117,6 +1166,7 @@ class Mpeg {
 		if (prepared?.track === track) return prepared.unit;
 		const unit = track.next;
 		if (unit) {
+			this.nalUnits?.delete(address & Memory.MASK);
 			if (!skip) this.units.set(address, {track, unit});
 			this.consumeAu(track, unit);
 		} else if (!track.needsPackets) {

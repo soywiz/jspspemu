@@ -139,11 +139,13 @@ sceMeVideo	0x6D68B223	Partial reference behavior	The export is in sceMeVideo_dri
 sceMeVideo	0x8768915D	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
 sceMeVideo	0xC441994C	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
 sceMeVideo	0xE8CD3C75	Different firmware library	The export resolves in sceMeVideo_driver. Jpcsp lists it under its sceMeVideo Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeVideo_driver.html.
-sceMpeg	0x11F95CF1	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
+sceMpeg	0x0E3C2E9D	Partial local behavior	The guest can decode ringbuffer and direct AVC into RGB. PSP programs can also pass a null RGB destination and obtain Media Engine planes through sceMpegAvcDecodeDetail2. That output path is pending.
+sceMpeg	0x11F95CF1	Verified local behavior	Parses an MP4 NAL descriptor, stages an Annex B access unit and publishes the AU metadata. Guest JIT and interpreter reproduce the PSP fixture's 60-picture order and decode through a separate ringbuffer-backed context.
 sceMpeg	0x921FCCCF	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xD1CE4950	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xDBB60658	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xE95838F6	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
+sceMpeg	0xCF3547A2	Partial local behavior	Returns an AVC context address. The PSP signature writes an output pointer to a record with picture information and tiled plane descriptors. The two-argument guest ABI remains pending.
 sceMpegbase	0xAC9E717E	Partial local behavior	Both firmware libraries apply the supplied signed Q3.7 coefficients and luma footroom to actual AVC and VME output. The firmware table uses mode 1. Other control bits and custom matrices on physical PSP hardware remain unverified.
 sceMt19937	0xECF5D379	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.
 sceMt19937	0xF40C98E6	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.

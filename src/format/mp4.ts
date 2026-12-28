@@ -226,25 +226,29 @@ export function readMp4Tracks(movie: Uint8Array) {
     return {video, audio};
 }
 
-export function readMp4AvcSample(sample: Uint8Array, lengthSize: number, headers: readonly Uint8Array[] = []) {
-    const units = [...headers];
-    let bytes = headers.reduce((size, nal) => size + nal.byteLength + 4, 0);
+function* mp4AvcUnits(sample: Uint8Array, lengthSize: number) {
+    if (!Number.isInteger(lengthSize) || lengthSize < 1 || lengthSize > 4) throw new RangeError('Invalid MP4 NAL length field');
     for (let position = 0; position < sample.byteLength;) {
         if (position + lengthSize > sample.byteLength) throw new RangeError('Truncated MP4 NAL size');
         let length = 0;
         for (let i = 0; i < lengthSize; i++) length = length * 256 + sample[position++];
         if (!length || position + length > sample.byteLength) throw new RangeError('Truncated MP4 NAL unit');
-        const unit = sample.subarray(position, position + length);
-        units.push(unit);
-        bytes += unit.byteLength + 4;
+        yield sample.subarray(position, position + length);
         position += length;
     }
+}
+
+export function readMp4AvcSample(sample: Uint8Array, lengthSize: number, headers: readonly Uint8Array[] = []) {
+    let bytes = headers.reduce((size, nal) => size + nal.byteLength + 4, 0);
+    for (const unit of mp4AvcUnits(sample, lengthSize)) bytes += unit.byteLength + 4;
     const output = new Uint8Array(bytes);
     let position = 0;
-    for (const unit of units) {
+    const append = (unit: Uint8Array) => {
         output[position + 3] = 1;
         output.set(unit, position + 4);
         position += unit.byteLength + 4;
-    }
+    };
+    for (const unit of headers) append(unit);
+    for (const unit of mp4AvcUnits(sample, lengthSize)) append(unit);
     return output;
 }

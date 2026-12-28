@@ -1,7 +1,8 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
-import {downloadFileAsync} from '../../src/global/async';
+import {readMp4BoxHeader, readMp4Tracks} from '../../src/format/mp4';
+import {downloadFileAsync, waitAsync} from '../../src/global/async';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
@@ -9,6 +10,124 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MP4 sample imports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`decodes length-prefixed AVC access units in hardware frame order on the ${backend}`, async () => {
+            const file = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/hold/ref1.mp4'));
+            let movie = file;
+            while (movie.length) {
+                const header = readMp4BoxHeader(movie);
+                if (header.type === 'moov') {
+                    movie = movie.subarray(header.headerSize, header.size);
+                    break;
+                }
+                movie = movie.subarray(header.size || movie.length);
+            }
+            const {video: [track]} = readMp4Tracks(movie);
+            const [sequence, picture] = track.parameterSets;
+            assert.equal(track.samples.length, 60);
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('MPEG AVC NAL units', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                thread.state.SP = thread.stackPartition.high - 0x80;
+                const mpeg = (nid: number, ...args: number[]) => {
+                    args.slice(4).forEach((value, index) => memory.sw(thread.state.SP + 16 + index * 4, value));
+                    return call('sceMpeg', nid, ...args);
+                };
+                const settle = async () => {
+                    for (let tick = 0; tick < 200 && thread.waitingPromise; tick++) {
+                        threadManager.clock.advanceMicroseconds(30_000);
+                        while (threadManager.clock.runDue()) { }
+                        await waitAsync(0);
+                    }
+                    assert.equal(thread.waitingPromise, null);
+                    return thread.state.V0 >>> 0;
+                };
+                const handle = 0x08830000, descriptor = handle + 0x40, au = descriptor + 0x40;
+                const output = au + 0x40, status = output + 0x40, sps = handle + 0x1000, pps = sps + 0x100;
+                const work = 0x08900000, es = 0x08a10000, sampleAddress = 0x08b00000, firstFrame = 0x08c00000;
+                const stride = 512, frameBytes = 512 * 272 * 4;
+                memory.writeUint8Array(sps, sequence);
+                memory.writeUint8Array(pps, picture);
+                for (let index = 0; index < 3; index++) memory.sw(output + index * 4, firstFrame + index * frameBytes);
+                const readFrameNumber = (address: number) => {
+                    const row = address + ((track.height >> 1) * stride * 4);
+                    const barWidth = track.width / 8;
+                    let frameNumber = 0;
+                    for (let bit = 0; bit < 8; bit++) {
+                        const green = memory.lbu(row + ((bit * barWidth + barWidth / 2) * 4) + 1);
+                        frameNumber |= Number(green >= 128) << bit;
+                    }
+                    return frameNumber;
+                };
+                mpeg(0xD8C5F121, handle, work, mpeg(0xC132E22F, 1), 0, stride, 1, es - 0x10000);
+                assert.equal(await settle(), 0);
+                assert.equal(mpeg(0x167AFD9E, handle, es, au), 0);
+                const prepare = () => mpeg(0x11F95CF1, handle, descriptor, au);
+                assert.equal(prepare(), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                memory.sw(au + 24, 0xA1B2C3D4);
+                const loadSample = (index: number) => {
+                    const sample = track.samples[index];
+                    memory.writeUint8Array(sampleAddress, file.subarray(sample.offset, sample.offset + sample.size));
+                    memory.getPointerU32Array(descriptor, 32).set([
+                        sps, sequence.length, pps, picture.length, track.nalLengthSize, sampleAddress, sample.size, index ? 0 : 3,
+                    ]);
+                    return sample;
+                };
+                loadSample(0);
+                memory.sw(descriptor + 24, 1);
+                assert.equal(prepare(), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                assert.equal(memory.lwu(au + 20), 0);
+
+                const observed: number[] = [];
+                for (let index = 0; index < track.samples.length; index++) {
+                    const sample = loadSample(index);
+                    assert.equal(prepare(), 0);
+                    assert.equal(memory.getPointerU32Array(au, 24).join(), `0,0,0,0,${sampleAddress},${sample.size}`);
+                    assert.equal(memory.lwu(au + 24), 0xA1B2C3D4);
+                    mpeg(0x0E3C2E9D, handle, au | 0x40000000, stride, output, status);
+                    assert.equal(await settle(), 0);
+                    const count = memory.lwu(status);
+                    assert.equal(count, index < 3 ? 0 : 1);
+                    if (count) observed.push(readFrameNumber(firstFrame));
+                    assert.equal(memory.lwu(au + 20), 0);
+                }
+                assert.equal(mpeg(0x740FCCD1, handle, stride, output, status), 0);
+                assert.equal(memory.lwu(status), 3);
+                for (let index = 0; index < 3; index++) observed.push(readFrameNumber(firstFrame + index * frameBytes));
+                assert.equal(observed.join(), Array.from({length: 60}, (_, index) => index).join());
+                assert.equal(mpeg(0x740FCCD1, handle, stride, output, status), 0);
+                assert.equal(memory.lwu(status), 0);
+
+                mpeg(0x606A4649, handle);
+                assert.equal(await settle(), 0);
+                const ring = handle + 0x200, packets = handle + 0x2000, detail = handle + 0x300;
+                assert.equal(mpeg(0x37295ED8, ring, 4, packets, mpeg(0xD7A29F46, 4), 0, 0), 0);
+                mpeg(0xD8C5F121, handle, work, mpeg(0xC132E22F, 4), ring, stride, 4, es - 0x10000);
+                assert.equal(await settle(), 0);
+                assert.equal(mpeg(0x167AFD9E, handle, es, au), 0);
+                const ringOutput: number[] = [];
+                for (let index = 0; index < 5; index++) {
+                    loadSample(index);
+                    assert.equal(prepare(), 0);
+                    mpeg(0x0E3C2E9D, handle, au, stride, output, status);
+                    assert.equal(await settle(), 0);
+                    if (!memory.lwu(status)) continue;
+                    ringOutput.push(readFrameNumber(firstFrame));
+                    assert.equal(mpeg(0x0F6C18D7, handle, detail), 0);
+                    assert.equal(memory.lwu(detail + 8), track.width);
+                    assert.equal(memory.lwu(detail + 12), track.height);
+                }
+                assert.ok(ringOutput.length > 0);
+                assert.equal(ringOutput.join(), observed.slice(0, ringOutput.length).join());
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
         it(`reads MP4 sample timing and decodes AAC through guest file callbacks on the ${backend}`, async () => {
             const bytes = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/hold/ref3b2.mp4'));
             const emulator = new Emulator();
