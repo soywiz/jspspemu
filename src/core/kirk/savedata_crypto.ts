@@ -26,13 +26,53 @@ function xor(target: Uint8Array, mask?: Uint8Array) {
     return target;
 }
 
-function mac(data: Uint8Array, mode: SavedataCryptMode, key?: Uint8Array, fuseKey?: Uint8Array) {
-    const settings = modes[mode];
+function mac(data: Uint8Array, mode: SavedataCryptMode | 0, key?: Uint8Array, fuseKey?: Uint8Array, chain?: Uint8Array) {
+    const settings = modes[mode || 5];
     const seed = fuseKey ? settings.fuseMacSeed : settings.macSeed;
-    let tag = xor(kirkCmac(data, seed), 'macMask' in settings ? settings.macMask : undefined);
+    let tag = xor(kirkCmac(data, seed, chain), mode && 'macMask' in settings ? settings.macMask : undefined);
     if (fuseKey) tag = encryptKirkCbc(encrypt_aes128_cbc(tag, fuseKey), seed);
     if (key) tag = encryptKirkCbc(xor(tag, key), seed);
     return tag;
+}
+
+function macFamily(mode: number): SavedataCryptMode | 0 {
+    return mode >= 1 && mode <= 6 ? ((mode - 1) | 1) as SavedataCryptMode : 0;
+}
+
+export function updateSavedataMac(mode: number, chain: Uint8Array, pending: Uint8Array, pendingSize: number, data: Uint8Array) {
+    const total = pendingSize + data.length;
+    if (total <= blockSize) {
+        pending.set(data, pendingSize);
+        return total;
+    }
+
+    const family = macFamily(mode);
+    const settings = modes[family || 5];
+    const seed = family && !(mode & 1) ? settings.fuseMacSeed : settings.macSeed;
+    // CMAC retains the last complete or partial block for finalization.
+    const tailSize = (total - 1) % blockSize + 1;
+    let remaining = total - tailSize;
+    let offset = 0;
+    while (remaining > 0) {
+        const chunk = new Uint8Array(Math.min(remaining, 0x800));
+        chunk.set(pending.subarray(0, pendingSize));
+        const incoming = chunk.length - pendingSize;
+        chunk.set(data.subarray(offset, offset + incoming), pendingSize);
+        xor(chunk.subarray(0, blockSize), chain);
+        const encrypted = encryptKirkCbc(chunk, seed);
+        chain.set(encrypted.subarray(encrypted.length - blockSize));
+        offset += incoming;
+        remaining -= chunk.length;
+        pendingSize = 0;
+    }
+    pending.set(data.subarray(offset));
+    return tailSize;
+}
+
+export function finishSavedataMac(mode: number, chain: Uint8Array, tail: Uint8Array, key?: Uint8Array) {
+    const family = macFamily(mode);
+    const fuse = family && !(mode & 1) ? (fuseKey ??= savedataFuseKey()) : undefined;
+    return mac(tail, family, key, fuse, chain);
 }
 
 function randomNonce() {

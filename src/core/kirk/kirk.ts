@@ -696,7 +696,7 @@ export function decryptKirkCbc(data: Uint8Array, seed: number) {
     return aes_decrypt(data, kirk_4_7_get_key(seed));
 }
 
-export function kirkCmac(data: Uint8Array, seed: number) {
+export function kirkCmac(data: Uint8Array, seed: number, chain?: Uint8Array) {
     const subkey = encryptKirkCbc(new Uint8Array(16), seed);
     const shiftSubkey = () => {
         const reduction = (subkey[0] & 0x80) ? 0x87 : 0;
@@ -711,6 +711,7 @@ export function kirkCmac(data: Uint8Array, seed: number) {
         shiftSubkey();
     }
     for (let i = 0; i < 16; i++) padded[padded.length - 16 + i] ^= subkey[i];
+    if (chain) for (let i = 0; i < 16; i++) padded[i] ^= chain[i];
     return encryptKirkCbc(padded, seed).slice(-16);
 }
 

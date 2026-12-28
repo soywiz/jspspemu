@@ -1,5 +1,6 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
 import {Memory} from '../../src/core/memory';
+import {kirkCmac} from '../../src/core/kirk/kirk';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -53,6 +54,64 @@ describe('PSP kernel utility exports', () => {
             assert.equal(call('sceChnnlsv_driver', initialize, last, 3), invalid);
             assert.equal(call('sceChnnlsv', clean, last), invalid);
             assert.ok(memory.readBytes(last, 20).every(byte => byte === 0x7b));
+        });
+
+        it(`accumulates and finalizes PSP savedata authentication tags on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const ctx = 0x08830000, copy = ctx + 0x40, data = copy + 0x40, tag = data + 0x80, key = tag + 0x40;
+            const initialize = 0xE7833020, update = 0xF21A1FCA, finish = 0xC4C494F8;
+            const user = 'sceChnnlsv', driver = 'sceChnnlsv_driver';
+            const vectors = [
+                [1, '7e89dc570947b9e99226a1b79087bdd08b8034', 'f8f3f4f685cb4967e39fbba5e3d41771'],
+                [3, 'a31f23460e3ccd0c869e7639018773fd13a1e4', 'fcc6ef944ac805244d63206f4a7b65e5'],
+                [5, '9c7941c67fc72af36efbcbdad225c4d59646fc', '4a39ec6d92f6e7c7154f176a01ac9c32'],
+            ] as const;
+            memory.writeUint8Array(key, Uint8Array.from({length: 16}, (_, index) => index));
+            for (const [mode, payload, expected] of vectors) {
+                memory.memset(data, 0, 48);
+                memory.writeUint8Array(data, Buffer.from('101112131415161718191a1b1c1d1e1f' + payload, 'hex'));
+                assert.equal(call(user, initialize, ctx, mode), 0);
+                assert.equal(call(driver, update, ctx, 0, 0), 0);
+                assert.equal(call(driver, update, ctx, data, 1), 0);
+                assert.equal(memory.lbu(ctx + 20), 0x10);
+                assert.equal(memory.lwu(ctx + 36), 1);
+                assert.equal(call(user, update, ctx, data + 1, 16), 0);
+                assert.ok(memory.readBytes(ctx + 4, 16).some(byte => byte !== 0));
+                assert.equal(memory.lbu(ctx + 20), memory.lbu(data + 16));
+                memory.copy(ctx, copy, 40);
+                assert.equal(call(driver, update, copy, data + 17, 7), 0);
+                assert.equal(call(user, update, copy, data + 24, 24), 0);
+                assert.equal(call(user, finish, copy, tag, mode === 1 ? 0 : key), 0);
+                assert.equal(Buffer.from(memory.readBytes(tag, 16)).toString('hex'), expected);
+                assert.ok(memory.readBytes(copy, 40).every(byte => byte === 0));
+                assert.equal(memory.lwu(ctx), mode);
+            }
+
+            // These tags come from the original whole-buffer SFO implementation with virtual fuses.
+            const fused = [[2, 'd7244a9c310d91744c83c055f06092d2'], [4, '1ec7f7b4b62107a833e185db1aedf7cc'],
+                [6, 'f5af3247c2544177e4a104600f4a8a48']] as const;
+            memory.writeUint8Array(data, Uint8Array.from({length: 48}, (_, index) => index));
+            for (const [mode, expected] of fused) {
+                assert.equal(call(driver, initialize, ctx, mode), 0);
+                assert.equal(call(user, update, ctx, data, 48), 0);
+                assert.equal(call(driver, finish, ctx, tag, 0), 0);
+                assert.equal(Buffer.from(memory.readBytes(tag, 16)).toString('hex'), expected);
+            }
+
+            memory.sw(ctx + 36, 17);
+            assert.equal(call(user, update, ctx, data, 1), 0xfffffbfe);
+            assert.equal(call(user, finish, ctx, tag, 0), 0xfffffbfe);
+            assert.equal(call(driver, finish, ctx, 0, 0), 0xfffffefd);
+
+            const largeInput = data + 0x1000;
+            for (const size of [0, 0x829]) {
+                const bytes = Uint8Array.from({length: size}, (_, index) => index & 0xff);
+                memory.writeUint8Array(largeInput, bytes);
+                assert.equal(call(user, initialize, ctx, 1), 0);
+                assert.equal(call(driver, update, ctx, largeInput, size), 0);
+                assert.equal(call(user, finish, ctx, tag, 0), 0);
+                assert.equal(Buffer.from(memory.readBytes(tag, 16)).toString('hex'), Buffer.from(kirkCmac(bytes, 3)).toString('hex'));
+            }
         });
 
         it(`reads the same NP environment through user and kernel SysMem imports on the ${backend}`, () => {

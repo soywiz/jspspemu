@@ -1,9 +1,15 @@
 import type {CpuState} from '../../core/cpu/cpu_core';
+import {finishSavedataMac, updateSavedataMac} from '../../core/kirk/savedata_crypto';
 import {CPUSTATE, I32, nativeFunction, U32} from '../utils';
 
 const illegalAddress = 0xFFFFFEFD;
+const illegalSize = 0xFFFFFBFE;
 const macContextSize = 40;
 const cipherContextSize = 24;
+const blockSize = 16;
+const chainOffset = 4;
+const tailOffset = 20;
+const tailSizeOffset = 36;
 
 export class sceChnnlsv {
     @nativeFunction(0xE7833020, 150)
@@ -18,6 +24,38 @@ export class sceChnnlsv {
     @I32 sceSdCleanList(@U32 address: number, @CPUSTATE state: CpuState) {
         if (!this.canAccess(state, address, cipherContextSize)) return illegalAddress;
         state.memory.memset(address, 0, cipherContextSize);
+        return 0;
+    }
+
+    @nativeFunction(0xF21A1FCA, 150)
+    @I32 sceSdRemoveValue(@U32 address: number, @U32 input: number, @U32 size: number, @CPUSTATE state: CpuState) {
+        if (!this.canAccess(state, address, macContextSize) || (size && !this.canAccess(state, input, size))) return illegalAddress;
+        const {memory} = state;
+        const tailSize = memory.lwu(address + tailSizeOffset);
+        if (tailSize > blockSize) return illegalSize;
+        if (!size) return 0;
+        const chain = memory.readBytes(address + chainOffset, blockSize);
+        const tail = memory.readBytes(address + tailOffset, blockSize);
+        const nextSize = updateSavedataMac(memory.lwu(address), chain, tail, tailSize, memory.getPointerU8Array(input, size));
+        memory.writeUint8Array(address + chainOffset, chain);
+        memory.writeUint8Array(address + tailOffset, tail);
+        memory.sw(address + tailSizeOffset, nextSize);
+        return 0;
+    }
+
+    @nativeFunction(0xC4C494F8, 150)
+    @I32 sceSdGetLastIndex(@U32 address: number, @U32 output: number, @U32 key: number, @CPUSTATE state: CpuState) {
+        if (!this.canAccess(state, address, macContextSize) || !this.canAccess(state, output, blockSize) ||
+            (key && !this.canAccess(state, key, blockSize))) return illegalAddress;
+        const {memory} = state;
+        const tailSize = memory.lwu(address + tailSizeOffset);
+        if (tailSize > blockSize) return illegalSize;
+        const chain = memory.getPointerU8Array(address + chainOffset, blockSize);
+        const tail = memory.getPointerU8Array(address + tailOffset, tailSize);
+        const keyBytes = key ? memory.getPointerU8Array(key, blockSize) : undefined;
+        const tag = finishSavedataMac(memory.lwu(address), chain, tail, keyBytes);
+        memory.writeUint8Array(output, tag);
+        memory.memset(address, 0, macContextSize);
         return 0;
     }
 
