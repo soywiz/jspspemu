@@ -471,6 +471,19 @@ export class sceMpeg {
 		return this.getAu(mpegAddr, streamId, auAddr, attributes, false, thread);
 	}
 
+	@nativeFunction(0xC2F02CDD, 150)
+	@U32 sceMpeg_C2F02CDD(@U32 mpegAddr: number, @U32 videoId: number, @U32 audioId: number, @U32 output: number) {
+		const mpeg = this.getMpeg(mpegAddr);
+		const video = mpeg?.streams.get(videoId), audio = mpeg?.streams.get(audioId);
+		if (!mpeg?.ring || !video?.reader || !audio?.reader) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const {memory} = this.context;
+		if ((output & 3) || !memory.isValidRange(output, 4)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		const videoPacket = mpeg.firstPendingSector(video), audioPacket = mpeg.firstPendingSector(audio);
+		if (videoPacket === undefined || audioPacket === undefined) return SceKernelErrors.ERROR_MPEG_NO_DATA;
+		memory.sw(output, videoPacket - audioPacket);
+		return 0;
+	}
+
 	@nativeFunction(0x8C1E027D, 150, {disableInsideInterrupt: true})
 	@U32 sceMpegGetPcmAu(@U32 mpegAddr: number, @U32 streamId: number, @U32 auAddr: number, @PTR attributes: Stream | null,
 		@THREAD thread: Thread) {
@@ -808,7 +821,10 @@ class Mpeg {
 	private static readonly notePacket = registerStateCallback('mpeg.notePacket', (
 		state: {mpeg: Mpeg, track: MpegTrack, streamId: number, audioId: number, foundTrack: boolean}, packet: PsmfPacket,
 	) => {
-		if (state.track.video ? packet.streamId === state.streamId : packet.substreamId === state.audioId) state.foundTrack = true;
+		if (state.track.video ? packet.streamId === state.streamId : packet.substreamId === state.audioId) {
+			state.foundTrack = true;
+			state.track.notePendingPacket(packet);
+		}
 		if (!state.foundTrack) state.mpeg.consumeThrough(state.track, packet.payloadOffset + packet.payload.length);
 	});
 
@@ -1024,8 +1040,16 @@ class Mpeg {
 		return track.next;
 	}
 
+	firstPendingSector(track: MpegTrack) {
+		if (track.firstPendingPacket === undefined) this.prefetch(track);
+		const offset = track.firstPendingPacket;
+		// Absolute offsets retain the order when the ring's physical addresses wrap.
+		return offset === undefined ? undefined : Math.floor((track.startOffset + offset) / sceMpeg.RING_BUFFER_PACKET_SIZE);
+	}
+
 	consumeAu(track: MpegTrack, unit: PsmfAccessUnit) {
 		track.next = undefined;
+		track.consumePendingPackets(unit.endOffset);
 		this.consumeThrough(track, unit.endOffset);
 		// A partial following unit must not release its sector during this call.
 		Microtask.queue(() => this.prefetch(track));
@@ -1104,6 +1128,7 @@ class MpegTrack {
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
 	ended = false;
+	private pendingPackets?: {offset: number; end: number}[];
 
 	readOffset: number;
 
@@ -1115,6 +1140,19 @@ class MpegTrack {
 		this.startOffset = offset;
 		this.nextPts = pts;
 		this.ended = false;
+		this.pendingPackets = undefined;
+	}
+
+	get firstPendingPacket() { return this.pendingPackets?.[0]?.offset; }
+
+	notePendingPacket(packet: PsmfPacket) {
+		const offset = packet.payloadOffset;
+		(this.pendingPackets ??= []).push({offset, end: offset + packet.payload.length});
+	}
+
+	consumePendingPackets(end: number) {
+		const pending = this.pendingPackets;
+		while (pending?.length && pending[0].end <= end) pending.shift();
 	}
 
 	prefetch(onEnd: () => void) {

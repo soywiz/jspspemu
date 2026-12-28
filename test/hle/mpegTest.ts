@@ -1,5 +1,6 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {NativeFunction} from "../../src/core/cpu/cpu_core";
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {GpuOpCodes} from "../../src/core/gpu/gpu_opcodes";
 import {PrimitiveType} from "../../src/core/gpu/gpu_state";
 import {create as createMemory} from "../../src/core/memory";
@@ -7,7 +8,7 @@ import {PixelFormat} from "../../src/core/pixelformat";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {waitAsync} from "../../src/global/async";
-import {Microtask, PromiseFast} from "../../src/global/utils";
+import {CpuBreakException, Microtask, PromiseFast} from "../../src/global/utils";
 import type {OpenH264Decoder} from "../../src/core/openh264";
 import {ElfPspModuleInfo, PspElfLoader} from "../../src/hle/elf_psp";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
@@ -15,8 +16,80 @@ import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
 import {sceMpeg} from "../../src/hle/module/sceMpeg";
 import {sceDisplay} from "../../src/hle/module/sceDisplay";
 import {assert, describe, it} from "../@microtest";
+import {syscallFixture} from './syscallFixture';
 
 describe('MPEG ring buffer', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reports the distance between MPEG packet heads across a ring wrap on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('MPEG cursor query', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const mpeg = (nid: number, ...args: number[]) => call('sceMpeg', nid, ...args);
+                const handle = 0x08830000, ring = handle + 0x100, data = ring + 0x1000, work = 0x08900000;
+                const result = handle + 0x200, callback = result + 0x100, au = callback + 0x100;
+                memory.sw(callback, 0x03e00008); // jr ra
+                memory.sw(callback + 4, 0x00a01021); // addu v0, a1, zero
+                assert.equal(mpeg(0x37295ED8, ring, 2, data, mpeg(0xD7A29F46, 2), callback, 0), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, sceMpeg.MPEG_MEMSIZE, ring, 512, 0, 0), 0);
+                const video = mpeg(0x42560F23, handle, 0, 0);
+                const audio = mpeg(0x42560F23, handle, 1, 0);
+                const query = () => mpeg(0xC2F02CDD, handle, video, audio, result);
+                const pes = (id: number, payload: number[]) => [0, 0, 1, id, 0, payload.length + 3, 0x80, 0, 0, ...payload];
+                const slice = [0, 0, 1, 0x65, 0x80, 0x22];
+                const picture = pes(0xe0, [...slice, 0, 0, 1, 0x09, 0xf0, ...slice]);
+                const sound = pes(0xbd, [0, 0, 0, 0, 0x0f, 0xd0, ...Array(14).fill(0)]);
+                const put = (sector: number, ...content: number[]) => {
+                    const bytes = memory.getPointerU8Array(data + sector * 2048, 2048);
+                    bytes.fill(0xff);
+                    bytes.set(content);
+                    mpeg(0xB240A59E, ring, 1, 1);
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    assert.equal(state.V0, 1);
+                };
+
+                memory.sw(result, 0xA5A5A5A5);
+                assert.equal(mpeg(0xC2F02CDD, handle, 0, audio, result), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                assert.equal(mpeg(0xC2F02CDD, handle, video, audio, result + 1), SceKernelErrors.ERROR_MPEG_INVALID_ADDR);
+                assert.equal(query(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                put(0, ...picture);
+                assert.equal(query(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.equal(memory.lwu(result), 0xA5A5A5A5);
+                put(1, ...sound);
+                assert.equal(query(), 0);
+                assert.equal(memory.lw(result), -1);
+                assert.equal(query(), 0);
+                assert.equal(memory.lw(result), -1);
+
+                assert.equal(mpeg(0x500F0429, handle, video), 0);
+                assert.equal(query(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                put(0, ...picture);
+                assert.equal(query(), 0);
+                assert.equal(memory.lw(result), 1);
+                assert.equal(mpeg(0xE1CE83A7, handle, audio, au, 0), 0);
+                assert.equal(query(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+
+                assert.equal(mpeg(0x707B7629, handle), 0);
+                put(0, ...picture, ...sound);
+                assert.equal(query(), 0);
+                assert.equal(memory.lw(result), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+
     it('queries elementary stream sizes through the PCM, userdata and ATRAC imports', () => {
         const emulator = new Emulator();
         emulator.start();
