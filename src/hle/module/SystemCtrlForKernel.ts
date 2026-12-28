@@ -52,6 +52,7 @@ export class SystemCtrlForKernel {
 
     private readonly hleStubs = new Map<string, number>();
     private guestSyscalls?: Map<number, number>;
+    private guestSyscallTargets?: Map<number, number>;
     private arkConfig = 0;
     private seConfig = 0;
     private rebootConfig = 0;
@@ -69,12 +70,29 @@ export class SystemCtrlForKernel {
         if (existing !== undefined) return existing;
         if (syscalls.size >= guestSyscallLimit) return -1;
 
+        const number = state.syscallManager.register(SystemCtrlForKernel.guestSyscall(address));
+        syscalls.set(address, number);
+        return number;
+    }
+
+    private static guestSyscall(address: number) {
         const native = new NativeFunction();
         native.name = 'SystemCtrl guest syscall';
         native.call = SystemCtrlForKernel.callGuestSyscall(address);
-        const number = state.syscallManager.register(native);
-        syscalls.set(address, number);
-        return number;
+        return native;
+    }
+
+    @nativeFunction(0xF988C1DC, 150)
+    @VOID sctrlHENPatchSyscall(@U32 address: number, @U32 replacement: number, @CPUSTATE state: CpuState) {
+        const syscalls = this.guestSyscalls;
+        if (!state.thread?.isKernelMode || !syscalls?.has(replacement)) return;
+        const original = address & Memory.MASK;
+        for (const [initial, id] of syscalls) {
+            const current = this.guestSyscallTargets?.get(id) ?? initial;
+            if ((current & Memory.MASK) !== original) continue;
+            state.syscallManager.registerWithId(id, SystemCtrlForKernel.guestSyscall(replacement));
+            (this.guestSyscallTargets ??= new Map()).set(id, replacement);
+        }
     }
 
     private allocateConfig(size: number, name: string) {

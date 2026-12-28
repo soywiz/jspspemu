@@ -375,3 +375,4 @@ SystemCtrlForUser	0x5328B431	Unsupported guest subsystem	PPSSPP reads ARK versio
 SystemCtrlForUser	0xB47C9D77	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
 SystemCtrlForKernel	0xDB39A3EC	Partial local behavior	The guest trampoline works in loaded PSP code. PPSSPP also relinks callers that dispatch directly to a generated HLE export thunk.
 SystemCtrlForUser	0xDB39A3EC	Partial local behavior	The guest trampoline works in loaded PSP code. PPSSPP also relinks callers that dispatch directly to a generated HLE export thunk.
+SystemCtrlForKernel	0xF988C1DC	Partial local behavior	Kernel callers can replace targets in the registered guest syscall slots. Global redirection of built-in HLE imports requires a separate binding path.

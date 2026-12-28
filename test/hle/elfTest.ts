@@ -465,6 +465,55 @@ describe('elf', () => {
             }
         });
 
+        it(`redirects registered guest syscalls through SystemCtrl on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memoryManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = threadManager.create('Syscall table caller', 0, 0x20, 0x2000,
+                    PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+                const user = threadManager.create('User syscall caller', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, context, kernel.state);
+                const userCall = syscallFixture(interpreted, context, user.state).call;
+                const code = 0x08830000, stub = code + 0x80;
+                const functions = [code, code + 8, code + 16];
+                const ids = functions.map((address, index) => {
+                    memory.sw(address, 0x03e00008); // jr ra
+                    memory.sw(address + 4, 0x2402000a + index); // li v0, result
+                    return call('SystemCtrlForKernel', 0x56CEAF00, address);
+                });
+                const dispatch = () => {
+                    try { CpuExecutor.executeAtPC(kernel.state, performance.now() + 30); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                };
+                const invoke = (id: number) => {
+                    memory.sw(stub, 0x03e00008);
+                    memory.sw(stub + 4, (id << 6) | 0x0c);
+                    state.icache.invalidateGuestRange(stub, 8);
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setPC(stub);
+                    dispatch();
+                    for (let attempt = 0; kernel.inCallback && attempt < 4; attempt++) dispatch();
+                    assert.equal(kernel.inCallback, false);
+                    return state.V0 >>> 0;
+                };
+                assert.equal(invoke(ids[0]), 10);
+                call('SystemCtrlForKernel', 0xF988C1DC, functions[0], functions[1]);
+                assert.equal(invoke(ids[0]), 11);
+                userCall('SystemCtrlForKernel', 0xF988C1DC, functions[1], functions[2]);
+                assert.equal(invoke(ids[0]), 11);
+                call('SystemCtrlForKernel', 0xF988C1DC, functions[1], functions[2]);
+                assert.equal(invoke(ids[0]), 12);
+                assert.equal(invoke(ids[1]), 12);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`runs the SystemCtrl start handler before the guest module entry point on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
