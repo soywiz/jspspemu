@@ -6,6 +6,31 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel memory exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`calls the registered kernel reboot routine with its argument and global pointer on the ${backend}`, () => {
+            const {memory, state, call} = syscallFixture(interpreted);
+            const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);
+            const set = 0x96A3CE2C, reboot = 0xE73FBC0B, callback = 0x08820000, arg = callback + 128;
+            assert.equal(kernel(reboot, arg), SceKernelErrors.ERROR_ERROR);
+            // sw $gp,0($a0); addiu $v0,$a0,7; jr $ra; nop
+            [0xac9c0000, 0x24820007, 0x03e00008, 0].forEach((word, i) => memory.sw(callback + i * 4, word));
+            state.GP = 0x12345678;
+            assert.equal(kernel(set, callback), 0);
+            state.GP = 0x01020304;
+            assert.equal(kernel(reboot, arg), arg + 7);
+            assert.equal(memory.lwu(arg), 0x12345678);
+            assert.equal(state.GP, 0x01020304);
+
+            // sw $zero,0($a0); addiu $v0,$zero,-9; jr $ra; nop
+            [0xac800000, 0x2402fff7, 0x03e00008, 0].forEach((word, i) => memory.sw(callback + 16 + i * 4, word));
+            assert.equal(kernel(set, callback + 16), 0);
+            assert.equal(kernel(reboot, arg), 0xfffffff7);
+            assert.equal(memory.lwu(arg), 0);
+            assert.equal(kernel(set, callback + 1), 0);
+            assert.equal(kernel(reboot, arg), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+            assert.equal(kernel(set, 0), 0);
+            assert.equal(kernel(reboot, arg), SceKernelErrors.ERROR_ERROR);
+        });
+
         it(`queries and resizes tracked memory blocks on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);

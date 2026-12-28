@@ -76,8 +76,23 @@ export class SysMemForKernel {
     private readonly heaps = new UidCollection<KernelHeap>(1, false);
     private gameInfo?: MemoryPartition;
     private uidTypes?: KernelUidTypes;
+    private rebootKernel?: {address: number, gp: number};
 
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x96A3CE2C, 150)
+    @I32 sceKernelSetRebootKernel(@U32 address: number, @CPUSTATE state: CpuState) {
+        this.rebootKernel = address ? {address, gp: state.GP} : undefined;
+        return 0;
+    }
+
+    @nativeFunction(0xE73FBC0B, 150)
+    @I32 sceKernelRebootKernel(@U32 argument: number, @CPUSTATE state: CpuState) {
+        const callback = this.rebootKernel;
+        if (!callback) return Errors.ERROR_ERROR;
+        if ((callback.address & 3) || !state.memory.isValidRange(callback.address, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        return this.context.interop.execute(state, callback.address, [argument], callback.gp);
+    }
 
     @nativeFunction(0x237DBD4F, 150)
     @nativeFunction(0x7158CE7E, 660)
