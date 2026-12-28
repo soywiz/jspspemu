@@ -101,6 +101,7 @@ export interface PsmfAccessUnit {
     dts?: number;
     attributes?: number;
     header?: Uint8Array;
+    dataFragment?: {offset: number; size?: number; complete: boolean; lengthPrefix: Uint8Array};
 }
 
 class PsmfPayloadOffsets {
@@ -413,6 +414,75 @@ export class PsmfUserdataReader {
     }
 }
 
+/** Reads the length-prefixed packets on private substreams 0x80 through 0x9f. */
+export class PsmfPrivateDataReader {
+    private bytes = new Uint8Array(0);
+    private offset = 0;
+    private readonly payloads = new PsmfPayloadOffsets();
+    private readonly lengthPrefix = new Uint8Array(4);
+    private prefixSize = 0;
+    private emitted = 0;
+    private frameSize?: number;
+    private synchronized = false;
+    private pts?: number;
+    private dts?: number;
+    invalid = false;
+
+    constructor(private program: PsmfProgramReader, private substreamId: number) { }
+
+    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
+        while (!this.invalid) {
+            this.readLength();
+            if (this.invalid) return;
+            const remaining = this.frameSize === undefined ? undefined : this.frameSize - this.emitted;
+            if (remaining !== undefined && remaining <= this.bytes.length) return this.takeFragment(remaining, true);
+
+            const packet = yield* this.program.readPacket();
+            if (!packet) return this.bytes.length ? this.takeFragment(this.bytes.length, false) : packet;
+            if (packet.substreamId !== this.substreamId || packet.payload.length <= 2) continue;
+            if (!this.synchronized) {
+                if (packet.pts === undefined && packet.dts === undefined) continue;
+                this.synchronized = true;
+                this.pts = packet.pts;
+                this.dts = packet.dts;
+            }
+            const data = packet.payload.subarray(2);
+            this.payloads.add(this.offset + this.bytes.length, packet.payloadOffset + 2, data.length);
+            this.bytes = append(this.bytes, data);
+        }
+    }
+
+    private readLength() {
+        if (this.frameSize !== undefined) return;
+        const available = Math.min(4, this.emitted + this.bytes.length);
+        while (this.prefixSize < available) {
+            this.lengthPrefix[this.prefixSize] = this.bytes[this.prefixSize - this.emitted];
+            this.prefixSize++;
+        }
+        if (this.prefixSize === 4) {
+            this.frameSize = new DataView(this.lengthPrefix.buffer).getUint32(0) + 4;
+            this.invalid = this.frameSize > 0x19100;
+        }
+    }
+
+    private takeFragment(count: number, complete: boolean) {
+        const end = this.offset + count;
+        const fragment = {bytes: this.bytes.subarray(0, count), ...this.payloads.consume(end),
+            pts: this.pts, dts: this.dts, dataFragment: {offset: this.emitted, size: this.frameSize, complete,
+                lengthPrefix: this.lengthPrefix.slice(0, this.prefixSize)}};
+        this.bytes = this.bytes.subarray(count);
+        this.offset = end;
+        this.emitted += count;
+        this.pts = this.dts = undefined;
+        if (complete) {
+            this.emitted = this.prefixSize = 0;
+            this.frameSize = undefined;
+            this.synchronized = this.bytes.length > 0;
+        }
+        return fragment;
+    }
+}
+
 /** Reads the MPEG program stream in bounded chunks and preserves split PES packets. */
 export class PsmfProgramReader {
     private program = new Uint8Array(0);
@@ -504,4 +574,5 @@ export class PsmfProgramReader {
     }
 }
 
-registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfPcmReader, PsmfUserdataReader, PsmfProgramReader});
+registerStateTypes('psmf', {PsmfPayloadOffsets, PsmfVideoReader, PsmfAtracReader, PsmfPcmReader, PsmfUserdataReader,
+    PsmfPrivateDataReader, PsmfProgramReader});

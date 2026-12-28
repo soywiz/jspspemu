@@ -247,6 +247,85 @@ describe('MPEG ring buffer', () => {
                 emulator.stop();
             }
         });
+
+        it(`copies wrapped MPEG private data across separate ring puts on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('MPEG private data', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const mpeg = (nid: number, ...args: number[]) => call('sceMpeg', nid, ...args);
+                const handle = 0x08830000, ring = handle + 0x100, data = ring + 0x1000, work = 0x08900000;
+                const callback = handle + 0x200, au = callback + 0x100, output = au + 0x40, es = data + 0x2000;
+                memory.sw(callback, 0x03e00008); // jr ra
+                memory.sw(callback + 4, 0x00a01021); // addu v0, a1, zero
+                assert.equal(mpeg(0x37295ED8, ring, 2, data, mpeg(0xD7A29F46, 2), callback, 0), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, sceMpeg.MPEG_MEMSIZE, ring, 512, 0, 0), 0);
+                const stream = mpeg(0x42560F23, handle, 5, 0);
+                const read = () => mpeg(0xD4DD6E75, handle, stream, au, output);
+                const frame = Uint8Array.from({length: 104}, (_, index) => index ^ 0x73);
+                new DataView(frame.buffer).setUint32(0, frame.length - 4);
+                frame[13] = 3;
+                memory.sw(au + 16, es);
+                memory.sb(es + frame.length, 0x39);
+
+                const packet = (payload: Uint8Array, pts?: number) => {
+                    const time = pts === undefined ? [] : [0x21, 0, 1, 0, pts * 2 + 1];
+                    return [0, 0, 1, 0xbd, 0, payload.length + time.length + 5,
+                        0x80, time.length ? 0x80 : 0, time.length, ...time, 0x80, 0, ...payload];
+                };
+                const put = (sector: number, content: number[]) => {
+                    const bytes = memory.getPointerU8Array(data + sector * 2048, 2048);
+                    bytes.fill(0xff);
+                    bytes.set(content);
+                    mpeg(0xB240A59E, ring, 1, 1);
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    assert.equal(state.V0, 1);
+                };
+
+                assert.equal(read(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.ok(stream >= work && stream < work + sceMpeg.MPEG_MEMSIZE);
+                put(0, [...packet(Uint8Array.of(0xff, 0xff)), ...packet(frame.subarray(0, 2), 17)]);
+                assert.equal(read(), 0);
+                assert.equal(memory.lwu(au + 4), 17);
+                assert.equal(memory.lwu(au + 20), 2);
+                assert.equal(memory.lwu(stream + 44), 2);
+                put(1, packet(frame.subarray(2, 41)));
+                assert.equal(read(), 0);
+                assert.equal(memory.lwu(au + 4), 17);
+                assert.equal(memory.lwu(au + 20), 41);
+                put(0, packet(frame.subarray(41)));
+                assert.equal(read(), 0);
+                assert.equal(memory.lwu(au + 20), 104);
+                assert.equal(memory.lwu(output), es + 88);
+                assert.equal(memory.lwu(stream + 44), 0);
+                assert.ok(memory.readBytes(es, frame.length).every((byte, index) => byte === frame[index]));
+                assert.equal(memory.lbu(es + frame.length), 0x39);
+                assert.equal(read(), SceKernelErrors.ERROR_MPEG_NO_DATA);
+
+                put(1, packet(frame.subarray(0, 2), 25));
+                assert.equal(read(), 0);
+                assert.equal(memory.lwu(stream + 44), 2);
+                assert.equal(mpeg(0x500F0429, handle, stream), 0);
+                assert.equal(memory.lwu(stream + 44), 0);
+                assert.equal(memory.lwu(stream + 56), 0);
+                put(0, packet(frame, 31));
+                assert.equal(read(), 0);
+                assert.equal(memory.lwu(au + 4), 31);
+                assert.equal(memory.lwu(au + 20), frame.length);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
     }
 
     it('queries elementary stream sizes through the PCM, userdata and ATRAC imports', () => {

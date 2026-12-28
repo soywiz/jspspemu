@@ -5,7 +5,7 @@ import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
-import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader,
+import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfPrivateDataReader, PsmfProgramReader,
 	PsmfUserdataReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfAccessUnit, PsmfPacket} from '../../format/psmf';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
@@ -535,6 +535,37 @@ export class sceMpeg {
 		return this.getPrivateAu(mpegAddr, streamId, auAddr, header, StreamType.Data, thread);
 	}
 
+	@nativeFunction(0xD4DD6E75, 150)
+	@U32 sceMpeg_D4DD6E75(@U32 mpegAddr: number, @U32 streamId: number, @U32 auAddress: number, @U32 pointer: number,
+		@THREAD thread: Thread) {
+		const mpeg = this.getMpeg(mpegAddr);
+		const track = mpeg?.streams.get(streamId);
+		const {memory} = this.context;
+		if (!mpeg || !track || !(track.reader instanceof PsmfPrivateDataReader) || !memory.isValidRange(auAddress, 24)) {
+			return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		}
+		if (pointer && ((pointer & 3) || !memory.isValidRange(pointer, 4))) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		const unit = mpeg.peekAu(track);
+		const fragment = unit?.dataFragment;
+		if (!unit || !fragment) return track.reader.invalid ? SceKernelErrors.ERROR_MPEG_ILLEGAL_STREAM : SceKernelErrors.ERROR_MPEG_NO_DATA;
+
+		const au = memory.getPointerStream(auAddress, 24)!;
+		const es = au.sliceFrom(16).readUInt32();
+		const count = fragment.offset + unit.bytes.length;
+		const skip = mpeg.skipsAu(track);
+		if (!skip && !memory.isValidRange(es, count)) return SceKernelErrors.ERROR_MPEG_INVALID_ADDR;
+		if (!skip) memory.writeUint8Array(es + fragment.offset, unit.bytes);
+		if (fragment.offset === 0) writeAuTimestamps(au, unit.pts ?? -1, unit.dts ?? -1);
+		memory.sw(auAddress + 20, count);
+		memory.sw(streamId + 36, fragment.complete ? 0 : (fragment.size ?? 4) - count);
+		memory.sw(streamId + 44, fragment.complete ? 0 : count);
+		memory.sw(streamId + 56, 4 - fragment.lengthPrefix.length);
+		memory.writeUint8Array(streamId + 60, fragment.lengthPrefix);
+		if (pointer) memory.sw(pointer, !skip && count >= 14 ? this.sceMpeg_C345DED2(es, 4) : 0);
+		mpeg.consumeAu(track, unit);
+		return this.finishOperation(thread, 100);
+	}
+
 	@nativeFunction(0xC345DED2, 150)
 	@U32 sceMpeg_C345DED2(@U32 address: number, @I32 mode: number) {
 		const {memory} = this.context;
@@ -840,15 +871,17 @@ enum StreamType {
 	Atrac = 1,
 	Pcm = 2,
 	Data = 3,
+	PrivateData = 5,
 	Audio = 15,
 }
 
 const streamFlagsOffset = 48;
-const mpegStreamLayouts: Partial<Record<StreamType, {offset: number; channels: number}>> = {
+const mpegStreamLayouts: Partial<Record<StreamType, {offset: number; channels: number; substreamBase?: number}>> = {
 	[StreamType.Avc]: {offset: 0x12c0, channels: 16},
 	[StreamType.Atrac]: {offset: 0x1700, channels: 32},
-	[StreamType.Pcm]: {offset: 0x1f80, channels: 16},
-	[StreamType.Data]: {offset: 0x23c0, channels: 16},
+	[StreamType.Pcm]: {offset: 0x1f80, channels: 16, substreamBase: 0x10},
+	[StreamType.Data]: {offset: 0x23c0, channels: 16, substreamBase: 0x20},
+	[StreamType.PrivateData]: {offset: 0x2800, channels: 32, substreamBase: 0x80},
 	[StreamType.Audio]: {offset: 0x1700, channels: 32},
 };
 
@@ -912,10 +945,27 @@ class Mpeg {
 		const id = this.streamAddress(type, num);
 		if (!this.streams.has(id)) {
 			if (type === StreamType.Avc) this.memory.sw(id + 16, 0x7fff);
+			if (type === StreamType.PrivateData) this.initPrivateDataStream(id, num);
 			this.memory.writeInt32(id + streamFlagsOffset, 0);
 			this.streams.set(id, this.openTrack(type, num));
 		}
 		return id;
+	}
+
+	private initPrivateDataStream(id: number, channel: number) {
+		this.memory.memset(id, 0, 0x44);
+		this.memory.sw(id, 0xbd800000 | (channel << 16));
+		this.memory.sw(id + 4, 0xffff0000);
+		this.memory.sw(id + 8, -1);
+		this.memory.sw(id + 16, 0x7fff);
+		this.memory.sw(id + 20, 2);
+		this.memory.sw(id + 24, 1);
+	}
+
+	private resetPrivateDataProgress(id: number) {
+		this.memory.sw(id + 24, 1);
+		this.memory.memset(id + 28, 0, 20);
+		this.memory.memset(id + 52, 0, 16);
 	}
 
 	private openTrack(type: StreamType, num: number,
@@ -933,16 +983,18 @@ class Mpeg {
 	private openReader(track: MpegTrack) {
 		const {type, num, startOffset: offset} = track;
 		const streamId = 0xe0 | num;
-		const substreamId = num | (type === StreamType.Pcm ? 0x10 : type === StreamType.Data ? 0x20 : 0);
+		const substreamId = num | (mpegStreamLayouts[type]?.substreamBase ?? 0);
 		const program = new PsmfProgramReader(this.programEnd(offset) - offset, Mpeg.readProgram({mpeg: this, track, offset}),
 			Mpeg.notePacket({mpeg: this, track, streamId, audioId: substreamId, foundTrack: false}));
 		if (track.video) track.reader = new PsmfVideoReader(program, streamId);
 		else if (type === StreamType.Pcm) track.reader = new PsmfPcmReader(program, substreamId);
 		else if (type === StreamType.Data) track.reader = new PsmfUserdataReader(program, substreamId);
+		else if (type === StreamType.PrivateData) track.reader = new PsmfPrivateDataReader(program, substreamId);
 		else if (type === StreamType.Atrac || type === StreamType.Audio) track.reader = new PsmfAtracReader(program, num);
 	}
 
 	private retainsPackets(track: MpegTrack) {
+		if (track.type === StreamType.PrivateData) return true;
 		const listed = track.type === StreamType.Pcm ? this.pcmStreams :
 			track.type === StreamType.Data ? this.userdataStreams : this.audioStreams;
 		return track.video || track.requested || !listed || listed.includes(track.num);
@@ -987,6 +1039,7 @@ class Mpeg {
 		replacement.requested = track.requested;
 		replacement.needsPackets = true;
 		this.streams.set(id, replacement);
+		if (track.type === StreamType.PrivateData) this.resetPrivateDataProgress(id);
 		const flags = id + streamFlagsOffset;
 		this.memory.writeInt32(flags, this.memory.readUInt32(flags) & ~4);
 		this.updateAvailablePackets();
@@ -1009,7 +1062,10 @@ class Mpeg {
 		this.bytesWritten = 0;
 		this.bufferedPackets = 0;
 		if (this.ring) this.ring.packetsRead = this.ring.packetsWritten = this.ring.packetsAvail = 0;
-		for (const [id, track] of streams) this.streams.set(id, this.openTrack(track.type, track.num));
+		for (const [id, track] of streams) {
+			if (track.type === StreamType.PrivateData) this.resetPrivateDataProgress(id);
+			this.streams.set(id, this.openTrack(track.type, track.num));
+		}
 	}
 
 	close() {
@@ -1211,7 +1267,7 @@ class MpegTrack {
 	requested = false;
 	needsPackets = false;
 	get video() { return this.type === StreamType.Avc; }
-	reader?: PsmfVideoReader | PsmfAtracReader | PsmfPcmReader | PsmfUserdataReader;
+	reader?: PsmfVideoReader | PsmfAtracReader | PsmfPcmReader | PsmfUserdataReader | PsmfPrivateDataReader;
 	audio?: Atrac3plusDecoder;
 	next?: PsmfAccessUnit;
 	ended = false;
