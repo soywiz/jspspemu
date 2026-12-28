@@ -2,7 +2,10 @@ import type {CpuState} from '../../core/cpu/cpu_core';
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import type {EmulatorContext} from '../../emu/context';
 import {OutOfMemoryError} from '../manager/memory';
-import {CPUSTATE, I32, nativeFunction, STRING, U32} from '../utils';
+import type {Thread} from '../manager/thread';
+import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32} from '../utils';
+import {KDebugForKernel} from './KDebugForKernel';
+import {LoadExecForKernel} from './LoadExecForKernel';
 import {SysclibForUser} from './SysclibForUser';
 
 export class SystemCtrlForKernel {
@@ -44,6 +47,24 @@ export class SystemCtrlForKernel {
             if (thread.name === name) return id;
         }
         return -1;
+    }
+
+    @nativeFunction(0x22A45DB7, 150)
+    @I32 sctrlHENIsToolKit() {
+        const debug = this.context.moduleManager.getByName('KDebugForKernel').getInstance(KDebugForKernel)!;
+        return debug.sceKernelIsDevelopmentToolMode() ? 2 : debug.sceKernelIsToolMode();
+    }
+
+    @nativeFunction(0x2D10FB28, 150)
+    @I32 sctrlKernelLoadExecVSHWithApitype(@I32 _apiType: number, @STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
+        return this.sctrlKernelLoadExecVSHMs2(path, params, thread);
+    }
+
+    @nativeFunction(0xABA7F1B0, 150)
+    @nativeFunction(0xAF22D576, 150)
+    @I32 sctrlKernelLoadExecVSHMs2(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
+        const loadExec = this.context.moduleManager.getByName('LoadExecForKernel').getInstance(LoadExecForKernel)!;
+        return loadExec.sceKernelLoadExecVSHMs2(path, params, thread);
     }
 
     @nativeFunction(0x17691875, 150)

@@ -16,6 +16,9 @@ describe('PSP kernel debug exports', () => {
                 assert.equal(debug(nid, 64), SceKernelErrors.ERROR_ERROR);
             }
             assert.equal(debug(0x47570AC5), 0);
+            assert.equal(debug(0xACF427DC), debug(0x86010FCB, 30));
+            assert.equal(call('SystemCtrlForKernel', 0x22A45DB7), 0);
+            assert.equal(call('SystemCtrlForUser', 0x22A45DB7), 0);
             assert.equal(debug(0xB41E2430), 0);
             assert.equal(debug(0x27B23800), 1);
         });

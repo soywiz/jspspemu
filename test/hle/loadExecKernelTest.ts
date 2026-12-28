@@ -10,7 +10,7 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel LoadExec', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        for (const buffered of [false, true]) it(`replaces the runtime from ${buffered ? 'guest memory' : 'a VSH file'} on the ${backend}`, async () => {
+        for (const source of ['a VSH file', 'guest memory', 'SystemCtrl']) it(`replaces the runtime from ${source} on the ${backend}`, async () => {
             const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -26,15 +26,16 @@ describe('PSP kernel LoadExec', () => {
                 const path = 0x08830000, parameters = path + 64, argumentsAddress = parameters + 64;
                 memory.getPointerStream(argumentsAddress)!.writeStringz('test argument');
                 memory.getPointerStream(parameters)!.writeUInt32(48).writeUInt32(14).writeUInt32(argumentsAddress);
-                const exec = async (nid: number, ...args: number[]) => {
-                    call('LoadExecForKernel', nid, ...args);
+                const invoke = async (library: string, nid: number, ...args: number[]) => {
+                    call(library, nid, ...args);
                     const wait = thread.waitingPromise;
                     if (wait) await new Promise((resolve, reject) => wait.thenFast(resolve, reject));
                     return thread.state.V0 >>> 0;
                 };
+                const exec = (nid: number, ...args: number[]) => invoke('LoadExecForKernel', nid, ...args);
                 const image = 0x08900000;
                 let launch: () => Promise<number>;
-                if (buffered) {
+                if (source === 'guest memory') {
                     const nid = 0xBEF585EC;
                     assert.equal(await exec(nid, 0, image, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
                     assert.equal(await exec(nid, executable.byteLength, 0, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
@@ -45,6 +46,17 @@ describe('PSP kernel LoadExec', () => {
                     context.fileManager.host0Directory = new Uri('disc0:/keep');
                     memory.writeBytes(image, executable);
                     launch = () => exec(nid, executable.byteLength, image, parameters);
+                } else if (source === 'SystemCtrl') {
+                    memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
+                    for (const nid of [0xABA7F1B0, 0xAF22D576]) {
+                        assert.equal(await invoke('SystemCtrlForKernel', nid, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                    }
+                    const nid = 0x2D10FB28, apiType = 0x120;
+                    assert.equal(await invoke('SystemCtrlForKernel', nid, apiType, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                    assert.equal(await invoke('SystemCtrlForUser', nid, apiType, 0, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                    assert.equal(emulator.context, context);
+                    memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
+                    launch = () => invoke('SystemCtrlForUser', nid, apiType, path, parameters);
                 } else {
                     memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
                     for (const nid of [0x28D0D249, 0xD940C83C, 0xF9CFCF2F]) {
@@ -69,7 +81,7 @@ describe('PSP kernel LoadExec', () => {
                 };
                 await launch();
                 assert.ok(emulator.context !== context);
-                if (buffered) {
+                if (source === 'guest memory') {
                     assert.equal(emulator.context.gameId, 'SIMPLE');
                     assert.equal(emulator.context.executablePath, 'ms0:/PSP/GAME/virtual/EBOOT.ELF');
                     assert.equal(emulator.context.fileManager.host0Directory?.path, 'disc0:/keep');

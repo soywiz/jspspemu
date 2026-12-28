@@ -38,6 +38,9 @@ export class KDebugForKernel {
 	@nativeFunction(0x47570AC5, 150)
 	@I32 sceKernelIsToolMode() { return this.sceKernelDipsw(30) | this.sceKernelDipsw(28); }
 
+	@nativeFunction(0xACF427DC, 150)
+	@I32 sceKernelIsDevelopmentToolMode() { return this.sceKernelDipsw(30); }
+
 	@nativeFunction(0xB41E2430, 150)
 	@I32 sceKernelIsDVDMode() { return Number(retailBoot.discMode === 'dvd'); }
 
