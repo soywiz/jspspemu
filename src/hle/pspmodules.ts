@@ -54,6 +54,7 @@ import * as sceNetInet from './module/sceNetInet';
 import * as sceNetResolver from './module/sceNetResolver';
 import * as sceNp from './module/sceNp';
 import * as sceNpAuth from './module/sceNpAuth';
+import * as sceNpMatching2 from './module/sceNpMatching2';
 import * as sceNpService from './module/sceNpService';
 import * as sceOpenPSID from './module/sceOpenPSID';
 import {sceP3da} from './module/sceP3da';
@@ -184,6 +185,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNetResolver);
 	manager.registerModule(sceNp);
 	manager.registerModule(sceNpAuth);
+	manager.registerModule(sceNpMatching2);
 	manager.registerModule(sceNpService);
 	manager.registerModule(sceOpenPSID);
 	manager.registerReexports('sceOpenPSID_driver', 'sceOpenPSID', [0xC69BEBCE]);
