@@ -15,6 +15,8 @@ const maxPatchVertices = 65536;
 // Evicting the first rows before the next list makes a sequential scan miss again.
 const maxCacheBytes = 8 * 1024 * 1024;
 const maxCachedPatches = 1024;
+const positionGrid = Float64Array.from({length: 256}, (_, exponent) => 2 ** (exponent - 142));
+const inversePositionGrid = Float64Array.from({length: 256}, (_, exponent) => 2 ** (142 - exponent));
 
 interface PatchMesh {
     vertices: Uint8Array;
@@ -41,8 +43,8 @@ function lerpPosition(a: number, b: number, t: number) {
     const exponent = Math.max((MathFloat.reinterpretFloatAsInt(a) >>> 23) & 255,
         (MathFloat.reinterpretFloatAsInt(b) >>> 23) & 255);
     if (exponent === 0) return 0;
-    const grid = MathFloat.scalb(1, exponent - 142);
-    return lerpFixed(Math.trunc(a / grid), Math.trunc(b / grid), t) * grid;
+    const inverse = inversePositionGrid[exponent];
+    return lerpFixed(Math.trunc(a * inverse), Math.trunc(b * inverse), t) * positionGrid[exponent];
 }
 
 interface PatchSample {

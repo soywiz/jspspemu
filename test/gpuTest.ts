@@ -7040,6 +7040,34 @@ describe('gpu', () => {
         });
     });
 
+    it('keeps the GE position rounding at each patch stage without recalculating the exponent scale', () => {
+        const patches = new PatchBuffer(), state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        state.data[GpuOpCodes.PATCHDIVISION] = 0x0202;
+        const format = new VertexInfo().setState(state);
+        const controls = new Float32Array(16 * 3);
+        const xs = [0.125, -8, 1024, -0.5];
+        for (let row = 0; row < 4; row++) {
+            for (let column = 0; column < 4; column++) {
+                controls.set([xs[column], row * 8, 2 ** (column - 130)], (row * 4 + column) * 3);
+            }
+        }
+        const scale = MathFloat.scalb;
+        let calculations = 0;
+        const mesh = Object_definePropertyTemporarilly(MathFloat, 'scalb', {configurable: true, value: (value: number, power: number) => {
+            calculations++;
+            return scale(value, power);
+        }}, () => patches.tessellate(state, format, new Uint8Array(controls.buffer), 4, 4));
+        state.data[GpuOpCodes.VERTEXTYPE] = mesh.vertexType;
+        const tessellated = new VertexInfo().setState(state);
+        const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength);
+        const center = 4 * tessellated.size + tessellated.positionOffset;
+        assert.equal(vertices.getFloat32(center, true), 380.953125);
+        assert.equal(vertices.getFloat32(center + 4, true), 12);
+        assert.equal(vertices.getFloat32(center + 8, true), 0);
+        assert.equal(calculations, 0);
+    });
+
     it('discards projected patches only when a whole mesh lies beyond a common GE clip plane', () => {
         const patches = new PatchBuffer(), state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
