@@ -23,6 +23,9 @@ interface ModuleThreadOptions {
 }
 
 export class ModuleMgrForUser {
+	private startModuleHandler = 0;
+	private static readonly finishStartModuleHandler = registerStateCallback('modules.finishStartModuleHandler', () => {})(undefined);
+
 	private static readonly finishModuleLoad = registerStateCallback('modules.finishLoad', (
 		{module, data, fromTop, thread}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean, thread: Thread},
 	) => module.loadModuleData(data, fromTop, thread));
@@ -49,6 +52,12 @@ export class ModuleMgrForUser {
 	});
 
 	constructor(private context: EmulatorContext) { }
+
+	replaceStartModuleHandler(address: number) {
+		const previous = this.startModuleHandler;
+		this.startModuleHandler = address;
+		return previous;
+	}
 
 	@nativeFunction(0xD1FF982A, 150)
 	@nativeFunction(0xE5D6087B, 660)
@@ -389,6 +398,10 @@ export class ModuleMgrForUser {
 				id, module, selfExitCode, resolve});
 		});
 		worker.start();
+		if (starting && this.startModuleHandler) {
+			const descriptor = moduleManager.getGuestModuleDescriptor(id);
+			if (descriptor) worker.beginCallback(this.startModuleHandler, [descriptor], ModuleMgrForUser.finishStartModuleHandler);
+		}
 		const syscall = starting ? 'sceKernelStartModule' : unloading ? 'sceKernelStopUnloadSelfModule' : 'sceKernelStopModule';
 		return new WaitingThreadInfo(syscall, worker, promise, AcceptCallbacks.NO, Compensate.NO).asInternal();
 	}

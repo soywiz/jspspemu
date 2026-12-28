@@ -6,12 +6,19 @@ import type {Thread} from '../manager/thread';
 import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32} from '../utils';
 import {KDebugForKernel} from './KDebugForKernel';
 import {LoadExecForKernel} from './LoadExecForKernel';
+import {ModuleMgrForUser} from './ModuleMgrForUser';
 import {SysclibForUser} from './SysclibForUser';
 
 export class SystemCtrlForKernel {
     private readonly hleStubs = new Map<string, number>();
 
     constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x1C90BECB, 150)
+    @U32 sctrlHENSetStartModuleHandler(@U32 address: number) {
+        const loader = this.context.moduleManager.getByName('ModuleMgrForUser').getInstance(ModuleMgrForUser)!;
+        return loader.replaceStartModuleHandler(address);
+    }
 
     @nativeFunction(0x159AF5CC, 150)
     @U32 sctrlHENFindFunction(@STRING module: string | null, @STRING library: string | null, @U32 nid: number, @CPUSTATE state: CpuState) {

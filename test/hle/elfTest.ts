@@ -373,6 +373,67 @@ describe('elf', () => {
             }
         });
 
+        it(`runs the SystemCtrl start handler before the guest module entry point on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, threadManager} = emulator.context;
+                const files = new MemoryVfs();
+                const image = guestImage(0x08900000);
+                image.sliceFrom(0x104).writeStringz('hookchild');
+                const entry = image.sliceFrom(0x1e0);
+                // Record the descriptor the start handler stored, followed by the entry arguments.
+                for (const word of [0x3c080883, 0x8d090200, 0xad090204, 0xad040208, 0x8ca90000, 0xad09020c, 0x03e00008, 0x00001021]) {
+                    entry.writeUInt32(word);
+                }
+                files.addFile('/hookchild.elf', image.toArrayBuffer());
+                fileManager.mount('host0', files);
+                const caller = threadManager.create('Module start caller', 0, 0x20, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, emulator.context, caller.state);
+                const path = 0x08830000, args = path + 0x80, result = path + 0x200, handler = path + 0x300;
+                memory.getPointerStream(path, 64)!.writeStringz('host0:/hookchild.elf');
+                memory.sw(args, 0x72511648);
+                // The handler records its descriptor argument, clobbers a0, and returns -1.
+                const handlerCode = [0x3c080883, 0xad040200, 0x24040000, 0x03e00008, 0x2402ffff];
+                handlerCode.forEach((word, index) => memory.sw(handler + index * 4, word));
+                const register = (address: number, kernel = false) => call(kernel ? 'SystemCtrlForKernel' : 'SystemCtrlForUser', 0x1C90BECB, address);
+                const moduleCall = async (nid: number, ...arguments_: number[]) => {
+                    call('ModuleMgrForUser', nid, ...arguments_);
+                    if (caller.waitingPromise) {
+                        let deadline: number | undefined;
+                        try {
+                            await Promise.race([caller.waitingPromise, new Promise<never>((_, reject) => {
+                                deadline = window.setTimeout(() => reject(new Error(`Module syscall 0x${nid.toString(16)} did not finish`)), 3000);
+                            })]);
+                        } finally {
+                            window.clearTimeout(deadline);
+                        }
+                    }
+                    return state.V0 >>> 0;
+                };
+
+                assert.equal(register(handler), 0);
+                assert.equal(register(handler, true), handler);
+                for (const withHandler of [true, false]) {
+                    memory.memset(result, 0, 16);
+                    const id = await moduleCall(0x977DE386, path, 0, 0);
+                    const descriptor = call('LoadCoreForKernel', 0xCCE4A157, id);
+                    assert.ok(descriptor >= 0x88000000);
+                    assert.equal(await moduleCall(0x50F0C1EC, id, 4, args, 0, 0), id);
+                    assert.equal(memory.lwu(result), withHandler ? descriptor : 0);
+                    assert.equal(memory.lwu(result + 4), withHandler ? descriptor : 0);
+                    assert.equal(memory.lwu(result + 8), 4);
+                    assert.equal(memory.lwu(result + 12), 0x72511648);
+                    assert.equal(await moduleCall(0xD1FF982A, id, 0, 0, 0, 0), 0);
+                    assert.equal(await moduleCall(0x2E0911AA, id), id);
+                    assert.equal(register(0, true), withHandler ? handler : 0);
+                }
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`finds loaded PSP exports and stable HLE entry points through SystemCtrl on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
