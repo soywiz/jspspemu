@@ -82,6 +82,7 @@ async function readAsync<T>(read: PsmfRead<T>): Promise<T> {
     return step.value;
 }
 const PRIVATE_STREAM = 0xbd;
+const PRIVATE_STREAM_2 = 0xbf;
 
 export interface PsmfPacket {
     streamId: number;
@@ -109,12 +110,16 @@ class PsmfPayloadOffsets {
         this.offsets.push({elementary, program, size});
     }
 
-    consume(end: number) {
-        while (this.offsets.length > 1 && this.offsets[1].elementary < end) this.offsets.shift();
-        const start = this.offsets[0];
+    clear() { this.offsets.length = 0; }
+
+    consume(end: number, discard = true) {
+        let index = 0;
+        while (index + 1 < this.offsets.length && this.offsets[index + 1].elementary < end) index++;
+        const start = this.offsets[index];
         const endsPacket = end === start.elementary + start.size;
         // Headers and padding up to the next payload are no longer needed at a PES boundary.
-        const next = endsPacket ? this.offsets[1] : undefined;
+        const next = endsPacket ? this.offsets[index + 1] : undefined;
+        if (discard && index) this.offsets.splice(0, index);
         return {endOffset: next?.program ?? start.program + end - start.elementary, endsPacket};
     }
 }
@@ -127,6 +132,8 @@ function append(first: Uint8Array<ArrayBuffer>, second: Uint8Array<ArrayBuffer>)
     return bytes;
 }
 
+interface PsmfRecoveryPoint { offset: number; end: number; elementary: number; }
+
 /** Pulls one Annex B access unit at a time from the selected PSMF video track. */
 export class PsmfVideoReader {
     private elementary = new Uint8Array(0);
@@ -136,6 +143,8 @@ export class PsmfVideoReader {
     private readonly payloads = new PsmfPayloadOffsets();
     private hasSlice = false;
     private eof = false;
+    private recoveryPoints?: PsmfRecoveryPoint[];
+    private preparedSize?: number;
 
     constructor(private program: PsmfProgramReader, private streamId: number) { }
 
@@ -145,14 +154,15 @@ export class PsmfVideoReader {
 
     nextFrame() { return readAsync(this.readFrame()); }
 
-    *readFrame(): PsmfRead<PsmfAccessUnit | null | undefined> {
+    *readFrame(consume = true): PsmfRead<PsmfAccessUnit | null | undefined> {
         while (!this.eof) {
             const boundary = this.nextBoundary();
-            if (boundary > 0) return this.takeUnit(boundary);
+            if (boundary > 0) return this.prepareUnit(boundary, consume);
             if (this.elementary.length > MAX_AVC_UNIT_SIZE) throw new Error('PSMF AVC access unit is too large');
-            const packet = yield* this.program.readPacket();
+            const packet = yield* this.program.readPacket(!consume);
             if (packet === null) return null;
             if (!packet) this.eof = true;
+            else if (this.isRecoveryPoint(packet)) this.noteRecoveryPoint(packet);
             else if (packet.streamId === this.streamId) {
                 this.payloads.add(this.unitOffset + this.elementary.length, packet.payloadOffset, packet.payload.length);
                 if (packet.pts !== undefined) {
@@ -162,21 +172,64 @@ export class PsmfVideoReader {
             }
         }
         const boundary = this.nextBoundary();
-        if (boundary > 0) return this.takeUnit(boundary);
-        if (this.hasSlice) return this.takeUnit(this.elementary.length);
+        if (boundary > 0) return this.prepareUnit(boundary, consume);
+        if (this.hasSlice) return this.prepareUnit(this.elementary.length, consume);
     }
 
-    private takeUnit(end: number) {
-        let timestamp: typeof this.timestamps[number] | undefined;
-        // sceMpeg exposes a timestamp when the PES payload begins on the access unit boundary.
-        while (this.timestamps.length && this.timestamps[0].offset <= this.unitOffset) timestamp = this.timestamps.shift();
-        if (timestamp?.offset !== this.unitOffset) timestamp = undefined;
-        const unit = {bytes: this.elementary.subarray(0, end), ...this.payloads.consume(this.unitOffset + end),
-            pts: timestamp?.pts, dts: timestamp?.dts};
-        this.unitOffset += end;
-        this.elementary = this.elementary.subarray(end);
+    *readRecoveryPoint(): PsmfRead<PsmfRecoveryPoint | null | undefined> {
+        const point = this.recoveryPoints?.[0];
+        if (point) {
+            this.discardElementary(Math.max(0, point.elementary - this.unitOffset));
+            return point;
+        }
+        this.discardElementary(this.elementary.length);
+        this.payloads.clear();
+        while (!this.eof) {
+            const packet = yield* this.program.readPacket(true);
+            if (packet === null) return null;
+            if (!packet) this.eof = true;
+            else if (this.isRecoveryPoint(packet)) return this.noteRecoveryPoint(packet);
+        }
+    }
+
+    consumePreparedFrame() {
+        if (this.preparedSize === undefined) return;
+        const points = this.recoveryPoints;
+        while (points?.length && points[0].elementary <= this.unitOffset) points.shift();
+        this.discardElementary(this.preparedSize);
+    }
+
+    private isRecoveryPoint(packet: PsmfPacket) {
+        return packet.streamId === PRIVATE_STREAM_2 && packet.payload[0] === 1 && packet.payload[1] === this.streamId;
+    }
+
+    private noteRecoveryPoint(packet: PsmfPacket) {
+        const points = this.recoveryPoints ??= [];
+        const point = {offset: packet.payloadOffset, end: packet.payloadOffset + packet.payload.length,
+            elementary: this.unitOffset + this.elementary.length};
+        // Adjacent markers with no AVC data between them identify the same recovery boundary.
+        if (points[points.length - 1]?.elementary !== point.elementary) points.push(point);
+        else points[points.length - 1] = point;
+        return point;
+    }
+
+    private discardElementary(size: number) {
+        this.unitOffset += size;
+        if (size) this.payloads.consume(this.unitOffset);
+        while (this.timestamps.length && this.timestamps[0].offset < this.unitOffset) this.timestamps.shift();
+        this.elementary = this.elementary.subarray(size);
         this.elementaryPosition = 0;
         this.hasSlice = false;
+        this.preparedSize = undefined;
+    }
+
+    private prepareUnit(size: number, consume: boolean) {
+        // sceMpeg exposes a timestamp when the PES payload begins on the access unit boundary.
+        const timestamp = this.timestamps[0]?.offset === this.unitOffset ? this.timestamps[0] : undefined;
+        const unit = {bytes: this.elementary.subarray(0, size), ...this.payloads.consume(this.unitOffset + size, false),
+            pts: timestamp?.pts, dts: timestamp?.dts};
+        if (consume) this.discardElementary(size);
+        else this.preparedSize = size;
         return unit;
     }
 
@@ -378,7 +431,7 @@ export class PsmfProgramReader {
 
     nextPacket() { return readAsync(this.readPacket()); }
 
-    *readPacket(): PsmfRead<PsmfPacket | null | undefined> {
+    *readPacket(includePrivateStream2 = false): PsmfRead<PsmfPacket | null | undefined> {
         while (!this.eof) {
             const header = yield* this.fill(6);
             if (header === null) return null;
@@ -404,6 +457,11 @@ export class PsmfProgramReader {
             if (!filled) break;
             const head = this.position;
             this.position += packetSize;
+            if (includePrivateStream2 && code === PRIVATE_STREAM_2 && packetSize >= 9) {
+                const payloadStart = head + 6;
+                return {streamId: code, payload: this.program.subarray(payloadStart, this.position),
+                    payloadOffset: this.offset - this.program.length + payloadStart};
+            }
             if ((code !== PRIVATE_STREAM && (code & 0xf0) !== 0xe0) || packetSize < 9) continue;
             const payloadStart = head + 9 + this.program[head + 8];
             if (payloadStart >= this.position) continue;

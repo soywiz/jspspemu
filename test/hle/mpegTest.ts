@@ -88,6 +88,83 @@ describe('MPEG ring buffer', () => {
                 emulator.stop();
             }
         });
+
+        it(`advances AVC to the selected recovery packet on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('MPEG recovery point', 0, 0x20, 0x2000);
+                threadManager.dispatchEnabled = false;
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const mpeg = (nid: number, ...args: number[]) => call('sceMpeg', nid, ...args);
+                const handle = 0x08830000, ring = handle + 0x100, data = ring + 0x1000, work = 0x08900000;
+                const callback = handle + 0x200, au = callback + 0x100;
+                memory.sw(callback, 0x03e00008); // jr ra
+                memory.sw(callback + 4, 0x00a01021); // addu v0, a1, zero
+                assert.equal(mpeg(0x37295ED8, ring, 2, data, mpeg(0xD7A29F46, 2), callback, 0), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, sceMpeg.MPEG_MEMSIZE, ring, 512, 0, 0), 0);
+                const video = mpeg(0x42560F23, handle, 0, 0);
+                const audio = mpeg(0x42560F23, handle, 1, 0);
+                const advance = () => mpeg(0x3C37A7A6, handle, video);
+                const picture = (pts: number, singleFrame = false) => {
+                    const slice = [0, 0, 1, 0x65, 0x80, pts];
+                    const payload = singleFrame ? slice : [...slice, 0, 0, 1, 0x09, 0xf0, ...slice];
+                    return [0, 0, 1, 0xe0, 0, payload.length + 8, 0x80, 0x80, 5, 0x21, 0, 1, 0, pts * 2 + 1, ...payload];
+                };
+                const marker = (channel: number) => [0, 0, 1, 0xbf, 0, 3, 1, 0xe0 + channel, 0];
+                const put = (sector: number, content: number[]) => {
+                    const bytes = memory.getPointerU8Array(data + sector * 2048, 2048);
+                    bytes.fill(0xff);
+                    bytes.set(content);
+                    mpeg(0xB240A59E, ring, 1, 1);
+                    for (let step = 0; thread.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(thread.inCallback, false);
+                    assert.equal(state.V0, 1);
+                };
+
+                assert.equal(mpeg(0x3C37A7A6, handle, audio), SceKernelErrors.ERROR_MPEG_INVALID_VALUE);
+                assert.equal(mpeg(0x591A4AA2, handle, audio), 0);
+                memory.sw(video + 16, 3);
+                memory.sw(video + 44, 99);
+                memory.sw(video + 48, 0x84);
+                assert.equal(advance(), SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA);
+                assert.equal(memory.lwu(video + 16), 0x7fff);
+                assert.equal(memory.lwu(video + 44), 0);
+                assert.equal(memory.lwu(video + 48), 0x80);
+
+                put(0, [...picture(10), ...marker(1)]);
+                assert.equal(mpeg(0xFE246728, handle, video, au, 0), 0);
+                assert.equal(memory.lwu(au + 4), 10);
+                assert.equal(advance(), SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA);
+                assert.equal(mpeg(0xFE246728, handle, video, au + 0x20, 0), SceKernelErrors.ERROR_MPEG_NO_DATA);
+
+                put(1, [...picture(20), ...marker(0)]);
+                assert.equal(advance(), 0);
+                assert.equal(advance(), 0);
+                put(0, picture(30));
+                // This fixture disables delayed guest calls. The first call fills the prefetch slot.
+                assert.equal(mpeg(0xFE246728, handle, video, au + 0x40, 0), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.equal(mpeg(0xFE246728, handle, video, au + 0x40, 0), 0);
+                assert.equal(memory.lwu(au + 0x44), 30);
+                assert.equal(advance(), SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA);
+
+                // This put prefetches an old frame and reads the marker while locating its end.
+                put(1, [...picture(40, true), ...marker(0), ...picture(50)]);
+                assert.equal(advance(), 0);
+                assert.equal(mpeg(0xFE246728, handle, video, au + 0x60, 0), SceKernelErrors.ERROR_MPEG_NO_DATA);
+                assert.equal(mpeg(0xFE246728, handle, video, au + 0x60, 0), 0);
+                assert.equal(memory.lwu(au + 0x64), 50);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
     }
 
     it('queries elementary stream sizes through the PCM, userdata and ATRAC imports', () => {

@@ -465,6 +465,11 @@ export class sceMpeg {
 		return this.getAu(mpegAddr, streamId, auAddr, attributes, true, thread);
 	}
 
+	@nativeFunction(0x3C37A7A6, 150, {disableInsideInterrupt: true})
+	@U32 sceMpegNextAvcRpAu(@U32 mpegAddr: number, @U32 streamId: number) {
+		return this.getMpeg(mpegAddr)?.nextAvcRecoveryPoint(streamId) ?? SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+	}
+
 	@nativeFunction(0xE1CE83A7, 150)
 	@U32 sceMpegGetAtracAu(@U32 mpegAddr: number, @U32 streamId: number, @U32 auAddr: number, @PTR attributes: Stream | null,
 		@THREAD thread: Thread) {
@@ -1047,8 +1052,27 @@ class Mpeg {
 		return offset === undefined ? undefined : Math.floor((track.startOffset + offset) / sceMpeg.RING_BUFFER_PACKET_SIZE);
 	}
 
+	nextAvcRecoveryPoint(id: number) {
+		const track = this.streams.get(id);
+		if (!this.ring || !track || !(track.reader instanceof PsmfVideoReader)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const step = track.reader.readRecoveryPoint().next();
+		if (!step.done) throw new Error('Unexpected asynchronous MPEG ring read');
+		const point = step.value;
+		track.next = undefined;
+		track.needsPackets = point === null;
+		track.ended = point === undefined;
+		track.consumePendingPackets(point?.offset ?? Infinity);
+		this.consumeThrough(track, point?.end ?? Math.min(this.bytesWritten, this.programEnd(track.startOffset)) - track.startOffset);
+		this.memory.sw(id + 16, 0x7fff);
+		this.memory.sw(id + 44, 0);
+		const flags = id + streamFlagsOffset;
+		this.memory.sw(flags, this.memory.lwu(flags) & ~4);
+		return point ? 0 : SceKernelErrors.ERROR_MPEG_NO_NEXT_DATA;
+	}
+
 	consumeAu(track: MpegTrack, unit: PsmfAccessUnit) {
 		track.next = undefined;
+		if (track.reader instanceof PsmfVideoReader) track.reader.consumePreparedFrame();
 		track.consumePendingPackets(unit.endOffset);
 		this.consumeThrough(track, unit.endOffset);
 		// A partial following unit must not release its sector during this call.
@@ -1159,7 +1183,7 @@ class MpegTrack {
 		if (!this.reader || !this.active || this.ended || this.next) return;
 		let read;
 		try {
-			read = this.reader.readFrame().next();
+			read = this.reader instanceof PsmfVideoReader ? this.reader.readFrame(false).next() : this.reader.readFrame().next();
 		} catch {
 			this.ended = true;
 			return;
