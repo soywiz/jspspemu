@@ -9,6 +9,37 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel thread exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`exits through the ThreadMan return import using v0 on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const parent = threadManager.create('Exit status observer', 0, 0x20, 0x2000, PspThreadAttributes.User);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, parent.state);
+                const guest = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const entry = 0x08830000, name = entry + 32;
+                memory.getPointerU32Array(entry, 8).set([0x03e00008, 0]);
+                memory.getPointerStream(name, 32)!.writeStringz('thread return');
+                for (const [result, expected] of [[73, 73], [-73, SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT]]) {
+                    const id = guest(0x446D8DE6, name, entry, 0x30, 0x1000, PspThreadAttributes.User, 0);
+                    assert.equal(guest(0xF475845D, id, 0, 0), 0);
+                    const child = threadManager.threadUids.get(id)!;
+                    threadManager.switchTo(child);
+                    child.state.V0 = result;
+                    syscallFixture(interpreted, emulator.context, child.state).call('ThreadManForUser', 0x532A522E, 99);
+                    assert.equal(child.status, ThreadStatus.DORMANT);
+                    threadManager.switchTo(parent);
+                    assert.equal(guest(0x3B183E26, id), expected);
+                    assert.equal(guest(0x9FA03CD3, id), 0);
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`delivers kernel thread lifecycle events through ordinary guest thread syscalls on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

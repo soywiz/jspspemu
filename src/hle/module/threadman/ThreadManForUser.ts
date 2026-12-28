@@ -9,7 +9,7 @@ import {SceKernelErrors} from "../../SceKernelErrors";
 import {EmulatorContext} from "../../../emu/context";
 import {PspThreadAttributes, Thread, ThreadEvent, ThreadEventTarget, ThreadWaitType} from "../../manager/thread";
 import {KernelObjectType} from "../../manager/kernelobjects";
-import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
+import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
 import {CpuState} from "../../../core/cpu/cpu_core";
 
@@ -309,6 +309,11 @@ export class ThreadManForUser {
         if (priority === current.priority && !current.manager.needsRotation(current)) return 0;
         current.manager.rotateReadyQueue(current, priority);
         return current.rescheduleAfterWake(true);
+    }
+
+    @nativeFunction(0x532A522E, 150)
+    @VOID _sceKernelExitThread(@THREAD thread: Thread) {
+        thread.exit(thread.state.V0 | 0, '_sceKernelExitThread');
     }
 
 	@nativeFunction(0xAA73C935, 150)

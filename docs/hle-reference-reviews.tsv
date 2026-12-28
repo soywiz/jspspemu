@@ -336,7 +336,7 @@ SysMemUserForUser	0xD8DE5C1E	Reference placeholder	Both pinned handlers return a
 scePopsMan	0xE7F06E2B	Different firmware library	The POPS export resolves in sceMeAudio on 6.60. Jpcsp lists the GE stall-address write under its scePopsMan Java class.
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
 ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
-ThreadManForUser	0x532A522E	Missing firmware export	The firmware export is in ThreadManForUser. Jpcsp takes the thread entry result from v0. JSPspEmu handles the normal return through an internal sentinel and has no import for the NID.
+ThreadManForUser	0x532A522E	Verified local behavior	The firmware export is in ThreadManForUser. The import takes the thread entry result from v0, following Jpcsp, and uses the existing thread exit lifecycle.
 UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 UtilsForUser	0x80001C4C	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 sceDdrdb	0xF013F8BF	Reference placeholder	Both pinned handlers return success without verifying the provided signature.
