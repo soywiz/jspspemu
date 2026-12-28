@@ -32,6 +32,9 @@ const dmacPlusBusClock = 1 << 4;
 const avcPower = 1 << 2;
 const mediaEngineEntry = 0xbfc00040;
 const haltOpcode = 0x70000000;
+const bootReadyMailbox = 0x700;
+const bootReady = -4;
+const bootstrap = [0x3c1abfc0, 0x241bfffc, 0xaf5b0700, haltOpcode];
 const engineClockMHz = 222;
 const sliceMicroseconds = 64;
 export const mediaCodecMemoryStart = 0x0018ea90;
@@ -92,6 +95,8 @@ class MediaEngineMemory extends Memory {
 
 export class MediaEngine implements WordMmio {
     private static readonly runSlice = registerStateCallback('mediaEngine.runSlice', (engine: MediaEngine) => engine.run());
+    // Keep the reset template and its host instruction cache across save-state restores.
+    private static readonly resetStates = new WeakMap<MediaEngine, CpuState>();
     private readonly boot = new Int32Array(0x100000 / 4);
     private readonly system = new Int32Array(0x100 / 4);
     private readonly protection = new Int32Array(0x50 / 4);
@@ -102,14 +107,32 @@ export class MediaEngine implements WordMmio {
     private state?: CpuState;
     private cancelSlice?: () => void;
     private time = 0;
+    private bootMode = 2;
 
     constructor(memory: Memory, private readonly syscalls: SyscallManager, private readonly clock: KernelClock, audio: PspAudio) {
         this.memory = new MediaEngineMemory(memory, this);
         this.audioFifo = new AudioFifo(audio);
+        MediaEngine.resetStates.set(this, new CpuState(this.memory, this.syscalls, new CpuConfig(true)));
         // HLE bootstrap used until software installs its own reset program. Publish
         // the firmware's ready mailbox value before parking the secondary CPU.
-        this.boot.set([0x3c1abfc0, 0x241bfffc, 0xaf5b0700, haltOpcode], 0x40 / 4);
-        this.boot[0x700 / 4] = -4;
+        this.boot.set(bootstrap, 0x40 / 4);
+        this.boot[bootReadyMailbox / 4] = bootReady;
+    }
+
+    get supportsExtendedAac() { return this.bootMode === 3; }
+    private get resetState() { return MediaEngine.resetStates.get(this)!; }
+    get cpuConfig() { return this.resetState.config; }
+    get instructionCache() { return this.resetState.icache; }
+
+    bootFirmware(mode: number) {
+        const address = sysregAddress + resetRegister;
+        const reset = this.system[resetRegister >>> 2];
+        this.writeWord(address, reset | resetMediaEngine);
+        this.bootMode = mode;
+        this.boot.set(bootstrap, 0x40 / 4);
+        this.boot[bootReadyMailbox / 4] = 0;
+        this.writeWord(address, reset & ~resetMediaEngine);
+        return sliceMicroseconds;
     }
 
     allocateMemory(size: number, clear = false) {
@@ -241,7 +264,7 @@ export class MediaEngine implements WordMmio {
                 this.cancelSlice = undefined;
                 this.state = undefined;
             } else if (previous & resetMediaEngine) {
-                this.state = new CpuState(this.memory, this.syscalls, new CpuConfig(true));
+                this.state = this.resetState.clone();
                 this.state.setPC(mediaEngineEntry);
                 this.interruptMask = 0;
                 this.time = this.clock.microseconds;

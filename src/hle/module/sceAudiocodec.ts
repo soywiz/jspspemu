@@ -160,7 +160,9 @@ export class sceAudiocodec {
             case aac: {
                 const rate = memory.readUInt32(address + 0x28);
                 if (mono || !aacRates.includes(rate)) return codecUnsupported;
-                if (memory.readUInt16(address + 0x2c)) return this.wait(thread, 230, codecUnsupported);
+                if (memory.readUInt16(address + 0x2c) && !this.context.mediaEngine?.supportsExtendedAac) {
+                    return this.wait(thread, 230, codecUnsupported);
+                }
                 this.decoders.set(key, {format: aac, decoder: new AacFrameDecoder(rate), preroll: 2});
                 return this.wait(thread, 230, 0);
             }

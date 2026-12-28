@@ -1,10 +1,91 @@
-import type {Memory} from '../../src/core/memory';
+import {create, Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {downloadFileAsync} from '../../src/global/async';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
+
+describe('PSP Media Engine boot', () => {
+    for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
+        for (const slim of [false, true]) {
+            it(`boots the PSP-${slim ? '2000' : '1000'} Media Engine and selects AAC capabilities on the ${backend}`, () => {
+                const emulator = new Emulator(create(slim ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE));
+                emulator.cpuConfig.backend = mode;
+                emulator.start();
+                const {threadManager} = emulator.context;
+                const resumeScheduler = threadManager.pauseForSnapshot();
+                try {
+                    const {clock} = threadManager;
+                    clock.leaveIdle();
+                    const thread = threadManager.create('Media Engine boot', 0, 0x20, 0x2000);
+                    const {call, memory, state} = syscallFixture(emulator.interpreted, emulator.context, thread.state);
+                    const run = (library: string, nid: number, ...args: number[]) => {
+                        call(library, nid, ...args);
+                        clock.advanceMicroseconds(4000);
+                        while (clock.runDue()) { }
+                        Microtask.execute();
+                        return state.V0 >>> 0;
+                    };
+                    const boot = (mode: number, nid = 0x5DFF5C50) => run('sceMeCore_driver', nid, mode);
+                    const reset = 0xbc10004c, entry = 0xbfc00040, mailbox = 0xbfc00700;
+                    const setup = [0x3c1abfc0, 0x241b007b, 0xaf5b0700, 0x70000000];
+                    setup.forEach((word, index) => memory.sw(entry + index * 4, word));
+                    memory.sw(reset, 0x84);
+                    memory.sw(reset, 0x80);
+                    const codec = 0x08830000, input = 0x08831000, output = 0x08832000;
+                    const aac = 0x1003, unsupported = 0x807f00ff;
+                    const init = () => run('sceAudiocodec', 0x5B37EB1D, codec, aac);
+                    memory.sw(codec + 0x28, 44100);
+                    memory.sb(codec + 0x2d, 1);
+                    assert.equal(init(), unsupported);
+                    assert.equal(memory.lw(mailbox), 123);
+                    for (const invalid of [-1, 0, 5]) {
+                        assert.equal(boot(invalid), SceKernelErrors.ERROR_INVALID_INDEX);
+                        assert.equal(memory.lw(mailbox), 123);
+                        assert.equal(memory.lwu(entry + 4), setup[1]);
+                    }
+
+                    for (const nid of [0x051C1601, 0x3A2E60BB, 0x47DB48C2, 0x5DFF5C50,
+                        0x8988AD49, 0x99E4DBFA, 0xC287AD90, 0xD857CF93]) {
+                        memory.sw(mailbox, 123);
+                        assert.equal(boot(3, nid), 0);
+                        assert.equal(memory.lw(mailbox), -4);
+                        assert.equal(memory.lwu(reset), 0x80);
+                    }
+                    for (const selected of [1, 4]) {
+                        assert.equal(boot(selected), 0);
+                        assert.equal(init(), slim ? 0 : unsupported);
+                    }
+                    assert.equal(boot(2), 0);
+                    assert.equal(init(), unsupported);
+                    assert.equal(boot(3), 0);
+                    memory.sb(codec + 0x2c, 1);
+                    assert.equal(init(), 0);
+                    assert.equal(run('sceAudiocodec', 0x9D3F790C, codec, aac), 0);
+                    assert.equal(run('sceAudiocodec', 0x3A20A200, codec, aac), 0);
+
+                    // Raw stereo AAC-LC silence, encoded from FFmpeg's anullsrc.
+                    memory.writeUint8Array(input, Uint8Array.of(0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c));
+                    memory.sw(codec + 0x18, input);
+                    memory.sw(codec + 0x20, output);
+                    memory.memset(output - 1, 0xa5, 4098);
+                    for (let frame = 0; frame < 3; frame++) {
+                        assert.equal(run('sceAudiocodec', 0x70A703F8, codec, aac), 0);
+                        assert.equal(memory.lwu(codec + 0x1c), 6);
+                        assert.equal(memory.lwu(codec + 0x24), frame < 2 ? 0 : 4096);
+                    }
+                    assert.ok(memory.readBytes(output, 4096).every(byte => byte === 0));
+                    assert.equal(memory.lbu(output - 1), 0xa5);
+                    assert.equal(memory.lbu(output + 4096), 0xa5);
+                } finally {
+                    resumeScheduler();
+                    emulator.stop();
+                }
+            });
+        }
+    }
+});
 
 describe('PSP Media Engine memory', () => {
     for (const interpreted of [false, true]) {

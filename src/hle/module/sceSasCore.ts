@@ -5,6 +5,7 @@ import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Sample} from "../../core/audio";
 import {Memory} from "../../core/memory";
+import {pspModelForMemory} from "../../core/psp_model";
 import {SasNoise} from "../../core/sas_noise";
 import {SasReverb} from "../../core/sas_reverb";
 import {VagSoundSource} from "../../format/vag";
@@ -388,6 +389,21 @@ export class sceSasCore {
 
 export class sceMeCore_driver {
 	constructor(private readonly context: EmulatorContext) { }
+
+	@nativeFunction(0x47DB48C2, 150)
+	@nativeFunction(0xC287AD90, 371)
+	@nativeFunction(0xD857CF93, 380)
+	@nativeFunction(0x8988AD49, 395)
+	@nativeFunction(0x051C1601, 500)
+	@nativeFunction(0x3A2E60BB, 620)
+	@nativeFunction(0x99E4DBFA, 635)
+	@nativeFunction(0x5DFF5C50, 660)
+	@I32 sceMeBootStart(@I32 mode: number, @THREAD thread: Thread) {
+		if (mode < 1 || mode > 4) return SceKernelErrors.ERROR_INVALID_INDEX;
+		const {mediaEngine, memory} = this.context;
+		const bootMode = pspModelForMemory(memory).series >= 2 && mode !== 2 ? 3 : mode;
+		return thread.runKernelWork(mediaEngine.bootFirmware(bootMode), 0);
+	}
 
 	@nativeFunction(0x3D5F109C, 103)
 	@nativeFunction(0xD1EA3DFD, 103)

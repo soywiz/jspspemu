@@ -205,6 +205,7 @@ export class Emulator {
     private stateReferences() {
         return {
             canvas: this.canvas, webgpuCanvas: this.webgpu_canvas, symbols: this.context.symbolLookup, cpuConfig: this.cpuConfig,
+            mediaEngineCpuConfig: this.context.mediaEngine.cpuConfig, mediaEngineInstructionCache: this.context.mediaEngine.instructionCache,
             gpuStats: this.gpuStats, drawBatches: this.gpu.onDrawBatches, storage: this.storageVfs,
             audioStart: this.audio.onStart, audioStop: this.audio.onStop, audioData: this.audio.onPlayDataAsync,
             stdout: this.context.onStdout, stderr: this.context.onStderr, exitPromise: this.threadManager.exitPromise,

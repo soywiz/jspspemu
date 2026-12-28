@@ -9,7 +9,7 @@ import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
 import {registerStateCallback, restoreStateCallback} from "../src/global/state_callback";
 import {Stream} from "../src/global/stream";
-import {AcceptCallbacks, CpuBreakException, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
+import {AcceptCallbacks, CpuBreakException, Microtask, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
 import {sceImpose} from "../src/hle/module/sceImpose";
@@ -253,6 +253,43 @@ describe('save states', () => {
             assert.equal(restored.context.threadManager.systemCounters.threadSwitches, 41);
         } finally {
             original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('resumes an in-progress Media Engine boot and preserves AAC mode in portable states', () => {
+        const source = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const mailbox = 0xbfc00700, params = 0x08830000;
+            const manager = source.context.threadManager;
+            manager.clock.leaveIdle();
+            const bootThread = manager.create('Media Engine boot', 0, 0x20, 0x2000);
+            const {call, memory} = syscallFixture(false, source.context, bootThread.state);
+            memory.sw(params + 0x28, 44100);
+            memory.sb(params + 0x2c, 1);
+            assert.equal(call('sceMeCore_driver', 0x5DFF5C50, 3), 0);
+            assert.equal(memory.lw(mailbox), 0);
+            const bytes = encodeState(source.context, source.bindings, 'me-boot', 0, false, undefined,
+                source.manager.initializedModules);
+
+            restored.emulator.cpuConfig.backend = 'wasm';
+            restored.manager.getByName('sceMeCore_driver');
+            decodeState(bytes, restored.bindings, 'me-boot').restore();
+            const {threadManager, memory: restoredMemory} = restored.context;
+            const {clock} = threadManager;
+            assert.equal(restoredMemory.lw(mailbox), 0);
+            clock.advanceMicroseconds(4000);
+            while (clock.runDue()) { }
+            assert.equal(restoredMemory.lw(mailbox), -4);
+            const thread = threadManager.create('restored AAC init', 0, 0x20, 0x2000);
+            const guest = syscallFixture(false, restored.context, thread.state);
+            guest.call('sceAudiocodec', 0x5B37EB1D, params, 0x1003);
+            clock.advanceMicroseconds(4000);
+            while (clock.runDue()) { }
+            Microtask.execute();
+            assert.equal(thread.state.V0, 0);
+        } finally {
+            source.emulator.stop();
             restored.emulator.stop();
         }
     });
