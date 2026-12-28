@@ -3,6 +3,7 @@ import type {Thread} from '../manager/thread';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, STRING, THREAD, U32, nativeFunction} from '../utils';
 import {LoadExecForUser} from './LoadExecForUser';
+import {LoadExecApiType} from '../loadExecApiType';
 
 export class LoadExecForKernel {
     constructor(private readonly context: EmulatorContext) { }
@@ -11,20 +12,24 @@ export class LoadExecForKernel {
         return this.context.moduleManager.getByName('LoadExecForUser').getInstance(LoadExecForUser)!;
     }
 
+    loadExecutableWithApiType(apiType: number, path: string | null, params: number, thread: Thread) {
+        return this.loader.loadExecutable(path, params, thread, apiType, thread.isKernelMode);
+    }
+
     @nativeFunction(0x28D0D249, 150)
     @nativeFunction(0xD940C83C, 660)
     @I32 sceKernelLoadExecVSHMs2(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
-        return this.loader.loadExecutable(path, params, thread, thread.isKernelMode);
+        return this.loadExecutableWithApiType(LoadExecApiType.Ms2, path, params, thread);
     }
 
     @nativeFunction(0xD8320A28, 660)
     @I32 sceKernelLoadExecVSHDisc(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
-        return this.sceKernelLoadExecVSHMs2(path, params, thread);
+        return this.loadExecutableWithApiType(LoadExecApiType.Disc, path, params, thread);
     }
 
     @nativeFunction(0xF9CFCF2F, 660)
     @I32 sceKernelLoadExec_F9CFCF2F(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
-        return this.sceKernelLoadExecVSHMs2(path, params, thread);
+        return this.loadExecutableWithApiType(LoadExecApiType.DiscEmuMs1, path, params, thread);
     }
 
     @nativeFunction(0xBEF585EC, 150)
@@ -38,7 +43,7 @@ export class LoadExecForKernel {
         }
         const args = this.loader.readArguments(params, thread.isKernelMode);
         if (typeof args === 'number') return args;
-        return this.context.loadExecBuffer?.(memory.readArrayBuffer(address, size), args ?? new Uint8Array(0))
+        return this.context.loadExecBuffer?.(memory.readArrayBuffer(address, size), args ?? new Uint8Array(0), LoadExecApiType.UsbWlan)
             ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
     }
 

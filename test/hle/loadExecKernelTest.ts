@@ -10,7 +10,15 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel LoadExec', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        for (const source of ['a VSH file', 'guest memory', 'SystemCtrl']) it(`replaces the runtime from ${source} on the ${backend}`, async () => {
+        const launches = [
+            {source: 'a VSH file', apiType: 0x120, oldBoot: 0x20, boot: 0x20},
+            {source: 'a Memory Stick launch', apiType: 0x141, oldBoot: 0x40, boot: 0x40},
+            {source: 'disc emulation', apiType: 0x123, oldBoot: 0x20, boot: 0x40},
+            {source: 'guest memory', apiType: 0x130, oldBoot: 0x30, boot: 0x30},
+            {source: 'SystemCtrl', apiType: 0x152, oldBoot: 0x50, boot: 0x50},
+            {source: 'a user executable', apiType: 0x110, oldBoot: 0x20, boot: 0x20},
+        ];
+        for (const {source, apiType, oldBoot, boot} of launches) it(`replaces the runtime from ${source} on the ${backend}`, async () => {
             const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -21,7 +29,8 @@ describe('PSP kernel LoadExec', () => {
                 const disc = new MemoryVfs();
                 disc.addFile('/simple.prx', executable);
                 context.fileManager.mount('disc0', disc);
-                const thread = context.threadManager.create('VSH launcher', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const user = source === 'a user executable';
+                const thread = context.threadManager.create('Launcher', 0, 0x20, 0x2000, user ? 0 : PspThreadAttributes.Kernel);
                 const {memory, call, modules} = syscallFixture(interpreted, context, thread.state);
                 const path = 0x08830000, parameters = path + 64, argumentsAddress = parameters + 64;
                 memory.getPointerStream(argumentsAddress)!.writeStringz('test argument');
@@ -51,13 +60,13 @@ describe('PSP kernel LoadExec', () => {
                     for (const nid of [0xABA7F1B0, 0xAF22D576]) {
                         assert.equal(await invoke('SystemCtrlForKernel', nid, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
                     }
-                    const nid = 0x2D10FB28, apiType = 0x120;
+                    const nid = 0x2D10FB28;
                     assert.equal(await invoke('SystemCtrlForKernel', nid, apiType, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
                     assert.equal(await invoke('SystemCtrlForUser', nid, apiType, 0, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
                     assert.equal(emulator.context, context);
                     memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
                     launch = () => invoke('SystemCtrlForUser', nid, apiType, path, parameters);
-                } else {
+                } else if (source === 'a VSH file') {
                     memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
                     for (const nid of [0x28D0D249, 0xD940C83C, 0xF9CFCF2F]) {
                         assert.equal(await exec(nid, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
@@ -68,15 +77,27 @@ describe('PSP kernel LoadExec', () => {
                     assert.equal(await exec(0xD8320A28, path, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
                     memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
                     launch = () => exec(0xD8320A28, path, parameters);
+                } else {
+                    memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
+                    launch = user ? () => invoke('LoadExecForUser', 0xBD2F1094, path, parameters)
+                        : () => exec(source === 'disc emulation' ? 0xF9CFCF2F : 0xD940C83C, path, parameters);
                 }
-                memory.sw(parameters + 8, argumentsAddress | 0x80000000);
+                memory.sw(parameters + 8, user ? argumentsAddress : argumentsAddress | 0x80000000);
                 const output: string[] = [];
                 context.onStdout.add(value => output.push(value));
                 let argument = '';
+                let fileName: string | null | undefined;
+                let bootValues: number[] | undefined;
                 emulator.onStateSlotsChanged = () => {
                     const started = emulator.context.threadManager.threads.elements.find(candidate => candidate.name === 'main');
                     if (started && started.state.getGPR(4) === 14) {
                         argument = emulator.memory.getPointerStream(started.state.getGPR(5), 14)!.readString(14);
+                        const {call, memory} = syscallFixture(interpreted, emulator.context);
+                        const init = (nid: number) => call('InitForKernel', nid);
+                        const file = init(0xA6E71B93);
+                        fileName = file ? memory.readStringz(file) : '';
+                        assert.equal(init(0xA6E71B93), file);
+                        bootValues = [init(0x7A2333AD), init(0x27932388), init(0x9D33A110), init(0xEE67E450), init(0x977A0F90)];
                     }
                 };
                 await launch();
@@ -89,8 +110,13 @@ describe('PSP kernel LoadExec', () => {
                     assert.equal(emulator.context.executablePath, 'disc0:/simple.prx');
                 }
                 assert.equal(argument, 'test argument\0');
+                assert.equal(fileName, source === 'guest memory' ? '' : 'disc0:/simple.prx');
+                assert.equal(bootValues?.join(','), [apiType, oldBoot, boot, boot, boot].join(','));
                 for (let step = 0; step < 100 && !output.join('').includes('Hello world!'); step++) await waitAsync(10);
                 assert.equal(output.join('').trim(), 'Hello world!');
+                const afterBoot = syscallFixture(interpreted, emulator.context);
+                assert.equal(afterBoot.call('InitForKernel', 0xA6E71B93), 0);
+                assert.equal(afterBoot.call('InitForKernel', 0x7A2333AD), apiType);
             } finally {
                 emulator.stop();
                 resumeScheduler();

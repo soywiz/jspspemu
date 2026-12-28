@@ -1,8 +1,5 @@
 Library	NID	Status	Evidence
 ArkCtrl	0x8476E2F1	Unsupported guest subsystem	PPSSPP logs launcher exit as unimplemented and returns zero. JSPspEmu has no resident firmware launcher to exit through this call.
-InitForKernel	0x977A0F90	Reference placeholder	PPSSPP maps this alias to its unimplemented PSP Go boot query.
-InitForKernel	0x9D33A110	Reference placeholder	PPSSPP logs an unimplemented PSP Go boot query and Jpcsp marks the export unimplemented.
-InitForKernel	0xEE67E450	Reference placeholder	PPSSPP maps this alias to its unimplemented PSP Go boot query.
 InterruptManager	0x0C5F7AE3	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x4D6E7305	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x58DD8978	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.

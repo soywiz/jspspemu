@@ -5,6 +5,7 @@ import {Thread} from "../manager/thread";
 import {CpuState} from "../../core/cpu/cpu_core";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import type {Callback} from "../manager/callback";
+import {LoadExecApiType} from '../loadExecApiType';
 
 const console = logger.named('module.LoadExecForUser');
 
@@ -29,16 +30,17 @@ export class LoadExecForUser {
 
 	@nativeFunction(0xBD2F1094, 150)
 	@I32 sceKernelLoadExec(@STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
-		return this.loadExecutable(path, params, thread);
+		const apiType = path === 'disc0:/PSP_GAME/SYSDIR/BOOT.BIN' ? LoadExecApiType.GameBoot : LoadExecApiType.GameEboot;
+		return this.loadExecutable(path, params, thread, apiType, false);
 	}
 
-	loadExecutable(path: string | null, params: number, thread: Thread, kernelAddresses = false) {
+	loadExecutable(path: string | null, params: number, thread: Thread, apiType: number, kernelAddresses: boolean) {
 		if (path === null) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
 		if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		const args = this.readArguments(params, kernelAddresses);
 		if (typeof args === 'number') return args;
-		return this.context.loadExec?.(path, args) ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
+		return this.context.loadExec?.(path, args, apiType) ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
 	}
 
 	readArguments(params: number, kernelAddresses: boolean) {

@@ -48,7 +48,8 @@ import {PspGpu} from "../core/gpu/gpu_core";
 import {CpuConfig, SyscallManager} from "../core/cpu/cpu_core";
 import {DataCacheOperation} from "../core/cpu_data_cache";
 import {MediaEngine} from "../core/media_engine";
-import {PspThreadAttributes, ThreadManager} from "../hle/manager/thread";
+import {PspThreadAttributes, Thread, ThreadManager} from "../hle/manager/thread";
+import {registerStateCallback} from "../global/state_callback";
 import {NetManager} from "../hle/manager/net";
 import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
@@ -86,6 +87,14 @@ const discGameDirectory = 'disc0:/PSP_GAME/USRDIR';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
 
 export class Emulator {
+    private static readonly finishStartup = registerStateCallback('emulator.finishStartup',
+        ({thread, init}: {thread: Thread; init: InitForKernel}) => {
+            init.clearBootFileName();
+            if (!thread.isKernelMode) {
+                thread.delete();
+                thread.manager.threadUids.remove(thread.id);
+            }
+        });
 	// @ts-ignore
     public context: EmulatorContext;
     showSystemMessage?: EmulatorContext['showSystemMessage'];
@@ -556,9 +565,10 @@ export class Emulator {
         this.context.microphone = this.microphone;
         this.context.gps = this.gps;
         this.context.showSystemMessage = this.showSystemMessage;
-        this.context.loadExec = (path, args) => this.replaceExecutable(path, args);
+        this.context.loadExec = (path, args, apiType) => this.replaceExecutable(path, args, apiType);
         const context = this.context;
-        this.context.loadExecBuffer = (data, args) => this.replaceProgram(context, data, `${virtualGameDirectory}/EBOOT.ELF`, args);
+        this.context.loadExecBuffer = (data, args, apiType) =>
+            this.replaceProgram(context, data, `${virtualGameDirectory}/EBOOT.ELF`, args, {apiType, fromBuffer: true});
         if (previous) {
             this.context.onStdout = previous.onStdout;
             this.context.onStderr = previous.onStderr;
@@ -647,7 +657,7 @@ export class Emulator {
         this.doFrame()
 	}
 
-    private async replaceExecutable(path: string, args: Uint8Array | undefined) {
+    private async replaceExecutable(path: string, args: Uint8Array | undefined, apiType?: number) {
         const previous = this.context;
         const executable = this.fileManager.resolvePath(path);
         let data: ArrayBuffer;
@@ -663,10 +673,11 @@ export class Emulator {
         }
         const directory = executable.path.lastIndexOf('/');
         const cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
-        return this.replaceProgram(previous, data, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'), cwd);
+        return this.replaceProgram(previous, data, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'), {apiType, cwd});
     }
 
-    private async replaceProgram(previous: EmulatorContext, data: ArrayBuffer, path: string, args: Uint8Array, cwd?: Uri) {
+    private async replaceProgram(previous: EmulatorContext, data: ArrayBuffer, path: string, args: Uint8Array,
+                                 boot: {apiType?: number; cwd?: Uri; fromBuffer?: boolean}) {
         const stream = MemoryAsyncStream.fromArrayBuffer(data);
         let format: string;
         try {
@@ -685,12 +696,13 @@ export class Emulator {
             if (this.context !== previous) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
         }
         this.startRuntime(true);
-        if (cwd) {
-            this.fileManager.cwd = cwd;
-            this.fileManager.host0Directory = cwd;
+        this.context.loadExecApiType = boot.apiType;
+        if (boot.cwd) {
+            this.fileManager.cwd = boot.cwd;
+            this.fileManager.host0Directory = boot.cwd;
         }
         try {
-            await this._loadAndExecuteAsync(stream, path, args);
+            await this._loadAndExecuteAsync(stream, path, args, !boot.fromBuffer);
             return 0;
         } catch (error) {
             console.error('sceKernelLoadExec:', error);
@@ -763,7 +775,8 @@ export class Emulator {
 		this.onPic1.dispatch(data.toUInt8Array());
 	}
 
-    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, guestArguments?: Uint8Array): Promise<any> {
+    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, guestArguments?: Uint8Array,
+                                       hasBootFileName = true): Promise<any> {
         const fileFormat = await detectFormatAsync(asyncStream)
         console.info(`File:: size: ${asyncStream.size}, format: "${fileFormat}", name: "${asyncStream.name}", pathToFile: "${pathToFile}"`);
         switch (fileFormat) {
@@ -777,12 +790,12 @@ export class Emulator {
                 this.processParamsPsf(pbp.get(PbpNames.ParamSfo));
                 this.loadIcon0(pbp.get(PbpNames.Icon0Png));
                 this.loadPic1(pbp.get(PbpNames.Pic1Png));
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, guestArguments);
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, guestArguments, hasBootFileName);
             }
             case 'psp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
                 const executable = await decrypt(Stream.fromArrayBuffer(executableArrayBuffer));
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP"), pathToFile, guestArguments);
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP"), pathToFile, guestArguments, hasBootFileName);
             }
             case 'zip': {
                 const zip = await Zip.fromStreamAsync(asyncStream)
@@ -840,7 +853,8 @@ export class Emulator {
             case 'elf': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
                 const replacing = guestArguments !== undefined;
-                this.moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!.initializeBootChunks();
+                const init = this.moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!;
+                init.initializeBootChunks();
 
                 if (typeof document != 'undefined') {
                     document.title = this.gameTitle ? `${this.gameTitle} - JSPspEmu` : 'JSPspEmu';
@@ -882,12 +896,9 @@ export class Emulator {
                         this.threadManager.threadUids.remove(thread.id);
                         throw new Error(`Cannot start the PSP module (${result >>> 0})`);
                     }
-                    // The CRT may leave its main thread running after the startup thread returns.
-                    thread.onExit = () => {
-                        thread.delete();
-                        this.threadManager.threadUids.remove(thread.id);
-                    };
                 }
+                if (hasBootFileName) init.setBootFileName(pathToFile);
+                thread.onExit = Emulator.finishStartup({thread, init});
                 thread.state.GP = moduleInfo.gp
                 // LoadExec builds a fresh runtime. Its callbacks and slots belong
                 // to the new executable even when it shares the launcher's disc ID.

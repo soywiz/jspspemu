@@ -372,8 +372,9 @@ export class SystemCtrlForKernel {
     }
 
     @nativeFunction(0x2D10FB28, 150)
-    @I32 sctrlKernelLoadExecVSHWithApitype(@I32 _apiType: number, @STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
-        return this.sctrlKernelLoadExecVSHMs2(path, params, thread);
+    @I32 sctrlKernelLoadExecVSHWithApitype(@I32 apiType: number, @STRING path: string | null, @U32 params: number, @THREAD thread: Thread) {
+        const loadExec = this.context.moduleManager.getByName('LoadExecForKernel').getInstance(LoadExecForKernel)!;
+        return loadExec.loadExecutableWithApiType(apiType, path, params, thread);
     }
 
     @nativeFunction(0xABA7F1B0, 150)

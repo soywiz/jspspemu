@@ -163,6 +163,7 @@ describe('elf', () => {
                 await emulator.loadAndExecuteAsync(new MemoryAsyncStream(iso), 'cube.iso');
                 const disc = syscallFixture(interpreted, emulator.context);
                 assert.equal(disc.call('InitForKernel', 0x27932388), 0x20);
+                assert.equal(disc.call('InitForKernel', 0x7A2333AD), 0x120);
                 assert.equal(disc.call('InitForKernel', 0x7233B5BC), 0x200);
                 const info = disc.call('SysMemForKernel', 0xEF29061C);
                 assert.equal(disc.memory.readStringz(info + 68), 'UCJS10041');
@@ -170,6 +171,7 @@ describe('elf', () => {
                 await emulator.loadAndExecuteAsync(new MemoryAsyncStream(stream.toArrayBuffer()), 'counter.elf');
                 const memoryStick = syscallFixture(interpreted, emulator.context);
                 assert.equal(memoryStick.call('InitForKernel', 0x27932388), 0x40);
+                assert.equal(memoryStick.call('InitForKernel', 0x7A2333AD), 0x141);
                 assert.equal(memoryStick.call('InitForKernel', 0x7233B5BC), 0x200);
             } finally {
                 emulator.stop();

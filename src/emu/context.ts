@@ -203,8 +203,9 @@ export class EmulatorContext {
     aac?: sceAac;
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
-    loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
-    loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array) => Promise<number>;
+    loadExecApiType?: number;
+    loadExec?: (path: string, args: Uint8Array | undefined, apiType?: number) => Promise<number>;
+    loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array, apiType?: number) => Promise<number>;
     showSystemMessage?: (message: string, options?: SystemMessageOptions) => SystemMessageResult | Promise<SystemMessageResult>;
 
 	constructor() {
