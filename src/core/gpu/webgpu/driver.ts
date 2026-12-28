@@ -1707,7 +1707,8 @@ export class WebGpuPspDrawDriver {
         params.float('carriedNormal', this.carriedNormal[0], this.carriedNormal[1], this.carriedNormal[2]);
         params.float('fog', state.fog.far, state.fog.dist, state.lightning.specularPower);
         params.int('lighting', vs.hasColor ? state.materialUpdate : 0, state.lightning.lightModel, Number(vs.reversedNormal));
-        params.int('shade', state.texture.shadeU, state.texture.shadeV, state.texture.textureProjectionMapMode);
+        const {shadeU, shadeV, textureProjectionMapMode} = state.texture;
+        params.int('shade', shadeU, shadeV, textureProjectionMapMode);
         if (effects & Effect.Fog) color('fogColor', state.fog.color);
         if (effects & Effect.Lighting) {
             color('globalAmbient', state.lightning.ambientLightColor);
@@ -1718,11 +1719,17 @@ export class WebGpuPspDrawDriver {
         if (effects & (Effect.Lighting | Effect.Environment)) {
             for (const light of state.lightning.lights) {
                 const i = light.index * 6;
+                const enabled = light.enabled;
+                // Environment mapping uses the selected light registers even when the light is disabled.
+                if (!enabled && (!(effects & Effect.Environment) || (light.index !== shadeU && light.index !== shadeV))) {
+                    params.float('lights', 0, 0, 0, 0, i + 3);
+                    continue;
+                }
                 params.float('lights', light.px, light.py, light.pz, light.type, i);
                 params.float('lights', light.dx, light.dy, light.dz, light.spotCutoff, i + 1);
                 params.float('lights', light.constantAttenuation, light.linearAttenuation, light.quadraticAttenuation, light.spotExponent, i + 2);
                 const a = light.ambientColor, d = light.diffuseColor, s = light.specularColor;
-                params.float('lights', a.r,a.g,a.b,Number(light.enabled),i + 3);
+                params.float('lights', a.r,a.g,a.b,Number(enabled),i + 3);
                 params.float('lights', d.r,d.g,d.b,light.kind,i + 4);
                 params.float('lights', s.r,s.g,s.b,1,i + 5);
             }

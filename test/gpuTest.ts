@@ -2166,6 +2166,42 @@ describe('gpu', () => {
         assert.equal(offsets.join(), [0, base, base + lit, base + lit + align(full)].join());
     });
 
+    it('prepares only enabled lights and disabled lights selected for environment mapping', () => {
+        const state = new GpuState(), data = state.data, op = GpuOpCodes;
+        const uploaded = new Map<number, number[]>();
+        const params = new DrawParameters();
+        const write = params.float.bind(params);
+        params.float = (field, x, y = 0, z = 0, w = 0, index = 0) => {
+            if (field === 'lights') uploaded.set(index, [x, y, z, w]);
+            write(field, x, y, z, w, index);
+        };
+        const driver: WebGpuPspDrawDriver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            state, commands: {params}, worldMatrix: mat4.create(), viewMatrix: mat4.create(),
+            carriedNormal: new Float32Array(3),
+        });
+        const format = new VertexInfo();
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[op.LXP0] = float24(3);
+        data[op.LXP2] = float24(5);
+        data[op.LIGHTTYPE2] = 0x101;
+        data[op.LIGHTENABLE0] = 1;
+        driver['vertexEffects'](format, Effect.Lighting);
+        assert.equal(uploaded.size, 9);
+        assert.equal(uploaded.get(0)?.[0], 3);
+        assert.equal(uploaded.get(3)?.[3], 1);
+        assert.equal(uploaded.has(12), false);
+
+        uploaded.clear();
+        data[op.LIGHTENABLE0] = 0;
+        data[op.TEXTURE_ENV_MAP_MATRIX] = 2 | (2 << 8);
+        driver['vertexEffects'](format, Effect.Lighting | Effect.Environment);
+        assert.equal(uploaded.get(3)?.[3], 0);
+        assert.equal(uploaded.has(0), false);
+        assert.equal(uploaded.get(12)?.join(), '5,0,0,1');
+        assert.equal(uploaded.get(15)?.[3], 0);
+        assert.equal(uploaded.get(16)?.[3], 1);
+    });
+
     it('reuses unchanged bounding transforms while testing the current vertices', () => {
         const bounds = new GpuBoundingBox(), state = new GpuState(), data = state.data;
         const op = GpuOpCodes, float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
