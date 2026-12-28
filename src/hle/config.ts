@@ -30,6 +30,8 @@ export interface WlanProfile {
 	proxy?: WlanProxy;
 }
 
+export type WlanProfiles = Partial<Record<number, string | WlanProfile>>;
+
 export function normalizeProxyHostname(hostname: string) {
 	if (!hostname || /[\s\x00-\x1f\x7f:/?#[\]@%\\]/.test(hostname)) return undefined;
 	try { return new URL(`http://${hostname}/`).hostname; }
@@ -46,7 +48,7 @@ export class Config {
 	adhocChannel = 0;
 	wlanPowerSave = true;
 	wlanAccessPoints: WlanAccessPoint[] = [];
-	wlanProfiles: Partial<Record<number, string | WlanProfile>> = {};
+	wlanProfiles: WlanProfiles = {};
 	dateFormat = PspDateFormat.YYYYMMDD;
 	use12HourClock = false;
     // The host's current offset already includes any daylight saving adjustment.
@@ -60,8 +62,8 @@ export class Config {
 		this.language = Config.detectLanguage();
 	}
 
-	wlanProfile(id: number): WlanProfile | undefined {
-		const profile = this.wlanProfiles[id];
+	wlanProfile(id: number, profiles = this.wlanProfiles): WlanProfile | undefined {
+		const profile = profiles?.[id];
 		return typeof profile === 'string' ? {name: profile, ssid: profile} : profile;
 	}
 

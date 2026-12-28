@@ -62,6 +62,7 @@ import {sceRtc} from '../hle/module/sceRtc';
 import {sceSuspendForKernel} from '../hle/module/sceSuspendForKernel';
 import {sceReg} from '../hle/module/sceReg';
 import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
+import {WlanProfileStore} from '../hle/manager/wlan_profile_store';
 import {memoryStickDirectories, type SaveMirror, StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
@@ -143,6 +144,8 @@ export class Emulator {
 	private storageVfs: StorageVfs;
     private registryDatabase?: Promise<MyStorage>;
     private httpCookieDatabase?: Promise<MyStorage>;
+    private wlanProfileDatabase?: Promise<MyStorage>;
+	private readonly wlanProfileStores = new WeakMap<Config, WlanProfileStore>();
 	public config: Config = new Config();
 	public cpuConfig = new CpuConfig()
     // @ts-ignore
@@ -568,6 +571,18 @@ export class Emulator {
                 this.httpCookieDatabase = undefined;
                 throw error;
             }));
+        if (typeof indexedDB !== 'undefined') {
+            let profiles = this.wlanProfileStores.get(this.config);
+            if (!profiles) {
+                profiles = new WlanProfileStore(this.config, () => this.wlanProfileDatabase ??=
+                    indexedDbOpenAsync(this.storageKey + '_wlan_profiles', 3, ['items']).catch(error => {
+                        this.wlanProfileDatabase = undefined;
+                        throw error;
+                    }));
+                this.wlanProfileStores.set(this.config, profiles);
+            }
+            this.context.setWlanProfileStore(profiles);
+        }
         if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;
         this.context.camera = this.camera;
         this.context.microphone = this.microphone;

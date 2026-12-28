@@ -15,6 +15,7 @@ import {Psf} from "../../format/psf";
 import {memoryStickClusterBytes, normalizeProxyHostname} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
+import {applyWlanProfileEdit, type WlanProfileEdit} from "../manager/wlan_profile_store";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {FileOpenFlags, VfsDirectoryFile, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
@@ -1643,7 +1644,7 @@ export class sceUtility {
 
 	@nativeFunction(0x5EEE6548, 150)
 	@U32 sceUtilityCheckNetParam(@I32 id: number) {
-		return this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0;
+		return this.context.withWlanProfiles(() => this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
 	}
 
 	private netParamValue(ssid: string, param: NetParam) {
@@ -1667,6 +1668,10 @@ export class sceUtility {
 
 	@nativeFunction(0x434D4B3A, 150)
 	@U32 sceUtilityGetNetParam(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
+		return this.context.withWlanProfiles(() => this.readNetParam(id, param, output));
+	}
+
+	private readNetParam(id: number, param: NetParam, output: Stream | null) {
 		const profile = this.netProfile(id);
 		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
 		const length = netParamStringLengths[param];
@@ -1769,6 +1774,11 @@ export class sceUtility_netparam_internal {
 
 	private get utility() { return this.context.moduleManager.getByName('sceUtility').getInstance(sceUtility)!; }
 
+	private updateSavedProfile(edit: WlanProfileEdit) {
+		const {config, wlanProfileStore} = this.context;
+		return wlanProfileStore ? wlanProfileStore.update(edit) : applyWlanProfileEdit(config, edit(config.wlanProfiles ?? {}));
+	}
+
 	@nativeFunction(0x3FD8CCFB, 150)
 	@nativeFunction(0x67C2105B, 150)
 	@U32 sceUtilityGetNetParamInt(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
@@ -1794,11 +1804,8 @@ export class sceUtility_netparam_internal {
 	@nativeFunction(0x6B1BC62C, 660)
 	@U32 sceUtilityCreateNetParam(@I32 id: number) {
 		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
-		const profiles = this.context.config.wlanProfiles;
-		if (profiles[id] !== undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		profiles[id] = {name: '', ssid: ''};
-		profiles[0] = {name: '', ssid: ''};
-		return 0;
+		return this.updateSavedProfile(profiles => profiles[id] === undefined
+			? {id, profile: {name: '', ssid: ''}, clearDraft: true} : SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
 	}
 
 	@nativeFunction(0x9CE50172, 150)
@@ -1814,10 +1821,8 @@ export class sceUtility_netparam_internal {
 	@nativeFunction(0x61D0686E, 660)
 	@U32 sceUtilityDeleteNetParam(@I32 id: number) {
 		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
-		const profiles = this.context.config.wlanProfiles;
-		if (profiles[id] === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		delete profiles[id];
-		return 0;
+		return this.updateSavedProfile(profiles => profiles[id] === undefined
+			? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : {id, profile: null});
 	}
 
 	@nativeFunction(0xFB0C4840, 150)
@@ -1834,10 +1839,14 @@ export class sceUtility_netparam_internal {
 	@U32 sceUtilityCopyNetParam(@I32 source: number, @I32 target: number) {
 		if (source < 0 || source > 24 || target < 0 || target > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
 		const config = this.context.config;
-		const profile = config.wlanProfile(source);
-		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		config.wlanProfiles[target] = {...profile, proxy: profile.proxy && {...profile.proxy}};
-		return 0;
+		const draft = source === 0 ? config.wlanProfile(0) : undefined;
+		const copy: WlanProfileEdit = profiles => {
+			const profile = source === 0 ? draft : config.wlanProfile(source, profiles);
+			return profile ? {id: target, profile: {...profile, proxy: profile.proxy && {...profile.proxy}}} :
+				SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		};
+		if (target === 0) return this.context.withWlanProfiles(() => applyWlanProfileEdit(config, copy(config.wlanProfiles ?? {})));
+		return this.updateSavedProfile(copy);
 	}
 
 	@nativeFunction(0xFC4516F3, 150)

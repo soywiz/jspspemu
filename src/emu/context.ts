@@ -31,6 +31,7 @@ import type {sceHttp} from "../hle/module/sceHttp";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
 import {PspLanguages} from "../hle/structs";
 import type {MyStorage} from "../hle/vfs/indexeddb";
+import type {WlanProfileStore} from "../hle/manager/wlan_profile_store";
 
 export interface ISymbol {
 	address: number;
@@ -101,6 +102,7 @@ export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
     private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly httpCookieDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
+    private static readonly wlanProfileStores = new WeakMap<EmulatorContext, WlanProfileStore>();
     private static readonly powerDevices = new WeakMap<EmulatorContext, {suspend: () => boolean; resume: () => number}>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
@@ -137,6 +139,14 @@ export class EmulatorContext {
 
     get httpCookieStorage() { return EmulatorContext.httpCookieDatabases.get(this)?.(); }
     setHttpCookieStorage(open: () => Promise<MyStorage>) { EmulatorContext.httpCookieDatabases.set(this, open); }
+
+    get wlanProfileStore() { return EmulatorContext.wlanProfileStores.get(this); }
+    setWlanProfileStore(store: WlanProfileStore) { EmulatorContext.wlanProfileStores.set(this, store); }
+
+    withWlanProfiles<T>(action: () => T) {
+        const loading = this.wlanProfileStore?.load();
+        return loading ? loading.then(action) : action();
+    }
 
     get powerDevice() { return EmulatorContext.powerDevices.get(this); }
     setPowerDevice(suspend: () => boolean, resume: () => number) {

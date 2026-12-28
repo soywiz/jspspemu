@@ -62,7 +62,7 @@ export class sceNetApctl {
         }
         this.initialized = true;
         manager.clock.advanceMicroseconds(185);
-        return 0;
+        return this.context.withWlanProfiles(() => 0);
     }
 
     @nativeFunction(0xB3EDD0EC, 150)
