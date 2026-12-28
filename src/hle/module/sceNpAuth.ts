@@ -23,14 +23,6 @@ const parameterTypes = [TicketValue.Ascii, TicketValue.Int, TicketValue.Date, Ti
     TicketValue.String, TicketValue.Ascii, TicketValue.String, TicketValue.Ascii, TicketValue.Int, TicketValue.Date];
 const emptyParameter = new Uint8Array(256);
 
-export class sceNp {
-    @nativeFunction(0x857B47D3, 150)
-    @I32 sceNpInit() { return 0; }
-
-    @nativeFunction(0x37E1E274, 150)
-    @I32 sceNpTerm() { return 0; }
-}
-
 export class sceNpAuth {
     @nativeFunction(0xA1DE86F8, 150)
     @I32 sceNpAuthInit(@I32 _poolSize: number, @I32 _stackSize: number, @I32 _priority: number) { return 0; }
