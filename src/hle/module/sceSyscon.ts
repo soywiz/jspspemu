@@ -16,6 +16,8 @@ type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2C
     'alarmCallback' | 'umdSwitchCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
+const enum ResetDevice { Psp = 1, Wlan = 4 }
+const wlanIndicator = 1;
 
 export class sceSyscon_driver {
     private static readonly notifyWlan = registerStateCallback('syscon.notifyWlan',
@@ -37,6 +39,7 @@ export class sceSyscon_driver {
     private umdSwitchCallback?: SysconCallback;
     private alarmCallback?: SysconCallback;
     private memoryStickPower = 1;
+    private wlanLedControl = -1;
 
     constructor(private context: EmulatorContext) { }
 
@@ -49,7 +52,20 @@ export class sceSyscon_driver {
             return SceKernelErrors.ERROR_NOT_SUPPORTED;
         }
         const led = this.context.moduleManager.getByName('sceLed_driver').getInstance(sceLed_driver)!;
+        if (indicator === wlanIndicator) this.wlanLedControl = (powered << 24) >> 24;
         led.setIndicatorPower(indicator, powered !== 0);
+        return 0;
+    }
+
+    @nativeFunction(0x8CBC7987, 100)
+    @I32 sceSysconResetDevice(@U32 device: number, @U32 mode: number) {
+        if (device === ResetDevice.Psp && mode !== 1 && mode !== 2) return SceKernelErrors.ERROR_INVALID_MODE;
+
+        // The firmware sends a single device byte. Bit 7 requests a WLAN controller reset.
+        const request = (device | (mode !== 0 ? 0x80 : 0)) & 0xFF;
+        if ((request & 0x3F) !== ResetDevice.Wlan) return SceKernelErrors.ERROR_NOT_SUPPORTED;
+        if (request & 0x80) this.dropRadioConnections();
+        else if (device === ResetDevice.Wlan && this.wlanLedControl === 1) this.sceSysconCtrlLED(wlanIndicator, 1);
         return 0;
     }
 
@@ -345,8 +361,11 @@ export class sceSyscon_driver {
     }
 
     private updateRadio(wasAvailable: boolean) {
+        if (wasAvailable && !this.context.netManager.wlanAvailable) this.dropRadioConnections();
+    }
+
+    private dropRadioConnections() {
         const {adhocControl, moduleManager, netManager} = this.context;
-        if (!wasAvailable || netManager.wlanAvailable) return;
         if (adhocControl) adhocControl.onWlanUnavailable();
         else netManager.leaveAdhocGroup();
         const apctl = moduleManager.initializedModules.includes('sceNetApctl') ?

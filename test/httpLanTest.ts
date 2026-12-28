@@ -672,6 +672,11 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(hostApctl(0x5DEAC81B, buffer), 0);
                 assert.equal(hostFixture.memory.lwu(buffer), 0);
                 assert.equal(client.context.netManager.lan!.lease!.ip, staticAddress);
+                // Reset the radio through Syscon while the real relay lease is active.
+                assert.equal(clientFixture.call('sceSyscon_driver', 0x8CBC7987, 4, 1), 0);
+                assert.equal(apctl(0x5DEAC81B, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 0);
+                assert.equal(client.context.netManager.lan, undefined);
                 assert.equal(apctl(0xB3EDD0EC), 0);
                 await waitFor(() => relay.clients.size === 0);
 
