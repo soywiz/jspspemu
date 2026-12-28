@@ -33,25 +33,33 @@ describe('PSP kernel event dispatch', () => {
             assert.equal(event(0x68D55505), 0);
         });
 
-        it(`keeps suspend and resume handler slots separate on the ${backend}`, () => {
+        it(`runs suspend slots forward and resume slots backward on the ${backend}`, () => {
             const {memory, state, call} = syscallFixture(interpreted);
             const suspend = (nid: number, ...args: number[]) => call('sceSuspendForKernel', nid, ...args);
-            const out = 0x08820000, code = out + 0x100;
-            [0xaca40000, 0xacbc0004, 0x03e00008, 0].forEach((word, index) => memory.sw(code + index * 4, word));
-            memory.getPointerU8Array(out, 16).fill(0);
+            const out = 0x08820000, resume = out + 16, code = out + 0x100;
+            [
+                0xaca40000, 0xacbc0004, 0x8ca80008, 0x25080001, 0xaca80008, 0x03e00008, 0,
+            ].forEach((word, index) => memory.sw(code + index * 4, word));
+            memory.getPointerU8Array(out, 32).fill(0);
             state.setGPR(28, 0x12345678);
             assert.equal(suspend(0x91A77137, 32, code, out), 0xFFFFFFFF);
             assert.equal(suspend(0x91A77137, 3, code, out), 0);
             state.setGPR(28, 0x12121212);
-            assert.equal(suspend(0xB43D1A8C, 3, code, out + 8), 0);
+            assert.equal(suspend(0xB43D1A8C, 3, code, resume), 0);
+            state.setGPR(28, 0x31313131);
+            assert.equal(suspend(0xB43D1A8C, 31, code, resume), 0);
+            assert.equal(suspend(0x91A77137, 31, code, out), 0);
             assert.equal(suspend(0x8F58B1EC, 300), 0);
             assert.equal(memory.lwu(out), 300);
-            assert.equal(memory.lwu(out + 4), 0x12345678);
-            assert.equal(memory.lwu(out + 8), 0);
+            assert.equal(memory.lwu(out + 4), 0x31313131);
+            assert.equal(memory.lwu(out + 8), 2);
+            assert.equal(memory.lwu(resume + 8), 0);
             assert.equal(suspend(0x0AB0C6F3, 500), 0);
-            assert.equal(memory.lwu(out + 8), 500);
-            assert.equal(memory.lwu(out + 12), 0x12121212);
+            assert.equal(memory.lwu(resume), 500);
+            assert.equal(memory.lwu(resume + 4), 0x12121212);
+            assert.equal(memory.lwu(resume + 8), 2);
             assert.equal(suspend(0x91A77137, 3, 0, 0), 0);
+            assert.equal(suspend(0x91A77137, 31, 0, 0), 0);
             assert.equal(suspend(0x8F58B1EC, 400), 0);
             assert.equal(memory.lwu(out), 300);
         });

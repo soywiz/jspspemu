@@ -6,6 +6,28 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`keeps separate nested user and kernel power locks on the ${backend}`, () => {
+            const {call} = syscallFixture(interpreted);
+            const power = (nid: number, type = 0) => call('scePower', nid, type);
+            const user = (nid: number, type = 0) => call('sceSuspendForUser', nid, type);
+            const kernel = (nid: number, type = 0) => call('sceSuspendForKernel', nid, type);
+
+            assert.equal(power(0xD6D016EF, 1), SceKernelErrors.ERROR_INVALID_MODE);
+            assert.equal(user(0xEADB1BD7), 0);
+            assert.equal(power(0xD6D016EF), 0);
+            assert.equal(kernel(0xB53B2147), 0);
+            assert.equal(kernel(0xEADB1BD7), 0);
+            assert.equal(call('scePower_driver', 0x6CF50928, 0), 0);
+            assert.equal(user(0x3AEE7261, 1), SceKernelErrors.ERROR_INVALID_MODE);
+            assert.equal(user(0x3AEE7261), 2);
+            assert.equal(kernel(0x3AEE7261, 1), 1);
+            assert.equal(kernel(0xC7C928C7), 1);
+            assert.equal(power(0xCA3D34C1), 0);
+            assert.equal(call('scePower_driver', 0xC3024FE6, 0), 0);
+            assert.equal(kernel(0x3AEE7261), 0);
+            assert.equal(user(0x3AEE7261), 0);
+        });
+
         it(`delivers an idle expiry and reset through guest VBlank on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

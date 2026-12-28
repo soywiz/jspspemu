@@ -24,6 +24,7 @@ const IDLE_IGNORE_AC = 0x100;
 const IDLE_IGNORE_TICK = 0x200;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
 const enum IdlePhase { Registered, Counting, Expired }
+type PowerLockOwner = 'user' | 'kernel';
 
 interface IdleSlot {
     base: number;
@@ -50,6 +51,7 @@ export class scePower {
     private idleEnabled?: number;
     private idleVblankUs = 0;
     private idleInterrupt?: InterruptHandler;
+    private powerLocks?: Record<PowerLockOwner, number>;
 
     private idleTime() {
         return Math.floor(this.context.threadManager.clock.microseconds);
@@ -319,10 +321,21 @@ export class scePower {
     @I32 scePowerGetBatteryVolt() { return 4135; }
 	@nativeFunction(0x28E12023, 150)
     @I32 scePowerGetBatteryTemp() { return 28; }
+
+    changePowerLock(type: number, owner: PowerLockOwner, adjustment: 1 | -1) {
+        // The firmware's kernel unlock ignores the type, unlike its user wrapper.
+        if (type !== 0 && (owner === 'user' || adjustment === 1)) return SceKernelErrors.ERROR_INVALID_MODE;
+        const locks = this.powerLocks ??= {user: 0, kernel: 0};
+        locks[owner] = Math.max(0, locks[owner] + adjustment);
+        return adjustment === 1 ? 0 : locks[owner];
+    }
+
     @nativeFunction(0xD6D016EF, 150)
-    @I32 scePowerLock(@I32 unknown: number) { return 0; }
+    @I32 scePowerLock(@I32 type: number) { return this.changePowerLock(type, 'user', 1); }
+
     @nativeFunction(0xCA3D34C1, 150)
-    @I32 scePowerUnlock(@I32 unknown: number) { return 0; }
+    @I32 scePowerUnlock(@I32 type: number) { return this.changePowerLock(type, 'user', -1); }
+
     @nativeFunction(0xEFD3C963, 150)
     @I32 scePowerTick(@U32 type: number) {
         for (const [index, slot] of this.getIdleSlots().entries()) {
@@ -343,6 +356,12 @@ export class scePower_driver {
     constructor(private context: EmulatorContext) { }
 
     private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    @nativeFunction(0x6CF50928, 150)
+    @I32 scePowerLockForKernel(@I32 type: number) { return this.power.changePowerLock(type, 'kernel', 1); }
+
+    @nativeFunction(0xC3024FE6, 150)
+    @I32 scePowerUnlockForKernel(@I32 type: number) { return this.power.changePowerLock(type, 'kernel', -1); }
 
     @nativeFunction(0x1BA2FCAE, 150)
     @I32 scePowerSetIdleCallback(@CPUSTATE state: CpuState, @I32 slot: number, @U32 attr: number, @I64 due: Integer64,
