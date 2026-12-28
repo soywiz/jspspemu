@@ -7,7 +7,7 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP network configuration dialog', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`connects through the normal ad hoc and infrastructure paths on the ${backend}`, () => {
+        it(`connects through the normal ad hoc and infrastructure paths on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
@@ -17,6 +17,11 @@ describe('PSP network configuration dialog', () => {
                 const thread = threadManager.create('network utility', 0, 0x20, 0x2000);
                 const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
                 const utility = (nid: number, ...args: number[]) => call('sceUtility', nid, ...args);
+                const waitForCall = async () => {
+                    const waiting = thread.waitingPromise;
+                    if (waiting) await new Promise<void>((resolve, reject) => waiting.thenFast(() => resolve(), reject));
+                    return thread.state.V0 >>> 0;
+                };
                 const advance = (microseconds: number) => {
                     threadManager.clock.advanceMicroseconds(microseconds);
                     while (threadManager.clock.runDue()) { }
@@ -85,7 +90,8 @@ describe('PSP network configuration dialog', () => {
                 const bssid = Uint8Array.of(2, 1, 2, 3, 4, 5);
                 config.wlanProfiles[4] = 'Local PSP lab';
                 config.wlanAccessPoints = [{ssid: 'Local PSP lab', bssid, channel: 6, strength: 90, security: 0, localNetwork: true}];
-                assert.equal(call('sceUtility_netparam_internal', 0x6D77B975, 4), 0);
+                call('sceUtility_netparam_internal', 0x6D77B975, 4);
+                assert.equal(await waitForCall(), 0);
                 const sockets: Relay[] = [];
                 class Relay {
                     onmessage?: (message: {data: string}) => void;
@@ -108,22 +114,28 @@ describe('PSP network configuration dialog', () => {
                         assert.equal(utility(0x6332AA39), 2);
                         sockets[0].onmessage!({data: JSON.stringify({type: 'lease', ip: 0xc0000202, gateway: 0xc0000201, prefixLength: 24})});
                         advance(4200000);
-                        assert.equal(utility(0x91E70E35, 1), 0);
-                        assert.equal(utility(0x6332AA39), 3);
-                        assert.equal(memory.lwu(params + 0x1c), 0);
-                        assert.equal(netManager.lan?.lease?.ip, 0xc0000202);
-                        shutdown();
-
-                        memory.sw(params + 0x30, 1);
-                        assert.equal(utility(0x4DB1E739, params), 0);
-                        advance(210000);
-                        assert.equal(utility(0x91E70E35, 1), 0);
-                        assert.equal(memory.lwu(params + 0x1c), 0);
-                        assert.equal(sockets.length, 1);
-                        shutdown();
-                        assert.equal(call('sceNetApctl', 0xB3EDD0EC), 0);
                     });
                 });
+
+                call('sceUtility_netparam_internal', 0x6D77B975, 5);
+                assert.equal(await waitForCall(), 0);
+                utility(0x91E70E35, 1);
+                assert.equal(await waitForCall(), 0);
+                assert.equal(utility(0x6332AA39), 3);
+                assert.equal(memory.lwu(params + 0x1c), 0);
+                assert.equal(netManager.lan?.lease?.ip, 0xc0000202);
+                assert.equal(utility(0x4FED24D8, result), 0);
+                assert.equal(memory.lwu(result), 4);
+                shutdown();
+
+                memory.sw(params + 0x30, 1);
+                assert.equal(utility(0x4DB1E739, params), 0);
+                advance(210000);
+                assert.equal(utility(0x91E70E35, 1), 0);
+                assert.equal(memory.lwu(params + 0x1c), 0);
+                assert.equal(sockets.length, 1);
+                shutdown();
+                assert.equal(call('sceNetApctl', 0xB3EDD0EC), 0);
 
                 memory.sw(params + 0x30, 1);
                 assert.equal(utility(0x4DB1E739, params), 0);

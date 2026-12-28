@@ -2,13 +2,18 @@ import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors as Errors} from '../../src/hle/SceKernelErrors';
 import {WlanProfileStore} from '../../src/hle/manager/wlan_profile_store';
+import {sceUtility} from '../../src/hle/module/sceUtility';
 import {indexedDbOpenAsync, type MyStorage} from '../../src/hle/vfs/indexeddb';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 const output = 0x08830000;
+type GuestSyscall = (library: string, nid: number, ...args: number[]) => Promise<number>;
 
 async function withGuestProfiles(interpreted: boolean, open: () => Promise<MyStorage>, test: (guest: {
+    invoke: GuestSyscall;
+    memory: Emulator['context']['memory'];
+    seedLegacySelection(id: number): void;
     edit(nid: number, ...args: number[]): Promise<number>;
     check(id: number): Promise<number>;
     get(id: number, field: number): Promise<number>;
@@ -16,25 +21,31 @@ async function withGuestProfiles(interpreted: boolean, open: () => Promise<MySto
     number(value: number): void;
     readText(): string;
     readNumber(): number;
-}) => Promise<void>) {
+}) => Promise<void>, openRegistry?: () => Promise<MyStorage>) {
     const emulator = new Emulator(createMemory());
     emulator.interpreted = interpreted;
     emulator.config.wlanProfiles[2] = 'Built-in PSP network';
     emulator.start();
     const {context} = emulator;
     context.setWlanProfileStore(new WlanProfileStore(context.config, open));
+    if (openRegistry) context.setRegistryStorage(openRegistry);
     const {threadManager} = context;
     const resume = threadManager.pauseForSnapshot();
     try {
         const thread = threadManager.create('Network profile client', 0, 0x20, 0x4000);
         const {call, memory} = syscallFixture(interpreted, context, thread.state);
-        const invoke = async (library: string, nid: number, ...args: number[]) => {
+        const invoke: GuestSyscall = async (library, nid, ...args) => {
             call(library, nid, ...args);
             const waiting = thread.waitingPromise;
             if (waiting) await new Promise<void>((resolve, reject) => waiting.thenFast(() => resolve(), reject));
             return thread.state.V0 >>> 0;
         };
         await test({
+            invoke, memory,
+            seedLegacySelection(id) {
+                const utility = context.moduleManager.getByName('sceUtility').getInstance(sceUtility)!;
+                Object.defineProperty(utility, 'latestNetParamId', {value: id, writable: true});
+            },
             edit: (nid, ...args) => invoke('sceUtility_netparam_internal', nid, ...args),
             check: id => invoke('sceUtility', 0x5EEE6548, id),
             get: (id, field) => invoke('sceUtility', 0x434D4B3A, id, field, output),
@@ -100,6 +111,71 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.check(5), 0);
                 assert.equal(await guest.check(6), Errors.ERROR_NETPARAM_BAD_NETCONF);
             });
+        });
+
+        it(`shares the latest profile with the system registry on the ${backend}`, async () => {
+            const profiles = await indexedDbOpenAsync(`test-wlan-latest-profiles-${backend}`, 3, ['items']);
+            const registry = await indexedDbOpenAsync(`test-wlan-latest-registry-${backend}`, 3, ['items']);
+            // An older system registry has no infrastructure category.
+            await registry.updateAsync('system', () => ({CONFIG: {NETWORK: {GO_MESSENGER: {auth_name: 'saved user'}}}}));
+            const openProfiles = async () => profiles;
+            const openRegistry = async () => registry;
+            const path = output + 0x100, key = output + 0x200;
+            const openInfrastructure = async (invoke: GuestSyscall, memory: Emulator['context']['memory']) => {
+                memory.getPointerStream(path)!.writeStringz('/CONFIG/NETWORK/INFRASTRUCTURE');
+                memory.getPointerStream(key)!.writeStringz('latest_id');
+                assert.equal(await invoke('sceReg', 0x92E41280, 0, 1, output), 0);
+                assert.equal(memory.lwu(output), 0);
+                assert.equal(await invoke('sceReg', 0x1D8A762E, 0, path, 1, output), 0);
+                return memory.lwu(output);
+            };
+
+            await withGuestProfiles(interpreted, openProfiles, async guest => {
+                guest.seedLegacySelection(2);
+                const {invoke, memory} = guest;
+                const category = await openInfrastructure(invoke, memory);
+                assert.equal(await invoke('sceReg', 0x30BE0259, category, key, output, 4), 0);
+                assert.equal(guest.readNumber(), 2);
+                assert.equal(await guest.get(0, 1), 0);
+                assert.equal(guest.readText(), 'Built-in PSP network');
+                assert.equal(await guest.edit(0x072DEBF2, 4), 0);
+                guest.text('Saved access point');
+                assert.equal(await guest.edit(0xFC4516F3, 0, output), 0);
+                assert.equal(await guest.edit(0xFB0C4840, 0, 4), 0);
+                assert.equal(await guest.edit(0x6D77B975, 25), Errors.ERROR_NETPARAM_BAD_CONFIG_ID);
+                assert.equal(await guest.edit(0x6D77B975, 4), 0);
+                assert.equal(await invoke('sceReg', 0x30BE0259, category, key, output, 4), 0);
+                assert.equal(guest.readNumber(), 4);
+            }, openRegistry);
+
+            const failed = Object.create(registry) as MyStorage;
+            failed.updateAsync = async () => { throw new Error('Simulated registry transaction failure'); };
+            await withGuestProfiles(interpreted, openProfiles, async guest => {
+                assert.equal(await guest.get(0, 0), 0);
+                assert.equal(guest.readText(), 'Saved access point');
+                assert.equal(await guest.edit(0x6D77B975, 2), Errors.ERROR_ERRNO_IO_ERROR);
+                assert.equal(await guest.invoke('sceUtility', 0x4FED24D8, output), 0);
+                assert.equal(guest.readNumber(), 4);
+            }, async () => failed);
+
+            await withGuestProfiles(interpreted, openProfiles, async guest => {
+                const {invoke, memory} = guest;
+                const category = await openInfrastructure(invoke, memory);
+                assert.equal(await invoke('sceReg', 0x30BE0259, category, key, output, 4), 0);
+                assert.equal(guest.readNumber(), 4);
+                guest.number(2);
+                assert.equal(await invoke('sceReg', 0x17768E14, category, key, output, 4), 0);
+                assert.equal(await invoke('sceUtility', 0x4FED24D8, output), 0);
+                assert.equal(guest.readNumber(), 2);
+                assert.equal(await invoke('sceReg', 0x0D69BF40, category), 0);
+            }, openRegistry);
+
+            await withGuestProfiles(interpreted, openProfiles, async guest => {
+                assert.equal(await guest.invoke('sceUtility', 0x4FED24D8, output), 0);
+                assert.equal(guest.readNumber(), 2);
+            }, openRegistry);
+            const saved = await registry.getAsync('system');
+            assert.equal(saved.CONFIG.NETWORK.GO_MESSENGER.auth_name, 'saved user');
         });
     }
 });

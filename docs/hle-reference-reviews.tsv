@@ -280,13 +280,14 @@ sceUtility	0x42071A83	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0x434D4B3A	Partial local behavior	Returns the configured profile name, SSID, supported network flags and the proxy endpoint. Static addressing, manual DNS settings and stored credentials remain open.
 sceUtility	0x4B0A8FE5	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x4CB183A4	Different firmware library	The firmware export is sceUtilityCopyNetParam in sceUtility_netparam_internal. Copies to a saved slot commit to the browser console profile before the import returns success.
+sceUtility	0x4FED24D8	Verified local behavior	Returns the selection shared with the system registry infrastructure latest_id key. Guest tests verify a reload, a raw registry write, and selection through Netconf.
 sceUtility	0x54A5C62F	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
 sceUtility	0x5D63AA06	Different firmware library	The firmware export is sceUtilitySetNetParam in sceUtility_netparam_internal. The guest can edit the temporary profile's name, SSID and proxy settings there.
 sceUtility	0x5EF1C24A	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.
 sceUtility	0x61D0686E	Different firmware library	The firmware export is sceUtilityDeleteNetParam in sceUtility_netparam_internal. Guest deletions survive a browser reload, including removal of a seeded profile.
 sceUtility	0x67C2105B	Different firmware library	Both NIDs resolve in sceUtility_netparam_internal. Jpcsp annotates them in its sceUtility Java class. See https://pspdev.github.io/psplibdoc/modules/utility.prx_sceUtility_netparam_internal.html.
 sceUtility	0x6B1BC62C	Different firmware library	The firmware export is sceUtilityCreateNetParam in sceUtility_netparam_internal. The guest can create a persistent browser profile and open the temporary configuration workspace through that library.
-sceUtility	0x6D77B975	Different firmware library	Both NIDs resolve in sceUtility_netparam_internal. Jpcsp annotates them in its sceUtility Java class. See https://pspdev.github.io/psplibdoc/modules/utility.prx_sceUtility_netparam_internal.html.
+sceUtility	0x6D77B975	Different firmware library	The SDK import and its firmware alias resolve in sceUtility_netparam_internal. Changes are committed to the system registry and visible through sceUtilityGetNetParamLatestID. See https://pspdev.github.io/psplibdoc/modules/utility.prx_sceUtility_netparam_internal.html.
 sceUtility	0x6F56F9CF	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0x81C44706	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0x8326AB05	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.

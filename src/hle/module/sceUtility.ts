@@ -56,6 +56,7 @@ export class sceUtility {
     private static readonly pendingPickers = new WeakSet<SavedataDialog>();
     private static readonly pendingKeyboards = new WeakSet<OskDialog>();
     private static readonly pendingScreenshots = new WeakSet<ScreenshotDialog>();
+    private static readonly pendingNetconfUpdates = new WeakMap<NetconfDialog, Promise<number>>();
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
     ) => {
@@ -134,7 +135,12 @@ export class sceUtility {
     private screenshot?: ScreenshotDialog;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
+	// Older save states stored the latest selection here.
 	private latestNetParamId?: number;
+
+	get legacyNetworkLatestId() { return this.latestNetParamId; }
+
+	private get registry() { return this.context.moduleManager.getByName('sceReg').getInstance(sceReg)!; }
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
@@ -246,7 +252,7 @@ export class sceUtility {
             case NetconfAction.ConnectAccessPoint:
             case NetconfAction.ShowAccessPointStatus:
             case NetconfAction.ConnectLastAccessPoint:
-                return this.updateNetconfAccessPoint(dialog, timedOut);
+                return this.updateNetconfInfrastructure(dialog, timedOut);
             case NetconfAction.ConnectAdhoc:
             case NetconfAction.CreateAdhoc:
             case NetconfAction.JoinAdhoc:
@@ -256,11 +262,25 @@ export class sceUtility {
         }
     }
 
+    private updateNetconfInfrastructure(dialog: NetconfDialog, timedOut: boolean) {
+        const pending = sceUtility.pendingNetconfUpdates.get(dialog);
+        if (pending) return pending;
+        const result = this.updateNetconfAccessPoint(dialog, timedOut);
+        if (typeof result === 'number') return result;
+        const update = result.finally(() => sceUtility.pendingNetconfUpdates.delete(dialog));
+        sceUtility.pendingNetconfUpdates.set(dialog, update);
+        return update;
+    }
+
     private updateNetconfAccessPoint(dialog: NetconfDialog, timedOut: boolean) {
         const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!;
         const status = apctl.connectionResult;
         if (status === 0 || dialog.action === NetconfAction.ShowAccessPointStatus || status === SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED) {
-            if (status === 0 && dialog.profile !== undefined) this.latestNetParamId = dialog.profile;
+            if (status === 0 && dialog.profile !== undefined) {
+                const saved = this.setNetParamLatestID(dialog.profile);
+                return typeof saved === 'number' ? this.finishNetconf(dialog, saved) :
+                    saved.then(result => this.finishNetconf(dialog, result));
+            }
             return this.finishNetconf(dialog, status);
         }
         if (timedOut) {
@@ -269,11 +289,16 @@ export class sceUtility {
         }
         if (apctl.associationPending) return 0;
         if (dialog.profile !== undefined) return this.finishNetconf(dialog, status);
-        const profile = dialog.action === NetconfAction.ConnectLastAccessPoint ? this.latestNetParamId ?? 1 :
-            Object.keys(this.context.config.wlanProfiles).map(Number).find(id => Number.isInteger(id) && id >= 1 && id <= 24) ?? 1;
-        const result = apctl.sceNetApctlConnect(profile);
-        if (result === 0) dialog.profile = profile;
-        return result ? this.finishNetconf(dialog, result) : 0;
+        const connect = (profile: number) => {
+            const result = apctl.sceNetApctlConnect(profile);
+            if (result === 0) dialog.profile = profile;
+            return result ? this.finishNetconf(dialog, result) : 0;
+        };
+        if (dialog.action === NetconfAction.ConnectLastAccessPoint) {
+            return this.registry.withPersistedRegistry(() => connect(this.registry.getNetworkLatestId()));
+        }
+        const profile = Object.keys(this.context.config.wlanProfiles).map(Number).find(id => Number.isInteger(id) && id >= 1 && id <= 24) ?? 1;
+        return connect(profile);
     }
 
     private updateNetconfAdhoc(dialog: NetconfDialog, timedOut: boolean) {
@@ -1638,13 +1663,18 @@ export class sceUtility {
 
 	private netProfile(id: number) {
 		const config = this.context.config;
-		if (id === 0) return config.wlanProfile(0) ?? config.wlanProfile(this.latestNetParamId ?? 1);
+		if (id === 0) return config.wlanProfile(0) ?? config.wlanProfile(this.registry.getNetworkLatestId());
 		if (id >= 1 && id <= 24) return config.wlanProfile(id);
+	}
+
+	private withNetProfile<T>(id: number, action: () => T) {
+		return this.context.withWlanProfiles(() => id === 0 && !this.context.config.wlanProfile(0) ?
+			this.registry.withPersistedRegistry(action) : action());
 	}
 
 	@nativeFunction(0x5EEE6548, 150)
 	@U32 sceUtilityCheckNetParam(@I32 id: number) {
-		return this.context.withWlanProfiles(() => this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
+		return this.withNetProfile(id, () => this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
 	}
 
 	private netParamValue(ssid: string, param: NetParam) {
@@ -1668,7 +1698,7 @@ export class sceUtility {
 
 	@nativeFunction(0x434D4B3A, 150)
 	@U32 sceUtilityGetNetParam(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
-		return this.context.withWlanProfiles(() => this.readNetParam(id, param, output));
+		return this.withNetProfile(id, () => this.readNetParam(id, param, output));
 	}
 
 	private readNetParam(id: number, param: NetParam, output: Stream | null) {
@@ -1694,14 +1724,15 @@ export class sceUtility {
 	@nativeFunction(0x4FED24D8, 150)
 	@U32 sceUtilityGetNetParamLatestID(@PTR output: Stream | null) {
 		if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-		output.writeInt32(this.latestNetParamId ?? 1);
-		return 0;
+		return this.registry.withPersistedRegistry(() => {
+			output.writeInt32(this.registry.getNetworkLatestId());
+			return 0;
+		});
 	}
 
 	setNetParamLatestID(id: number) {
 		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
-		this.latestNetParamId = id;
-		return 0;
+		return this.registry.setNetworkLatestId(id);
 	}
 
 	@nativeFunction(0xC629AF26, 150)

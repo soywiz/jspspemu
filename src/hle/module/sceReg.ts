@@ -2,6 +2,7 @@ import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, STRING} from "../utils";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {sceUtility} from "./sceUtility";
 
 const registryNotFound = 0x80082715;
 const invalidPath = 0x80082716;
@@ -11,6 +12,7 @@ const permissionFailure = 0x8008273B;
 const keyNameSize = 27;
 const readWrite = 1;
 const messengerCategory = ['CONFIG', 'NETWORK', 'GO_MESSENGER'];
+const infrastructureCategory = ['CONFIG', 'NETWORK', 'INFRASTRUCTURE'];
 
 type RegistryValue = RegistryCategory | number | string | Uint8Array;
 interface RegistryCategory {
@@ -34,7 +36,7 @@ interface CategoryHandle {
 const systemRegistry: RegistryCategory = {
     REGISTRY: {},
     CONFIG: {
-        NETWORK: {GO_MESSENGER: {auth_name: ""}},
+        NETWORK: {GO_MESSENGER: {auth_name: ""}, INFRASTRUCTURE: {}},
         PREMO: {
             guide_page: 1,
             response: 0,
@@ -99,6 +101,45 @@ export class sceReg {
         return this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
     }
 
+    withPersistedRegistry<T>(action: () => T | Promise<T>): T | Promise<T> {
+        const loading = this.loadPersisted();
+        return loading ? loading.then(action) : action();
+    }
+
+    getNetworkLatestId() {
+        const directory = this.system && sceReg.findCategory(this.system.root, infrastructureCategory);
+        const id = directory?.latest_id;
+        if (typeof id === 'number') return id;
+        const utility = this.context.moduleManager?.findByName('sceUtility')?.getInstance(sceUtility);
+        return utility?.legacyNetworkLatestId ?? 1;
+    }
+
+    setNetworkLatestId(id: number) {
+        return this.withPersistedRegistry(() => this.saveNetworkLatestId(id));
+    }
+
+    private saveNetworkLatestId(id: number) {
+        if (sceReg.storageLoadFailed.has(this)) return SceKernelErrors.ERROR_ERRNO_IO_ERROR;
+        const root = this.systemProfile.root;
+        const directory = sceReg.findCategory(root, infrastructureCategory, true);
+        if (!directory) return categoryNotFound;
+        const storage = this.context.registryStorage;
+        const updateLive = () => {
+            const current = sceReg.findCategory(root, infrastructureCategory, true);
+            if (!current) return categoryNotFound;
+            sceReg.put(current, 'latest_id', id);
+            return 0;
+        };
+        if (!storage) return updateLive();
+        return storage.then(database => database.updateAsync<RegistryCategory>('system', current => {
+            const saved = sceReg.isCategory(current) ? current : structuredClone(systemRegistry);
+            const network = sceReg.findCategory(saved, infrastructureCategory, true);
+            if (!network) throw new Error('Invalid infrastructure registry category');
+            sceReg.put(network, 'latest_id', id);
+            return saved;
+        })).then(updateLive, () => SceKernelErrors.ERROR_ERRNO_IO_ERROR);
+    }
+
     getMessengerAuthName() {
         const name = sceReg.findCategory(this.systemProfile.root, messengerCategory)?.auth_name;
         return typeof name === 'string' ? name : '';
@@ -141,8 +182,7 @@ export class sceReg {
     @nativeFunction(0x92E41280, 150)
     @nativeFunction(0xDBA46704, 660)
     @I32 sceRegOpenRegistry(@PTR params: Stream | null, @I32 mode: number, @PTR handle: Stream | null) {
-        const load = this.loadPersisted();
-        return load ? load.then(() => this.openRegistry(params, mode, handle)) : this.openRegistry(params, mode, handle);
+        return this.withPersistedRegistry(() => this.openRegistry(params, mode, handle));
     }
 
     private openRegistry(params: Stream | null, mode: number, handle: Stream | null) {
@@ -263,8 +303,11 @@ export class sceReg {
         const names = sceReg.path(path);
         if (!names.length) return invalidPath;
         const writable = registry.writable && mode === readWrite;
-        const directory = sceReg.findCategory(registry.root, names, writable);
+        const infrastructure = registry === this.system && names.length === infrastructureCategory.length &&
+            names.every((name, index) => name === infrastructureCategory[index]);
+        const directory = sceReg.findCategory(registry.root, names, writable || infrastructure);
         if (!directory) return categoryNotFound;
+        if (infrastructure && !sceReg.has(directory, 'latest_id')) sceReg.put(directory, 'latest_id', this.getNetworkLatestId());
         const categoryHandle = this.nextCategoryHandle++;
         this.categories.set(categoryHandle, {registry, directory, path: names, writable, keys: Object.keys(directory)});
         output.writeInt32(categoryHandle);
