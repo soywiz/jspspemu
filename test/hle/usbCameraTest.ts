@@ -69,6 +69,61 @@ describe('USB camera', () => {
             }
         });
 
+        it(`applies camera image controls from setup and live guest imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const params = 0x08830000, output = params + 128;
+                const standard = memory.getPointerU32Array(params, 48);
+                standard.set([48, 0, 6, 0, 125, 128, 64, 0, 0, 16384, 0, 8]);
+                let lastRequest: CameraRequest | undefined;
+                emulator.camera.onRequest = request => { lastRequest = request; };
+                assert.equal(camera(0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(camera(0x574A8C3F), 0);
+                assert.equal(camera(0x70F522C5, output), 0);
+                assert.equal(memory.lwu(output), 128);
+                const controls = [
+                    [0x4F3D84D5, 0x70F522C5, 'brightness', 144, 256, 0x80243906],
+                    [0x09C26C7E, 0xA063A957, 'contrast', 75, 256, 0x80243906],
+                    [0x6E205974, 0x383E9FA8, 'saturation', 18, 256, 0x80243906],
+                    [0x1D686870, 0x2BCD50C0, 'evLevel', 12, 17, 0x80243905],
+                    [0xD4876173, 0x994471E0, 'effectMode', 4, undefined, undefined],
+                ] as const;
+                for (const [set, get, field, value, invalid, error] of controls) {
+                    const previous = lastRequest?.token;
+                    assert.equal(camera(set, value), 0);
+                    assert.ok(lastRequest?.token !== previous);
+                    assert.equal(lastRequest?.format?.image?.[field], value);
+                    const token = lastRequest?.token;
+                    if (invalid !== undefined) assert.equal(camera(set, invalid), error);
+                    assert.equal(camera(set, value), 0);
+                    assert.equal(lastRequest?.token, token);
+                    assert.equal(camera(get, 0), 0x80243904);
+                    assert.equal(camera(get, output), 0);
+                    assert.equal(memory.lwu(output), value);
+                }
+                assert.equal(camera(0xD4876173, 0xffffffff), 0);
+                assert.equal(camera(0x994471E0, output), 0);
+                assert.equal(memory.lwu(output), 6);
+                assert.equal(lastRequest?.format?.image?.effectMode, 6);
+
+                const extended = memory.getPointerU32Array(params, 100);
+                extended.set([100, 0, 3, 6, 0, 0, 0, 80, 145, 83]);
+                extended[16] = 3;
+                extended[22] = 16384;
+                extended[24] = 4;
+                assert.equal(camera(0xCFE9E999, params, 0, 0), 0);
+                const applied = lastRequest?.format?.image;
+                assert.equal([applied?.brightness, applied?.contrast, applied?.saturation, applied?.effectMode, applied?.evLevel].join(),
+                    '145,83,80,3,4');
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`configures extended video and waits for camera frame transfers on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -357,3 +412,4 @@ describe('USB camera', () => {
         }
     });
 });
+import type {CameraRequest} from '../../src/core/camera';

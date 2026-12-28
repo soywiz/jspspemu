@@ -1,3 +1,11 @@
+export interface CameraImageControls {
+    brightness: number;
+    contrast: number;
+    saturation: number;
+    effectMode: number;
+    evLevel?: number;
+}
+
 export interface CameraFormat {
     width: number;
     height: number;
@@ -7,6 +15,7 @@ export interface CameraFormat {
     mirror?: boolean;
     zoom?: number;
     quality?: number;
+    image?: CameraImageControls;
 }
 
 export interface CameraRequest {

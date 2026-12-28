@@ -1,4 +1,48 @@
-import type {CameraInput, CameraRequest} from '../core/camera';
+import type {CameraImageControls, CameraInput, CameraRequest} from '../core/camera';
+
+const exposureStops = [2, 1.7, 1.5, 1.3, 1, .7, .5, .3, 0, -.3, -.5, -.7, -1, -1.3, -1.5, -1.7, -2];
+const effectTints = [
+    [1, 1, 1], // Black and white.
+    [1.18, 1, .8], // Sepia.
+    [.55, .7, 1.28], // Blue.
+    [1.28, .58, .55], // Red.
+    [.62, 1.2, .62], // Green.
+];
+
+function applyImageControls(canvas: CanvasRenderingContext2D, width: number, height: number, image?: CameraImageControls) {
+    if (!image) return;
+    const brightness = image.brightness - 128;
+    const contrast = image.contrast / 64;
+    const saturation = image.saturation / 125;
+    const exposure = 2 ** (exposureStops[image.evLevel ?? 8] ?? 0);
+    const effect = image.effectMode;
+    if (!brightness && contrast === 1 && saturation === 1 && exposure === 1 && !effect) return;
+
+    const pixels = canvas.getImageData(0, 0, width, height);
+    const rgba = pixels.data;
+    const tint = effectTints[effect - 2];
+    const gain = contrast * exposure;
+    const offset = (128 - 128 * contrast + brightness) * exposure;
+    for (let pixel = 0; pixel < rgba.length; pixel += 4) {
+        const red = rgba[pixel], green = rgba[pixel + 1], blue = rgba[pixel + 2];
+        const gray = .299 * red + .587 * green + .114 * blue;
+        const tone = gray * (1 - saturation) * gain + offset;
+        rgba[pixel] = red * saturation * gain + tone;
+        rgba[pixel + 1] = green * saturation * gain + tone;
+        rgba[pixel + 2] = blue * saturation * gain + tone;
+        if (effect === 1) {
+            rgba[pixel] = 255 - rgba[pixel];
+            rgba[pixel + 1] = 255 - rgba[pixel + 1];
+            rgba[pixel + 2] = 255 - rgba[pixel + 2];
+        } else if (tint) {
+            const luminance = .299 * rgba[pixel] + .587 * rgba[pixel + 1] + .114 * rgba[pixel + 2];
+            rgba[pixel] = luminance * tint[0];
+            rgba[pixel + 1] = luminance * tint[1];
+            rgba[pixel + 2] = luminance * tint[2];
+        }
+    }
+    canvas.putImageData(pixels, 0, 0);
+}
 
 // The game can expose the camera button. Only an explicit user gesture starts capture.
 export class Html5Camera {
@@ -87,7 +131,7 @@ export class Html5Camera {
 
     private async capture(request: CameraRequest, attempt: number) {
         if (request !== this.request || attempt !== this.attempt || !request.format) return;
-        const {width, height, maxBytes, fps, mirror, flip, zoom = 1} = request.format;
+        const {width, height, maxBytes, fps, mirror, flip, zoom = 1, image} = request.format;
         const start = performance.now();
         try {
             const vw = this.video.videoWidth, vh = this.video.videoHeight;
@@ -96,6 +140,7 @@ export class Html5Camera {
             const context = this.canvas.getContext('2d')!;
             context.setTransform(mirror ? -1 : 1, 0, 0, flip ? -1 : 1, mirror ? width : 0, flip ? height : 0);
             context.drawImage(this.video, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, width, height);
+            applyImageControls(context, width, height, image);
 
             // Compress to the game's JPEG budget. Never queue another encode while this one is running.
             for (;;) {

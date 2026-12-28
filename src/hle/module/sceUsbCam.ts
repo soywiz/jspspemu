@@ -1,4 +1,4 @@
-import type {CameraFormat} from '../../core/camera';
+import type {CameraFormat, CameraImageControls} from '../../core/camera';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
 import type {Stream} from '../../global/stream';
@@ -127,11 +127,13 @@ const notSetup = 0x80243901;
 const invalidSize = 0x80243903;
 const invalidAddress = 0x80243904;
 const outOfRange = 0x80243905;
+const invalidAdjustment = 0x80243906;
 const invalidPointer = 0x80243907;
 const busy = 0x80243909;
 const tooSmall = 0x8024390A;
 const notPending = 0x8024390C;
 const noFrame = 0x8024390E;
+const defaultImageControls: CameraImageControls = {brightness: 128, contrast: 64, saturation: 125, effectMode: 0};
 
 interface VideoRead { address: number; size: number; }
 interface StillRead extends VideoRead { started: boolean; format: CameraFormat; result?: number; cancelDelay?: () => void; }
@@ -155,6 +157,7 @@ export class sceUsbCam {
     private format?: CameraFormat;
     private reverseMode = 0;
     private zoom = 10;
+    private imageControls?: CameraImageControls;
     private videoRead?: VideoRead;
     private videoWaiters?: KernelWaitQueue<VideoRead>;
     private videoStartTime?: number;
@@ -201,21 +204,35 @@ export class sceUsbCam {
     @I32 sceUsbCamSetupVideo(@U32 param: number, @U32 work: number, @I32 workSize: number) {
         if (!this.valid(param, 48)) return invalidAddress;
         const memory = this.context.memory;
-        return this.configureVideo(memory.lwu(param + 4), memory.lwu(param + 8), memory.lwu(param + 36));
+        return this.configureVideo(memory.lwu(param + 4), memory.lwu(param + 8), memory.lwu(param + 36),
+            this.readVideoImage(param + 16, param + 32, param + 44));
     }
 
     @nativeFunction(0xCFE9E999, 271)
     @I32 sceUsbCamSetupVideoEx(@U32 param: number, @U32 work: number, @I32 workSize: number) {
         if (!this.valid(param, 100)) return invalidAddress;
         const memory = this.context.memory;
-        return this.configureVideo(extendedResolutions[memory.lwu(param + 8)], memory.lwu(param + 12), memory.lwu(param + 88));
+        return this.configureVideo(extendedResolutions[memory.lwu(param + 8)], memory.lwu(param + 12), memory.lwu(param + 88),
+            this.readVideoImage(param + 28, param + 64, param + 96));
     }
 
-    private configureVideo(resolutionId: number, rateId: number, maxBytes: number) {
+    private readVideoImage(levels: number, effect: number, exposure: number): CameraImageControls {
+        const {memory} = this.context;
+        return {
+            saturation: memory.lwu(levels) & 0xff,
+            brightness: memory.lwu(levels + 4) & 0xff,
+            contrast: memory.lwu(levels + 8) & 0xff,
+            effectMode: Math.min(memory.lwu(effect), 6),
+            evLevel: Math.min(memory.lwu(exposure), 16),
+        };
+    }
+
+    private configureVideo(resolutionId: number, rateId: number, maxBytes: number, image: CameraImageControls) {
         const resolution = resolutions[resolutionId];
         const fps = frameRates[rateId];
         if (!resolution || !fps) return outOfRange;
         const [width, height] = resolution;
+        this.imageControls = image;
         this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3), ...this.videoAdjustments()};
         if (this.streaming) this.restoreCamera();
         return 0;
@@ -282,9 +299,57 @@ export class sceUsbCam {
         return 0;
     }
 
+    @nativeFunction(0x4F3D84D5, 271)
+    @I32 sceUsbCamSetBrightness(@U32 value: number) { return this.setImageControl('brightness', value); }
+
+    @nativeFunction(0x70F522C5, 271)
+    @I32 sceUsbCamGetBrightness(@U32 output: number) { return this.getImageControl('brightness', output); }
+
+    @nativeFunction(0x09C26C7E, 271)
+    @I32 sceUsbCamSetContrast(@U32 value: number) { return this.setImageControl('contrast', value); }
+
+    @nativeFunction(0xA063A957, 271)
+    @I32 sceUsbCamGetContrast(@U32 output: number) { return this.getImageControl('contrast', output); }
+
+    @nativeFunction(0x6E205974, 271)
+    @I32 sceUsbCamSetSaturation(@U32 value: number) { return this.setImageControl('saturation', value); }
+
+    @nativeFunction(0x383E9FA8, 271)
+    @I32 sceUsbCamGetSaturation(@U32 output: number) { return this.getImageControl('saturation', output); }
+
+    @nativeFunction(0x1D686870, 271)
+    @I32 sceUsbCamSetEvLevel(@U32 value: number) {
+        return value > 16 ? outOfRange : this.setImageControl('evLevel', value);
+    }
+
+    @nativeFunction(0x2BCD50C0, 271)
+    @I32 sceUsbCamGetEvLevel(@U32 output: number) { return this.getImageControl('evLevel', output); }
+
+    @nativeFunction(0xD4876173, 271)
+    @I32 sceUsbCamSetImageEffectMode(@U32 value: number) { return this.setImageControl('effectMode', Math.min(6, value)); }
+
+    @nativeFunction(0x994471E0, 271)
+    @I32 sceUsbCamGetImageEffectMode(@U32 output: number) { return this.getImageControl('effectMode', output); }
+
+    private setImageControl(control: keyof CameraImageControls, value: number) {
+        if (value > 255) return invalidAdjustment;
+        const current = this.imageControls ?? defaultImageControls;
+        if (current[control] !== value) {
+            this.imageControls = {...current, [control]: value};
+            this.updateVideoAdjustments();
+        }
+        return 0;
+    }
+
+    private getImageControl(control: keyof CameraImageControls, output: number) {
+        if (!this.valid(output, 4)) return invalidAddress;
+        this.context.memory.sw(output, (this.imageControls ?? defaultImageControls)[control] ?? 0);
+        return 0;
+    }
+
     private videoAdjustments() {
         const mode = this.reverseMode ?? 0;
-        return {flip: (mode & 1) !== 0, mirror: (mode & 0x100) !== 0, zoom: (this.zoom || 10) / 10};
+        return {flip: (mode & 1) !== 0, mirror: (mode & 0x100) !== 0, zoom: (this.zoom || 10) / 10, image: this.imageControls};
     }
 
     private updateVideoAdjustments() {
@@ -386,7 +451,7 @@ export class sceUsbCam {
         if (!this.stillFormat) return notSetup;
         if (this.streaming || this.stillRead) return busy;
         this.stillLength = 0;
-        const read: StillRead = this.stillRead = {address, size, started: false, format: this.stillFormat};
+        const read: StillRead = this.stillRead = {address, size, started: false, format: {...this.stillFormat, image: this.imageControls}};
         if (this.stillDelay) {
             read.cancelDelay = this.context.threadManager.clock.schedule(this.stillDelay, sceUsbCam.startStill({camera: this, read}));
         } else this.startStill(read);

@@ -78,6 +78,28 @@ export async function checkCamera() {
         const [zoomedRed, zoomedGreen] = decoded.getImageData(40, 50, 1, 1).data;
         check(zoomedGreen > zoomedRed + 60, 'A 2× zoom must enlarge the center crop before JPEG encoding');
 
+        const defaults = {brightness: 128, contrast: 64, saturation: 125, effectMode: 0, evLevel: 8};
+        const imageCases = [
+            {image: {brightness: 160}, passes: (_r: number, g: number) => g > 72, label: 'Brightness'},
+            {image: {contrast: 0}, passes: (r: number, g: number, b: number) => Math.abs(r - 128) < 8 && Math.abs(g - b) < 8, label: 'Contrast'},
+            {image: {saturation: 0}, passes: (r: number, g: number, b: number) => r < 115 && Math.abs(r - g) < 8 && Math.abs(g - b) < 8, label: 'Saturation'},
+            {image: {evLevel: 12}, passes: (r: number) => r > 80 && r < 125, label: 'Exposure'},
+            {image: {effectMode: 1}, passes: (r: number, g: number, b: number) => r < 75 && g > 180 && b > 210, label: 'Negative effect'},
+            {image: {effectMode: 4}, passes: (r: number, g: number, b: number) => b > r + 45 && b > g + 35, label: 'Blue effect'},
+        ];
+        for (const [index, {image: settings, passes, label}] of imageCases.entries()) {
+            const token = 5 + index;
+            camera.configure({token, format: {...format, image: {...defaults, ...settings}}});
+            for (let i = 0; i < 50 && !frames.some(frame => frame.token === token && frame.jpeg); i++) await delay(40);
+            const frame = frames.find(candidate => candidate.token === token && candidate.jpeg);
+            check(frame?.jpeg, `${label} must produce a JPEG`);
+            const adjusted = await createImageBitmap(new Blob([frame!.jpeg! as Uint8Array<ArrayBuffer>]));
+            decoded.drawImage(adjusted, 0, 0);
+            adjusted.close();
+            const [r, g, b] = decoded.getImageData(20, 20, 1, 1).data;
+            check(passes(r, g, b), `${label} must change the JPEG pixels (${r}, ${g}, ${b})`);
+        }
+
         camera.configure();
         const count = frames.length;
         await delay(100);
