@@ -18,6 +18,7 @@ const previousVectorCondition = pendingComparePc + 1;
 const scratchWords = previousVectorCondition + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
+const ramBusMask = Memory.MASK | 0x10000000;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
@@ -191,7 +192,9 @@ class BlockEmitter {
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
         this.loads = reads(Op.Load);
         this.floatLoads = reads(Op.F32Load);
-        this.ramLimit = [...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(ramSize), Op.LtU];
+        // Strip the cached/uncached bus alias bits, but keep the MMIO bit
+        // so a device address can never pass the physical RAM bounds test.
+        this.ramLimit = [...constant(ramBusMask), Op.And, ...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(ramSize), Op.LtU];
     }
 
     private read(index: number, op = Op.Load) {
@@ -202,8 +205,8 @@ class BlockEmitter {
         return index ? [Op.Const, 0, ...value, op, 2, ...this.offsets[index]] : [...value, Op.Drop];
     }
 
-    // Only aligned physical RAM uses direct loads. Preserve the JS memory
-    // path for bus aliases, mapped devices and pending VRAM dependencies.
+    // Coherent RAM aliases share the same backing. Keep the original bus
+    // address when calling into a device or resolving VRAM dependencies.
     private access(di: DecodedInstruction, op: Op) {
         const {rs, rt, imm16} = di.instruction;
         const name = di.type.name;
@@ -211,12 +214,12 @@ class BlockEmitter {
         const align = op === Op.Load || op === Op.Store ? 2 :
             op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
         const direct = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : []), Op.LocalTee, 2, ...this.ramLimit];
-        const address = [...get(2), ...(align ? [...constant(-1 << align), Op.And] : [])];
+        const physical = [...get(2), ...constant(Memory.MASK & (-1 << align)), Op.And];
         const offset = unsignedLeb(guestMemoryBase);
         if (loads[name]) {
             const merge = name === 'lwl' || name === 'lwr';
-            const word = [...direct, Op.If, i32, ...address, op, align, ...offset,
-                Op.Else, ...(merge ? address : get(2)), ...constant(op), Op.Call, 0, Op.End];
+            const word = [...direct, Op.If, i32, ...physical, op, align, ...offset,
+                Op.Else, ...get(2), ...(merge ? [...constant(-4), Op.And] : []), ...constant(op), Op.Call, 0, Op.End];
             if (!merge) return this.write(index, word);
             // Merge only the selected bytes of the aligned word into rt. The
             // shift uses the original address, including on the VRAM path.
@@ -225,7 +228,7 @@ class BlockEmitter {
                 ...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
                 ...this.read(rt), ...constant(-1), ...get(2), shift, ...constant(-1), Op.Xor, Op.And, Op.Or]);
         }
-        return [...direct, Op.If, voidType, ...address, ...this.read(index), op, align, ...offset,
+        return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
             Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
     }
 
@@ -239,7 +242,8 @@ class BlockEmitter {
         // Physical RAM ends on a quad boundary. One aligned range check
         // covers all lanes, including a transposed row. Keep raw NaN bits.
         const code = [...this.read(rs), ...constant(IMM14 * 4), Op.Add, Op.LocalTee, 2, ...this.ramLimit,
-            ...get(2), ...constant(quad ? 15 : 3), Op.And, Op.Eqz, Op.And, Op.If, voidType];
+            ...get(2), ...constant(quad ? 15 : 3), Op.And, Op.Eqz, Op.And, Op.If, voidType,
+            ...get(2), ...constant(Memory.MASK), Op.And, ...put(2)];
         for (let lane = 0; lane < lanes.length; lane++) {
             const index = vfpuBase + lanes[lane];
             const offset = unsignedLeb(guestMemoryBase + lane * 4);

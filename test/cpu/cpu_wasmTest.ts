@@ -287,6 +287,46 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(entry + 260), 123);
     });
 
+    it('uses the coherent physical RAM backing while keeping MMIO aliases on the bus', async () => {
+        const {state, memory} = setup([
+            0x8c820000, // lw v0, 0(a0)
+            0x03e00008, // jr ra
+            0xac820004, // sw v0, 4(a0)
+        ]);
+        const base = entry + 256;
+        const load = memory.lw.bind(memory), store = memory.sw.bind(memory);
+        store(base, 0x12345678);
+        state.setGPR(4, base);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const bus: number[] = [];
+        memory.lw = address => { bus.push(address); return load(address); };
+        memory.sw = (address, value) => { bus.push(address); store(address, value); };
+        for (const mask of [0, 0x40000000, 0x80000000]) {
+            state.setPC(entry);
+            state.setGPR(4, base | mask);
+            store(base + 4, 0);
+            assert.ok(blocks.execute(state, 3));
+            assert.equal(state.getGPR(2), 0x12345678);
+            assert.equal(load(base + 4), 0x12345678);
+        }
+        assert.equal(bus.length, 0);
+
+        const mmio = base | 0x10000000;
+        const writes: [number, number][] = [];
+        memory.wordMmio = {
+            readWord: address => address === mmio ? 123 : undefined,
+            writeWord: (address, value) => { writes.push([address, value]); return true; },
+        };
+        state.setPC(entry);
+        state.setGPR(4, mmio | 0x40000000);
+        assert.ok(blocks.execute(state, 3));
+        assert.equal(state.getGPR(2), 123);
+        assert.equal(writes.join(), `${mmio + 4},123`);
+        assert.equal(load(base + 4), 0x12345678);
+    });
+
     it('merges both sides of unaligned words and preserves the branch target in a load delay slot', async () => {
         const {state, memory} = setup([
             0x98850000, // lwr r5, 0(r4)
@@ -427,7 +467,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(snapshot(), expected);
     });
 
-    it('transfers raw VFPU lanes directly in aligned RAM and keeps aliases and VRAM on the bus', async () => {
+    it('transfers raw VFPU lanes directly in aligned RAM and keeps unaligned addresses and VRAM on the bus', async () => {
         const words = [
             0xd880fff1, // lv.q R000, -16(r4)
             0xf8800001, // sv.q R000, 0(r4)
@@ -471,7 +511,7 @@ describe('shared worker CPU blocks', () => {
                 assert.equal(state.vfprc[VFPU_CTRL.DPREFIX], 0xf00);
             }
         });
-        assert.equal(reads.join(), [ram - 12, (ram | 0x40000000) - 16, Memory.DEFAULT_FRAME_ADDRESS].join());
+        assert.equal(reads.join(), [ram - 12, Memory.DEFAULT_FRAME_ADDRESS].join());
 
         // A failed VRAM store must not leave the thread using the worker's scratch registers.
         const failure = new Error('VRAM write failed');
