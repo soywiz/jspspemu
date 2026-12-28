@@ -22,6 +22,10 @@ PPSSPP enables the software depth rasterizer for Resistance, another way to prov
 - The production build, 1,178 unit tests and 12 serving tests passed. The first Wasm integration shard passed 155 tests, including the standalone WebGPU suites. Eight additional PSP cases passed, covering depth precision, eDRAM swizzling, transfers, rectangles and depalettization.
 - Resistance stays in the slow tier. The warmed scene presents about 44–45 FPS at 4×.
 
+## Profile after the fix
+
+A 500 µs Chrome worker profile of the same warmed replay with xBRZ sampled 277 ms in the CPU's GE mailbox wait, including about 140 ms resolving VRAM and 106 ms in list synchronization. The comparable [earlier profile](2026-12-28-resistance-render-profile.md) sampled 869 ms in that wait. GE command processing and geometry preparation still appeared among the active samples. A single check with texture scaling off sampled 268 ms in the mailbox wait and shortened the profiled replay from 3.856 s to 3.807 s.
+
 ## Execution metadata
 
 - Date — 2026-12-28
