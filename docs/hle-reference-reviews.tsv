@@ -513,6 +513,21 @@ sceUmd	0xBBB5F05C	Verified local behavior	The original unregistration clears the
 sceUmd	0xC6183D47	Verified local behavior	The kernel activation import aliases the user operation and invokes the registered drive callback through the same mounted UMD state.
 sceUmd	0xD1C80E51	Verified local behavior	The 6.60 deactivation alias captures the callback and guest GP. The callback's result remains available through the status queries after the syscall returns.
 sceUmd	0xE83742BA	Verified local behavior	The kernel deactivation import aliases the user operation and shares the callback result and mounted drive state.
+sceUmd	0x18E225C8	Verified local behavior	Cancels drive waits through the real MediaMan event flag. The guest verifies that a UMD waiter and a direct ThreadMan waiter both receive the cancellation error.
+sceUmd	0x230666E3	Verified local behavior	The earlier drive status setter ORs the requested bits into the status and the shared event pattern. Guest waits wake after either version sets the readable bit.
+sceUmd	0x3D0DECD5	Verified local behavior	The earlier importer resolves to the same SceMediaManUser event flag as D2214D75.
+sceUmd	0x4A9E5E29	Verified local behavior	The earlier kernel callback-enabled wait aliases the user operation and waits on the MediaMan event flag.
+sceUmd	0x56202973	Verified local behavior	The earlier kernel timed wait aliases the user operation and waits on the MediaMan event flag.
+sceUmd	0x6AF9B50A	Verified local behavior	The earlier kernel cancel operation aliases the user operation and cancels both types of waits on the event flag.
+sceUmd	0x6EDF57F1	Verified local behavior	The 6.60 clear operation removes only the requested bits from both drive status and the shared event pattern.
+sceUmd	0x8DCFBA06	Verified local behavior	The 6.60 timed wait uses the same event flag as ThreadMan. The guest verifies a timeout and an ELF wakes from a direct ThreadMan event set.
+sceUmd	0x8EF08FCE	Verified local behavior	The kernel wait alias uses the same real event flag as the user wait and ThreadMan.
+sceUmd	0x982272FE	Verified local behavior	The 6.60 drive status setter updates both the MediaMan status and real event flag. A guest alarm setting the status wakes a ThreadMan waiter.
+sceUmd	0x98AFBD10	Verified local behavior	The 6.60 callback-enabled wait uses the same MediaMan event flag as the user wait.
+sceUmd	0xAE53DC2D	Verified local behavior	The earlier clear operation shares the 6.60 behavior and removes the readable bit from the shared event.
+sceUmd	0xB7BF4C31	Verified local behavior	The 6.60 status query shares the user's drive state. Guest tests observe the kernel's bit changes through both queries.
+sceUmd	0xD2214D75	Verified local behavior	Returns an actual SceMediaManUser ThreadMan event flag. Direct waits, polls and cancellations use the same object as UMD waits.
+sceUmd	0xD45D1FE6	Verified local behavior	The earlier kernel status query exposes the same drive state as the 6.60 query.
 sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
 sceUtility	0x16D02AF0	Partial local behavior	The NP sign-in dialog checks header sizes and reports unavailable. No authentication dialog or account session starts.
 sceUtility	0x7853182D	Local placeholder	The Game Sharing dialog update always rejects the inactive type. No game transfer dialog is active.

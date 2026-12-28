@@ -31,6 +31,8 @@ interface WaitCondition {
     output: Stream | null;
 }
 
+type EventFlagTimeout = Stream | number | null;
+
 function writeOutput(pointer: Stream | null, value: number) {
     if (pointer && pointer !== Stream.INVALID && pointer.length >= 4) pointer.writeUInt32(value);
 }
@@ -75,7 +77,7 @@ class EventFlag {
 export class EventFlagManager {
     private static readonly waitAfterCallback = registerStateCallback('eventFlag.waitAfterCallback', (
         {manager, thread, id, bits, mode, output, timeout, callbacks}: WaitCondition & {manager: EventFlagManager, thread: Thread,
-            id: number, timeout: Stream | null, callbacks: AcceptCallbacks},
+            id: number, timeout: EventFlagTimeout, callbacks: AcceptCallbacks},
     ) => manager.wait(thread, id, bits, mode, output, timeout, callbacks));
     private static readonly onWaitFinish = registerStateCallback('eventFlag.waitFinish', (
         {flag, output}: {flag: EventFlag, output: Stream | null}, result: number,
@@ -123,7 +125,7 @@ export class EventFlagManager {
         return flag.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, currentPriority);
     }
 
-    wait(thread: Thread, id: number, bits: number, mode: number, output: Stream | null, timeout: Stream | null,
+    wait(thread: Thread, id: number, bits: number, mode: number, output: Stream | null, timeout: EventFlagTimeout,
          callbacks: AcceptCallbacks, pendingCallbacks = false) {
         if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (mode & ~WAIT_MODE_MASK) return Errors.ERROR_KERNEL_ILLEGAL_MODE;
@@ -139,7 +141,9 @@ export class EventFlagManager {
         flag.waiters.cleanup();
         if (flag.waitOccupied) return Errors.ERROR_KERNEL_EVENT_FLAG_NO_MULTI_PERM;
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-        if (!pendingCallbacks && timeout?.slice().readUInt32() === 0) return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
+        if (!pendingCallbacks && (typeof timeout === 'number' ? timeout : timeout?.slice().readUInt32()) === 0) {
+            return Errors.ERROR_KERNEL_WAIT_TIMEOUT;
+        }
         return flag.waiters.wait(thread, {bits, mode, output}, timeout, callbacks, {
             finish: EventFlagManager.onWaitFinish({flag, output}),
             resume: EventFlagManager.onWaitResume({flag, bits, mode, output}),

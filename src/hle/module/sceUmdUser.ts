@@ -5,7 +5,7 @@ import {registerStateCallback} from "../../global/state_callback";
 import {EmulatorContext} from "../../emu/context";
 import {UmdDiscType} from "../../format/iso";
 import {Thread} from "../manager/thread";
-import {KernelWaitQueue} from "../manager/waitqueue";
+import type {KernelWaitQueue} from "../manager/waitqueue";
 import {CPUSTATE, I32, nativeFunction, THREAD, U32, VOID} from "../utils";
 
 interface UmdDriveCallback { address: number; argument: number; gp: number; }
@@ -21,6 +21,8 @@ const legacyErrors = new Map([
     [0x80010087, 0x8001007B], // ENOMEDIUM
     [0x8001B006, 0x8001007C], // EMEDIUMTYPE
 ]);
+const UMD_EVENT_FLAG_ATTRIBUTES = 0x201;
+const EVENT_WAIT_OR = 1;
 
 export class sceUmdUser {
     private static readonly resumeStatWait = registerStateCallback('umd.resumeStatWait', (
@@ -30,7 +32,10 @@ export class sceUmdUser {
 	constructor(private context: EmulatorContext) { }
 
     private callbackId = 0;
-    private readonly waiters = new KernelWaitQueue<number>(this, 'sceUmdWaitDriveStat');
+    // Older save states can still have pending waits on the original UMD queue.
+    private waiters?: KernelWaitQueue<number>;
+    private driveEventFlag?: number;
+    private driveStatus?: number;
     private activated = true;
     private allowReplace = false;
     private errorStatus?: number;
@@ -78,15 +83,15 @@ export class sceUmdUser {
         if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         thread.manager.clock.advance(520);
-        if (state & this.sceUmdGetDriveStat()) {
+        const flag = this.getDriveEventFlag();
+        const flags = thread.manager.eventFlags;
+        if (flags.poll(flag, state, EVENT_WAIT_OR, null) === 0) {
             if (callbacks === AcceptCallbacks.YES) this.context.callbackManager.runPendingFromSyscall(thread, 0);
             return 0;
         }
         const delay = !timeout ? null : timeout === 1 && callbacks === AcceptCallbacks.NO ? 25 :
             timeout < 210 ? 240 : timeout;
-        return this.waiters.wait(thread, state, delay, callbacks, {
-            resume: sceUmdUser.resumeStatWait({umd: this, state}),
-        });
+        return flags.wait(thread, flag, state, EVENT_WAIT_OR, null, delay, callbacks);
     }
 
 	@nativeFunction(0x8EF08FCE, 150)
@@ -99,16 +104,46 @@ export class sceUmdUser {
 		return this.waitDriveStat(thread, state, timeout, AcceptCallbacks.YES);
 	}
 
-	private _notify(data: number) {
+    getDriveEventFlag() {
+        if (this.driveEventFlag === undefined) {
+            const flags = this.context.threadManager.eventFlags;
+            this.driveEventFlag = flags.create('SceMediaManUser', UMD_EVENT_FLAG_ATTRIBUTES, 0);
+            flags.set(this.driveEventFlag, this.sceUmdGetDriveStat(), -Infinity);
+        }
+        return this.driveEventFlag;
+    }
+
+    updateDriveStatus(bits: number, set: boolean) {
+        const flag = this.getDriveEventFlag();
+        const flags = this.context.threadManager.eventFlags;
+        const old = this.sceUmdGetDriveStat();
+        this.driveStatus = (set ? old | bits : old & ~bits) >>> 0;
+        if (set) {
+            flags.set(flag, bits, -Infinity);
+            this.wakeLegacyWaiters();
+        } else flags.clear(flag, ~bits);
+    }
+
+    private wakeLegacyWaiters() {
+        if (!this.waiters) return;
         this.waiters.cleanup();
         for (const waiter of this.waiters.entries.slice()) {
             if (waiter.value & this.sceUmdGetDriveStat()) waiter.finish(0);
         }
+    }
 
+	private _notify(data: number) {
+        if (this.driveEventFlag !== undefined) {
+            const flags = this.context.threadManager.eventFlags;
+            flags.clear(this.driveEventFlag, 0);
+            flags.set(this.driveEventFlag, this.sceUmdGetDriveStat(), -Infinity);
+        }
+        this.wakeLegacyWaiters();
 		if (this.callbackId) this.context.callbackManager.notify(this.callbackId, data);
 	}
 
     mediaChanged(inserted: boolean) {
+        this.driveStatus = undefined;
         let state = PspUmdState.PSP_UMD_NOT_PRESENT;
         if (inserted) state = this.activated ? this.activationStatus() : this.sceUmdGetDriveStat();
         this._notify(state | PspUmdState.PSP_UMD_CHANGED);
@@ -147,6 +182,7 @@ export class sceUmdUser {
             ? SceKernelErrors.ERROR_UMD_NO_DISC : this.runDriveCallback(callback, state, mode);
         if (this.errorStatus === 0 || callback === undefined) {
 			this.activated = true;
+            if (callback === undefined) this.driveStatus = undefined;
 			this._notify(this.activationStatus());
         }
 		return 0;
@@ -159,12 +195,14 @@ export class sceUmdUser {
         // The power-current mode leaves the mounted ISO's drive state as it is.
         if (mode === UmdPowerMode.Current || this.errorStatus !== 0) return 0;
 		this.activated = false;
+        if (this.deactivateCallback === undefined) this.driveStatus = undefined;
 		this._notify(this.sceUmdGetDriveStat());
 		return 0;
 	}
 
 	@nativeFunction(0x6B4A146C, 150)
     @U32 sceUmdGetDriveStat() {
+        if (this.driveStatus !== undefined) return this.driveStatus;
         if (this.sceUmdCheckMedium() === UmdCheckMedium.NoDisc) {
             return PspUmdState.PSP_UMD_NOT_PRESENT | (this.activated ? 0 : PspUmdState.PSP_UMD_NOT_READY);
         }
@@ -189,8 +227,9 @@ export class sceUmdUser {
 
     @nativeFunction(0x6AF9B50A, 150)
     @U32 sceUmdCancelWaitDriveStat() {
-        this.waiters.finishAll(SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED, -Infinity);
-        return 0;
+        this.waiters?.finishAll(SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED, -Infinity);
+        const result = this.context.threadManager.eventFlags.cancel(this.getDriveEventFlag(), this.sceUmdGetDriveStat(), null, -Infinity);
+        return typeof result === 'number' ? result : 0;
     }
 
 	@nativeFunction(0x20628E6F, 150)
@@ -211,6 +250,35 @@ export class sceUmd {
     constructor(private context: EmulatorContext) { }
 
     private get drive() { return this.context.moduleManager.getByName('sceUmdUser').getInstance(sceUmdUser)!; }
+
+    @nativeFunction(0x3D0DECD5, 150)
+    @nativeFunction(0xD2214D75, 660)
+    @I32 sceUmdGetUserEventFlagId() { return this.drive.getDriveEventFlag(); }
+
+    @nativeFunction(0xD45D1FE6, 150)
+    @nativeFunction(0xB7BF4C31, 660)
+    @U32 sceUmdGetDriveStatus() { return this.drive.sceUmdGetDriveStat(); }
+
+    @nativeFunction(0x230666E3, 150)
+    @nativeFunction(0x982272FE, 660)
+    @VOID sceUmdSetDriveStatus(@U32 bits: number) { this.drive.updateDriveStatus(bits, true); }
+
+    @nativeFunction(0xAE53DC2D, 150)
+    @nativeFunction(0x6EDF57F1, 660)
+    @VOID sceUmdClearDriveStatus(@U32 bits: number) { this.drive.updateDriveStatus(bits, false); }
+
+    @nativeFunction(0x8DCFBA06, 660)
+    @U32 sceUmdWaitDriveStatWithTimer(@THREAD thread: Thread, @U32 state: number, @U32 timeout: number) {
+        return this.drive.sceUmdWaitDriveStatWithTimer(thread, state, timeout);
+    }
+
+    @nativeFunction(0x98AFBD10, 660)
+    @U32 sceUmdWaitDriveStatCB(@THREAD thread: Thread, @U32 state: number, @U32 timeout: number) {
+        return this.drive.sceUmdWaitDriveStatCB(thread, state, timeout);
+    }
+
+    @nativeFunction(0x18E225C8, 660)
+    @U32 sceUmdCancelWaitDriveStat() { return this.drive.sceUmdCancelWaitDriveStat(); }
 
     @nativeFunction(0x9B22AED7, 150)
     @nativeFunction(0x07E98AF8, 660)

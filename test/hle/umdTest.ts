@@ -120,6 +120,78 @@ describe('PSP peripheral and system dialog imports', () => {
 describe('sceUmdUser', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`shares the MediaMan drive event flag with ThreadMan on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const controller = threadManager.create('MediaMan controller', 0, 0x20, 0x2000);
+                const driverWaiter = threadManager.create('MediaMan driver wait', 0, 0x20, 0x2000);
+                const eventWaiter = threadManager.create('MediaMan flag wait', 0, 0x20, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, context, controller.state);
+                const driverCall = syscallFixture(interpreted, context, driverWaiter.state).call;
+                const eventCall = syscallFixture(interpreted, context, eventWaiter.state).call;
+                const kernel = (nid: number, ...args: number[]) => call('sceUmd', nid, ...args);
+                const user = (nid: number, ...args: number[]) => call('sceUmdUser', nid, ...args);
+                const thread = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const output = 0x08830000;
+                const eventId = kernel(0xD2214D75);
+                assert.ok(eventId > 0 && eventId < 0x80000000);
+                assert.equal(kernel(0x3D0DECD5), eventId);
+                memory.sw(output, 52);
+                assert.equal(thread(0xA66B0120, eventId, output), 0);
+                assert.equal(memory.getPointerStream(output + 4, 32)!.readStringz(), 'SceMediaManUser');
+                assert.equal(memory.lwu(output + 36), 0x201);
+                assert.equal(memory.lwu(output + 40), 0);
+                assert.equal(memory.lwu(output + 44), 0x32);
+                assert.equal(kernel(0xD45D1FE6), 0x32);
+
+                kernel(0x6EDF57F1, 0x20);
+                assert.equal(kernel(0xB7BF4C31), 0x12);
+                assert.equal(thread(0x30FD48F0, eventId, 0x20, 1, output), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_POLL_FAILED);
+                assert.equal(memory.lwu(output), 0x12);
+                driverCall('sceUmd', 0x8EF08FCE, 0x20);
+                eventCall('ThreadManForUser', 0x402FCF22, eventId, 0x20, 1, output, 0);
+                assert.ok(driverWaiter.waitingPromise && eventWaiter.waitingPromise);
+                kernel(0x230666E3, 0x20);
+                assert.equal(user(0x6B4A146C), 0x32);
+                assert.equal(driverWaiter.waitingPromise, null);
+                assert.equal(eventWaiter.waitingPromise, null);
+                assert.equal(driverWaiter.state.V0, 0);
+                assert.equal(eventWaiter.state.V0, 0);
+                assert.equal(memory.lwu(output), 0x32);
+
+                assert.equal(thread(0x812346E4, eventId, ~0x20), 0);
+                assert.equal(user(0x6B4A146C), 0x32);
+                driverCall('sceUmdUser', 0x8EF08FCE, 0x20);
+                eventCall('ThreadManForUser', 0x402FCF22, eventId, 0x20, 1, output, 0);
+                assert.ok(driverWaiter.waitingPromise && eventWaiter.waitingPromise);
+                assert.equal(kernel(0x18E225C8), 0);
+                assert.equal(driverWaiter.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED);
+                assert.equal(eventWaiter.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED);
+                assert.equal(thread(0x30FD48F0, eventId, 0x20, 1, output), 0);
+                assert.equal(memory.lwu(output), 0x32);
+
+                kernel(0xAE53DC2D, 0x20);
+                driverCall('sceUmd', 0x8DCFBA06, 0x20, 400);
+                assert.ok(driverWaiter.waitingPromise);
+                threadManager.clock.advanceMicroseconds(420);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(driverWaiter.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_TIMEOUT);
+                driverCall('sceUmd', 0x98AFBD10, 0x20, 0);
+                assert.ok(driverWaiter.waitingPromise);
+                kernel(0x982272FE, 0x20);
+                assert.equal(driverWaiter.state.V0, 0);
+                assert.equal(driverWaiter.waitingPromise, null);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`latches drive callback results and maps the older UMD errors on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
