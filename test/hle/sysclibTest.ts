@@ -4,6 +4,56 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP Sysclib', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`calls the PAF memory and formatting exports through their guest imports on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const paf = (nid: number, ...args: number[]) => call('scePaf', nid, ...args);
+            const aligned = paf(0x0C2CD696, 1024, 33);
+            const source = paf(0x0FCDFA1E, 33);
+            const output = paf(0x0FCDFA1E, 64);
+            assert.ok(memory.isValidRange(aligned, 33) && memory.isValidRange(source, 33) && memory.isValidRange(output, 64));
+            assert.equal(aligned % 1024, 0);
+            assert.equal(paf(0x0C2CD696, 3, 33), 0);
+            assert.equal(paf(0x0FCDFA1E, -1), 0);
+            const write = (address: number, value: string) => memory.getPointerStream(address)!.writeStringz(value);
+            const read = (address: number) => memory.getPointerStream(address)!.readStringz();
+            write(source, 'test');
+            for (const nid of [0xBB89C9EA, 0xD9E2D6E1]) {
+                assert.equal(paf(nid, output, 0xa5, 16), output);
+                assert.equal(memory.lwu(output + 12), 0xa5a5a5a5);
+            }
+            for (const nid of [0x9A418CCC, 0xB4652CFE]) {
+                memory.sw(output, 0);
+                assert.equal(paf(nid, output, source, 5), output);
+                assert.equal(read(output), 'test');
+            }
+            for (const nid of [0x9CD6C5F4, 0xB05D9677]) {
+                assert.equal(paf(nid, output, source, 5), 0);
+                assert.equal(paf(nid, output + 1, source, 1) | 0, 'e'.charCodeAt(0) - 't'.charCodeAt(0));
+            }
+            for (const nid of [0x1F02DD65, 0x706ABBFF]) {
+                memory.memset(output, 0xa5, 16);
+                assert.equal(paf(nid, output, source, 8), output);
+                assert.equal(read(output), 'test');
+                assert.equal(memory.lwu(output + 4), 0);
+                assert.equal(memory.lwu(output + 8), 0xa5a5a5a5);
+            }
+            write(source, ' -0x2ax');
+            assert.equal(paf(0x3C4BC2CD, source, output, 0), 0xffffffd6);
+            assert.equal(memory.lwu(output), source + 6);
+            write(source, '%lld:%s');
+            write(aligned, 'ok');
+            assert.equal(paf(0xA138A376, output, source, -3, -1, aligned), 5);
+            assert.equal(read(output), '-3:ok');
+
+            paf(0x71B92320, aligned + 1);
+            const next = paf(0x0C2CD696, 1024, 33);
+            assert.ok(next > aligned);
+            paf(0x71B92320, aligned);
+            assert.equal(paf(0x0C2CD696, 1024, 33), aligned);
+            paf(0x71B92320, source);
+            assert.equal(paf(0x0FCDFA1E, 33), source);
+        });
+
         it(`copies, compares and searches guest buffers on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const kernel = (nid: number, ...args: number[]) => call('SysclibForKernel', nid, ...args);
