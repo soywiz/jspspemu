@@ -221,6 +221,23 @@ export interface BatchesTransfer {
 	batches: OptimizedBatchTransfer[];
 }
 
+interface DrawGeometry {
+    vertices: Uint8Array<ArrayBuffer>;
+    indices: Uint32Array<ArrayBuffer>;
+}
+
+interface DrawGeometryPool {
+    borrowed?: DrawGeometry;
+    spare?: DrawGeometry;
+}
+
+const geometryPools = new WeakMap<OptimizedDrawBuffer, DrawGeometryPool>();
+const transferGeometry = new WeakMap<BatchesTransfer, {
+    pool: DrawGeometryPool;
+    storage: DrawGeometry;
+    views: DrawGeometry;
+}>();
+
 export interface DisplayFrameState {
     // Supplied by the restored display registers, outside the saved transfer.
     scanout?: DisplayFrameBuffer;
@@ -407,7 +424,19 @@ export function releaseResidentTexture(batch: OptimizedBatch | OptimizedBatchTra
 }
 
 export class OptimizedDrawBufferTransfer {
-	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[], local = false):BatchesTransfer {
+    static geometry(transfer: BatchesTransfer) { return transferGeometry.get(transfer)?.views; }
+
+    static release(transfer: BatchesTransfer) {
+        transfer.batches.forEach(releaseResidentTexture);
+        const lease = transferGeometry.get(transfer);
+        if (!lease) return;
+        transferGeometry.delete(transfer);
+        const {pool, storage} = lease;
+        if (pool.borrowed === storage) pool.borrowed = undefined;
+        else pool.spare = storage;
+    }
+
+	static buildBatchesTransfer(odb:OptimizedDrawBuffer, batches2:OptimizedBatch[], local: boolean | 'ge-worker' = false):BatchesTransfer {
 		const chunks: { offset: number, size: number, data: ArrayBufferView }[] = [];
 		let offset = 0;
 		const batches:OptimizedBatchTransfer[] = [];
@@ -425,9 +454,15 @@ export class OptimizedDrawBufferTransfer {
 
         const odbData = odb.getData();
         const odbIndices = odb.getIndices();
+        let pool: DrawGeometryPool | undefined;
+        if (local === 'ge-worker' && (odbData.length || odbIndices.length)) {
+            pool = geometryPools.get(odb);
+            if (!pool) geometryPools.set(odb, pool = {});
+        }
+        const reuseGeometry = pool && !pool.borrowed;
 		const data:OptimizedDrawBufferDataTransfer = {
-			data: allocData(odbData), datasize: odbData.length,
-			indices: allocData(odbIndices), indicesCount: odbIndices.length,
+			data: reuseGeometry ? 0 : allocData(odbData), datasize: odbData.length,
+			indices: reuseGeometry ? 0 : allocData(odbIndices), indicesCount: odbIndices.length,
 		}
 
         // Keep contexts together even when consecutive draws change textures.
@@ -510,16 +545,28 @@ export class OptimizedDrawBufferTransfer {
 			}
 		});
 		
-		return {
-			buffer: buffer,
-			data: data,
-			batches: batches,
-		}
+        const transfer = {buffer, data, batches};
+        if (pool && reuseGeometry) {
+            const storage = pool.borrowed = {vertices: odb.data, indices: odb.indices};
+            transferGeometry.set(transfer, {pool, storage, views: {vertices: odbData, indices: odbIndices}});
+        }
+        return transfer;
 	}
 
 	static serialize(transfer: BatchesTransfer): BatchesTransfer {
 		let size = transfer.buffer.byteLength;
 		const copies: {offset: number; bytes: Uint8Array}[] = [];
+        let data = transfer.data;
+        const geometry = this.geometry(transfer);
+        if (geometry) {
+            const vertices = MathUtils.nextAligned(size, 16);
+            const indices = MathUtils.nextAligned(vertices + geometry.vertices.byteLength, 16);
+            copies.push({offset: vertices, bytes: geometry.vertices});
+            copies.push({offset: indices, bytes: new Uint8Array(geometry.indices.buffer,
+                geometry.indices.byteOffset, geometry.indices.byteLength)});
+            data = {...data, data: vertices, indices};
+            size = indices + geometry.indices.byteLength;
+        }
 		const batches = transfer.batches.map(batch => {
 			const source = getResidentTexture(batch);
             const {localState} = batch;
@@ -542,10 +589,10 @@ export class OptimizedDrawBufferTransfer {
 		});
 		if (!copies.length) return transfer;
 		const buffer = new ArrayBuffer(size);
-		const data = new Uint8Array(buffer);
-		data.set(new Uint8Array(transfer.buffer));
-		for (const {offset, bytes} of copies) data.set(bytes, offset);
-		return {...transfer, buffer, batches};
+		const output = new Uint8Array(buffer);
+		output.set(new Uint8Array(transfer.buffer));
+		for (const {offset, bytes} of copies) output.set(bytes, offset);
+		return {...transfer, data, buffer, batches};
 	}
 }
 
@@ -575,6 +622,14 @@ export class OptimizedDrawBuffer {
 	
 	reset() {
 		lastContext.delete(this);
+        const pool = geometryPools.get(this);
+        if (pool?.borrowed) {
+            // The renderer may still be encoding or replaying the submitted draw.
+            const spare = pool.spare;
+            this.data = spare && spare.vertices.length >= this.data.length ? spare.vertices : new Uint8Array(this.data.length);
+            this.indices = spare && spare.indices.length >= this.indices.length ? spare.indices : new Uint32Array(this.indices.length);
+            pool.borrowed = pool.spare = undefined;
+        }
 		this.dataOffset = 0;
 		this.indexOffset = 0;
 		this.vertexIndex = 0;

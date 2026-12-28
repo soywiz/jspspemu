@@ -76,7 +76,10 @@ describe('WebGPU scaled edges', () => {
                     draws.push(args[3]);
                     return draw.apply(this, args);
                 };
-                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, grouped ? 'ge-worker' : false);
+                buffer.reset();
+                buffer.addVerticesData(new Uint8Array(4 * stride).fill(0xa5), 4 * stride);
+                await driver.drawBatchesTransfer(transfer);
                 return {draws, pixel: await pixels(driver)};
             } finally {
                 driver.dispose();

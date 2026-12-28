@@ -12,7 +12,7 @@ import type {TextureScaling} from './texture_scaler';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
-    isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, releaseResidentTexture, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
+    isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
@@ -539,7 +539,7 @@ export class WebGpuPspDrawDriver {
 
     private setLastTransfer(transfer: BatchesTransfer | null) {
         if (this.lastTransfer === transfer) return;
-        this.lastTransfer?.batches.forEach(releaseResidentTexture);
+        if (this.lastTransfer) OptimizedDrawBufferTransfer.release(this.lastTransfer);
         this.lastTransfer = transfer;
     }
 
@@ -940,7 +940,7 @@ export class WebGpuPspDrawDriver {
             if (this.failure) throw this.failure;
             this.setLastTransfer(transfer);
         } finally {
-            if (this.lastTransfer !== transfer) transfer.batches.forEach(releaseResidentTexture);
+            if (this.lastTransfer !== transfer) OptimizedDrawBufferTransfer.release(transfer);
         }
         this.lastTransferNormal.set(this.carriedNormal);
         this.lastTransferTexcoord.set(this.carriedTexcoord);
@@ -970,15 +970,16 @@ export class WebGpuPspDrawDriver {
         const {buffer, data} = transfer;
         const batches = sync && !this.preciseBlending && this.drawRatio === 1 && !this.presentOnSubmit
             ? groupScreenTiles(transfer, this.state) : transfer.batches;
-        const vertices = new Uint8Array(buffer, data.data, data.datasize);
-        const indices = new Uint32Array(buffer, data.indices, data.indicesCount);
+        const geometry = OptimizedDrawBufferTransfer.geometry(transfer);
+        const vertices = geometry?.vertices ?? new Uint8Array(buffer, data.data, data.datasize);
+        const indices = geometry?.indices ?? new Uint32Array(buffer, data.indices, data.indicesCount);
         const state = this.state;
         this.stats.webgpuUploadBytes = 0;
         this.textures.startFrame();
         if (!sync) this.frame.ensureColorRows(0, this.frame.height);
         this.commands.begin(this.frame, sync);
         const count = Math.floor(batches.length * this.drawRatio);
-        this.clipCache.begin(count);
+        this.clipCache.begin(count, geometry !== undefined);
         let submittedUploadBytes = 0;
         for (let i = 0; i < count; i++) {
             const batch = batches[i];

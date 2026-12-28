@@ -32,8 +32,10 @@ function equalWords(a: Uint32Array, b: Uint32Array) {
 export class GeClipCache {
     private readonly histories = new Map<number, (ClipCacheEntry | undefined)[]>();
     private entries: (ClipCacheEntry | undefined)[] = [];
+    private copyInput = false;
 
-    begin(count: number) {
+    begin(count: number, copyInput = false) {
+        this.copyInput = copyInput;
         // A scene, its effects, and the HUD can arrive in separate transfers.
         // Allow small changes in batch count and bound the retained transfers.
         // Every hit still checks the full source data and clipping state.
@@ -60,6 +62,7 @@ export class GeClipCache {
             matrix.every((value, i) => Object.is(value, entry.transform[i])) &&
             clipRegisters.every((op, i) => state.data[op] === entry.registers[i]) &&
             equalWords(indices, entry.indices)) {
+            if (this.copyInput) return entry.result;
             // Hold the current frame's views even on a hit, so old draw buffers can be collected.
             if (entry.result?.indices === entry.indices) entry.result = {...entry.result, indices};
             entry.input = input;
@@ -68,8 +71,11 @@ export class GeClipCache {
         }
         const bounds = entry ? entry.bounds ?? vertexBounds(vertex, input) : undefined;
         const result = clipPrimitives(state, matrix, vertex, input, primitive, indices, trackNear, bounds);
+        // The GE worker can overwrite the submitted geometry after replay releases it.
+        const persistentIndices = this.copyInput ? indices.slice() : indices;
         this.entries[slot] = {vertexType: vertex.value, transform: matrix.slice(), registers: clipRegisters.map(op => state.data[op]),
-            primitive, trackNear, input, indices, bounds, result};
+            primitive, trackNear, input: this.copyInput ? input.slice() : input, indices: persistentIndices, bounds,
+            result: result?.indices === indices && this.copyInput ? {...result, indices: persistentIndices} : result};
         return result;
     }
 }

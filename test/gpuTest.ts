@@ -128,6 +128,40 @@ describe('gpu', () => {
         }
     });
 
+    it('reuses GE worker geometry after replay releases it and keeps exported bytes independent', () => {
+        const draw = new OptimizedDrawBuffer(), state = new GpuState();
+        const submit = (value: number) => {
+            draw.addVertices(Uint8Array.of(value, value + 1, value + 2), 3, 3);
+            draw.indices[0] = 2;
+            const batch = draw.createBatch(state, PrimitiveType.Triangles);
+            batch.textureData = Uint8Array.of(value + 3);
+            return OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, [batch], 'ge-worker');
+        };
+        const first = submit(11);
+        assert.equal(first.buffer.byteLength, 16);
+        const firstGeometry = OptimizedDrawBufferTransfer.geometry(first)!;
+        const originalStorage = firstGeometry.vertices.buffer;
+        assert.equal(originalStorage, draw.getData().buffer);
+        draw.reset();
+        const second = submit(21);
+        const secondGeometry = OptimizedDrawBufferTransfer.geometry(second)!;
+        assert.ok(secondGeometry.vertices.buffer !== originalStorage);
+        assert.equal(firstGeometry.vertices.subarray(0, 3).join(), '11,12,13');
+
+        const saved = OptimizedDrawBufferTransfer.serialize(first);
+        OptimizedDrawBufferTransfer.release(first);
+        draw.reset();
+        const third = submit(31);
+        assert.equal(OptimizedDrawBufferTransfer.geometry(third)!.vertices.buffer, originalStorage);
+        assert.equal(secondGeometry.vertices.subarray(0, 3).join(), '21,22,23');
+        assert.equal(new Uint8Array(saved.buffer, saved.data.data, 3).join(), '11,12,13');
+        assert.equal(new Uint32Array(saved.buffer, saved.data.indices, saved.data.indicesCount).join(), '2,1,2');
+        assert.equal(new Uint8Array(saved.buffer)[saved.batches[0].textureLow], 14);
+        assert.equal(OptimizedDrawBufferTransfer.serialize(saved), saved);
+        OptimizedDrawBufferTransfer.release(second);
+        OptimizedDrawBufferTransfer.release(third);
+    });
+
     it('keeps restored context slices intact when a stalled draw resumes', () => {
         const state = new GpuState();
         const create = () => {
@@ -2761,6 +2795,32 @@ describe('gpu', () => {
         assert.ok(draw(120, 45, changed) !== updated);
         assert.ok(draw(5, 1) !== latest);
         assert.ok(draw(58, 45, reflected) !== reflection);
+    });
+
+    it('invalidates cached clipping when a recycled GE geometry view changes in place', () => {
+        const state = new GpuState();
+        const reg = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        reg[GpuOpCodes.VIEWPORTX1] = float24(240);
+        reg[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        reg[GpuOpCodes.VIEWPORTZ1] = reg[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        reg[GpuOpCodes.VIEWPORTX2] = reg[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        reg[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state), matrix = mat4.create();
+        const vertices = Float32Array.of(2, 0, 0, 2, 0.5, 0, 2.5, 0, 0);
+        const input = new Uint8Array(vertices.buffer), indices = Uint32Array.of(0, 1, 2);
+        const cache = new GeClipCache();
+        const clip = () => {
+            cache.begin(1, true);
+            return cache.clip(0, state, matrix, format, input, PrimitiveType.Triangles, indices, false);
+        };
+        const outside = clip();
+        assert.equal(outside?.indices.length, 0);
+        assert.equal(clip(), outside);
+        vertices.set([0, 0, 0, 0, 0.5, 0, 0.5, 0, 0]);
+        assert.equal(clip(), undefined);
+        vertices.set([2, 0, 0, 2, 0.5, 0, 2.5, 0, 0]);
+        assert.equal(clip()?.indices.length, 0);
     });
 
     it('reuses clipped primitives only while their source data and transform still match', () => {
