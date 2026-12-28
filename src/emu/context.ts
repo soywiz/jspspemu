@@ -174,6 +174,9 @@ export class EmulatorContext {
     gameParameters?: PspGameParameters;
     compiledSdkVersion = 0;
     compilerVersion = 0;
+    // Virtual development-kit switches and LEDs exposed through UtilsForUser.
+    debugSwitches = 0;
+    debugLeds = 0;
     jpeg?: sceJpeg;
     camera?: CameraPort;
     microphone?: MicrophonePort;

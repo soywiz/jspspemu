@@ -10,6 +10,21 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reads virtual debug switches and drives the debug LEDs on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {call} = syscallFixture(interpreted, context);
+            const input = () => call('UtilsForUser', 0x37FB5C42);
+            const output = (value: number) => call('UtilsForUser', 0x6AD345D7, value);
+            assert.equal(input(), 0);
+            context.debugSwitches = 0x1a5;
+            assert.equal(input(), 0xa5);
+            assert.equal(output(0x1234), 0);
+            assert.equal(context.debugLeds, 0x34);
+            assert.equal(input(), 0xa5);
+            assert.equal(output(0), 0);
+            assert.equal(context.debugLeds, 0);
+        });
+
         it(`verifies caller-supplied DDRDB signatures on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const point = 0x08830000, digest = point + 0x40, signature = digest + 0x40;

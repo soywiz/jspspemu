@@ -97,7 +97,7 @@ export class UtilsForUser {
 
 	@nativeFunction(0x37FB5C42, 150)
 	@U32 sceKernelGetGPI() {
-		return 0;
+		return this.context.debugSwitches & 0xff;
 	}
 
 	@nativeFunction(0xE860E75E, 150)
@@ -208,7 +208,8 @@ export class UtilsForUser {
 	}
 
 	@nativeFunction(0x6AD345D7, 150)
-    @U32 sceKernelSetGPO(@I32 value: number) {
+    @U32 sceKernelSetGPO(@U32 value: number) {
+		this.context.debugLeds = value & 0xff;
 		return 0;
 	}
 }
