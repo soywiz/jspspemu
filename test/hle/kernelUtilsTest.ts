@@ -1,4 +1,5 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
+import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -7,6 +8,28 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`initializes and clears the savedata work records on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const mac = 0x08830000, cipher = mac + 0x80;
+            const initialize = 0xE7833020, clean = 0x21BE78B4, invalid = 0xFFFFFEFD;
+            const last = Memory.MAIN_OFFSET + memory.mainRamSize - 20;
+            memory.memset(mac - 1, 0x5d, 42);
+            memory.memset(cipher - 1, 0x6a, 26);
+            memory.memset(last, 0x7b, 20);
+            assert.equal(call('sceChnnlsv', initialize, mac, 5), 0);
+            assert.equal(memory.lwu(mac), 5);
+            assert.ok(memory.readBytes(mac + 4, 36).every(byte => byte === 0));
+            assert.equal(memory.lbu(mac - 1), 0x5d);
+            assert.equal(memory.lbu(mac + 40), 0x5d);
+            assert.equal(call('sceChnnlsv_driver', clean, cipher), 0);
+            assert.ok(memory.readBytes(cipher, 24).every(byte => byte === 0));
+            assert.equal(memory.lbu(cipher - 1), 0x6a);
+            assert.equal(memory.lbu(cipher + 24), 0x6a);
+            assert.equal(call('sceChnnlsv_driver', initialize, last, 3), invalid);
+            assert.equal(call('sceChnnlsv', clean, last), invalid);
+            assert.ok(memory.readBytes(last, 20).every(byte => byte === 0x7b));
+        });
+
         it(`reads the same NP environment through user and kernel SysMem imports on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const input = 0x08830000, output = input + 0x100;

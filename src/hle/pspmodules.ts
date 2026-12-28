@@ -14,6 +14,7 @@ import * as sceAtrac3plus from './module/sceAtrac3plus';
 import * as sceAudio from './module/sceAudio';
 import * as sceAudiocodec from './module/sceAudiocodec';
 import * as sceCcc from './module/sceCcc';
+import * as sceChnnlsv from './module/sceChnnlsv';
 import * as sceChkreg from './module/sceChkreg';
 import * as sceClockgen from './module/sceClockgen';
 import * as sceCtrl from './module/sceCtrl';
@@ -133,6 +134,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerReexports('sceMeWrapper_driver', 'sceMePower_driver', [0xB37562AA]);
 	manager.registerReexports('sceMeWrapper_driver', 'sceMeMemory_driver', [0xC4EDA9F4, 0x92D3BAA1, 0x6ED69327]);
 	manager.registerModule(sceCcc);
+	manager.registerModule(sceChnnlsv);
+	manager.registerAlias('sceChnnlsv_driver', 'sceChnnlsv');
 	manager.registerModule(sceChkreg);
 	manager.registerModule(sceClockgen);
 	manager.registerModule(sceCtrl);
