@@ -284,6 +284,42 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(await settle(server), 0);
                 assert.equal(inet(0x8D7284EA, peer10), 0);
                 assert.equal(http(0x5152773B, connection10), 0);
+
+                const proxyTemplate = http(0x9B1F1F36, 0, 1, 0);
+                const proxyHost = output + 0x40;
+                memory.getPointerStream(proxyHost, 32)!.writeStringz('127.0.0.1');
+                assert.equal(http(0xF0F46C62, proxyTemplate, 1, 1, proxyHost, 8080), 0);
+                memory.getPointerStream(url, 256)!.writeStringz('http://origin.psp.test:1234/');
+                const proxiedConnection = http(0xCDF8ECB9, proxyTemplate, url, 1);
+                memory.memset(output, 0xa5, 64);
+                assert.equal(http(0xD70D4847, proxiedConnection, output, output + 4, output + 16, 8, output + 8),
+                    Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(memory.lwu(output), 0xa5a5a5a5);
+                assert.equal(http(0xD70D4847, proxiedConnection, output, output + 4, output + 16, 32, output + 8), 0);
+                assert.equal(memory.lwu(output), 1);
+                assert.equal(memory.lwu(output + 4), 1);
+                assert.equal(memory.lhu(output + 8), 8080);
+                assert.equal(memory.lhu(output + 10), 0xa5a5);
+                assert.equal(memory.getPointerStream(output + 16, 32)!.readStringz(), '127.0.0.1');
+
+                const proxied = createRequest('/proxy?q=1', 0, 0, proxiedConnection);
+                http(0xBB70706F, proxied, 0, 0);
+                const proxyPeer = await accept();
+                const forwarded = await receive(proxyPeer);
+                assert.ok(forwarded.startsWith('GET http://origin.psp.test:1234/proxy?q=1 HTTP/1.1\r\n'));
+                assert.ok(forwarded.includes('\r\nHost: origin.psp.test:1234\r\n'));
+                reply(proxyPeer, 'HTTP/1.1 204 No Content\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, proxied), 0);
+
+                assert.equal(http(0xF0F46C62, proxiedConnection, 0, 0, 0, 0), 0);
+                inet(0xCDA85C99, proxyPeer, serverBuffer, 6, 0);
+                assert.equal(await settle(server), 0);
+                const withoutProxy = createRequest('/direct', 0, 0, proxiedConnection);
+                assert.equal(http(0xBB70706F, withoutProxy, 0, 0), Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER);
+                assert.equal(http(0xA5512E01, withoutProxy), 0);
+                assert.equal(http(0x5152773B, proxiedConnection), 0);
+                assert.equal(inet(0x8D7284EA, proxyPeer), 0);
                 assert.equal(http(0x5152773B, connection), 0);
                 assert.equal(http(0xD1C8945E), 0);
             } finally {

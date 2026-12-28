@@ -25,6 +25,13 @@ const enum HttpKind {
     Request = 0x02000000,
 }
 
+interface HttpProxy {
+    enabled: boolean;
+    mode: number;
+    hostname: string;
+    port: number;
+}
+
 interface HttpSettings {
     headers: Map<string, string[]>;
     version: number;
@@ -33,6 +40,7 @@ interface HttpSettings {
     connectTimeout?: number;
     sendTimeout?: number;
     recvTimeout?: number;
+    proxy?: HttpProxy;
 }
 
 interface HttpTemplate extends HttpSettings {
@@ -56,6 +64,7 @@ interface HttpRequest extends HttpSettings {
     contentLength: Integer64;
     socket?: InetTcpClient;
     reusableOrigin?: string;
+    reusableProxy?: HttpProxy;
     response?: HttpResponse;
     input?: HttpInput;
     headerBlock?: number;
@@ -85,6 +94,7 @@ interface HttpMessage {
     payload?: Uint8Array;
     keepAlive: boolean;
     includePrivateHeaders: boolean;
+    proxy?: HttpProxy;
 }
 
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
@@ -93,7 +103,7 @@ const operations = new WeakMap<HttpRequest, HttpOperation>();
 export class sceHttp {
     private initialized = false;
     private readonly objects = new Map<number, HttpObject>();
-    private idleSockets?: Map<number, {origin: string; client: InetTcpClient}>;
+    private idleSockets?: Map<number, {origin: string; proxy?: HttpProxy; client: InetTcpClient}>;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -226,6 +236,34 @@ export class sceHttp {
         return 0;
     }
 
+    @nativeFunction(0xF0F46C62, 150)
+    @I32 sceHttpSetProxy(@I32 id: number, @I32 enabled: number, @I32 mode: number, @STRING hostname: string | null, @U32 port: number) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        if ((enabled !== 0 && enabled !== 1) || (mode !== 0 && mode !== 1) || port > 0xffff) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const host = hostname ? parseProxyHost(hostname) : '';
+        if (host === undefined || (enabled && mode === 1 && (!host || !port))) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        object.proxy = {enabled: enabled !== 0, mode, hostname: host, port};
+        this.closeIdleSocket(id);
+        return 0;
+    }
+
+    @nativeFunction(0xD70D4847, 150)
+    @I32 sceHttpGetProxy(@I32 id: number, @PTR enabled: Stream | null, @PTR mode: Stream | null, @PTR hostname: Stream | null,
+                        @U32 length: number, @PTR port: Stream | null) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        const configured = object.proxy;
+        const name = configured?.hostname ?? '';
+        if (!enabled || enabled.available < 4 || !mode || mode.available < 4 || !port || port.available < 2 ||
+            !hostname || length < name.length + 1 || hostname.available < length) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        enabled.writeInt32(Number(configured?.enabled ?? false));
+        mode.writeInt32(configured?.mode ?? 0);
+        hostname.writeStringz(name);
+        port.writeUInt16(configured?.port ?? 0);
+        return 0;
+    }
+
     @nativeFunction(0xC10B6BD9, 150)
     @I32 sceHttpAbortRequest(@I32 id: number) {
         const request = this.objects.get(id);
@@ -239,6 +277,7 @@ export class sceHttp {
         const socket = request.socket;
         request.socket = undefined;
         request.reusableOrigin = undefined;
+        request.reusableProxy = undefined;
         if (socket) this.context.netManager?.inet?.closeTcpClient(socket, reset);
     }
 
@@ -254,18 +293,20 @@ export class sceHttp {
     }
 
     private finishResponse(request: HttpRequest, response: HttpResponse, input: HttpInput) {
-        const {socket, reusableOrigin, connectionId} = request;
+        const {socket, reusableOrigin, reusableProxy, connectionId} = request;
         const connection = this.objects.get(connectionId);
         const inet = this.context.netManager?.inet;
         if (!socket || !reusableOrigin || connection?.kind !== HttpKind.Connection || !connection.keepAlive ||
-            !response.persistent || input.eof || input.pending.length || !inet?.isTcpClientIdle(socket)) {
+            manualProxy(connection) !== reusableProxy || !response.persistent || input.eof || input.pending.length ||
+            !inet?.isTcpClientIdle(socket)) {
             this.closeSocket(request, false);
             return;
         }
         request.socket = undefined;
         request.reusableOrigin = undefined;
+        request.reusableProxy = undefined;
         this.closeIdleSocket(connectionId);
-        (this.idleSockets ??= new Map()).set(connectionId, {origin: reusableOrigin, client: socket});
+        (this.idleSockets ??= new Map()).set(connectionId, {origin: reusableOrigin, proxy: reusableProxy, client: socket});
     }
 
     private cancel(request: HttpRequest) {
@@ -356,10 +397,11 @@ export class sceHttp {
         request.networkErrno = undefined;
 
         const url = new URL(request.url);
+        const hostname = manualProxy(connection)?.hostname ?? url.hostname;
         const network = this.context.netManager;
-        const address = resolveNumericHost(url.hostname);
+        const address = resolveNumericHost(hostname);
         if (address === undefined && !network?.lan?.lease) {
-            return url.hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+            return hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
         }
         const inet = network?.inet;
         if (!inet || (address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
@@ -471,11 +513,13 @@ export class sceHttp {
         let includePrivateHeaders = true;
         for (let hop = 0; hop <= maxRedirects; hop++) {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
-            const message = {url, method, payload, keepAlive: connection.keepAlive, includePrivateHeaders};
+            const proxy = manualProxy(connection);
+            const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
+            const message = {url, method, payload, keepAlive, includePrivateHeaders, proxy};
             const idle = this.takeIdleSocket(request.connectionId);
             let client: InetTcpClient | undefined;
             if (idle) {
-                if (message.keepAlive && idle.origin === url.origin && inet.isTcpClientIdle(idle.client)) client = idle.client;
+                if (keepAlive && idle.origin === url.origin && idle.proxy === proxy && inet.isTcpClientIdle(idle.client)) client = idle.client;
                 else inet.closeTcpClient(idle.client, false);
             }
             let result;
@@ -511,15 +555,16 @@ export class sceHttp {
     }
 
     private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient) {
-        const {url, method, payload, keepAlive} = message;
+        const {url, method, payload, keepAlive, proxy} = message;
         const sendTimeout = request.sendTimeout || defaultSendTimeout;
         const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
         request.reusableOrigin = keepAlive ? url.origin : undefined;
+        request.reusableProxy = keepAlive ? proxy : undefined;
         if (client) {
             request.socket = client;
             inet.setTcpClientTimeouts(client, sendTimeout, receiveTimeout);
         } else {
-            const ip = await this.resolveHost(request, url.hostname, thread, operation);
+            const ip = await this.resolveHost(request, proxy?.hostname ?? url.hostname, thread, operation);
             if (operation.error !== undefined) throw operation.error;
             client = inet.openTcpClient(thread, sendTimeout, receiveTimeout);
             if (!client) {
@@ -529,8 +574,8 @@ export class sceHttp {
             request.socket = client;
             const timeout = request.connectTimeout || defaultConnectTimeout;
             const deadline = thread.manager.clock.microseconds + timeout;
-            await this.socketResult(inet.connectTcpClient(client, ip, url.port ? Number(url.port) : 80, timeout, thread),
-                inet, thread, operation, deadline);
+            const port = proxy?.port ?? (url.port ? Number(url.port) : 80);
+            await this.socketResult(inet.connectTcpClient(client, ip, port, timeout, thread), inet, thread, operation, deadline);
         }
         await this.send(client, Stream.fromUint8Array(encodeRequest(request, message)), inet, thread, operation);
         if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
@@ -645,12 +690,24 @@ function validFieldValue(value: string) { return !/[\x00-\x08\x0a-\x1f\x7f\u0100
 
 function canWait(thread: Thread) { return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled; }
 
-function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders}: HttpMessage) {
+function parseProxyHost(host: string) {
+    if (/[\s:/?#[\]@%\\]/.test(host)) return undefined;
+    return parseHttpUrl(`http://${host}/`)?.hostname;
+}
+
+function manualProxy(settings: HttpSettings) {
+    const proxy = settings.proxy;
+    return proxy?.enabled && proxy.mode === 1 ? proxy : undefined;
+}
+
+function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, proxy}: HttpMessage) {
     const version = request.version === 0 ? '1.0' : '1.1';
     const connection = keepAlive ? 'keep-alive' : 'close';
-    let header = `${methods[method]} ${url.pathname}${url.search} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: ${connection}\r\n`;
+    const target = `${proxy ? url.origin : ''}${url.pathname}${url.search}`;
+    let header = `${methods[method]} ${target} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: ${connection}\r\n`;
     for (const [name, values] of request.headers) {
         if (reservedHeaders.has(name) || (!includePrivateHeaders && privateHeaders.has(name))) continue;
+        if (!proxy && name === 'proxy-authorization') continue;
         for (const value of values) header += `${name}: ${value}\r\n`;
     }
     const size = payload?.length ?? 0;

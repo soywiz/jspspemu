@@ -120,6 +120,23 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 http(0xBB70706F, outside, 0, 0);
                 assert.equal(await settle(clientThread), Errors.ERROR_HTTP_NETWORK);
                 assert.equal(requests.join(','), 'guest.psp.test,outside.psp.test');
+
+                clientFixture.memory.getPointerStream(base + 512, 64)!.writeStringz('guest.psp.test');
+                assert.equal(http(0xF0F46C62, template, 1, 1, base + 512, 8080), 0);
+                const {request: proxied} = makeRequest('via-proxy.psp.test', '/proxy');
+                http(0xBB70706F, proxied, 0, 0);
+                inet(0xDB094E1B, listener, 0, 0);
+                const proxyPeer = await settle(hostThread);
+                assert.ok(proxyPeer > 0 && proxyPeer <= 255);
+                inet(0xCDA85C99, proxyPeer, buffer, 1024, 0);
+                const proxyBytes = await settle(hostThread);
+                const target = hostFixture.memory.getPointerStream(buffer, proxyBytes)!.readString(proxyBytes);
+                assert.ok(target.startsWith('GET http://via-proxy.psp.test:8080/proxy HTTP/1.1\r\n'), target);
+                hostFixture.memory.getPointerStream(buffer, close.length)!.writeString(close);
+                assert.equal(inet(0x7AA671BC, proxyPeer, buffer, close.length, 0), close.length);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(requests.join(','), 'guest.psp.test,outside.psp.test,guest.psp.test');
+                assert.equal(inet(0x8D7284EA, proxyPeer), 0);
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);
             } finally {
