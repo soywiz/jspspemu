@@ -2322,7 +2322,7 @@ describe('gpu', () => {
 
     it('uploads large geometry and uniforms together before filters and draws', () => {
         const geometry = {}, uniforms = {}, stats = new GpuStats();
-        const geometryBytes = 256 * 1024, priorBytes = 4, uniformBytes = 256;
+        const geometryBytes = 4 * 1024 * 1024, priorBytes = 4, uniformBytes = 256;
         const geometryData = new Uint8Array(priorBytes + geometryBytes);
         geometryData[0] = 0xff;
         geometryData[priorBytes] = 0x12;
@@ -2373,7 +2373,7 @@ describe('gpu', () => {
         assert.equal(staged[geometryBytes - 1], 0x34);
         assert.equal(new Uint32Array(stagingData)[geometryBytes / 4], uniformData[0]);
         assert.equal(calls.join(';'),
-            'unmap;geometry,0,4,262144;uniforms,262144,0,256;copy,filter,draw;destroy');
+            `unmap;geometry,0,4,${geometryBytes};uniforms,${geometryBytes},0,256;copy,filter,draw;destroy`);
         assert.equal(stats.webgpuUploadBytes, geometryBytes + uniformBytes);
         calls.length = 0;
         commands.submit();
@@ -2384,6 +2384,77 @@ describe('gpu', () => {
         failMapping = true;
         commands.submit();
         assert.equal(calls.join(';'), 'destroy;write geometry;write uniforms;filter,draw');
+    });
+
+    it('reuses staging buffers only after remapping and releases failed or pending mappings', async () => {
+        const size = 320 * 1024;
+        const allocations: Array<{id: number; mapped: boolean; destroys: number}> = [];
+        const mappings: Array<{resolve: () => void; reject: () => void}> = [];
+        const uploads: string[] = [];
+        const device = {
+            limits: {maxBufferSize: 8 * 1024 * 1024},
+            createBuffer({size: capacity, mappedAtCreation}: GPUBufferDescriptor) {
+                const bytes = new ArrayBuffer(capacity);
+                const buffer = {
+                    id: allocations.length, size: capacity, mapped: !!mappedAtCreation, destroys: 0,
+                    getMappedRange() { assert.ok(buffer.mapped); return bytes; },
+                    unmap() { buffer.mapped = false; },
+                    mapAsync() {
+                        assert.ok(!buffer.mapped);
+                        return new Promise<void>((resolve, reject) => mappings.push({
+                            resolve: () => { buffer.mapped = true; resolve(); }, reject: () => reject(new Error('Remap failed')),
+                        }));
+                    },
+                    destroy() { buffer.destroys++; },
+                    firstByte() { return new Uint8Array(bytes)[0]; },
+                };
+                allocations.push(buffer);
+                return buffer;
+            },
+            createCommandEncoder() {
+                return {
+                    copyBufferToBuffer(source: {id: number; mapped: boolean; firstByte(): number}) {
+                        assert.ok(!source.mapped);
+                        uploads.push([source.id, source.firstByte()].join());
+                    },
+                    finish() {},
+                };
+            },
+            queue: {submit() {}},
+        };
+        const stats = new GpuStats();
+        stats.webgpuBufferCount = 3;
+        const disposable = {destroy() {}};
+        const frame = {} as Framebuffer;
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            device, geometry: disposable, uniforms: disposable, constants: disposable, placeholder: disposable,
+            stats, bytes: new Uint8Array(size), scaler: {finish() {}},
+        });
+        const data = new Uint8Array(size);
+        const submit = (value: number) => {
+            commands.begin(frame);
+            data[0] = value;
+            commands['append'](data);
+            commands.submit();
+        };
+        submit(1);
+        submit(2);
+        assert.equal(allocations.length, 2);
+        assert.equal(mappings.length, 2);
+        assert.equal(stats.webgpuBufferCount, 5);
+        mappings[0].resolve();
+        mappings[1].reject();
+        await Promise.resolve();
+        assert.equal(allocations[1].destroys, 1);
+        assert.equal(stats.webgpuBufferCount, 4);
+        submit(3);
+        assert.equal(uploads.join(';'), '0,1;1,2;0,3');
+        assert.equal(allocations.length, 2);
+        commands.dispose();
+        mappings[2].reject();
+        await Promise.resolve();
+        assert.equal(allocations.map(buffer => buffer.destroys).join(), '1,1');
+        assert.equal(stats.webgpuBufferCount, 0);
     });
 
     it('packs unlit, environment-mapped and skinned uniforms while reusing pass bindings', () => {

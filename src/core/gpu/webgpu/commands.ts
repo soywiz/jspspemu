@@ -1,4 +1,4 @@
-import {GPUTextureUsage, GPUBufferUsage, GPUShaderStage} from './flags';
+import {GPUTextureUsage, GPUBufferUsage, GPUMapMode, GPUShaderStage} from './flags';
 import {GpuStats} from '../gpu_stats';
 import {GpuState, PrimitiveType, CullingDirection, TestFunctionEnum, GuBlendingEquation, GuBlendingFactor, StencilOperationEnum, StencilState} from '../gpu_state';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
@@ -12,6 +12,15 @@ import type {TextureScaler} from './texture_scaler';
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
 export const defaultFastBlend16Bit = true;
 const mappedUploadThreshold = 256 * 1024;
+const maxReusableUploadSize = 4 * 1024 * 1024;
+const maxRetainedUploadBytes = 32 * 1024 * 1024;
+const maxRetainedUploads = 12;
+
+interface MappedUploadBuffers {
+    owned: Set<GPUBuffer>;
+    ready: GPUBuffer[];
+    bytes: number;
+}
 
 export function expandStencilBits(value: number, bits: number) {
     if (bits === 1) return value & 0x80 ? 255 : 0;
@@ -293,6 +302,7 @@ export class Commands {
     private uniformOffset = 0;
     private geometry!: GPUBuffer;
     private bytes!: Uint8Array;
+    private uploadBuffers?: MappedUploadBuffers;
     private byteOffset = 0;
     private uploadedBytes = 0;
     private collectColorWrites = false;
@@ -549,13 +559,71 @@ export class Commands {
         this.uniformOffset = (this.uniformOffset + words.byteLength + 255) & ~255;
     }
 
+    private acquireUpload(size: number) {
+        let pool: MappedUploadBuffers | undefined;
+        const capacity = Math.min(this.device.limits.maxBufferSize,
+            Math.ceil(size / mappedUploadThreshold) * mappedUploadThreshold);
+        if (capacity <= maxReusableUploadSize) {
+            pool = this.uploadBuffers ??= {owned: new Set(), ready: [], bytes: 0};
+            const ready = pool.ready;
+            let best = -1;
+            for (let index = 0; index < ready.length; index++) {
+                if (ready[index].size >= size && (best === -1 || ready[index].size < ready[best].size)) best = index;
+            }
+            if (best !== -1) return ready.splice(best, 1)[0];
+
+            while (pool.owned.size >= maxRetainedUploads || pool.bytes + capacity > maxRetainedUploadBytes) {
+                const undersized = ready.shift();
+                if (!undersized) {
+                    pool = undefined;
+                    break;
+                }
+                this.destroyUpload(undersized);
+            }
+        }
+        const staging = this.device.createBuffer({
+            size: pool ? capacity : size,
+            usage: GPUBufferUsage.COPY_SRC | (pool ? GPUBufferUsage.MAP_WRITE : 0),
+            mappedAtCreation: true,
+        });
+        if (pool) {
+            pool.owned.add(staging);
+            pool.bytes += capacity;
+            this.stats.webgpuBufferCount++;
+        }
+        return staging;
+    }
+
+    private destroyUpload(staging: GPUBuffer) {
+        const pool = this.uploadBuffers;
+        if (pool?.owned.delete(staging)) {
+            pool.bytes -= staging.size;
+            this.stats.webgpuBufferCount--;
+        }
+        staging.destroy();
+    }
+
+    private recycleUpload(staging: GPUBuffer) {
+        const pool = this.uploadBuffers;
+        if (!pool?.owned.has(staging)) {
+            staging.destroy();
+            return;
+        }
+        // The map becomes available after the queue finishes reading this buffer.
+        void staging.mapAsync(GPUMapMode.WRITE).then(() => {
+            if (pool.owned.has(staging)) pool.ready.push(staging);
+        }, () => {
+            if (pool.owned.has(staging)) this.destroyUpload(staging);
+        });
+    }
+
     private mapUpload(geometryBytes: number) {
         const size = geometryBytes + this.uniformOffset;
         if (size < mappedUploadThreshold || size > this.device.limits.maxBufferSize) return;
         let staging: GPUBuffer | undefined;
         try {
-            staging = this.device.createBuffer({size, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
-            const bytes = new Uint8Array(staging.getMappedRange());
+            staging = this.acquireUpload(size);
+            const bytes = new Uint8Array(staging.getMappedRange(0, size));
             if (geometryBytes) bytes.set(this.bytes.subarray(this.uploadedBytes, this.byteOffset));
             if (this.uniformOffset) {
                 bytes.set(new Uint8Array(this.uniformData.buffer, this.uniformData.byteOffset, this.uniformOffset), geometryBytes);
@@ -563,7 +631,7 @@ export class Commands {
             staging.unmap();
             return staging;
         } catch (error) {
-            staging?.destroy();
+            if (staging) this.destroyUpload(staging);
             if (!(error instanceof RangeError ||
                 (error instanceof DOMException && error.name === 'OperationError'))) throw error;
             // A failed mapping can still use the queue's upload path.
@@ -579,6 +647,7 @@ export class Commands {
         // geometry buffer. Earlier ranges are already available on this queue.
         const added = this.byteOffset - this.uploadedBytes;
         const staging = this.mapUpload(added);
+        let submitted = false;
         try {
             const commands: GPUCommandBuffer[] = [];
             if (staging) {
@@ -598,12 +667,20 @@ export class Commands {
             if (scaling) commands.push(scaling);
             commands.push(this.encoder.finish());
             queue.submit(commands);
+            submitted = true;
         } finally {
-            staging?.destroy();
+            if (staging) {
+                if (submitted) this.recycleUpload(staging);
+                else this.destroyUpload(staging);
+            }
         }
     }
 
     dispose() {
+        if (this.uploadBuffers) {
+            this.uploadBuffers.ready.length = 0;
+            for (const staging of this.uploadBuffers.owned) this.destroyUpload(staging);
+        }
         this.uniforms.destroy();
         this.geometry.destroy();
         this.constants.destroy();
