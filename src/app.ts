@@ -433,6 +433,10 @@ async function initializeController() {
         if (controller instanceof WorkerEmulatorController) {
             controller.onSessionFailed = () => { if (playing) returnToLauncher(); };
         }
+        controller.onStandby = () => {
+            message.hidden = true;
+            returnToLauncher();
+        };
         controller.onCameraRequest = request => camera.configure(request);
         controller.onMicrophoneRequest = token => microphone.configure(token);
         controller.onGpsRequest = token => geolocation.configure(token);
@@ -549,7 +553,7 @@ async function load(source: string | File) {
     if (loading || changingState) return;
 
     loading = true;
-    launchSequence++;
+    const sequence = ++launchSequence;
     playing = false;
     watchFrameRate();
     share.disabled = true;
@@ -572,6 +576,7 @@ async function load(source: string | File) {
         emulator.setLanguage(pspLanguage());
         emulator.showDeveloperTools(developerPanel.open);
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount());
+        if (sequence !== launchSequence) return;
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
         game.title = game.textContent;
@@ -585,6 +590,7 @@ async function load(source: string | File) {
         message.hidden = true;
         showHome(false);
     } catch (error) {
+        if (sequence !== launchSequence) return;
         controller?.stop();
         playing = false;
         currentLaunch = undefined;

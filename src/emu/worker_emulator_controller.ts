@@ -79,6 +79,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private savedSlots = new Set<number>();
     onStateSlotsChanged?: () => void;
     onSessionFailed?: () => void;
+    onStandby?: () => void;
     onCameraRequest?: (request?: CameraRequest) => void;
     onMicrophoneRequest?: (token?: number) => void;
     onGpsRequest?: (token?: number) => void;
@@ -204,6 +205,10 @@ export class WorkerEmulatorController implements DebugRenderer {
                 break;
             case 'gameIcon': Html5Icons.setPic0(message.data); break;
             case 'display': this.showScreen(message.webGpu); break;
+            case 'standby':
+                this.stop();
+                this.onStandby?.();
+                break;
             case 'error': this.fail(session, new Error(message.message)); break;
         }
     }

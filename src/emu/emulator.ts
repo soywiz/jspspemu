@@ -189,6 +189,7 @@ export class Emulator {
     prepareDisplayRestore?: (preserveVram?: boolean) => Promise<void>;
     onRuntimeStarted?: () => void;
     onStateSlotsChanged?: () => void;
+    onStandby?: () => void;
     persistSaveStates = typeof indexedDB !== 'undefined';
     saveMirror?: SaveMirror;
 
@@ -452,16 +453,32 @@ export class Emulator {
         this.moduleManager.getByName('scePower').getInstance(scePower)!.pressPowerSwitch();
     }
 
-    private enterPowerSuspend() {
+    private preparePowerTransition(saveEdram: boolean) {
         if (this.stateOperationRunning || this.context.ge.finishRenderTargetWrites() || this.gpu.renderPending) return false;
         const power = this.moduleManager.getByName('scePower').getInstance(scePower)!;
         power.freezeSystemEvents();
-        this.memoryManager.volatileMemory.saveEdramForSuspend(this.memory, () => {
+        const prepareMemory = () => {
             power.suspendSystemEventsPhase0();
             this.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
             this.memory.invalidateDataAll.dispatch();
-        });
+        };
+        if (saveEdram) this.memoryManager.volatileMemory.saveEdramForSuspend(this.memory, prepareMemory);
+        else prepareMemory();
         this.dispatchPowerHandlers(true);
+        return true;
+    }
+
+    private enterPowerStandby() {
+        if (!this.preparePowerTransition(false)) return false;
+        this.threadManager.clock.setPowerSuspended(true);
+        this.threadManager.exitGame();
+        this.stop();
+        this.onStandby?.();
+        return true;
+    }
+
+    private enterPowerSuspend() {
+        if (!this.preparePowerTransition(true)) return false;
         this.powerSleep = {
             startedAt: performance.now(),
             rtcStartedAt: Date.now(),
@@ -568,7 +585,7 @@ export class Emulator {
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
-        this.context.setPowerDevice(() => this.enterPowerSuspend(), () => this.leavePowerSuspend());
+        this.context.setPowerDevice(() => this.enterPowerSuspend(), () => this.leavePowerSuspend(), () => this.enterPowerStandby());
         this.context.setRegistryStorage(() => this.registryDatabase ??=
             indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {
                 this.registryDatabase = undefined;

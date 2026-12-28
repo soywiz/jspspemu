@@ -50,6 +50,7 @@ export class EmulatorController {
     private dialogOpen = false;
     private debugOverlay: DebugOverlay;
     private canvasFrames = 0;
+    onStandby?: () => void;
 
     private constructor(private emulator: Emulator, private driver: WebGpuPspDrawDriver | WorkerPspDrawDriver,
                         canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement, debugTools: HTMLElement) {
@@ -76,6 +77,10 @@ export class EmulatorController {
         emulator.canvas = canvas;
         emulator.webgpu_canvas = webgpuCanvas;
         emulator.onRuntimeStarted = () => emulator.display.setHostCanvasFrameCallback(() => this.canvasFrames++);
+        emulator.onStandby = () => {
+            this.debugOverlay.setGameActive(false);
+            this.onStandby?.();
+        };
         emulator.captureDisplayFrame = () => frameContext === emulator.context ? driver.captureFrame() : undefined;
         emulator.restoreDisplayFrame = frame => { if (frame) driver.restoreFrame(frame); };
         emulator.onPic0.add(data => Html5Icons.setPic0(data));

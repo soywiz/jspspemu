@@ -39,6 +39,7 @@ export type EmulatorWorkerReply =
     {kind: 'dismissDialog'; token?: number} |
     {kind: 'gameIcon'; data: Uint8Array} |
     {kind: 'display'; webGpu: boolean} |
+    {kind: 'standby'} |
     {kind: 'error'; message: string};
 
 export class WorkerInput {

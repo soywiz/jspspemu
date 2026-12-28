@@ -211,7 +211,7 @@ sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without con
 sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
 scePower	0x0074EF9B	Verified local behavior	The resume counter increments when the virtual switch wakes a suspended PSP. Both firmware libraries read the same counter.
 scePower	0x04B7766E	Partial local behavior	Registered callbacks receive battery updates, switch edges, suspension, resumption, and resume-complete notifications. Firmware standby and the full system-event payloads remain pending.
-scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+scePower	0x2B7C7CF4	Partial local behavior	The user export and 6.60 driver alias queue a cold power-off, respect power locks and the system event veto, and deliver the standby notification before stopping guest execution. The stopped title returns to the host launcher. Physical Syscon wake conditions and firmware boot remain unverified.
 scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
 scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
 scePower	0xAC32C9CC	Partial local behavior	Software suspend runs guest query, preparation, freeze, wake and completion events with the boot PARAM.SFO when available. It waits for busy handlers and pauses guest execution until a virtual switch or RTC alarm wakes it. Additional firmware resume information remains pending.
@@ -371,6 +371,7 @@ sceNpMatching2	0xF47342FC	Reference placeholder	PPSSPP returns fabricated server
 scePopsMan	0x29B3FB24	Unsupported guest subsystem	Jpcsp loads and starts the generation-specific POPS firmware module. JSPspEmu currently has no POPS runtime.
 scePower	0x0442D852	Unsupported guest subsystem	Jpcsp clears the display and runs its firmware reboot. PPSSPP leaves the handler null. JSPspEmu starts individual PSP titles and has no cold firmware boot path.
 scePower_driver	0x5F5006D2	Reference placeholder	PPSSPP returns a fixed zero and does not identify a firmware operation.
+scePower_driver	0x9B44CFD9	Partial local behavior	The 6.60 export runs the same cold power-off as the user API. The guest regression checks the power lock, standby event flag and system event veto through this alias. Physical Syscon wake conditions remain unverified.
 scePower_driver	0xBA566CD0	Reference placeholder	PPSSPP logs an unimplemented wake source update. Its suspend path does not arm those sources.
 sceSircs	0x71EEF62D	Unsupported guest subsystem	PPSSPP forwards commands to the host infrared transmitter on Android. There is no infrared transmitter interface in JSPspEmu's browser or headless runtime.
 sceSyscon	0x21AC8621	Unsupported guest subsystem	The callback depends on the PSP wired remote's power state. JSPspEmu has no wired remote device.

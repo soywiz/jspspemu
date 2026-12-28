@@ -11,6 +11,90 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`powers off through the PSP standby imports on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('Standby callback', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('Standby waiter', 0, 0x21, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const power = (nid: number, ...args: number[]) => call('scePower', nid, ...args);
+                const kernel = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const event = 0x08830000, callback = event + 0x40, handler = callback + 0x40, log = handler + 0x40;
+                new MipsAssembler().assembleToMemory(memory, event, [
+                    'lw r8, 4(r6)', 'sw r8, 0(r28)', 'sw r4, 4(r28)', 'lw r2, 8(r28)', 'jr r31', 'nop',
+                ]);
+                new MipsAssembler().assembleToMemory(memory, callback, ['sw r5, 0(r6)', 'addu r2, r0, r0', 'jr r31', 'nop']);
+                state.GP = log;
+                memory.sw(handler, 0x40);
+                memory.sw(handler + 8, 0xff00);
+                memory.sw(handler + 12, event);
+                memory.sw(log + 8, -1);
+                assert.equal(call('sceSysEventForKernel', 0xCD9E4BB5, handler), 0);
+                const advance = (microseconds: number) => {
+                    const {clock} = threadManager;
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+
+                assert.equal(power(0xD6D016EF, 0), 0);
+                assert.equal(call('scePower_driver', 0x9B44CFD9), 0);
+                assert.equal(power(0x7FA406DD), 1);
+                assert.equal(power(0xDB62C9CF), 0);
+                waitingCall('scePower', 0x3951AF53);
+                assert.ok(waiter.waitingPromise);
+                advance(20_000);
+                assert.equal(memory.lwu(log), 0);
+                assert.equal(power(0xCA3D34C1, 0), 0);
+                advance(20_000);
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(memory.lwu(log + 4), 0x101);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(waiter.waitingPromise, null);
+                assert.ok(threadManager.running);
+
+                memory.sw(log + 8, 0);
+                memory.getPointerStream(log + 32, 16)!.writeStringz('standby');
+                const callbackId = kernel(0xE81CAF8F, log + 32, callback, log + 12);
+                assert.equal(power(0x04B7766E, 0, callbackId), 0);
+                const checkCallback = () => {
+                    assert.equal(kernel(0x349D6D6C), 1);
+                    for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);
+                    assert.ok(!owner.inCallback);
+                };
+                checkCallback();
+                assert.equal(memory.lwu(log + 12) & 0x000f0000, 0);
+                let poweredOff = 0;
+                emulator.onStandby = () => poweredOff++;
+                assert.equal(power(0x2B7C7CF4), 0);
+                advance(20_000);
+                advance(20_000);
+                assert.ok(threadManager.running);
+                checkCallback();
+                assert.equal(memory.lwu(log + 12) & 0x000f0000, 0x00080000);
+                const exited = threadManager.waitExitGameAsync();
+                advance(20_000);
+                assert.equal(await exited, 0);
+                assert.equal(poweredOff, 1);
+                assert.equal(threadManager.running, false);
+                assert.equal(emulator.isPowerSuspended, false);
+                emulator.pressPowerSwitch();
+                assert.equal(poweredOff, 1);
+                assert.equal(threadManager.running, false);
+                emulator.start();
+                assert.equal(emulator.memory.lwu(log + 12), 0);
+                assert.equal(syscallFixture(interpreted, emulator.context).call('scePower', 0x0074EF9B), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`honors a guest system event handler's suspend veto on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

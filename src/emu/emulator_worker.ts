@@ -75,6 +75,7 @@ class WorkerRuntime {
         const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
         this.mailbox = new GeListMailbox(launch.mailbox, workerVramPages(memory));
         const emulator = this.emulator = new Emulator(memory);
+        emulator.onStandby = () => reply({kind: 'standby'});
         if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;
         // Preserve the host references in saves created by the main-thread player.
