@@ -1,5 +1,7 @@
 ﻿import {EmulatorContext} from "../../emu/context";
-import {I32, nativeFunction, U32} from "../utils";
+import type {Stream} from "../../global/stream";
+import {SceKernelErrors} from "../SceKernelErrors";
+import {I32, nativeFunction, PTR, U32} from "../utils";
 
 // Use a stable virtual console ID, as in Jpcsp. The ad hoc MAC can change
 // between boots and when the relay assigns an address.
@@ -15,6 +17,15 @@ export class sceOpenPSID {
 		if (memory.isValidAddress(address) && memory.isValidAddress(address + openPSID.length - 1)) {
 			memory.writeUint8Array(address, openPSID);
 		}
+		return 0;
+	}
+}
+
+export class sceOpenPSID_driver {
+	@nativeFunction(0x19D579F0, 150)
+	@I32 sceOpenPSIDGetPSID(@PTR output: Stream | null, @U32 _mode: number) {
+		if (!output || output.available < openPSID.length) return SceKernelErrors.ERROR_INVALID_POINTER;
+		output.writeBytes(openPSID);
 		return 0;
 	}
 }

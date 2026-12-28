@@ -45,5 +45,32 @@ describe('PSP motherboard models', () => {
                 assert.equal(modules.findByName('sceSyscon')?.getByNid(0x7EC5A957), undefined);
             }
         });
+
+        it(`reports consistent retail console identity through driver imports on the ${backend}`, () => {
+            for (const [ramSize, series, subCode] of [
+                [Memory.STANDARD_RAM_SIZE, 1, 1],
+                [Memory.STANDARD_RAM_SIZE * 2, 2, 3],
+            ]) {
+                const context = new EmulatorContext();
+                context.memory = create(ramSize);
+                const {call, memory, modules} = syscallFixture(interpreted, context);
+                const output = 0x08830000, identity = output + 32, driverIdentity = identity + 32;
+                memory.memset(output, 0xcc, 12);
+                assert.equal(call('sceChkreg_driver', 0x7939C851), series);
+                assert.equal(call('sceChkreg_driver', 0x59F8491D, output), 0);
+                assert.equal(memory.getPointerU8Array(output, 8).join(), `1,0,5,0,${subCode},0,1,0`);
+                assert.equal(memory.lwu(output + 8), 0xcccccccc);
+                assert.equal(call('sceChkreg_driver', 0x59F8491D, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(call('sceChkreg_driver', 0x6894A027, output + 8, 1), SceKernelErrors.ERROR_INVALID_INDEX);
+                assert.equal(call('sceChkreg_driver', 0x6894A027, output + 8, 0), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(memory.lwu(output + 8), 0xcccccccc);
+
+                assert.equal(call('sceOpenPSID', 0xC69BEBCE, identity), 0);
+                assert.equal(call('sceOpenPSID_driver', 0x19D579F0, driverIdentity, 0), 0);
+                assert.equal(memory.getPointerU8Array(driverIdentity, 16).join(), memory.getPointerU8Array(identity, 16).join());
+                assert.equal(modules.getByName('sceOpenPSID').getByNid(0x19D579F0), undefined);
+                assert.ok(modules.getByName('sceOpenPSID_driver').getByNid(0xC69BEBCE) === modules.getByName('sceOpenPSID').getByNid(0xC69BEBCE));
+            }
+        });
     }
 });
