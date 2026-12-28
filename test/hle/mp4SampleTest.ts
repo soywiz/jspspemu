@@ -8,9 +8,10 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP MP4 sample imports', () => {
-    for (const interpreted of [false, true]) {
-        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`decodes length-prefixed AVC access units in hardware frame order on the ${backend}`, async () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        const interpreted = backend === 'interpreter';
+        const cpu = {javascript: 'JavaScript JIT', interpreter: 'interpreter', wasm: 'WebAssembly'}[backend];
+        it(`decodes length-prefixed AVC access units in hardware frame order on the ${cpu}`, async () => {
             const file = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/hold/ref1.mp4'));
             let movie = file;
             while (movie.length) {
@@ -25,7 +26,7 @@ describe('PSP MP4 sample imports', () => {
             const [sequence, picture] = track.parameterSets;
             assert.equal(track.samples.length, 60);
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
@@ -128,10 +129,10 @@ describe('PSP MP4 sample imports', () => {
                 resumeScheduler();
             }
         });
-        it(`reads MP4 sample timing and decodes AAC through guest file callbacks on the ${backend}`, async () => {
+        it(`reads MP4 sample timing and decodes AAC through guest file callbacks on the ${cpu}`, async () => {
             const bytes = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/hold/ref3b2.mp4'));
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
