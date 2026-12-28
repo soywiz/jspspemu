@@ -455,6 +455,8 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const {request: withoutAuto} = makeRequest('via-auto.psp.test', '/without-auto', automatic);
                 http(0xBB70706F, withoutAuto, 0, 0);
                 assert.equal(await settle(clientThread), Errors.ERROR_NET_RESOLVER_INVALID_HOST);
+                assert.equal(http(0x2255551E, withoutAuto, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), Errors.ERROR_NET_RESOLVER_INVALID_HOST);
                 assert.equal(requests[requests.length - 1], 'via-auto.psp.test');
 
                 assert.equal(http(0xF0F46C62, automatic, 1, 0, 0, 0), 0);
@@ -543,6 +545,34 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 respond(rejected.socket, challenge(basic));
                 await checkStatus(rejected.id, 407);
                 assert.equal(inet(0x8D7284EA, rejected.socket), 0);
+
+                http(0xE4D21302, 0, 0, 0, 0);
+                assert.equal(await settle(clientThread), 0);
+                clientFixture.memory.getPointerStream(base, 256)!.writeStringz('https://tunneled.psp.test:9443/');
+                const tunnelConnection = http(0xCDF8ECB9, template, base, 1);
+                assert.equal(http(0xF0F46C62, tunnelConnection, 1, 0, 0, 0), 0);
+                clientFixture.memory.getPointerStream(base, 32)!.writeStringz('/protected');
+                const tunnel = http(0x47347B50, tunnelConnection, 0, base, 0, 0, 0);
+                assert.ok(tunnel >= 0x02000001 && tunnel < 0x03000000);
+                const lookupsBeforeTunnel = requests.length;
+                http(0xBB70706F, tunnel, 0, 0);
+                assert.ok(clientThread.waitingPromise);
+                const firstTunnel = await accept();
+                const connect = await readProxyRequest(firstTunnel, '');
+                assert.equal(connect, 'CONNECT tunneled.psp.test:9443 HTTP/1.1\r\nHost: tunneled.psp.test:9443\r\n\r\n');
+                respond(firstTunnel, challenge(basic));
+                const retryTunnel = await accept();
+                assert.equal(await readProxyRequest(retryTunnel, ''),
+                    `CONNECT tunneled.psp.test:9443 HTTP/1.1\r\nHost: tunneled.psp.test:9443\r\nProxy-Authorization: Basic ${btoa('psp:caf\xe9:guest')}\r\n\r\n`);
+                assert.equal(requests.slice(lookupsBeforeTunnel).join(','), 'guest.psp.test');
+                respond(retryTunnel, challenge(basic));
+                assert.equal(await settle(clientThread), Errors.ERROR_HTTP_SSL);
+                assert.equal(http(0xAB1540D5, tunnel, param, param + 4), 0);
+                assert.equal(clientFixture.memory.lwu(param), Errors.ERROR_HTTPS_PROXY_ERROR);
+                assert.equal(clientFixture.memory.lwu(param + 4), 0);
+                assert.equal(inet(0x8D7284EA, firstTunnel), 0);
+                assert.equal(inet(0x8D7284EA, retryTunnel), 0);
+                assert.equal(http(0xF9D8EB63), 0);
 
                 assert.equal(http(0x0809C831, automatic), 0);
                 const upload = await challengeRequest('/proxy-upload', 'same guest upload');

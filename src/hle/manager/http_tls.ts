@@ -113,6 +113,40 @@ interface TlsTransport {
     receive(): Promise<Uint8Array>;
 }
 
+export class HttpTlsError extends Error {
+    constructor(readonly code: number, readonly detail = 0) { super('HTTPS connection failed'); }
+}
+
+// Mbed TLS X.509 verification flags reported by tls_verify_result.
+const enum CertificateFailure {
+    Expired = 0x01,
+    Identity = 0x04,
+    Untrusted = 0x08,
+    NotYetValid = 0x0200,
+}
+
+const enum HttpsDetail {
+    Internal = 0x01,
+    InvalidCertificate = 0x02,
+    Identity = 0x04,
+    Expired = 0x08,
+    NotYetValid = 0x10,
+    Untrusted = 0x20,
+}
+
+function handshakeError(flags: number) {
+    if (flags <= 0) return new HttpTlsError(Errors.ERROR_HTTPS_HANDSHAKE_ERROR, HttpsDetail.Internal);
+    let detail = 0;
+    if (flags & CertificateFailure.Identity) detail |= HttpsDetail.Identity;
+    if (flags & CertificateFailure.Expired) detail |= HttpsDetail.Expired;
+    if (flags & CertificateFailure.NotYetValid) detail |= HttpsDetail.NotYetValid;
+    if (flags & CertificateFailure.Untrusted) detail |= HttpsDetail.Untrusted;
+    if (flags & ~(CertificateFailure.Identity | CertificateFailure.Expired | CertificateFailure.NotYetValid | CertificateFailure.Untrusted)) {
+        detail |= HttpsDetail.InvalidCertificate;
+    }
+    return new HttpTlsError(Errors.ERROR_HTTPS_CERT_ERROR, detail);
+}
+
 export class HttpTlsSession {
     private encrypted: Uint8Array = new Uint8Array(0);
 
@@ -138,10 +172,11 @@ export class HttpTlsSession {
         for (;;) {
             const {wasm, session} = this.active();
             const result = wasm._tls_handshake(session);
-            if (result < 0) throw Errors.ERROR_HTTP_SSL;
+            if (result < 0) throw handshakeError(wasm._tls_verify_result(session));
             await this.flush(transport);
             if (result === 1) {
-                if (wasm._tls_verify_result(this.active().session) !== 0) throw Errors.ERROR_HTTP_SSL;
+                const flags = wasm._tls_verify_result(this.active().session);
+                if (flags !== 0) throw handshakeError(flags);
                 return;
             }
             await this.fill(transport);
@@ -155,9 +190,9 @@ export class HttpTlsSession {
             const chunk = bytes.subarray(offset, offset + bufferSize);
             wasm.HEAPU8.set(chunk, buffer);
             const count = wasm._tls_write(session, buffer, chunk.length);
-            if (count < 0) throw Errors.ERROR_HTTP_SSL;
+            if (count < 0) throw new HttpTlsError(Errors.ERROR_HTTPS_IO_ERROR);
             const sent = await this.flush(transport);
-            if (!count && !sent) throw Errors.ERROR_HTTP_SSL;
+            if (!count && !sent) throw new HttpTlsError(Errors.ERROR_HTTPS_IO_ERROR);
             offset += count;
         }
     }
@@ -167,7 +202,7 @@ export class HttpTlsSession {
             const {wasm, session, buffer} = this.active();
             const count = wasm._tls_read(session, buffer, bufferSize);
             const bytes = count > 0 ? wasm.HEAPU8.slice(buffer, buffer + count) : undefined;
-            if (count < -1) throw Errors.ERROR_HTTP_SSL;
+            if (count < -1) throw new HttpTlsError(Errors.ERROR_HTTPS_IO_ERROR);
             await this.flush(transport);
             if (bytes) return bytes;
             if (count === -1) return new Uint8Array(0);
@@ -193,7 +228,7 @@ export class HttpTlsSession {
             const {wasm, session, buffer} = this.active();
             if (!wasm._tls_out_size(session)) return sent;
             const count = wasm._tls_out_take(session, buffer, bufferSize);
-            if (count <= 0) throw Errors.ERROR_HTTP_SSL;
+            if (count <= 0) throw new HttpTlsError(Errors.ERROR_HTTPS_INTERNAL_ERROR, HttpsDetail.Internal);
             await transport.send(wasm.HEAPU8.slice(buffer, buffer + count));
             sent = true;
         }
@@ -203,10 +238,10 @@ export class HttpTlsSession {
         const encrypted = this.encrypted.length ? this.encrypted : await transport.receive();
         const {wasm, session, buffer} = this.active();
         const length = Math.min(encrypted.length, bufferSize, wasm._tls_in_room(session));
-        if (!length) throw Errors.ERROR_HTTP_SSL;
+        if (!length) throw new HttpTlsError(Errors.ERROR_HTTPS_IO_ERROR);
         wasm.HEAPU8.set(encrypted.subarray(0, length), buffer);
         const taken = wasm._tls_feed(session, buffer, length);
-        if (taken <= 0) throw Errors.ERROR_HTTP_SSL;
+        if (taken <= 0) throw new HttpTlsError(Errors.ERROR_HTTPS_IO_ERROR);
         this.encrypted = encrypted.subarray(taken);
     }
 }

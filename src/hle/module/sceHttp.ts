@@ -8,7 +8,7 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
 import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
 import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
-import {decodeHttpCertificates, HttpTlsSession, validateHttpTrust} from "../manager/http_tls";
+import {decodeHttpCertificates, HttpTlsError, HttpTlsSession, validateHttpTrust} from "../manager/http_tls";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -75,6 +75,7 @@ interface HttpConnection extends HttpSettings {
     url: string;
     keepAlive: boolean;
     redirect?: boolean;
+    networkPspError?: number;
 }
 
 interface HttpRequest extends HttpSettings {
@@ -94,6 +95,8 @@ interface HttpRequest extends HttpSettings {
     headerBlock?: number;
     error?: number;
     networkErrno?: number;
+    networkPspError?: number;
+    tlsError?: {code: number; detail: number};
 }
 
 type HttpObject = HttpTemplate | HttpConnection | HttpRequest;
@@ -121,6 +124,12 @@ interface HttpMessage {
     includePrivateHeaders: boolean;
     cookieHeader?: string;
     proxy?: WlanProxy;
+}
+
+interface HttpMessageResult {
+    response: HttpResponse;
+    input: HttpInput;
+    proxyConnectRejected?: boolean;
 }
 
 interface HttpAuthentication {
@@ -379,7 +388,7 @@ export class sceHttp {
         if (!url) return Errors.ERROR_HTTP_INVALID_URL;
         return this.allocate({
             ...connection, kind: HttpKind.Request, headers: new Map(connection.headers), url: url.href, method, connectionId: id, contentLength,
-            authEnabled: undefined, authCallback: undefined, redirectCallback: undefined,
+            authEnabled: undefined, authCallback: undefined, redirectCallback: undefined, networkPspError: undefined,
         });
     }
 
@@ -762,21 +771,23 @@ export class sceHttp {
         const connection = this.objects.get(request.connectionId);
         if (connection?.kind !== HttpKind.Connection) return Errors.ERROR_HTTP_INVALID_ID;
         request.networkErrno = undefined;
+        request.networkPspError = undefined;
+        request.tlsError = undefined;
 
         const url = new URL(request.url);
         const proxy = this.proxyFor(connection);
         if (proxy === null) return Errors.ERROR_HTTP_INVALID_PARAMETER;
-        if (url.protocol === 'https:' && (!this.https || proxy)) return Errors.ERROR_HTTP_SSL;
+        if (url.protocol === 'https:' && !this.https) return Errors.ERROR_HTTP_SSL;
         const hostname = proxy?.hostname ?? url.hostname;
         const network = this.context.netManager;
         const address = resolveNumericHost(hostname);
         const mayUseCache = this.cache && connection.cacheEnabled && request.method !== 1 && !size && url.protocol === 'http:';
         if (!mayUseCache && address === undefined && !network?.lan?.lease) {
-            return hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+            return this.recordNetworkPspError(request, hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER);
         }
         const inet = network?.inet;
         if (!inet || (!mayUseCache && address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
-            return Errors.ERROR_HTTP_NETWORK;
+            return this.recordNetworkPspError(request, Errors.ERROR_HTTP_NETWORK);
         }
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const payload = size ? body!.slice().readBytes(size).slice() : undefined;
@@ -789,6 +800,30 @@ export class sceHttp {
         if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
         if (!output || output.available < 4) return Errors.ERROR_HTTP_INVALID_PARAMETER;
         output.writeUInt32(request.networkErrno ?? 0);
+        return 0;
+    }
+
+    @nativeFunction(0x2255551E, 150)
+    @I32 sceHttpGetNetworkPspError(@I32 id: number, @U32 output: number) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Template) return Errors.ERROR_HTTP_INVALID_ID;
+        const {memory} = this.context;
+        if ((output & 3) || !memory.isValidRange(output, 4)) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        memory.writeInt32(output, object.networkPspError ?? 0);
+        return 0;
+    }
+
+    @nativeFunction(0xAB1540D5, 150)
+    @I32 sceHttpsGetSslError(@I32 id: number, @U32 output: number, @U32 detail: number) {
+        if (!this.https) return Errors.ERROR_HTTP_NOT_INIT;
+        const request = this.objects.get(id);
+        if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        const {memory} = this.context;
+        if (((output | detail) & 3) || !memory.isValidRange(output, 4) || !memory.isValidRange(detail, 4)) {
+            return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        }
+        memory.writeInt32(output, request.tlsError?.code ?? 0);
+        memory.writeInt32(detail, request.tlsError?.detail ?? 0);
         return 0;
     }
 
@@ -870,6 +905,13 @@ export class sceHttp {
         return request.error ?? (request.response ? request : Errors.ERROR_HTTP_BEFORE_SEND);
     }
 
+    private recordNetworkPspError(request: HttpRequest, error: number) {
+        request.networkPspError = error;
+        const connection = this.objects.get(request.connectionId);
+        if (connection?.kind === HttpKind.Connection) connection.networkPspError = error;
+        return error;
+    }
+
     private runHttpCallback<T>({thread, operation}: HttpExchange, callback: HttpCallback, argumentCount: number, scratchSize: number,
         prepare: (scratch: number) => number[], finish: (result: number, scratch: number) => T) {
         const {memory} = this.context;
@@ -940,8 +982,20 @@ export class sceHttp {
     private waitForIo(request: HttpRequest, inet: sceNetInet, work: (operation: HttpOperation) => Promise<number>) {
         const operation: HttpOperation = {};
         operations.set(request, operation);
-        const completion = work(operation).catch(error => {
-            const result = operation.error ?? (typeof error === 'number' ? error : Errors.ERROR_HTTP_NETWORK);
+        const completion = work(operation).then(result => {
+            this.recordNetworkPspError(request, 0);
+            return result;
+        }).catch(error => {
+            const tlsError = operation.error === undefined && error instanceof HttpTlsError ? error : undefined;
+            const result = operation.error ?? (tlsError ? Errors.ERROR_HTTP_SSL : typeof error === 'number' ? error : Errors.ERROR_HTTP_NETWORK);
+            if (tlsError) {
+                request.tlsError = {code: tlsError.code, detail: tlsError.detail};
+                this.recordNetworkPspError(request, tlsError.code);
+            } else if (result === Errors.ERROR_HTTP_NETWORK || result === Errors.ERROR_HTTP_TIMEOUT ||
+                result === Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER || result === Errors.ERROR_NET_RESOLVER_INVALID_HOST ||
+                result === Errors.ERROR_NET_RESOLVER_TIMEOUT) {
+                this.recordNetworkPspError(request, result);
+            }
             if (request.response) request.error = result;
             this.abortCacheCapture(request);
             this.closeSocket(request, true);
@@ -968,7 +1022,6 @@ export class sceHttp {
             if (operation.error !== undefined) throw operation.error;
             const proxy = this.proxyFor(connection);
             if (proxy === null) throw Errors.ERROR_HTTP_INVALID_PARAMETER;
-            if (secure && proxy) throw Errors.ERROR_HTTP_SSL;
             const keepAlive = !secure && connection.keepAlive && (!proxy || request.version !== 0);
             const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
@@ -1017,15 +1070,17 @@ export class sceHttp {
             if (operation.error !== undefined) throw operation.error;
             let peer = request.socket?.socket.peer;
             let proxyAuth: HttpAuthentication | undefined;
-            if (auth?.active() && peer && peer.port === proxy?.port && result.response.status === 407 &&
+            if (auth?.active() && peer && peer.port === proxy?.port && (!secure || result.proxyConnectRejected) && result.response.status === 407 &&
                 basicRealm(result.response, 'proxy-authenticate') !== undefined) {
                 proxyAuth = auth;
                 this.closeSocket(request, result.response.mode !== 'complete');
+                request.secure = secure || undefined;
                 operation.networkErrno = undefined;
                 // Retry the challenged TCP peer without another hostname lookup.
-                result = await this.sendMessage(exchange, message, undefined, {proxyAuth, ip: peer.ip});
+                result = await this.sendMessage(exchange, message, undefined, {proxyAuth, ip: peer.ip}, trust);
                 peer = request.socket?.socket.peer;
             }
+            if (result.proxyConnectRejected) throw new HttpTlsError(Errors.ERROR_HTTPS_PROXY_ERROR);
             if (peer && result.response.status === 401 && useOriginAuth && originAuth()) {
                 const realm = basicRealm(result.response, 'www-authenticate');
                 const callback = originCallback();
@@ -1038,6 +1093,7 @@ export class sceHttp {
                     request.secure = secure || undefined;
                     operation.networkErrno = undefined;
                     result = await this.sendMessage(exchange, message, undefined, {ip: peer.ip, proxyAuth, originAuth: {authorization, active}}, trust);
+                    if (result.proxyConnectRejected) throw new HttpTlsError(Errors.ERROR_HTTPS_PROXY_ERROR);
                 }
             }
             const {response, input} = result;
@@ -1098,8 +1154,9 @@ export class sceHttp {
         }
     }
 
-    private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient,
-        retry?: HttpRetry, trust?: HttpTrust) {
+    private async sendMessage(exchange: HttpExchange, message: HttpMessage, client?: InetTcpClient,
+        retry?: HttpRetry, trust?: HttpTrust): Promise<HttpMessageResult> {
+        const {request, inet, thread, operation} = exchange;
         const {url, method, payload, keepAlive, proxy} = message;
         const sendTimeout = request.sendTimeout || defaultSendTimeout;
         const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
@@ -1123,21 +1180,26 @@ export class sceHttp {
             await this.socketResult(inet.connectTcpClient(client, ip, port, timeout, thread), inet, thread, operation, deadline);
         }
         if ((retry?.proxyAuth && !retry.proxyAuth.active()) || (retry?.originAuth && !retry.originAuth.active())) throw Errors.ERROR_HTTP_ABORTED;
-        const header = encodeRequest(request, message, retry);
         if (trust) {
+            let pending: Uint8Array | undefined;
+            if (proxy) {
+                const tunnel = await this.connectTunnel(exchange, message, client, retry?.proxyAuth);
+                if (tunnel.proxyConnectRejected) return tunnel;
+                pending = tunnel.input.pending;
+            }
             const session = await HttpTlsSession.create(url.hostname, trust.certificates);
             if (operation.error !== undefined) {
                 session.dispose();
                 throw operation.error;
             }
             tlsSessions.set(request, session);
-            const transport = this.tlsTransport({request, inet, thread, operation}, client);
+            const transport = this.tlsTransport(exchange, client, pending);
             await session.handshake(transport);
             if (retry?.originAuth && !retry.originAuth.active()) throw Errors.ERROR_HTTP_ABORTED;
-            await session.write(header, transport);
+            await session.write(encodeRequest(request, {...message, proxy: undefined}, retry), transport);
             if (payload?.length) await session.write(payload, transport);
         } else {
-            await this.send(client, Stream.fromUint8Array(header), inet, thread, operation);
+            await this.send(client, Stream.fromUint8Array(encodeRequest(request, message, retry)), inet, thread, operation);
             if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
         }
 
@@ -1152,6 +1214,27 @@ export class sceHttp {
             return {response, input};
         } catch (error) {
             if (error === Errors.ERROR_HTTP_BAD_RESPONSE && !receivedBytes && input.eof) throw Errors.ERROR_HTTP_NETWORK;
+            throw error;
+        }
+    }
+
+    private async connectTunnel({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client: InetTcpClient,
+        proxyAuth?: HttpAuthentication): Promise<HttpMessageResult> {
+        const authority = `${message.url.hostname}:${message.url.port || '443'}`;
+        let header = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
+        if (message.includePrivateHeaders) {
+            for (const value of request.headers.get('proxy-authorization') ?? []) header += `Proxy-Authorization: ${value}\r\n`;
+        }
+        if (proxyAuth) header += `Proxy-Authorization: ${proxyAuth.authorization}\r\n`;
+        await this.send(client, Stream.fromUint8Array(Uint8Array.from(header + '\r\n', char => char.charCodeAt(0))), inet, thread, operation);
+        const input: HttpInput = {pending: new Uint8Array(0), eof: false};
+        try {
+            const response = await readHttpResponse(input, false, () => this.receiveTcp(request, inet, thread, operation), true);
+            return {response, input, proxyConnectRejected: response.status < 200 || response.status >= 300};
+        } catch (error) {
+            if (error === Errors.ERROR_HTTP_BAD_RESPONSE || error === Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER) {
+                throw new HttpTlsError(Errors.ERROR_HTTPS_PROXY_ERROR);
+            }
             throw error;
         }
     }
@@ -1208,10 +1291,15 @@ export class sceHttp {
         }
     }
 
-    private tlsTransport({request, inet, thread, operation}: HttpExchange, client: InetTcpClient) {
+    private tlsTransport({request, inet, thread, operation}: HttpExchange, client: InetTcpClient, pending?: Uint8Array) {
         return {
             send: (bytes: Uint8Array) => this.send(client, Stream.fromUint8Array(bytes), inet, thread, operation),
-            receive: () => this.receiveTcp(request, inet, thread, operation),
+            receive: async () => {
+                if (!pending?.length) return this.receiveTcp(request, inet, thread, operation);
+                const bytes = pending;
+                pending = undefined;
+                return bytes;
+            },
         };
     }
 

@@ -84,7 +84,7 @@ export function httpHeaderFields(raw: Uint8Array) {
     return {statusLine, fields: parseHeaderFields(lines)};
 }
 
-export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive): Promise<HttpResponse> {
+export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive, connect = false): Promise<HttpResponse> {
     for (let interim = 0; interim < 10; interim++) {
         const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive);
         const [statusLine, ...lines] = text(raw.subarray(0, raw.length - 4)).split('\r\n');
@@ -94,6 +94,10 @@ export async function readHttpResponse(input: HttpInput, head: boolean, receive:
         if (status < 200) continue;
 
         const fields = parseHeaderFields(lines);
+        // A successful CONNECT switches to the tunnel immediately after the headers.
+        if (connect && status >= 200 && status < 300) {
+            return {status, headers: raw, persistent: false, mode: 'complete', remaining: 0, chunkEndPending: false};
+        }
         let contentLength: number | undefined;
         const lengths = fields.get('content-length')?.flatMap(value => value.split(',').map(part => part.trim()));
         const coding = fields.get('transfer-encoding')?.join(',').toLowerCase();

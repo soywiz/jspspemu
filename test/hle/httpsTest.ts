@@ -14,10 +14,10 @@ const fixtures = 'test/hle/fixtures/https/';
 
 describe('PSP HTTPS over virtual TCP', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
-        it(`authenticates, transfers HTTP data and rejects invalid peers on ${backend}`, async () => {
-            const secureContext = createSecureContext({
-                cert: readFileSync(fixtures + 'server.pem'), key: readFileSync(fixtures + 'server.key'),
-                minVersion: 'TLSv1.2',
+        it(`authenticates direct and tunneled HTTPS and reports failures on ${backend}`, async () => {
+            const key = readFileSync(fixtures + 'server.key');
+            const secureContext = (certificate: string) => createSecureContext({
+                cert: readFileSync(fixtures + certificate), key, minVersion: 'TLSv1.2',
             });
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
@@ -65,16 +65,39 @@ describe('PSP HTTPS over virtual TCP', () => {
                 card.addFile('/bad-ca.pem', new TextEncoder().encode('not a certificate').buffer);
                 context.fileManager.mount('ms0', card);
                 const string = (address: number, text: string) => memory.getPointerStream(address, 256)!.writeStringz(text);
-                const object = (host: string) => {
-                    string(url, `https://${host}:${port}/`);
+                const object = (host: string, proxied = false) => {
+                    string(url, `https://${host}${proxied ? '' : ':' + port}/`);
                     string(path, '/encrypted?check=1');
                     const connection = http(0xCDF8ECB9, template, url, 1);
+                    if (proxied) {
+                        string(url, '127.0.0.1');
+                        assert.equal(http(0xF0F46C62, connection, 1, 1, url, port), 0);
+                    }
                     const request = http(0x47347B50, connection, 0, path, 0, 0, 0);
                     assert.ok(request >= 0x02000001 && request < 0x03000000);
-                    return request;
+                    return {request, connection};
                 };
-                const exchange = async (host: string, expected: 'accepted' | 'rejected' | 'truncate' | 'end') => {
-                    const id = object(host);
+                const certificateDetails = {identity: 0x04, expired: 0x08, future: 0x10, trust: 0x20};
+                const exchange = async (host: string, expected: keyof typeof certificateDetails | 'accepted' | 'truncate' | 'end' | 'proxy-denied',
+                    proxied = false) => {
+                    const {request: id, connection} = object(host, proxied);
+                    if (proxied) {
+                        for (const [name, value] of [['Proxy-Authorization', 'Basic proxy-test'], ['Authorization', 'Basic origin-test'],
+                            ['Cookie', 'origin=yes']]) {
+                            string(url, name);
+                            string(path, value);
+                            assert.equal(http(0x3EABA285, id, url, path, 0), 0);
+                        }
+                    }
+                    const diagnostics = (code: number, detail = 0) => {
+                        assert.equal(http(0xAB1540D5, id, output, output + 4), 0);
+                        assert.equal(memory.lwu(output), code);
+                        assert.equal(memory.lwu(output + 4), detail);
+                        assert.equal(http(0x2255551E, id, output), 0);
+                        assert.equal(memory.lwu(output), code);
+                        assert.equal(http(0x2255551E, connection, output + 4), 0);
+                        assert.equal(memory.lwu(output + 4), code);
+                    };
                     http(0xBB70706F, id, 0, 0);
                     assert.ok(client.waitingPromise);
                     inet(0xDB094E1B, listener, 0, 0);
@@ -82,6 +105,29 @@ describe('PSP HTTPS over virtual TCP', () => {
                     const peer = server.state.V0 >>> 0;
                     assert.ok(peer > 0 && peer <= 255);
                     let peerClosed = false;
+                    if (proxied) {
+                        let header = '';
+                        do {
+                            inet(0xCDA85C99, peer, buffer, 4096, 0);
+                            await waitFor(() => !server.waitingPromise);
+                            const count = server.state.V0 >>> 0;
+                            assert.ok(count > 0 && count <= 4096);
+                            header += memory.getPointerStream(buffer, count)!.readString(count);
+                        } while (!header.endsWith('\r\n\r\n'));
+                        assert.equal(header, `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\nProxy-Authorization: Basic proxy-test\r\n\r\n`);
+                        const reply = expected === 'proxy-denied' ?
+                            'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="guest"\r\nContent-Length: 0\r\n\r\n' :
+                            'HTTP/1.1 200 Connection Established\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n';
+                        memory.getPointerStream(buffer, reply.length)!.writeString(reply);
+                        assert.equal(inet(0x7AA671BC, peer, buffer, reply.length, 0), reply.length);
+                        if (expected === 'proxy-denied') {
+                            assert.equal(await settle(), Errors.ERROR_HTTP_SSL);
+                            diagnostics(Errors.ERROR_HTTPS_PROXY_ERROR);
+                            assert.equal(http(0x4CC7D78F, id, output), Errors.ERROR_HTTP_BEFORE_SEND);
+                            assert.equal(inet(0x8D7284EA, peer), 0);
+                            return;
+                        }
+                    }
 
                     // Node TLS sees only the bytes read from the accepted PSP socket.
                     const records: Uint8Array[] = [];
@@ -89,7 +135,8 @@ describe('PSP HTTPS over virtual TCP', () => {
                         read() {},
                         write(bytes: Buffer, _encoding, done) { records.push(Uint8Array.from(bytes)); done(); },
                     });
-                    const socket = new TLSSocket(bridge as Socket, {isServer: true, secureContext});
+                    const certificate = expected === 'expired' || expected === 'future' ? `server-${expected}.pem` : 'server.pem';
+                    const socket = new TLSSocket(bridge as Socket, {isServer: true, secureContext: secureContext(certificate)});
                     socket.on('error', () => {});
                     let request = '';
                     let clientHello = false;
@@ -123,12 +170,20 @@ describe('PSP HTTPS over virtual TCP', () => {
                     try {
                         await waitFor(() => !client.waitingPromise, pump);
                         assert.ok(clientHello);
-                        assert.equal(result(), expected === 'rejected' ? Errors.ERROR_HTTP_SSL : 0);
-                        if (expected === 'rejected') {
+                        if (expected === 'identity' || expected === 'trust' || expected === 'expired' || expected === 'future') {
+                            assert.equal(result(), Errors.ERROR_HTTP_SSL);
+                            diagnostics(Errors.ERROR_HTTPS_CERT_ERROR, certificateDetails[expected]);
                             assert.equal(request, '');
                             return;
                         }
+                        assert.equal(result(), 0);
+                        diagnostics(0);
                         assert.ok(request.startsWith('GET /encrypted?check=1 HTTP/1.1\r\n'));
+                        if (proxied) {
+                            assert.ok(request.includes('\r\nauthorization: Basic origin-test\r\n'));
+                            assert.ok(request.includes('\r\ncookie: origin=yes\r\n'));
+                            assert.ok(!request.includes('proxy-test'));
+                        }
                         assert.equal(http(0x4CC7D78F, id, output), 0);
                         assert.equal(memory.lwu(output), 200);
                         if (expected === 'end') {
@@ -145,6 +200,7 @@ describe('PSP HTTPS over virtual TCP', () => {
                             peerClosed = true;
                             http(0xEDEEB999, id, output, 4);
                             assert.equal(await settle(), Errors.ERROR_HTTP_SSL);
+                            diagnostics(Errors.ERROR_HTTPS_IO_ERROR);
                             return;
                         }
                         assert.equal(http(0xEDEEB999, id, output, 4), 0);
@@ -155,20 +211,31 @@ describe('PSP HTTPS over virtual TCP', () => {
                 };
 
                 assert.equal(http(0xF9D8EB63), Errors.ERROR_HTTP_NOT_INIT);
-                assert.equal(http(0xBB70706F, object('127.0.0.1'), 0, 0), Errors.ERROR_HTTP_SSL);
+                const {request: inactive} = object('127.0.0.1');
+                assert.equal(http(0xAB1540D5, inactive, output, output + 4), Errors.ERROR_HTTP_NOT_INIT);
+                assert.equal(http(0xBB70706F, inactive, 0, 0), Errors.ERROR_HTTP_SSL);
                 string(path, 'ms0:/bad-ca.pem');
                 http(0x68AB0F86, path, 0, 0);
                 assert.equal(await settle(), Errors.ERROR_HTTP_SSL);
                 string(path, 'ms0:/test-ca.pem');
                 http(0x68AB0F86, path, 0, 0);
                 assert.equal(await settle(), 0);
+                memory.sw(output, 0x1234);
+                assert.equal(http(0xAB1540D5, inactive, output, output + 5), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(memory.lwu(output), 0x1234);
+                assert.equal(http(0x2255551E, template, output), Errors.ERROR_HTTP_INVALID_ID);
                 assert.equal(http(0xE4D21302, 0, 0, 0, 0), Errors.ERROR_HTTP_ALREADY_INIT);
                 await exchange('127.0.0.1', 'accepted');
                 await exchange('127.0.0.1', 'truncate');
-                await exchange('127.0.0.2', 'rejected');
+                await exchange('127.0.0.2', 'identity');
+                await exchange('127.0.0.1', 'expired');
+                await exchange('127.0.0.1', 'future');
+                await exchange('127.0.0.1', 'accepted', true);
+                await exchange('127.0.0.2', 'identity', true);
+                await exchange('127.0.0.1', 'proxy-denied', true);
                 http(0x87797BDD, 0, 0);
                 assert.equal(await settle(), 0);
-                await exchange('127.0.0.1', 'rejected');
+                await exchange('127.0.0.1', 'trust');
                 assert.equal(http(0xF9D8EB63), 0);
                 string(path, 'ms0:/test-ca.pem');
                 http(0x68AB0F86, path, 0, 0);
