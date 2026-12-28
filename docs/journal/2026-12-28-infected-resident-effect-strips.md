@@ -28,6 +28,8 @@ The old code failed the new resident-source test. The regression checks the last
 
 The build passed, along with all 1,209 unit tests and 12 serving tests. The triangle strip, precise 2D linear filtering, texture size, exact texture and blend fixtures passed in Wasm and the interpreter.
 
+The full Wasm run for this revision passed all 815 integration cases.
+
 ## Execution metadata
 
 - Date — 2026-12-28
