@@ -8,11 +8,13 @@ import { EmulatorContext } from '../../src/emu/context';
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
 import {MemoryAsyncStream, Stream} from "../../src/global/stream";
+import {CpuBreakException} from '../../src/global/utils';
 import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
 import {MemoryManager} from "../../src/hle/manager/memory";
 import {HleFile} from "../../src/hle/manager/file";
 import {SyscallManager} from "../../src/core/cpu/cpu_core";
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {ModuleManager} from "../../src/hle/manager/module";
 import {ModuleMgrForUser} from "../../src/hle/module/ModuleMgrForUser";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
@@ -270,6 +272,51 @@ describe('elf', () => {
                 assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, moduleId), moduleId);
                 assert.equal(bridge(find, name, output), (-2) >>> 0);
             } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`passes twelve arguments and returns both result registers through KUBridge on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('KUBridge guest call', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const code = 0x08830000, args = code + 0x100;
+                const invoke = (functionAddress: number, argumentAddress: number) => call('KUBridge', 0x9060F69D, functionAddress, argumentAddress);
+                memory.memset(args, 0xA5, 0x39);
+                for (let index = 0; index < 12; index++) memory.sw(args + index * 4, 1 << index);
+                assert.equal(invoke(code + 1, args), (-1) >>> 0);
+                assert.equal(invoke(code, 0), (-1) >>> 0);
+                assert.equal(memory.lwu(args + 0x30), 0xA5A5A5A5);
+
+                // Sum a0 through t3, then the four words at sp. Return the caller's s0 in v1.
+                const words = [0x00851021]; // addu v0, a0, a1
+                for (let register = 6; register <= 11; register++) words.push(0x00401021 | (register << 16));
+                for (let index = 0; index < 4; index++) words.push(0x8FAC0000 | (index * 4), 0x004C1021);
+                words.push(0x02001825, 0x24100000, 0x03E00008, 0);
+                words.forEach((word, index) => memory.sw(code + index * 4, word));
+
+                const stack = state.SP;
+                state.setGPR(16, 0x01234567);
+                invoke(code, args);
+                assert.equal(thread.inCallback, true);
+                for (let step = 0; thread.inCallback && step < 4; step++) {
+                    try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                }
+                assert.ok(thread.state === state);
+                assert.equal(state.V0, 0);
+                assert.equal(state.SP, stack);
+                assert.equal(state.getGPR(16), 0x01234567);
+                assert.equal(memory.lwu(args + 0x30), 4095);
+                assert.equal(memory.lwu(args + 0x34), 0x01234567);
+                assert.equal(memory.lbu(args + 0x38), 0xA5);
+            } finally {
+                resumeScheduler();
                 emulator.stop();
             }
         });

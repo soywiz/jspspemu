@@ -114,7 +114,7 @@ interface CallbackFrame {
     object: unknown;
     promise: PromiseFast<any> | null;
     acceptsCallbacks: boolean;
-    onReturn: (result: number) => void;
+    onReturn: (result: number, resultHigh: number) => void;
 }
 
 interface StackFrame {
@@ -437,7 +437,7 @@ export class Thread {
         this.info?.resume?.();
     }
 
-    beginCallback(address: number, args: number[], onReturn: (result: number) => void) {
+    beginCallback(address: number, args: number[], onReturn: (result: number, resultHigh: number) => void) {
         this.pendingWaitCallback = false;
         this.manager.clock.advance(2400);
         this.callbackFrames.push({
@@ -459,6 +459,7 @@ export class Thread {
     returnFromCallback(result: number) {
         const frame = this.callbackFrames.pop();
         if (!frame) throw new Error('Callback returned without a saved thread state');
+        const resultHigh = this.state.V1;
         this.state = frame.state;
         this.running = frame.running;
         this.info = frame.info;
@@ -467,7 +468,7 @@ export class Thread {
         this.waitingPromise = frame.promise;
         this.acceptingCallbacks = frame.acceptsCallbacks;
         this.info?.resume?.();
-        frame.onReturn(result);
+        frame.onReturn(result, resultHigh);
     }
 
     resume() {
