@@ -1,5 +1,5 @@
 import {assert, describe, it} from "../@microtest";
-import {compareHle, readJpcsp, readPpsspp} from "../../utils/hle_reference";
+import {applyHleReviews, compareHle, readJpcsp, readPpsspp} from "../../utils/hle_reference";
 
 describe('HLE reference import tables', () => {
     it('matches registered libraries, shared tables and firmware aliases, ignoring comments and zero placeholders', () => {
@@ -40,5 +40,21 @@ describe('HLE reference import tables', () => {
         assert.equal(row.jpcsp!.name, 'fn');
         assert.equal(result.find(entry => entry.library === 'other')!.local, null);
         assert.equal(result.filter(entry => entry.candidate).length, 2);
+    });
+
+    it('reports reviewed placeholders by exact library and NID even when registered locally', () => {
+        const source = readJpcsp('user', [
+            '@HLEFunction(nid = 0xff000001) public int init() {}',
+            '@HLEFunction(nid = 0xff000001, moduleName = "driver") public int start() {}',
+            '@HLEUnimplemented @HLEFunction(nid = 0xff000002) public int missed() {}',
+            '@HLEFunction(nid = 0xff000003) public int open() {}',
+        ].join('\n'));
+        const rows = compareHle([], source, (_, nid) => nid === 0xff000001 ? 'handler' : undefined);
+        const reviewed = applyHleReviews(rows, 'Library\tNID\tStatus\tEvidence\r\nuser\t0xFF000001\tLocal placeholder\tThe handler returns success without changing state.\r\n');
+        assert.equal(reviewed.find(row => row.library === 'driver')!.review.status, 'Registration only');
+        assert.equal(reviewed.find(row => row.library === 'user' && row.nid === 0xff000001)!.review.status, 'Local placeholder');
+        assert.equal(reviewed.find(row => row.nid === 0xff000002)!.review.status, 'Reference declares unimplemented');
+        assert.equal(reviewed.find(row => row.nid === 0xff000003)!.review.status, 'Candidate awaiting review');
+        assert.equal(rows[1].local, 'handler');
     });
 });

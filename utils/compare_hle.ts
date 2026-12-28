@@ -3,7 +3,7 @@ import {readdirSync, readFileSync} from "fs";
 import {join} from "path";
 import {Emulator} from "../src/emu/emulator";
 import {loggerPolicies} from "../src/global/utils";
-import {compareHle, readJpcsp, readPpsspp} from "./hle_reference";
+import {applyHleReviews, compareHle, readJpcsp, readPpsspp} from "./hle_reference";
 
 function inventory(ppsspp: string, jpcsp: string) {
     const cpp = join(ppsspp, 'Core/HLE');
@@ -26,24 +26,34 @@ function inventory(ppsspp: string, jpcsp: string) {
 }
 
 const [ppsspp, jpcsp, ...flags] = process.argv.slice(2);
-if (!ppsspp || !jpcsp || flags.some(flag => !/^(?:--module=.+|--all|--missing|--json)$/.test(flag))) {
-    console.error('Usage: npm run -s hle:compare -- <ppsspp-dir> <jpcsp-dir> [--module=NAME] [--all] [--missing] [--json]');
+if (!ppsspp || !jpcsp || flags.some(flag => !/^(?:--module=.+|--all|--missing|--review|--json)$/.test(flag))) {
+    console.error('Usage: npm run -s hle:compare -- <ppsspp-dir> <jpcsp-dir> [--module=NAME] [--all] [--missing] [--review] [--json]');
     process.exit(1);
 }
 const library = flags.find(flag => flag.startsWith('--module='))?.slice(9);
 const rows = inventory(ppsspp, jpcsp).filter(row =>
     (flags.includes('--all') || row.candidate) && (!flags.includes('--missing') || !row.local) && (!library || row.library === library));
+const hexNid = (nid: number) => '0x' + nid.toString(16).padStart(8, '0').toUpperCase();
+const label = (ref: typeof rows[number]['ppsspp']) => ref ? (ref.candidate ? '+' : '-') + ref.name : '';
 
-if (flags.includes('--json')) {
+if (flags.includes('--review')) {
+    const reviewed = applyHleReviews(rows, readFileSync('docs/hle-reference-reviews.tsv', 'utf8'));
+    if (flags.includes('--json')) console.log(JSON.stringify(reviewed, null, 2));
+    else {
+        console.log('Library\tNID\tPPSSPP\tJpcsp\tJSPspEmu\tStatus\tEvidence');
+        for (const row of reviewed) {
+            console.log([row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), row.local || 'missing',
+                row.review.status, row.review.evidence].join('\t'));
+        }
+    }
+} else if (flags.includes('--json')) {
     console.log(JSON.stringify(rows, null, 2));
 } else {
     console.log('PPSSPP + has a handler, - null handler. Jpcsp + unmarked, - marked unimplemented. Registration does not verify behavior.');
     if (library) {
         console.log('NID\tPPSSPP\tJpcsp\tJSPspEmu');
-        const label = (ref: typeof rows[number]['ppsspp']) => ref ? (ref.candidate ? '+' : '-') + ref.name : '';
         for (const row of rows) {
-            const hex = '0x' + row.nid.toString(16).padStart(8, '0').toUpperCase();
-            console.log([hex, label(row.ppsspp), label(row.jpcsp), row.local || 'missing'].join('\t'));
+            console.log([hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), row.local || 'missing'].join('\t'));
         }
     } else {
         console.log('Library\tPairs\tPPSSPP+\tJpcsp+\tResolved\tMissing');

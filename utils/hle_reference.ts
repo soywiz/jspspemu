@@ -87,3 +87,22 @@ export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: (lib
         return {library, nid, ppsspp, jpcsp, candidate, local: lookup(library, nid) ?? null};
     }).sort((a, b) => a.library.localeCompare(b.library, 'en') || a.nid - b.nid);
 }
+
+export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: string) {
+    const reviews = new Map<string, {status: string, evidence: string}>();
+    const [header, ...lines] = ledger.trimEnd().split(/\r?\n/);
+    if (header !== 'Library\tNID\tStatus\tEvidence') throw new Error('Invalid HLE review header');
+    for (const [index, line] of lines.entries()) {
+        const [library, nid, status, evidence, extra] = line.split('\t');
+        if (!library || !/^0x[\da-f]{8}$/i.test(nid) || !status || !evidence || extra !== undefined) {
+            throw new Error(`Invalid HLE review on line ${index + 2}`);
+        }
+        const key = `${library}/${Number(nid)}`;
+        if (reviews.has(key)) throw new Error(`Duplicate HLE review for ${library}/${nid}`);
+        reviews.set(key, {status, evidence});
+    }
+    return rows.map(row => ({...row, review: reviews.get(`${row.library}/${row.nid}`) ?? {
+        status: row.local ? 'Registration only' : row.candidate ? 'Candidate awaiting review' : 'Reference declares unimplemented',
+        evidence: '',
+    }}));
+}
