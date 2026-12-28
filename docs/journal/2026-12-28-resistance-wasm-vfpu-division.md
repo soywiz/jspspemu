@@ -15,6 +15,7 @@ Emit VDIV directly for shared and headless Wasm memory. Reuse the VFPU arithmeti
 - In Chrome at 4× with WebGPU and xBRZ textures, the same checkpoint and 180 guest vblanks took 4.936–4.963 s cold before and 4.695–4.842 s after. The warmed windows took 4.077–4.148 s before and 4.010–4.056 s after. All windows presented 177 frames and compiled zero JavaScript regions. The longest cold interval remained about 200 ms. The scene remains below full speed.
 - A separate instrumented cold comparison counted 422,696 calls to the division helper before the change and 813 afterward. Both runs returned the same 2,146 guest VRAM halfwords in order at the same guest vblanks.
 - The production build, all 1,180 unit tests and 12 serving tests passed. The six PSP fixtures for vector operations, prefixes, prefix saturation, prefix consumption, FCR31, and NaN generation passed with both Wasm and the interpreter. On a fresh local server the Sprite Sample rendered with the emulator, GE and Wasm compiler workers active. The older server served workers from different build dates and the compiler handshake selected local Wasm compilation there.
+- The full Wasm run finished with one integration failure in `threads/scheduling/callcosts`. For the second mono ATRAC frame, the fixture expected the lower-priority thread to receive over 90% of the CPU and measured 50–90%. The same case passed on an isolated rerun with the same build. The suite reported one failure overall.
 
 ## Execution metadata
 
