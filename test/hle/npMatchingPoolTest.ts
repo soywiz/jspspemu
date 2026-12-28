@@ -42,3 +42,40 @@ describe('PSP NP Matching2 memory pool', () => {
         });
     }
 });
+
+describe('PSP NP Auth memory pool', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reserves Auth RAM independently of Matching2 and reports its idle pool on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, call} = syscallFixture(interpreted, context);
+            const auth = (nid: number, ...args: number[]) => call('sceNpAuth', nid, ...args);
+            const arena = context.memoryManager.userPartition;
+            const available = arena.getTotalFreeMemory(), output = 0x08830000;
+            const init = (size: number) => auth(0xA1DE86F8, size, 0x4000, 0x20);
+            const term = () => auth(0x4EC1F667);
+            const stat = (address: number) => auth(0xF4531ADC, address);
+            assert.equal(stat(output), 0x80550302);
+            assert.equal(term(), 0x80550302);
+            assert.equal(init(0), 0x80550311);
+            assert.equal(init(available + 1), 0x80550304);
+
+            assert.equal(call('sceNpMatching2', 0x2E61F6E1, 0x6000, 0x20, 0, 0x4000), 0);
+            assert.equal(init(0x4000), 0);
+            assert.equal(init(0x8000), 0x80550301);
+            assert.equal(arena.getTotalFreeMemory(), available - 0xa000);
+            memory.writeInt32(output + 12, 0x19182736);
+            assert.equal(stat(output + 1), 0x80550311);
+            assert.equal(stat(output), 0);
+            assert.equal(memory.lwu(output), 0x3fe0);
+            assert.equal(memory.lwu(output + 4), 0);
+            assert.equal(memory.lwu(output + 8), 0x3fe0);
+            assert.equal(memory.lwu(output + 12), 0x19182736);
+            assert.equal(term(), 0);
+            assert.equal(arena.getTotalFreeMemory(), available - 0x6000);
+            assert.equal(stat(output), 0x80550302);
+            assert.equal(call('sceNpMatching2', 0x8BF37D8C), 0);
+            assert.equal(arena.getTotalFreeMemory(), available);
+        });
+    }
+});

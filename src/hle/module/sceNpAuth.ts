@@ -1,5 +1,16 @@
-﻿import {Stream} from "../../global/stream";
-import {I32, nativeFunction, PTR} from "../utils";
+﻿import type {EmulatorContext} from "../../emu/context";
+import {Stream} from "../../global/stream";
+import {OutOfMemoryError, type MemoryPartition} from "../manager/memory";
+import {I32, nativeFunction, PTR, U32} from "../utils";
+
+const poolHeaderSize = 0x20;
+
+const enum AuthError {
+    AlreadyInitialized = 0x80550301,
+    NotInitialized = 0x80550302,
+    OutOfMemory = 0x80550304,
+    InvalidArgument = 0x80550311,
+}
 
 const enum TicketValue {
     Null = 0,
@@ -24,11 +35,42 @@ const parameterTypes = [TicketValue.Ascii, TicketValue.Int, TicketValue.Date, Ti
 const emptyParameter = new Uint8Array(256);
 
 export class sceNpAuth {
+    private pool?: MemoryPartition;
+
+    constructor(private readonly context: EmulatorContext) { }
+
     @nativeFunction(0xA1DE86F8, 150)
-    @I32 sceNpAuthInit(@I32 _poolSize: number, @I32 _stackSize: number, @I32 _priority: number) { return 0; }
+    @I32 sceNpAuthInit(@U32 size: number, @U32 _stackSize: number, @U32 _priority: number) {
+        if (this.pool) return AuthError.AlreadyInitialized;
+        if (size <= poolHeaderSize) return AuthError.InvalidArgument;
+        try {
+            this.pool = this.context.memoryManager.userPartition.allocateLow(size, 'NP Auth pool', poolHeaderSize);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return AuthError.OutOfMemory;
+            throw error;
+        }
+        return 0;
+    }
 
     @nativeFunction(0x4EC1F667, 150)
-    @I32 sceNpAuthTerm() { return 0; }
+    @I32 sceNpAuthTerm() {
+        if (!this.pool) return AuthError.NotInitialized;
+        this.pool.deallocate();
+        this.pool = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0xF4531ADC, 150)
+    @I32 sceNpAuthGetMemoryStat(@U32 output: number) {
+        if (!this.pool) return AuthError.NotInitialized;
+        const {memory} = this.context;
+        if ((output & 3) !== 0 || !memory.isValidRange(output, 12)) return AuthError.InvalidArgument;
+        const capacity = this.pool.size - poolHeaderSize;
+        memory.writeInt32(output, capacity);
+        memory.writeInt32(output + 4, 0); // No requests occupy the idle pool.
+        memory.writeInt32(output + 8, capacity);
+        return 0;
+    }
 
     @nativeFunction(0x5A3CB57A, 150)
     @I32 sceNpAuthGetTicketParam(@PTR ticket: Stream | null, @I32 length: number, @I32 index: number, @PTR output: Stream | null) {
