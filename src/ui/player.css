@@ -167,6 +167,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     color: #e7f6ffe0; transition: color .18s, text-shadow .18s, font-size .22s, font-weight .22s; text-shadow: 0 2px 6px #00133db0; }
 .entry > :first-child, .tabs svg { transform-origin: center; }
 .entry > svg { width: var(--icon); height: calc(var(--icon) * .87); stroke-width: 1.6; filter: drop-shadow(0 2px 4px #00295677); }
+#power-switch > [aria-hidden] { flex: 0 0 var(--icon); text-align: center; font-size: calc(var(--icon) * .70); }
 #games .entry:not([data-selected]) > svg { transform: scale(.667); }
 .entry small { display: block; font-size: clamp(13px,1.16vw,20px); font-weight: 400; color: #e0f6ff; margin-top: .42em; letter-spacing: .004em; }
 #games > .entry small { max-height: 2.4em; overflow: hidden; }

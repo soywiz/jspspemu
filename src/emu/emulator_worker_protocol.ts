@@ -21,6 +21,7 @@ export type EmulatorWorkerRequest =
     {kind: 'gpsInput'; input: GpsInput} |
     {kind: 'dataCache'; enabled: boolean} |
     {kind: 'fastForward'; enabled: boolean} |
+    {kind: 'powerSwitch'} |
     {kind: 'language'; language: PspLanguages} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 

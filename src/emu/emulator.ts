@@ -45,6 +45,7 @@ import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
 import {PspGpu} from "../core/gpu/gpu_core";
 import {CpuConfig, SyscallManager} from "../core/cpu/cpu_core";
+import {DataCacheOperation} from "../core/cpu_data_cache";
 import {MediaEngine} from "../core/media_engine";
 import {PspThreadAttributes, ThreadManager} from "../hle/manager/thread";
 import {NetManager} from "../hle/manager/net";
@@ -54,6 +55,7 @@ import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
 import {scePower} from '../hle/module/scePower';
+import {sceSuspendForKernel} from '../hle/module/sceSuspendForKernel';
 import {sceReg} from '../hle/module/sceReg';
 import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 import {memoryStickDirectories, type SaveMirror, StorageVfs} from "../hle/vfs/vfs_storage";
@@ -161,6 +163,7 @@ export class Emulator {
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
+    private powerSleep?: {startedAt: number; waitingForVblankEnd: boolean; resumeDispatch: () => void};
     captureDisplayFrame?: () => DisplayFrameState | undefined;
     restoreDisplayFrame?: (frame: DisplayFrameState | undefined) => void | Promise<void>;
     prepareDisplaySave?: () => Promise<boolean>;
@@ -310,6 +313,7 @@ export class Emulator {
 
     private async runStateOperation(operation: () => Promise<void>) {
         if (this.stateOperationRunning) throw new Error('A state operation is already in progress.');
+        if (this.isPowerSuspended) throw new Error('Resume the PSP before saving or loading a state.');
         this.stateOperationRunning = true;
         try { await operation(); }
         finally { this.stateOperationRunning = false; }
@@ -383,6 +387,8 @@ export class Emulator {
     }
 
     stop() {
+        const sleep = this.powerSleep;
+        this.powerSleep = undefined;
         this.camera.close();
         this.microphone.close();
         this.gps.close();
@@ -398,6 +404,7 @@ export class Emulator {
         this.gpu.unregister()
         this.audio.unregister()
         this.threadManager.unregister()
+        sleep?.resumeDispatch();
         this.netManager.leaveAdhocGroup()
         this.netManager.leaveInfrastructure()
 	}
@@ -406,6 +413,7 @@ export class Emulator {
     private doFrame = () => {
         this.frameRequest = requestAnimationFrame(this.doFrame)
         Microtask.queueExecuteNow(() => {
+            if (this.isPowerSuspended) return;
             this.display.frame()
             this.audio.frame()
             this.threadManager.frame()
@@ -414,6 +422,58 @@ export class Emulator {
 
     start() {
         this.startRuntime(false);
+    }
+
+    get isPowerSuspended() { return this.powerSleep !== undefined; }
+
+    pressPowerSwitch() {
+        if (!this.threadManager?.running) return;
+        this.moduleManager.getByName('scePower').getInstance(scePower)!.pressPowerSwitch();
+    }
+
+    private enterPowerSuspend() {
+        if (this.stateOperationRunning || this.context.ge.finishRenderTargetWrites() || this.gpu.renderPending) return false;
+        this.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
+        this.memory.invalidateDataAll.dispatch();
+        this.memoryManager.volatileMemory.saveEdramForSuspend(this.memory);
+        this.dispatchPowerHandlers(true);
+        this.powerSleep = {
+            startedAt: performance.now(),
+            waitingForVblankEnd: this.display.pauseHostTimers(),
+            resumeDispatch: this.threadManager.pauseForSnapshot(),
+        };
+        this.controller.pauseHostSampling();
+        for (const channel of this.audio.playingChannels.elements) this.audio.onStop.dispatch(channel.id);
+        this.threadManager.clock.setPowerSuspended(true);
+        return true;
+    }
+
+    private leavePowerSuspend() {
+        const sleep = this.powerSleep;
+        if (!sleep) return;
+        this.powerSleep = undefined;
+        const elapsed = performance.now() - sleep.startedAt;
+        this.rtc.advanceDuringSuspend(Math.floor(elapsed * 1000));
+        this.threadManager.clock.setPowerSuspended(false);
+        this.dispatchPowerHandlers(false);
+        this.memoryManager.volatileMemory.restoreEdramAfterSuspend(this.memory);
+        this.display.resumeHostTimers(sleep.waitingForVblankEnd, elapsed);
+        this.controller.resumeHostSampling(elapsed);
+        for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
+        sleep.resumeDispatch();
+    }
+
+    private dispatchPowerHandlers(suspending: boolean) {
+        if (!this.moduleManager.initializedModules.includes('sceSuspendForKernel')) return;
+        const suspend = this.moduleManager.getByName('sceSuspendForKernel').getInstance(sceSuspendForKernel)!;
+        const worker = this.threadManager.create('ScePowerSwitch', 0, 4, 0x1000,
+            PspThreadAttributes.Kernel, this.memoryManager.kernelPartition);
+        try {
+            if (suspending) suspend.sceKernelDispatchSuspendHandlers(worker.state, 0);
+            else suspend.sceKernelDispatchResumeHandlers(worker.state, 0);
+        } finally {
+            worker.delete();
+        }
     }
 
     setBatteryInfo(info: BatteryInfo) {
@@ -449,6 +509,7 @@ export class Emulator {
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
         this.context = new EmulatorContext()
+        this.context.setPowerDevice(() => this.enterPowerSuspend(), () => this.leavePowerSuspend());
         this.context.setRegistryStorage(() => this.registryDatabase ??=
             indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {
                 this.registryDatabase = undefined;

@@ -99,6 +99,7 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
 export class EmulatorContext {
     private static readonly remoteGe = new WeakMap<EmulatorContext, GeInterface>();
     private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
+    private static readonly powerDevices = new WeakMap<EmulatorContext, {suspend: () => boolean; resume: () => void}>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
 
@@ -131,6 +132,11 @@ export class EmulatorContext {
 
     get registryStorage() { return EmulatorContext.registryDatabases.get(this)?.(); }
     setRegistryStorage(open: () => Promise<MyStorage>) { EmulatorContext.registryDatabases.set(this, open); }
+
+    get powerDevice() { return EmulatorContext.powerDevices.get(this); }
+    setPowerDevice(suspend: () => boolean, resume: () => void) {
+        EmulatorContext.powerDevices.set(this, {suspend, resume});
+    }
 
     readonly kernelObjects = new KernelObjects();
     readonly avcContexts = new Map<number, MediaAvcContext>();
@@ -189,6 +195,7 @@ export class EmulatorContext {
     microphone?: MicrophonePort;
     gps?: GpsPort;
     usbHostConnection = {connected: false, powered: false};
+    powerSwitchPressed = false;
     usb?: sceUsb;
     usbCam?: sceUsbCam;
     usbGps?: sceUsbGps;

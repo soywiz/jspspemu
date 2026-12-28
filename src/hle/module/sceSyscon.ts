@@ -12,7 +12,7 @@ import {sceNetApctl} from './sceNetApctl';
 import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
-type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'alarmCallback';
+type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'powerSwitchCallback' | 'alarmCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 
@@ -32,6 +32,7 @@ export class sceSyscon_driver {
     private acSupplyCallback?: SysconCallback;
     private acSupply2Callback?: SysconCallback;
     private holdCallback?: SysconCallback;
+    private powerSwitchCallback?: SysconCallback;
     private alarmCallback?: SysconCallback;
     private memoryStickPower = 1;
 
@@ -202,6 +203,34 @@ export class sceSyscon_driver {
         this.context.controller.onHoldChanged = address ? sceSyscon_driver.onHoldChanged(this) : undefined;
         return 0;
     }
+
+    @nativeFunction(0xEC0DE439, 100)
+    @nativeFunction(0x0C836778, 370)
+    @nativeFunction(0xF78BA784, 380)
+    @nativeFunction(0x50601CDB, 395)
+    @nativeFunction(0x7AE78B67, 420)
+    @nativeFunction(0xFC393E09, 500)
+    @nativeFunction(0x66C1DBC4, 570)
+    @nativeFunction(0xC01768C4, 600)
+    @nativeFunction(0x43CAE8DB, 630)
+    @nativeFunction(0x47C04A04, 660)
+    @U32 sceSysconGetPowerSwitch() { return Number(Boolean(this.context.powerSwitchPressed)); }
+
+    @nativeFunction(0xF281805D, 100)
+    @nativeFunction(0x618341C8, 370)
+    @nativeFunction(0x8479C7EC, 380)
+    @nativeFunction(0x3A70B71D, 395)
+    @nativeFunction(0x5D663ACE, 420)
+    @nativeFunction(0x6A0F9C69, 500)
+    @nativeFunction(0x72CD59D6, 570)
+    @nativeFunction(0x235C7D1B, 600)
+    @nativeFunction(0x77C8C60A, 630)
+    @nativeFunction(0xD76A105E, 660)
+    @I32 sceSysconSetPowerSwitchCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('powerSwitchCallback', address, argument, state.GP);
+    }
+
+    powerSwitchChanged(pressed: boolean) { this.scheduleStateCallback('powerSwitchCallback', Number(pressed)); }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)

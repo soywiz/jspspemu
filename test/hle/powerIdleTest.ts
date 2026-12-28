@@ -1,4 +1,5 @@
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -7,6 +8,153 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`suspends and wakes the PSP through live power imports on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, rtc} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            const {clock} = threadManager;
+            try {
+                const owner = threadManager.create('Power callbacks', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('Waiting for resume', 0, 0x21, 0x2000);
+                const locker = threadManager.create('Waiting for a power lock', 0, 0x22, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const lockingCall = syscallFixture(interpreted, context, locker.state).call;
+                const power = (nid: number, ...args: number[]) => call('scePower', nid, ...args);
+                const kernel = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const code = 0x08830000, record = code + 32, name = record + 32;
+                [0xacc50000, 0x00001021, 0x03e00008, 0].forEach((word, index) => memory.sw(code + index * 4, word));
+                memory.getPointerStream(name, 16)!.writeStringz('power sleep');
+                const expectCallback = (flags: number) => {
+                    assert.equal(kernel(0x349D6D6C), 1);
+                    for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);
+                    assert.ok(!owner.inCallback);
+                    assert.equal(memory.lwu(record), flags >>> 0);
+                };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+
+                emulator.setBatteryInfo({charging: true, level: .97, lifetime: 3600});
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(power(0x165CE085), 2);
+                assert.equal(call('scePower_driver', 0x73785D34, 7), 0);
+                assert.equal(call('scePower_driver', 0xE11CDFFA), 3);
+                assert.equal(power(0x0CD21B1F, 2), 0);
+                const callback = kernel(0xE81CAF8F, name, code, record);
+                assert.equal(power(0x04B7766E, -1, callback), 0);
+                expectCallback(0x10e1);
+
+                const vram = Memory.DEFAULT_FRAME_ADDRESS + 0x400;
+                const volatile = 0x08400400, scratch = 0x00010000;
+                const handler = name + 128, suspendResult = handler + 32, resumeResult = suspendResult + 4;
+                [0xaca40000, 0x00001021, 0x03e00008, 0].forEach((word, index) => memory.sw(handler + index * 4, word));
+                memory.sw(suspendResult, 0x1234);
+                memory.sw(resumeResult, 0x5678);
+                assert.equal(call('sceSuspendForKernel', 0x91A77137, 8, handler, suspendResult), 0);
+                assert.equal(call('sceSuspendForKernel', 0xB43D1A8C, 8, handler, resumeResult), 0);
+                memory.sw(vram, 0x1234abcd);
+                memory.sw(volatile, 0xef987654);
+                memory.sw(scratch, 0xddccbb00);
+                assert.equal(power(0xFA97A599, 0, 0, 0), 0);
+                assert.equal(power(0xD6D016EF, 0), 0);
+                assert.equal(call('sceSuspendForKernel', 0xEADB1BD7, 0), 0);
+                assert.equal(power(0xAC32C9CC), 0);
+                assert.equal(power(0x7FA406DD), 1);
+                assert.equal(power(0xDB62C9CF), 0);
+                waitingCall('scePower', 0x3951AF53);
+                assert.ok(waiter.waitingPromise);
+                advance(20_000);
+                assert.equal(kernel(0x349D6D6C), 0);
+                assert.equal(power(0xCA3D34C1, 0), 0);
+                advance(20_000);
+                assert.equal(kernel(0x349D6D6C), 0);
+                assert.equal(call('sceSuspendForKernel', 0x3AEE7261, 0), 0);
+                advance(20_000);
+                expectCallback(0x110e1);
+                lockingCall('scePower', 0xD6D016EF, 0);
+                assert.ok(locker.waitingPromise);
+                advance(30_000);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(power(0xB3EDD801, 0), 0);
+                advance(20_000);
+                assert.equal(emulator.isPowerSuspended, true);
+                assert.equal(memory.lwu(volatile), 0x1234abcd);
+                assert.equal(memory.lwu(vram), 0x1234abcd);
+                assert.equal(memory.lwu(scratch), 0xddccbb00);
+                assert.equal(memory.lwu(suspendResult), 0);
+                assert.equal(memory.lwu(resumeResult), 0x5678);
+
+                const asleep = clock.microseconds, beforeRtc = rtc.getCurrentUnixMicroseconds();
+                memory.sw(vram, 0);
+                await new Promise(resolve => setTimeout(resolve, 12));
+                advance(20_000);
+                assert.equal(clock.microseconds, asleep);
+                assert.ok(waiter.waitingPromise);
+                emulator.setBatteryInfo({charging: true, level: .98, lifetime: 3600});
+                emulator.pressPowerSwitch();
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(memory.lwu(vram), 0x1234abcd);
+                assert.ok(rtc.getCurrentUnixMicroseconds() - beforeRtc >= 8000);
+                assert.equal(power(0x0074EF9B), 1);
+                assert.equal(memory.lwu(resumeResult), 0);
+                assert.equal(power(0x7FA406DD), 1);
+                expectCallback(0x210e2);
+                advance(30_000);
+                expectCallback(0x410e2);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                assert.equal(locker.waitingPromise, null);
+                assert.equal(locker.state.V0, 0);
+                assert.equal(power(0xCA3D34C1, 0), 0);
+                assert.equal(power(0xFA97A599, 0, 0, 0), 0);
+
+                const switchResult = resumeResult + 4;
+                assert.equal(call('sceSyscon_driver', 0xD76A105E, handler, switchResult), 0);
+                assert.equal(power(0xD6D016EF, 0), 0);
+                emulator.pressPowerSwitch();
+                assert.equal(call('sceSyscon_driver', 0x47C04A04), 1);
+                advance(0);
+                context.interruptManager.execute(owner.state);
+                assert.equal(memory.lwu(switchResult), 1);
+                expectCallback(0x800010e2);
+                advance(150_000);
+                assert.equal(call('sceSyscon_driver', 0xEC0DE439), 0);
+                context.interruptManager.execute(owner.state);
+                assert.equal(memory.lwu(switchResult), 0);
+                assert.equal(power(0x7FA406DD), 1);
+                assert.equal(call('scePower_driver', 0xDB62C9CF), 2);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(power(0xCA3D34C1, 0), 0);
+                advance(30_000);
+                assert.equal(emulator.isPowerSuspended, false);
+
+                assert.equal(power(0xB3EDD801, 0), 0);
+                emulator.pressPowerSwitch();
+                expectCallback(0x800010e2);
+                assert.equal(power(0xAC32C9CC), 0);
+                advance(20_000);
+                expectCallback(0x800110e2);
+                advance(20_000);
+                assert.equal(emulator.isPowerSuspended, true);
+                emulator.pressPowerSwitch();
+                expectCallback(0x210e2);
+                advance(160_000);
+                expectCallback(0x410e2);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(call('sceSyscon_driver', 0x47C04A04), 0);
+                assert.equal(emulator.isPowerSuspended, false);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`delivers AC and battery status through guest power callbacks on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

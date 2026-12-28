@@ -9,7 +9,9 @@ import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
+import {KernelWaitQueue} from "../manager/waitqueue";
 import {CPUSTATE, F32, I32, I64, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {sceSyscon_driver} from "./sceSyscon";
 
 const PLL_FREQUENCIES = [190.285721, 222, 266.399994, 333];
 const BUS_FREQUENCIES = [95.142860, 111, 133.199997, 166.5];
@@ -24,8 +26,15 @@ const IDLE_IGNORE_AC = 0x100;
 const IDLE_IGNORE_TICK = 0x200;
 const SYSCON_BATTERY_CHARGING = 0x80;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
+const POWER_SWITCH_PRESS_US = 150_000;
+const SUSPEND_POLL_US = 10_000;
+const RESUME_SETTLE_US = 5_000;
+const HARDWARE_REQUEST_SUSPEND = 2;
+const POWER_SWITCH_CALLBACK = 1;
+const POWER_SWITCH_TRANSITION = 2;
 const enum IdlePhase { Registered, Counting, Expired }
 type PowerLockOwner = 'user' | 'kernel';
+type PowerPhase = 'preparing' | 'sleeping' | 'resuming';
 
 interface IdleSlot {
     base: number;
@@ -43,6 +52,9 @@ export class scePower {
 
     private static readonly onIdleVblank = registerStateCallback('power.onIdleVblank', (power: scePower) => power.onIdleVblank());
     private static readonly advanceIdle = registerStateCallback('power.advanceIdle', (power: scePower) => power.advanceIdle());
+    private static readonly runSuspend = registerStateCallback('power.runSuspend', (power: scePower) => power.runSuspend());
+    private static readonly finishResume = registerStateCallback('power.finishResume', (power: scePower) => power.finishResume());
+    private static readonly releaseSwitch = registerStateCallback('power.releaseSwitch', (power: scePower) => power.releaseSwitch());
     private static readonly prepareIdleCall = registerStateCallback('power.prepareIdleCall',
         ({gp, common}: {gp: number; common: number}, state: CpuState) => {
             state.GP = gp;
@@ -53,6 +65,18 @@ export class scePower {
     private idleVblankUs = 0;
     private idleInterrupt?: InterruptHandler;
     private powerLocks?: Record<PowerLockOwner, number>;
+    private phase?: PowerPhase;
+    private switchMode?: number;
+    private powerFlags?: number;
+    private softwareSuspend?: boolean;
+    private nextSoftwareSuspend?: boolean;
+    private hardwareSuspend?: boolean;
+    private switchRelease?: () => void;
+    private resumeCount?: number;
+    private workerScheduled?: boolean;
+    private requestWaiters?: KernelWaitQueue<void>;
+    private nextRequestWaiters?: KernelWaitQueue<void>;
+    private lockWaiters?: KernelWaitQueue<void>;
 
     private idleTime() {
         return Math.floor(this.context.threadManager.clock.microseconds);
@@ -200,16 +224,154 @@ export class scePower {
     private batteryCallbackFlags() {
         const {battery} = this.context;
         return PowerFlagsSet.BatteryExists |
+            (this.powerFlags ?? 0) |
             (battery.charging ? PowerFlagsSet.AcPower : 0) |
             (battery.isLowBattery ? PowerFlagsSet.BatteryLow : 0) |
             (battery.percent & PowerFlagsSet.BatteryPower);
     }
 
     batteryChanged() {
-        const flags = this.batteryCallbackFlags();
+        if (this.phase !== 'sleeping') this.notifyPowerChange();
+    }
+
+    private notifyPowerChange(extra = 0) {
+        const flags = this.batteryCallbackFlags() | extra;
         for (const id of this.callbackSlots) {
             if (id) this.context.callbackManager.notify(id, flags);
         }
+    }
+
+    pressPowerSwitch() {
+        if (this.phase === 'sleeping') {
+            this.phase = 'resuming';
+            this.resumeCount = (this.resumeCount ?? 0) + 1;
+            this.context.powerDevice?.resume();
+            this.switchRelease?.();
+            this.switchRelease = undefined;
+            if (this.context.powerSwitchPressed) this.notifySwitch(false);
+            this.powerFlags = PowerFlagsSet.Resuming;
+            const locks = this.powerLocks ??= {user: 0, kernel: 0};
+            this.lockWaiters?.cleanup();
+            locks.user += this.lockWaiters?.entries.length ?? 0;
+            this.lockWaiters?.finishAll(0, 0x7f);
+            this.notifyPowerChange();
+            this.context.threadManager.clock.schedule(RESUME_SETTLE_US, scePower.finishResume(this));
+            return;
+        }
+        if (this.phase || ((this.powerFlags ?? 0) & PowerFlagsSet.PowerSwitch)) return;
+        this.powerFlags = PowerFlagsSet.PowerSwitch;
+        this.notifySwitch(true);
+        this.notifyPowerChange();
+        this.switchRelease = this.context.threadManager.clock.schedule(POWER_SWITCH_PRESS_US, scePower.releaseSwitch(this));
+    }
+
+    private releaseSwitch() {
+        this.switchRelease = undefined;
+        this.powerFlags = (this.powerFlags ?? 0) & ~PowerFlagsSet.PowerSwitch;
+        this.notifySwitch(false);
+        const mode = this.scePowerGetPowerSwMode();
+        if (mode & POWER_SWITCH_CALLBACK) this.notifyPowerChange(PowerFlagsSet.SwitchSuspendRequested);
+        if (!this.phase && (mode & POWER_SWITCH_TRANSITION)) {
+            this.hardwareSuspend = true;
+            this.scheduleSuspend();
+        }
+    }
+
+    private notifySwitch(pressed: boolean) {
+        this.context.powerSwitchPressed = pressed;
+        const {moduleManager} = this.context;
+        if (moduleManager.initializedModules.includes('sceSyscon_driver')) {
+            moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)?.powerSwitchChanged(pressed);
+        }
+    }
+
+    private scheduleSuspend(delay = SUSPEND_POLL_US) {
+        if (this.workerScheduled || this.phase === 'sleeping' || this.phase === 'resuming' ||
+                (!this.phase && (!this.scePowerIsRequest() || this.powerLocks?.user || this.powerLocks?.kernel))) return;
+        this.workerScheduled = true;
+        this.context.threadManager.clock.schedule(delay, scePower.runSuspend(this));
+    }
+
+    private runSuspend() {
+        this.workerScheduled = false;
+        if (!this.phase) {
+            if (!this.scePowerIsRequest() || this.powerLocks?.user || this.powerLocks?.kernel) return;
+            this.phase = 'preparing';
+            this.powerFlags = (this.powerFlags ?? 0) | PowerFlagsSet.Suspending;
+            this.notifyPowerChange();
+        } else if (!this.powerLocks?.kernel && !this.context.memoryManager.volatileMemory.inUse &&
+                !this.suspendCallbacksPending() && this.context.powerDevice?.suspend()) {
+            this.phase = 'sleeping';
+            return;
+        }
+        this.scheduleSuspend();
+    }
+
+    private suspendCallbacksPending() {
+        for (const id of this.callbackSlots) {
+            if (!id) continue;
+            const callback = this.context.callbackManager.get(id);
+            if (callback && (callback.notifyArgument & PowerFlagsSet.Suspending) && (callback.count || callback.owner.inCallback)) return true;
+        }
+        return false;
+    }
+
+    private finishResume() {
+        const waiters = this.requestWaiters;
+        this.requestWaiters = this.nextRequestWaiters;
+        this.nextRequestWaiters = undefined;
+        this.phase = undefined;
+        this.hardwareSuspend = false;
+        this.softwareSuspend = this.nextSoftwareSuspend;
+        this.nextSoftwareSuspend = false;
+        this.powerFlags = 0;
+        this.scePowerTick(0);
+        this.notifyPowerChange(PowerFlagsSet.ResumeComplete);
+        waiters?.finishAll(0, 0x7f);
+        this.scheduleSuspend();
+    }
+
+    @nativeFunction(0x0CD21B1F, 150)
+    @I32 scePowerSetPowerSwMode(@U32 mode: number) {
+        this.switchMode = mode & (POWER_SWITCH_CALLBACK | POWER_SWITCH_TRANSITION);
+        return 0;
+    }
+
+    @nativeFunction(0x165CE085, 150)
+    @I32 scePowerGetPowerSwMode() { return this.switchMode ?? POWER_SWITCH_TRANSITION; }
+
+    @nativeFunction(0x0074EF9B, 150)
+    @I32 scePowerGetResumeCount() { return this.resumeCount ?? 0; }
+
+    @nativeFunction(0xAC32C9CC, 150)
+    @I32 scePowerRequestSuspend() {
+        if (!this.context.powerDevice) return SceKernelErrors.ERROR_NOT_SUPPORTED;
+        if (this.phase === 'resuming') this.nextSoftwareSuspend = true;
+        else {
+            this.softwareSuspend = true;
+            this.scheduleSuspend();
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x7FA406DD, 150)
+    @I32 scePowerIsRequest() { return Number(Boolean(this.softwareSuspend || this.hardwareSuspend || this.nextSoftwareSuspend)); }
+
+    @nativeFunction(0xDB62C9CF, 150)
+    @I32 scePowerCancelRequest() {
+        const wasRequested = this.hardwareSuspend;
+        this.hardwareSuspend = false;
+        return wasRequested ? HARDWARE_REQUEST_SUSPEND : 0;
+    }
+
+    @nativeFunction(0x3951AF53, 150, {disableInsideInterrupt: true})
+    @I32 scePowerWaitRequestCompletion(@THREAD thread: Thread) {
+        const next = this.phase === 'resuming';
+        if (next ? !this.nextSoftwareSuspend : !this.softwareSuspend) return 0;
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const queue = next ? this.nextRequestWaiters ??= new KernelWaitQueue<void>(this, 'scePowerWaitRequestCompletion')
+            : this.requestWaiters ??= new KernelWaitQueue<void>(this, 'scePowerWaitRequestCompletion');
+        return queue.wait(thread, undefined, null, AcceptCallbacks.NO);
     }
 
     @nativeFunction(0xDB9D28DD, 150)
@@ -337,16 +499,22 @@ export class scePower {
 	@nativeFunction(0x28E12023, 150)
     @I32 scePowerGetBatteryTemp() { return 28; }
 
-    changePowerLock(type: number, owner: PowerLockOwner, adjustment: 1 | -1) {
+    changePowerLock(type: number, owner: PowerLockOwner, adjustment: 1 | -1, thread?: Thread) {
         // The firmware's kernel unlock ignores the type, unlike its user wrapper.
         if (type !== 0 && (owner === 'user' || adjustment === 1)) return SceKernelErrors.ERROR_INVALID_MODE;
+        if (adjustment === 1 && owner === 'user' && this.phase === 'preparing') {
+            if (thread?.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+            if (!thread?.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+            return (this.lockWaiters ??= new KernelWaitQueue(this, 'scePowerLock')).wait(thread, undefined, null, AcceptCallbacks.NO);
+        }
         const locks = this.powerLocks ??= {user: 0, kernel: 0};
         locks[owner] = Math.max(0, locks[owner] + adjustment);
+        if (adjustment === -1) this.scheduleSuspend();
         return adjustment === 1 ? 0 : locks[owner];
     }
 
     @nativeFunction(0xD6D016EF, 150)
-    @I32 scePowerLock(@I32 type: number) { return this.changePowerLock(type, 'user', 1); }
+    @I32 scePowerLock(@I32 type: number, @THREAD thread?: Thread) { return this.changePowerLock(type, 'user', 1, thread); }
 
     @nativeFunction(0xCA3D34C1, 150)
     @I32 scePowerUnlock(@I32 type: number) { return this.changePowerLock(type, 'user', -1); }
@@ -373,6 +541,27 @@ export class scePower_driver {
     constructor(private context: EmulatorContext) { }
 
     private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    @nativeFunction(0x73785D34, 660)
+    @I32 scePowerSetPowerSwMode(@U32 mode: number) { return this.power.scePowerSetPowerSwMode(mode); }
+
+    @nativeFunction(0xE11CDFFA, 660)
+    @I32 scePowerGetPowerSwMode() { return this.power.scePowerGetPowerSwMode(); }
+
+    @nativeFunction(0xB45C9066, 660)
+    @I32 scePowerGetResumeCount() { return this.power.scePowerGetResumeCount(); }
+
+    @nativeFunction(0x5C1333B7, 660)
+    @I32 scePowerRequestSuspend() { return this.power.scePowerRequestSuspend(); }
+
+    @nativeFunction(0x566B8353, 660)
+    @I32 scePowerIsRequest() { return this.power.scePowerIsRequest(); }
+
+    @nativeFunction(0xDB62C9CF, 660)
+    @I32 scePowerCancelRequest() { return this.power.scePowerCancelRequest(); }
+
+    @nativeFunction(0x3300D85A, 660, {disableInsideInterrupt: true})
+    @I32 scePowerWaitRequestCompletion(@THREAD thread: Thread) { return this.power.scePowerWaitRequestCompletion(thread); }
 
     @nativeFunction(0x6CF50928, 150)
     @I32 scePowerLockForKernel(@I32 type: number) { return this.power.changePowerLock(type, 'kernel', 1); }
@@ -407,6 +596,7 @@ export class scePower_driver {
 
 enum PowerFlagsSet {
 	PowerSwitch = 0x80000000, // PSP_POWER_CB_POWER_SWITCH - Indicates the power switch it pushed, putting the unit into suspend mode
+    SwitchSuspendRequested = 0x20000000,
 	HoldSwitch = 0x40000000, // PSP_POWER_CB_HOLD_SWITCH - Indicates the hold switch is on
 	StandBy = 0x00080000, // PSP_POWER_CB_STANDBY - What is standby mode?
 	ResumeComplete = 0x00040000, // PSP_POWER_CB_RESUME_COMPLETE - Indicates the resume process has been completed (only seems to be triggered when another event happens)

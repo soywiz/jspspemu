@@ -1,7 +1,8 @@
 import {CpuState} from "../../core/cpu/cpu_core";
 import {EmulatorContext} from "../../emu/context";
-import {CPUSTATE, I32, nativeFunction, U32} from "../utils";
+import {CPUSTATE, I32, nativeFunction, THREAD, U32} from "../utils";
 import {scePower} from "./scePower";
+import type {Thread} from "../manager/thread";
 
 const SLOT_COUNT = 32;
 
@@ -26,7 +27,7 @@ export class sceSuspendForKernel {
     @I32 sceKernelPowerUnlock(@I32 type: number) { return this.power.changePowerLock(type, 'kernel', -1); }
 
     @nativeFunction(0xB53B2147, 150)
-    @I32 sceKernelPowerLockForUser(@I32 type: number) { return this.power.scePowerLock(type); }
+    @I32 sceKernelPowerLockForUser(@I32 type: number, @THREAD thread?: Thread) { return this.power.scePowerLock(type, thread); }
 
     @nativeFunction(0xC7C928C7, 150)
     @I32 sceKernelPowerUnlockForUser(@I32 type: number) { return this.power.scePowerUnlock(type); }

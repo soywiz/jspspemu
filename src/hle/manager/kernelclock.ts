@@ -38,6 +38,7 @@ export class KernelClock {
     private idleTimer: ReturnType<typeof setTimeout> | undefined;
     private hostClockOffset?: number;
     private playbackUntil = 0;
+    private suspendedForPower = false;
 
     constructor(private wakeScheduler: () => void, private readonly followHostTime = false) { }
 
@@ -77,6 +78,7 @@ export class KernelClock {
     }
 
     advanceMicroseconds(microseconds: number) {
+        if (this.suspendedForPower) return;
         this.cycles += microseconds * CYCLES_PER_MICROSECOND;
     }
 
@@ -105,7 +107,7 @@ export class KernelClock {
     }
 
     runDue() {
-        if (this.timeUntilDeadline > 0) return false;
+        if (this.timeUntilDeadline > 0 || this.suspendedForPower) return false;
         const timer = this.timers.shift()!;
         this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
         timer.run();
@@ -138,6 +140,7 @@ export class KernelClock {
     }
 
     idle() {
+        if (this.suspendedForPower) return;
         const timer = this.timers[0];
         // Skip the wall-clock sleep, preserving VBlank, audio and all earlier
         // device deadlines. The scheduler still dispatches one event at a time.
@@ -213,6 +216,13 @@ export class KernelClock {
         this.playbackUntil = 0;
         // A state from an older build has the queued deadlines without a cached head.
         this.nextDeadline = this.timers[0]?.deadline ?? Infinity;
+    }
+
+    setPowerSuspended(suspended: boolean) {
+        this.leaveIdle();
+        this.resetHostTiming();
+        this.suspendedForPower = suspended;
+        if (!suspended) this.wakeScheduler();
     }
 
     stop() {

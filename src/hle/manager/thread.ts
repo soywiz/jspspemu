@@ -872,12 +872,16 @@ export class ThreadManager implements Component {
         this.callbackManager.runPendingBeforeWait(thread, wait);
     }
 
-    // A snapshot must not serialize the host-side pause itself.
-    private static readonly snapshotPauses = new WeakSet<ThreadManager>();
+    // Independent host operations can pause dispatch without serializing their pauses.
+    private static readonly dispatchPauses = new WeakMap<ThreadManager, Set<symbol>>();
     pauseForSnapshot() {
-        ThreadManager.snapshotPauses.add(this);
+        const pause = Symbol();
+        let pauses = ThreadManager.dispatchPauses.get(this);
+        if (!pauses) ThreadManager.dispatchPauses.set(this, pauses = new Set());
+        pauses.add(pause);
         return () => {
-            ThreadManager.snapshotPauses.delete(this);
+            if (!pauses.delete(pause) || pauses.size) return;
+            ThreadManager.dispatchPauses.delete(this);
             this.eventOcurred();
         };
     }
@@ -906,7 +910,7 @@ export class ThreadManager implements Component {
 
 	eventOcurredCallback() {
         ThreadManager.scheduled.delete(this);
-        if (!this.running || ThreadManager.snapshotPauses.has(this)) return;
+        if (!this.running || ThreadManager.dispatchPauses.has(this)) return;
         this.clock.leaveIdle();
         if (this.idleSince !== undefined) {
             const elapsed = this.clock.microseconds - this.idleSince;

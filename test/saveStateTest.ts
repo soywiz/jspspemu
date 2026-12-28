@@ -194,10 +194,13 @@ describe('save states', () => {
             Reflect.deleteProperty(impose, 'parameters');
             const modules = original.manager.initializedModules;
             modules.forEach(name => restored.manager.getByName(name));
+            const powerDevice = restored.context.powerDevice;
+            assert.ok(powerDevice);
             original.context.threadManager.clock.leaveIdle();
             restored.context.threadManager.clock.leaveIdle();
             const bytes = encodeState(original.context, original.bindings, 'registry-and-impose', 0, false, undefined, modules);
             decodeState(bytes, restored.bindings, 'registry-and-impose').restore();
+            assert.equal(restored.context.powerDevice, powerDevice);
 
             const output = Stream.fromSize(4);
             const restoredRegistry = restored.manager.getByName('sceReg').getInstance(sceReg)!;

@@ -5,12 +5,25 @@ import type {MemoryPartition} from "./memory";
 import type {Thread} from "./thread";
 import {KernelWaitQueue} from "./waitqueue";
 import {registerStateTypes} from "../../global/state_callback";
+import {Memory} from "../../core/memory";
 
 export class VolatileMemory {
     private locked = false;
     private readonly waiters = new KernelWaitQueue<void>(this, 'sceKernelVolatileMemLock');
 
     constructor(private partition: MemoryPartition) { }
+
+    get inUse() { return this.locked; }
+
+    saveEdramForSuspend(memory: Memory) {
+        this.locked = true;
+        memory.writeBytes(this.partition.low, memory.readArrayBuffer(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE));
+    }
+
+    restoreEdramAfterSuspend(memory: Memory) {
+        memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, memory.readArrayBuffer(this.partition.low, Memory.EDRAM_SIZE));
+        this.release();
+    }
 
     private writeRange(address: Stream | null, size: Stream | null) {
         if (address && address !== Stream.INVALID && address.available >= 4) address.writeUInt32(this.partition.low);
@@ -38,12 +51,16 @@ export class VolatileMemory {
     unlock(thread: Thread, mode: number) {
         if (mode !== 0) return Errors.ERROR_INVALID_MODE;
         if (!this.locked) return Errors.ERROR_KERNEL_SEMA_OVERFLOW;
+        const next = this.release();
+        return next ? thread.rescheduleAfterWake(!next.thread.suspended && next.thread.priority < thread.priority) : 0;
+    }
+
+    private release() {
         this.waiters.cleanup();
         const next = this.waiters.entries[0];
         this.locked = next !== undefined;
-        if (!next) return 0;
-        next.finish(0);
-        return thread.rescheduleAfterWake(!next.thread.suspended && next.thread.priority < thread.priority);
+        next?.finish(0);
+        return next;
     }
 }
 

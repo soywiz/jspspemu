@@ -206,23 +206,25 @@ sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success with
 sceOpenPSID	0xE27CE4CB	Different firmware library	The caller-supplied signature verification export resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
 sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
-scePower	0x04B7766E	Partial local behavior	Registered callbacks receive AC, low-battery, and percent changes with guest callback counts. Hardware sleep and wake notifications remain pending.
+scePower	0x0074EF9B	Verified local behavior	The resume counter increments when the virtual switch wakes a suspended PSP. Both firmware libraries read the same counter.
+scePower	0x04B7766E	Partial local behavior	Registered callbacks receive battery updates, switch edges, suspension, resumption, and resume-complete notifications. Firmware standby and the full system-event payloads remain pending.
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
-scePower	0x7FA406DD	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
-scePower	0xAC32C9CC	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
+scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
+scePower	0xAC32C9CC	Partial local behavior	Software suspend waits for locks and callbacks, runs kernel handlers, and pauses the guest scheduler and system clock until the virtual switch wakes it. Full firmware system-event phases and veto handlers remain pending.
 scePower	0xB4432BC8	Partial local behavior	The status export returns the Syscon AC bit or the USB charging enum according to the simulated power source. Charging prohibition and battery-detection states remain unverified.
-scePower	0xCA3D34C1	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
-scePower	0xD6D016EF	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
-scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+scePower	0xCA3D34C1	Verified local behavior	User unlock returns the remaining shared user count and allows a deferred suspend when both lock classes reach zero.
+scePower	0xD6D016EF	Verified local behavior	User power locks share a nested count with sceSuspendForUser. Guests defer suspend while locked and wait for wake when locking during the suspend preparation phase.
+scePower	0xDB62C9CF	Verified local behavior	The user and driver exports cancel the latched hardware switch request and return its code. Software suspend requests remain queued.
 sceSasCore	0xA232CBE6	Partial local behavior	The guest mixer produces a triangular voice at the SDK-documented frequency in hertz. The third argument uses a peak-position approximation. Physical wave shape, amplitude and phase remain unverified.
 sceSasCore	0xD5EBBBCD	Partial local behavior	The guest mixer produces a pulse voice using the SDK's duty percentage and frequency in hertz. Both engines test samples, ADSR, volume and phase. A sample-exact physical capture is unavailable.
 scePsmfPlayer	0x05B193B7	Emulator internal helper	The PPSSPP table identifies this as its private player-finish function.
 sceSuspendForKernel	0x090CCB3F	Verified local behavior	The kernel re-export resets selected registered idle timers and delivers the guest reset callback on VBlank. The PSP power capture preserves user-library return values.
-sceSuspendForKernel	0x3AEE7261	Partial local behavior	Kernel unlock returns the remaining kernel count independently of user locks. Deferred power transitions remain unavailable.
-sceSuspendForKernel	0xEADB1BD7	Partial local behavior	Kernel lock uses its own nested count. Deferred power transitions remain unavailable.
+sceSuspendForKernel	0x3AEE7261	Verified local behavior	Kernel unlock returns the remaining kernel count and enables queued suspend when both lock classes are released.
+sceSuspendForKernel	0xEADB1BD7	Verified local behavior	The independent kernel lock count defers software and switch suspend.
 sceSuspendForUser	0x090CCB3F	Verified local behavior	The user export and scePower share idle-slot state. Guest tests observe the selected timer reset and its VBlank callback on both engines.
-sceSuspendForUser	0x3AEE7261	Partial local behavior	User unlock returns the remaining user count across both user libraries. Deferred power transitions remain unavailable.
-sceSuspendForUser	0xEADB1BD7	Partial local behavior	User lock increments the nested count and validates the lock type. Deferred power transitions remain unavailable.
+sceSuspendForUser	0x3AEE7261	Verified local behavior	User unlock returns the shared user count and enables queued suspend after both lock classes reach zero.
+sceSuspendForUser	0xEADB1BD7	Verified local behavior	User lock validates the lock type, delays queued suspend, and shares the wait path with scePower.
 sceSyscon	0x0B51E34D	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0x2B7A0D32	Different firmware library	The RTC alarm callback resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
 sceSyscon	0x2D510164	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
@@ -366,8 +368,10 @@ sceSyscon	0x3E0C521B	Unsupported guest subsystem	The callback listens for a Sysc
 sceSyscon	0x5C4C1130	Unsupported guest subsystem	The callback depends on Bluetooth power changes. JSPspEmu has no emulated Bluetooth adapter.
 sceSyscon	0x672B79E8	Unsupported guest subsystem	The callback depends on a PSP headphone jack connection edge. JSPspEmu has no headphone jack model.
 sceSyscon	0xD6C2FD5F	Unsupported guest subsystem	The physical UMD lid switch drives the callback. Mounting a file supplies virtual disc data without a lid signal.
-sceSyscon	0xD76A105E	Unsupported guest subsystem	The callback listens for the physical power switch. The emulator's session lifecycle has no guest-visible switch line.
+sceSyscon	0xD76A105E	Different firmware library	The firmware exports this callback in sceSyscon_driver. The virtual power switch delivers its pressed and released GPIO callbacks. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
+sceSyscon_driver	0x47C04A04	Verified local behavior	The Syscon driver versions read the virtual power switch level during both edges.
+sceSyscon_driver	0xD76A105E	Verified local behavior	The 6.60 driver callback delivers both switch edges through the GPIO interrupt path with its registered argument.
 sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and honor the virtual host cable's power on the PSP-2000 model. Physical charging behavior and upstream USB data transfer remain unverified.
 SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
 SysMemForKernel	0x25A760F0	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.

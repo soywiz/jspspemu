@@ -25,7 +25,7 @@ export class sceSuspendForUser {
     }
 
     @nativeFunction(0xEADB1BD7, 150)
-    @U32 sceKernelPowerLock(@U32 type: number) { return this.power.scePowerLock(type); }
+    @U32 sceKernelPowerLock(@U32 type: number, @THREAD thread?: Thread) { return this.power.scePowerLock(type, thread); }
 
     @nativeFunction(0x3AEE7261, 150)
     @U32 sceKernelPowerUnlock(@U32 type: number) { return this.power.scePowerUnlock(type); }

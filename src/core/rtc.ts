@@ -25,6 +25,8 @@ export class PspRtc {
         this.clock = clock;
     }
 
+    advanceDuringSuspend(microseconds: number) { this.unixOrigin += microseconds; }
+
 	getCurrentUnixSeconds() { return this.getCurrentUnixMicroseconds() / 1000000; }
 	getCurrentUnixMicroseconds() {
 		return this.clock ? this.unixOrigin + Math.floor(this.clock.microseconds) : Date.now() * 1000;

@@ -349,6 +349,7 @@ export class WorkerEmulatorController implements DebugRenderer {
 
     clearTouchControls() { this.touch.clear(); }
     setFastForward(enabled: boolean) { this.sendCpu({kind: 'fastForward', enabled}); }
+    pressPowerSwitch() { this.sendCpu({kind: 'powerSwitch'}); }
     setLanguage(language: PspLanguages) {
         this.language = language;
         this.sendCpu({kind: 'language', language});

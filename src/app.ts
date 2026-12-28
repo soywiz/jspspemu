@@ -129,6 +129,7 @@ let frameRateTimer: number | undefined;
 
 const launcher = element('launcher');
 const resume = element('resume');
+const powerSwitch = element<HTMLButtonElement>('power-switch');
 const closeGame = element<HTMLButtonElement>('close-game');
 const refreshPlayer = element<HTMLButtonElement>('refresh-player');
 refreshPlayer.onclick = async () => {
@@ -247,6 +248,7 @@ function showHome(home: boolean) {
     showWaves(home);
     screen.inert = home;
     resume.hidden = !playing;
+    powerSwitch.hidden = !playing;
     closeGame.hidden = !playing;
     element('resume-title').textContent = game.textContent;
     controller?.setMenuOpen(home);
@@ -267,6 +269,11 @@ element('back-home').onclick = () => {
     showHome(true);
 };
 resume.onclick = () => showHome(false);
+powerSwitch.onclick = () => {
+    if (!playing || changingState) return;
+    controller?.pressPowerSwitch();
+    showHome(false);
+};
 if (closeGame) closeGame.onclick = async () => {
     if (!playing || changingState || !await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
     controller?.stop();
