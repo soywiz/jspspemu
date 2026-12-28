@@ -11,6 +11,7 @@ import type {TextureScaler} from './texture_scaler';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
 export const defaultFastBlend16Bit = true;
+const mappedUploadThreshold = 256 * 1024;
 
 export function expandStencilBits(value: number, bits: number) {
     if (bits === 1) return value & 0x80 ? 255 : 0;
@@ -548,6 +549,27 @@ export class Commands {
         this.uniformOffset = (this.uniformOffset + words.byteLength + 255) & ~255;
     }
 
+    private mapUpload(geometryBytes: number) {
+        const size = geometryBytes + this.uniformOffset;
+        if (size < mappedUploadThreshold || size > this.device.limits.maxBufferSize) return;
+        let staging: GPUBuffer | undefined;
+        try {
+            staging = this.device.createBuffer({size, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const bytes = new Uint8Array(staging.getMappedRange());
+            if (geometryBytes) bytes.set(this.bytes.subarray(this.uploadedBytes, this.byteOffset));
+            if (this.uniformOffset) {
+                bytes.set(new Uint8Array(this.uniformData.buffer, this.uniformData.byteOffset, this.uniformOffset), geometryBytes);
+            }
+            staging.unmap();
+            return staging;
+        } catch (error) {
+            staging?.destroy();
+            if (!(error instanceof RangeError ||
+                (error instanceof DOMException && error.name === 'OperationError'))) throw error;
+            // A failed mapping can still use the queue's upload path.
+        }
+    }
+
     submit(present = false, readback = false) {
         this.endPass();
         if (readback) this.frame.stage(this.encoder, true);
@@ -556,17 +578,29 @@ export class Commands {
         // A uniform wrap starts another encoder but keeps the same append-only
         // geometry buffer. Earlier ranges are already available on this queue.
         const added = this.byteOffset - this.uploadedBytes;
-        if (added) {
-            queue.writeBuffer(this.geometry, this.uploadedBytes, this.bytes, this.uploadedBytes, added);
+        const staging = this.mapUpload(added);
+        try {
+            const commands: GPUCommandBuffer[] = [];
+            if (staging) {
+                const upload = this.device.createCommandEncoder();
+                if (added) upload.copyBufferToBuffer(staging, 0, this.geometry, this.uploadedBytes, added);
+                if (this.uniformOffset) upload.copyBufferToBuffer(staging, added, this.uniforms, 0, this.uniformOffset);
+                commands.push(upload.finish());
+            } else {
+                if (added) queue.writeBuffer(this.geometry, this.uploadedBytes, this.bytes, this.uploadedBytes, added);
+                if (this.uniformOffset) queue.writeBuffer(this.uniforms, 0, this.uniformData, 0, this.uniformOffset / 4);
+            }
             this.uploadedBytes = this.byteOffset;
+            this.stats.webgpuUploadBytes += added + this.uniformOffset;
+            // Copy new uploads first, then filter textures and draw the batches
+            // that sample them, including when a geometry buffer fills mid-list.
+            const scaling = this.scaler.finish();
+            if (scaling) commands.push(scaling);
+            commands.push(this.encoder.finish());
+            queue.submit(commands);
+        } finally {
+            staging?.destroy();
         }
-        if (this.uniformOffset) queue.writeBuffer(this.uniforms, 0, this.uniformData, 0, this.uniformOffset / 4);
-        this.stats.webgpuUploadBytes += added + this.uniformOffset;
-        // Uploads are already queued. Run all new texture filters before the draws
-        // that sample them, including when a geometry buffer fills mid-list.
-        const scaling = this.scaler.finish();
-        const draws = this.encoder.finish();
-        queue.submit(scaling ? [scaling, draws] : [draws]);
     }
 
     dispose() {

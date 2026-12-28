@@ -2320,6 +2320,72 @@ describe('gpu', () => {
         assert.equal(stats.webgpuUploadBytes, 16 + 4 * stride);
     });
 
+    it('uploads large geometry and uniforms together before filters and draws', () => {
+        const geometry = {}, uniforms = {}, stats = new GpuStats();
+        const geometryBytes = 256 * 1024, priorBytes = 4, uniformBytes = 256;
+        const geometryData = new Uint8Array(priorBytes + geometryBytes);
+        geometryData[0] = 0xff;
+        geometryData[priorBytes] = 0x12;
+        geometryData[geometryData.length - 1] = 0x34;
+        const uniformData = new Uint32Array(uniformBytes / 4);
+        uniformData[0] = 0x56789abc;
+        const stagingData = new ArrayBuffer(geometryBytes + uniformBytes);
+        const calls: string[] = [];
+        let failMapping = false;
+        const staging = {
+            getMappedRange() {
+                if (failMapping) throw new RangeError();
+                return stagingData;
+            },
+            unmap() { calls.push('unmap'); },
+            destroy() { calls.push('destroy'); },
+        };
+        const device = {
+            limits: {maxBufferSize: stagingData.byteLength},
+            createBuffer({size, mappedAtCreation}: GPUBufferDescriptor) {
+                assert.equal(size, stagingData.byteLength);
+                assert.ok(mappedAtCreation);
+                return staging;
+            },
+            createCommandEncoder() {
+                return {
+                    copyBufferToBuffer(source: unknown, from: number, destination: unknown, to: number, size: number) {
+                        assert.equal(source, staging);
+                        assert.ok(destination === geometry || destination === uniforms);
+                        calls.push([destination === geometry ? 'geometry' : 'uniforms', from, to, size].join());
+                    },
+                    finish() { return 'copy'; },
+                };
+            },
+            queue: {
+                writeBuffer(target: unknown) { calls.push(target === geometry ? 'write geometry' : 'write uniforms'); },
+                submit(buffers: string[]) { calls.push(buffers.join()); },
+            },
+        };
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            device, geometry, uniforms, stats, uniformData, bytes: geometryData,
+            encoder: {finish: () => 'draw'}, scaler: {finish: () => 'filter'},
+            byteOffset: geometryData.byteLength, uploadedBytes: priorBytes, uniformOffset: uniformBytes,
+        });
+        commands.submit();
+        const staged = new Uint8Array(stagingData);
+        assert.equal(staged[0], 0x12);
+        assert.equal(staged[geometryBytes - 1], 0x34);
+        assert.equal(new Uint32Array(stagingData)[geometryBytes / 4], uniformData[0]);
+        assert.equal(calls.join(';'),
+            'unmap;geometry,0,4,262144;uniforms,262144,0,256;copy,filter,draw;destroy');
+        assert.equal(stats.webgpuUploadBytes, geometryBytes + uniformBytes);
+        calls.length = 0;
+        commands.submit();
+        assert.equal(calls.join(';'), 'write uniforms;filter,draw');
+
+        calls.length = 0;
+        commands['uploadedBytes'] = priorBytes;
+        failMapping = true;
+        commands.submit();
+        assert.equal(calls.join(';'), 'destroy;write geometry;write uniforms;filter,draw');
+    });
+
     it('packs unlit, environment-mapped and skinned uniforms while reusing pass bindings', () => {
         const calls: string[] = [];
         const offsets: number[] = [];
