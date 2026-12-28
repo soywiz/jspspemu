@@ -4,6 +4,7 @@ import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance, Memory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {StateBindings} from '../../src/emu/persistent_state';
 import {Iso, SECTOR_SIZE} from '../../src/format/iso';
 import {downloadFileAsync} from '../../src/global/async';
 import {MemoryAsyncStream} from '../../src/global/stream';
@@ -118,6 +119,20 @@ describe('PSP peripheral and system dialog imports', () => {
 });
 
 describe('sceUmdUser', () => {
+    it('binds the wait queue stored in older portable states', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {context} = emulator;
+            context.moduleManager.getByName('sceUmdUser');
+            const bindings = new StateBindings(context, {});
+            const path = '/"moduleManager"/"moduleWrappers"/"sceUmdUser"/"_modules"/"0"/"waiters"';
+            assert.ok(bindings.objects.has(path + '/"entries"'));
+        } finally {
+            emulator.stop();
+        }
+    });
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`shares the MediaMan drive event flag with ThreadMan on the ${backend}`, () => {

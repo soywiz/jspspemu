@@ -13,6 +13,8 @@ The drive now exposes a real ThreadMan event flag with the firmware's event name
 - The guest test initially failed because the 6.60 event ID export was missing. Both JavaScript JIT and interpreter now verify the event metadata, old and new status aliases, independent drive and ThreadMan pattern reads, cross-library wakeups, shared cancellation, and a timed expiry.
 - A MIPS ELF used the normal headless entry point. A guest alarm called the MediaMan setter to wake a ThreadMan wait. A second alarm used the direct ThreadMan setter to wake a MediaMan wait. The result matched in JavaScript JIT, interpreter and Wasm.
 - The production build, 1,166 unit tests and 12 serving tests passed. Six captured UMD cases and four ThreadMan event cases passed in each of JavaScript JIT, interpreter and Wasm.
+- The pinned-reference audit records 368 unregistered pairs, 10 local placeholders, and 35 partial implementations after the UMD error query moved to verified behavior.
+- The six full JIT shards at `26e91a74` passed 810 of 811 cases. `threads/scheduling/callcosts` measured 50–90% of the second mono ATRAC decode interval for the lower-priority thread instead of more than 90%. The first isolated retry reproduced the same difference. The decode itself succeeded after roughly 700 µs in both outputs. [Earlier reproduction on both sides of the standby change](2026-12-28-hle-power-standby.md)
 
 ## Execution metadata
 
