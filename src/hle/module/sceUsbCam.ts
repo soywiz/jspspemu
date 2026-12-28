@@ -376,8 +376,10 @@ export class sceUsbCam {
         const get = (command >>> 31) !== 0;
         const id = command & 0x7fffffff;
         const control = directImageControls[id];
-        if (!control && id !== 5 && id !== 6) return unknownControl;
+        const formatControl = (id === 9 && !get) || id === 0x0d;
+        if (!control && id !== 5 && id !== 6 && !formatControl) return unknownControl;
         if (!this.valid(address, 4)) return invalidAddress;
+        if (formatControl) return this.videoFormatControl(id, get, address);
         if (get) {
             if (id === 5) return this.sceUsbCamGetZoom(address);
             if (id === 6) return this.sceUsbCamGetReverseMode(address);
@@ -389,6 +391,33 @@ export class sceUsbCam {
         if (id === 7) return this.sceUsbCamSetImageEffectMode(value);
         if (id === 0x14) return this.sceUsbCamSetEvLevel(value);
         return this.setImageControl(control!, value);
+    }
+
+    private videoFormatControl(id: number, get: boolean, address: number) {
+        const format = this.format;
+        if (!format) return notSetup;
+        const {memory} = this.context;
+        if (get) {
+            memory.sw(address, frameRates.indexOf(format.fps));
+            return 0;
+        }
+
+        const value = memory.lwu(address);
+        if (id === 9) {
+            const resolution = resolutions[value];
+            if (!resolution) return outOfRange;
+            const [width, height] = resolution;
+            if (format.width === width && format.height === height) return 0;
+            this.format = {...format, width, height};
+        } else {
+            const fps = frameRates[value];
+            if (!fps) return outOfRange;
+            if (format.fps === fps) return 0;
+            this.format = {...format, fps};
+            this.videoStartTime = this.context.threadManager.clock.microseconds;
+        }
+        if (this.streaming) this.restoreCamera();
+        return 0;
     }
 
     private setImageControl(control: keyof CameraImageControls, value: number) {
