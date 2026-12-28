@@ -149,6 +149,7 @@ export class Emulator {
         this.memory = memory ?? getMemoryInstance();
         const usbConnectionChanged = () => this.context?.usb?.updateState();
         this.camera.onConnectionChanged = usbConnectionChanged;
+        this.camera.onInput = connected => this.context?.usbCam?.receiveStillInput(connected);
         this.microphone.onConnectionChanged = usbConnectionChanged;
 	}
 

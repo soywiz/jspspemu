@@ -81,19 +81,21 @@ export class Html5Camera {
         if (!request.format) return;
         this.canvas.width = request.format.width;
         this.canvas.height = request.format.height;
-        this.quality = .84;
+        this.quality = request.format.quality ?? .84;
         void this.capture(request, this.attempt);
     }
 
     private async capture(request: CameraRequest, attempt: number) {
         if (request !== this.request || attempt !== this.attempt || !request.format) return;
-        const {width, height, maxBytes, fps} = request.format;
+        const {width, height, maxBytes, fps, mirror, flip} = request.format;
         const start = performance.now();
         try {
             const vw = this.video.videoWidth, vh = this.video.videoHeight;
             const scale = Math.min(vw / width, vh / height);
             const w = width * scale, h = height * scale;
-            this.canvas.getContext('2d')!.drawImage(this.video, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, width, height);
+            const context = this.canvas.getContext('2d')!;
+            context.setTransform(mirror ? -1 : 1, 0, 0, flip ? -1 : 1, mirror ? width : 0, flip ? height : 0);
+            context.drawImage(this.video, (vw - w) / 2, (vh - h) / 2, w, h, 0, 0, width, height);
 
             // Compress to the game's JPEG budget. Never queue another encode while this one is running.
             for (;;) {

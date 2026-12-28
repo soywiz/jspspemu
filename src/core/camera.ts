@@ -3,6 +3,9 @@ export interface CameraFormat {
     height: number;
     fps: number;
     maxBytes: number;
+    flip?: boolean;
+    mirror?: boolean;
+    quality?: number;
 }
 
 export interface CameraRequest {
@@ -20,6 +23,7 @@ export interface CameraInput {
 export class CameraPort {
     onRequest?: (request?: CameraRequest) => void;
     onConnectionChanged?: () => void;
+    onInput?: (connected: boolean) => void;
     private generation = 0;
     private request?: CameraRequest;
     connected = false;
@@ -41,6 +45,7 @@ export class CameraPort {
             this.frame = input.jpeg;
         }
         if (changed) this.onConnectionChanged?.();
+        this.onInput?.(input.connected);
     }
 
     close() {

@@ -134,6 +134,7 @@ const notPending = 0x8024390C;
 const noFrame = 0x8024390E;
 
 interface VideoRead { address: number; size: number; }
+interface StillRead extends VideoRead { started: boolean; format: CameraFormat; result?: number; cancelDelay?: () => void; }
 
 export class sceUsbCam {
     private static readonly finishVideoWait = registerStateCallback('usbCam.finishVideoWait', (
@@ -142,6 +143,9 @@ export class sceUsbCam {
         const waiter = camera.videoWaiters?.entries.find(entry => entry.value === read);
         if (waiter) waiter.finish(camera.copyVideoFrame(read));
     });
+    private static readonly startStill = registerStateCallback('usbCam.startStill', (
+        {camera, read}: {camera: sceUsbCam, read: StillRead},
+    ) => camera.startStill(read));
     private active = false;
     private streaming = false;
     private format?: CameraFormat;
@@ -149,6 +153,11 @@ export class sceUsbCam {
     private videoWaiters?: KernelWaitQueue<VideoRead>;
     private videoStartTime?: number;
     private videoLength = 0;
+    private stillFormat?: CameraFormat;
+    private stillDelay = 0;
+    private stillRead?: StillRead;
+    private stillWaiters?: KernelWaitQueue<StillRead>;
+    private stillLength = 0;
     private micFrequency = 44100;
     private micStarted = false;
     private micDue = 0;
@@ -163,12 +172,15 @@ export class sceUsbCam {
 
     deactivate() {
         this.active = false;
+        if (this.stillRead) this.sceUsbCamStillCancelInput();
         this.sceUsbCamStopVideo();
         this.sceUsbCamStopMic();
     }
 
     restoreCamera() {
-        if (this.active || this.streaming) this.context.camera?.offer(this.streaming ? this.format : undefined);
+        const still = this.stillRead;
+        if (still?.started && still.result === undefined) this.context.camera?.offer(still.format);
+        else if (this.active || this.streaming) this.context.camera?.offer(this.streaming ? this.format : undefined);
     }
 
     private valid(address: number, size: number) {
@@ -204,6 +216,7 @@ export class sceUsbCam {
     @nativeFunction(0x574A8C3F, 271)
     @I32 sceUsbCamStartVideo() {
         if (!this.format) return notSetup;
+        if (this.stillRead) return busy;
         this.streaming = true;
         this.videoStartTime = this.context.threadManager.clock.microseconds;
         this.restoreCamera();
@@ -215,7 +228,7 @@ export class sceUsbCam {
         this.streaming = false;
         this.videoLength = 0;
         this.videoWaiters?.finishAll(0, 0x7f);
-        this.context.camera?.close();
+        if (!this.stillRead) this.context.camera?.close();
         return 0;
     }
 
@@ -284,6 +297,123 @@ export class sceUsbCam {
 
     @nativeFunction(0xDF9D0C92, 271)
     @I32 sceUsbCamGetReadVideoFrameSize() { return this.videoLength; }
+
+    @nativeFunction(0x3F0CF289, 271)
+    @I32 sceUsbCamSetupStill(@U32 params: number) {
+        if (!this.valid(params, 24)) return invalidAddress;
+        const memory = this.context.memory;
+        const reverse = memory.lwu(params + 12);
+        return this.configureStill(memory.lwu(params + 4), memory.lwu(params + 8), memory.lwu(params + 16),
+            memory.lwu(params + 20), !!(reverse & 1), !!(reverse & 0x100));
+    }
+
+    @nativeFunction(0x0A41A298, 271)
+    @I32 sceUsbCamSetupStillEx(@U32 params: number) {
+        if (!this.valid(params, 60)) return invalidAddress;
+        const memory = this.context.memory;
+        return this.configureStill(extendedResolutions[memory.lwu(params + 8)], memory.lwu(params + 12), memory.lwu(params + 36),
+            memory.lwu(params + 16), !!memory.lwu(params + 28), !!memory.lwu(params + 32));
+    }
+
+    private configureStill(resolutionId: number, maxBytes: number, delay: number, compression: number, flip: boolean, mirror: boolean) {
+        if (this.stillRead) return busy;
+        const resolution = resolutions[resolutionId];
+        if (!resolution || delay > 3) return outOfRange;
+        const [width, height] = resolution;
+        this.stillFormat = {width, height, maxBytes: Math.min(maxBytes || width * height * 3, width * height * 3), fps: 30,
+            flip, mirror, quality: compression ? .95 - .8 * (Math.min(compression, 63) - 1) / 62 : undefined};
+        this.stillDelay = delay * 10000000;
+        this.stillLength = 0;
+        return 0;
+    }
+
+    @nativeFunction(0xFB0A6C5D, 271)
+    @I32 sceUsbCamStillInput(@U32 address: number, @U32 size: number) {
+        if (size < 64) return invalidSize;
+        if (!this.valid(address, size)) return invalidAddress;
+        if (!this.stillFormat) return notSetup;
+        if (this.streaming || this.stillRead) return busy;
+        this.stillLength = 0;
+        const read: StillRead = this.stillRead = {address, size, started: false, format: this.stillFormat};
+        if (this.stillDelay) {
+            read.cancelDelay = this.context.threadManager.clock.schedule(this.stillDelay, sceUsbCam.startStill({camera: this, read}));
+        } else this.startStill(read);
+        return 0;
+    }
+
+    private startStill(read: StillRead) {
+        if (this.stillRead !== read) return;
+        read.cancelDelay = undefined;
+        read.started = true;
+        if (!this.context.camera?.onRequest) this.finishStill(read, noFrame);
+        else this.restoreCamera();
+    }
+
+    receiveStillInput(connected: boolean) {
+        const read = this.stillRead;
+        if (!read?.started || read.result !== undefined) return;
+        if (!connected) {
+            this.finishStill(read, noFrame);
+            return;
+        }
+        const frame = this.context.camera?.frame;
+        if (!frame) return;
+        this.stillLength = Math.min(read.size, frame.byteLength);
+        this.context.memory.getPointerU8Array(read.address, this.stillLength).set(frame.subarray(0, this.stillLength));
+        this.finishStill(read, frame.byteLength > read.size ? tooSmall : this.stillLength);
+    }
+
+    private finishStill(read: StillRead, result: number) {
+        read.result = result;
+        const waiter = this.stillWaiters?.entries[0];
+        if (waiter) {
+            this.stillRead = undefined;
+            waiter.finish(result);
+        }
+        this.releaseStillCamera();
+    }
+
+    private releaseStillCamera() {
+        if (this.active) this.restoreCamera();
+        else this.context.camera?.close();
+    }
+
+    @nativeFunction(0x61BE5CAC, 271, {disableInsideInterrupt: true})
+    @I32 sceUsbCamStillInputBlocking(@U32 address: number, @U32 size: number, @THREAD thread: Thread) {
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        return this.sceUsbCamStillInput(address, size) || this.sceUsbCamStillWaitInputEnd(thread);
+    }
+
+    @nativeFunction(0x7563AFA1, 271, {disableInsideInterrupt: true})
+    @I32 sceUsbCamStillWaitInputEnd(@THREAD thread: Thread) {
+        const read = this.stillRead;
+        if (!read || read.result !== undefined) return this.sceUsbCamStillPollInputEnd();
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const queue = this.stillWaiters ??= new KernelWaitQueue(this, 'sceUsbCamStillWaitInputEnd');
+        return queue.entries.length ? busy : queue.wait(thread, read, null, AcceptCallbacks.NO);
+    }
+
+    @nativeFunction(0x1A46CFE7, 271)
+    @I32 sceUsbCamStillPollInputEnd() {
+        const read = this.stillRead;
+        if (!read) return notPending;
+        if (read.result === undefined) return noFrame;
+        this.stillRead = undefined;
+        return read.result;
+    }
+
+    @nativeFunction(0xA720937C, 271)
+    @I32 sceUsbCamStillCancelInput() {
+        if (!this.stillRead) return notPending;
+        this.stillRead.cancelDelay?.();
+        this.stillRead = undefined;
+        this.stillWaiters?.finishAll(notPending, 0x7f);
+        this.releaseStillCamera();
+        return 0;
+    }
+
+    @nativeFunction(0xE5959C36, 271)
+    @I32 sceUsbCamStillGetInputLength() { return this.stillFormat ? this.stillLength : notSetup; }
 
     @nativeFunction(0x03ED7A82, 271)
     @I32 sceUsbCamSetupMic(@U32 param: number, @U32 work: number, @I32 workSize: number) {

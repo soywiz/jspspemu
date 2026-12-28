@@ -17,7 +17,7 @@ export async function checkCamera() {
         ctx.fillStyle = '#cc3311';
         ctx.fillRect(0, 0, 640, 480);
         ctx.fillStyle = '#00aa88';
-        ctx.fillRect(260, 100, 120, 280);
+        ctx.fillRect(120, 120, 100, 100);
     };
     let failed = 0, calls = 0;
     const frames: CameraInput[] = [];
@@ -52,6 +52,22 @@ export async function checkCamera() {
         const bitmap = await createImageBitmap(new Blob([first!.jpeg! as Uint8Array<ArrayBuffer>]));
         check(bitmap.width === format.width && bitmap.height === format.height, 'Requested PSP dimensions');
         bitmap.close();
+
+        camera.configure({token: 3, format: {...format, flip: true, mirror: true, quality: .5}});
+        for (let i = 0; i < 50 && !frames.some(frame => frame.token === 3 && frame.jpeg); i++) await delay(40);
+        const still = frames.find(frame => frame.token === 3 && frame.jpeg);
+        check(still?.jpeg && still.jpeg.length <= format.maxBytes, 'Still JPEG budget and request token');
+        const image = await createImageBitmap(new Blob([still!.jpeg! as Uint8Array<ArrayBuffer>]));
+        const output = document.createElement('canvas');
+        output.width = format.width;
+        output.height = format.height;
+        const decoded = output.getContext('2d')!;
+        decoded.drawImage(image, 0, 0);
+        image.close();
+        const [red, green] = decoded.getImageData(359, 195, 1, 1).data;
+        const [leftRed, leftGreen] = decoded.getImageData(120, 76, 1, 1).data;
+        check(green > red + 60 && leftRed > leftGreen + 60, 'Still frames must apply mirror and flip before JPEG encoding');
+
         camera.configure();
         const count = frames.length;
         await delay(100);

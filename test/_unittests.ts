@@ -54,6 +54,7 @@ import './hle/gameDataInstallTest';
 import './hle/threadTest';
 import './hle/umdTest';
 import './hle/usbCameraTest';
+import './hle/usbCameraStillTest';
 import './hle/usbGpsTest';
 import './hle/sysEventTest';
 import './hle/openPSIDTest';
