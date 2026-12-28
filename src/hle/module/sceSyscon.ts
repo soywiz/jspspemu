@@ -6,7 +6,7 @@ import type {EmulatorContext} from '../../emu/context';
 import {registerStateCallback} from '../../global/state_callback';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
-import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from '../utils';
+import {CPUSTATE, I32, I64, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceNetApctl} from './sceNetApctl';
 import {sceRtc} from './sceRtc';
 
@@ -336,6 +336,12 @@ export class sceSysreg_driver {
 
     @nativeFunction(0xE2A5D1EE, 150)
     @U32 sceSysregGetTachyonVersion() { return pspModelForMemory(this.context.memory).tachyon; }
+
+    @nativeFunction(0x4F46EEDE, 150)
+    @I64 sceSysregGetFuseId() { return this.context.mediaEngine.fuseId; }
+
+    @nativeFunction(0x8F4F4E96, 150)
+    @U32 sceSysregGetFuseConfig() { return this.context.mediaEngine.fuseConfig; }
 
     @nativeFunction(0x44F6CDA7, 150)
     @nativeFunction(0x3199CF1C, 371)

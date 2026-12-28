@@ -1,6 +1,7 @@
 import {CpuConfig, CpuState} from './cpu/cpu_core';
 import type {SyscallManager} from './cpu/cpu_core';
 import {interpretCpuInstruction} from './cpu/cpu_interpreter';
+import {Integer64} from '../global/int64';
 import {MathFloat} from '../global/math';
 import {registerStateCallback} from '../global/state_callback';
 import {ProgramExitException} from '../global/utils';
@@ -19,6 +20,10 @@ const semaphoreRegister = 0x48;
 const resetRegister = 0x4c;
 const busClockRegister = 0x50;
 const avcPowerRegister = 0x70;
+const fuseIdRegister = 0x90;
+const fuseConfigRegister = 0x98;
+const virtualFuseId = Integer64.fromBits(0x78abcdef, 0x00123456);
+const virtualFuseConfig = 0x2400;
 const avcPowerMailbox = 0x718;
 const resetMediaEngine = 1 << 2;
 const resetVme = 1 << 4;
@@ -194,10 +199,16 @@ export class MediaEngine implements WordMmio {
             !!(this.system[0x54 / 4] & 1);
     }
 
+    get fuseId() { return virtualFuseId; }
+    get fuseConfig() { return virtualFuseConfig; }
+
     readWord(address: number) {
         const bootOffset = address - bootAddress;
         if (bootOffset >= 0 && bootOffset < this.boot.byteLength) return this.boot[bootOffset >>> 2];
         const systemOffset = address - sysregAddress;
+        if (systemOffset === fuseIdRegister) return this.fuseId.low;
+        if (systemOffset === fuseIdRegister + 4) return this.fuseId.high;
+        if (systemOffset === fuseConfigRegister) return this.fuseConfig;
         if (systemOffset >= 0 && systemOffset < this.system.byteLength) return this.system[systemOffset >>> 2];
         const audioOffset = address - AudioFifo.address;
         if (audioOffset >= 0 && audioOffset < 0x80) return this.audioFifo.read(audioOffset, this.clock.microseconds);
@@ -220,6 +231,7 @@ export class MediaEngine implements WordMmio {
             this.writeSemaphore(value, 1);
             return true;
         }
+        if (systemOffset >= fuseIdRegister && systemOffset <= fuseConfigRegister) return true;
         const previous = this.system[systemOffset >>> 2];
         this.system[systemOffset >>> 2] = value;
         if (systemOffset === resetRegister) {

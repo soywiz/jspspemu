@@ -265,6 +265,26 @@ describe('PSP Media Engine power', () => {
             }
         });
 
+        it(`reads the emulated fuse registers through kernel imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context);
+                const low = 0xbc100090, high = 0xbc100094, config = 0xbc100098;
+                assert.equal(call('sceSysreg_driver', 0x4F46EEDE), 0x78abcdef);
+                assert.equal(state.V1 >>> 0, 0x00123456);
+                assert.equal(call('sceSysreg_driver', 0x8F4F4E96), 0x2400);
+                for (const [address, value] of [[low, 0x78abcdef], [high, 0x00123456], [config, 0x2400]]) {
+                    assert.equal(memory.lwu(address), value);
+                    memory.sw(address, 0xffffffff);
+                    assert.equal(memory.lwu(address), value);
+                }
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`updates indexed system clocks and I/O through firmware aliases on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
