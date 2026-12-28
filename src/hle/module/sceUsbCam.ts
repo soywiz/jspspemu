@@ -58,7 +58,7 @@ export class sceUsb {
         if (this.product === product) {
             this.product = 0;
             if (product === cameraProduct) this.context.usbCam?.deactivate();
-            if (product === microphoneProduct) this.context.microphone?.close();
+            if (product === microphoneProduct) this.context.microphone?.release('audio');
             this.updateState();
         }
         return 0;
@@ -135,6 +135,7 @@ const noFrame = 0x8024390E;
 
 interface VideoRead { address: number; size: number; }
 interface StillRead extends VideoRead { started: boolean; format: CameraFormat; result?: number; cancelDelay?: () => void; }
+interface MicRead extends VideoRead { frequency: number; cancelDelay?: () => void; }
 
 export class sceUsbCam {
     private static readonly finishVideoWait = registerStateCallback('usbCam.finishVideoWait', (
@@ -146,6 +147,9 @@ export class sceUsbCam {
     private static readonly startStill = registerStateCallback('usbCam.startStill', (
         {camera, read}: {camera: sceUsbCam, read: StillRead},
     ) => camera.startStill(read));
+    private static readonly finishMicRead = registerStateCallback('usbCam.finishMicRead', (
+        {camera, read}: {camera: sceUsbCam, read: MicRead},
+    ) => camera.finishMicRead(read));
     private active = false;
     private streaming = false;
     private format?: CameraFormat;
@@ -164,6 +168,8 @@ export class sceUsbCam {
     private micStarted = false;
     private micDue = 0;
     private micLength = 0;
+    private micRead?: MicRead;
+    private micWaiters?: KernelWaitQueue<MicRead>;
 
     constructor(private context: EmulatorContext) { context.usbCam = this; }
 
@@ -470,6 +476,18 @@ export class sceUsbCam {
         return 0;
     }
 
+    @nativeFunction(0x2E930264, 271)
+    @I32 sceUsbCamSetupMicEx(@U32 param: number, @U32 work: number, @I32 workSize: number) {
+        if (workSize < 0x108) return tooSmall;
+        if (!this.valid(param, 0x24) || !this.valid(work, 0x108)) return invalidAddress;
+        const memory = this.context.memory;
+        const frequency = memory.lwu(param + 0x1c);
+        if (![44100, 22050, 11025, 48000].includes(frequency)) return 0x8024390B;
+        if (memory.lwu(param + 0x20)) return outOfRange;
+        this.micFrequency = frequency;
+        return 0;
+    }
+
     @nativeFunction(0x82A64030, 271)
     @I32 sceUsbCamStartMic() {
         this.micStarted = true;
@@ -479,27 +497,65 @@ export class sceUsbCam {
     @nativeFunction(0x5145868A, 271)
     @I32 sceUsbCamStopMic() {
         this.micStarted = false;
+        this.micRead?.cancelDelay?.();
+        this.micRead = undefined;
         this.micLength = this.micDue = 0;
+        this.micWaiters?.finishAll(0, 0x7f);
+        this.context.microphone?.release('camera');
         return 0;
     }
 
     @nativeFunction(0x3DC0088E, 271)
     @I32 sceUsbCamReadMic(@U32 address: number, @U32 size: number) {
+        return this.beginMicRead(address, size, true);
+    }
+
+    @nativeFunction(0x36636925, 271, {disableInsideInterrupt: true})
+    @I32 sceUsbCamReadMicBlocking(@U32 address: number, @U32 size: number, @THREAD thread: Thread) {
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const result = this.beginMicRead(address, size, false);
+        return result || this.sceUsbCamWaitReadMicEnd(thread);
+    }
+
+    private beginMicRead(address: number, size: number, nonblocking: boolean) {
         if (!this.micStarted) return notSetup;
         if (!size || (size & 1)) return invalidSize;
         if (!this.valid(address, size)) return invalidAddress;
-        const now = this.context.threadManager.clock.microseconds;
+        const {clock} = this.context.threadManager;
+        const now = clock.eventMicroseconds;
         if (now < this.micDue) return busy;
-        // The camera is video-only. Follow sceAudio's disconnected microphone convention.
-        this.context.memory.memset(address, 0, size);
-        this.micLength = size;
-        this.micDue = now + Math.ceil(size * 500000 / this.micFrequency);
+        if (this.micRead) this.finishMicRead(this.micRead);
+        const read: MicRead = {address, size, frequency: this.micFrequency};
+        this.micRead = read;
+        const delay = Math.ceil(size * 500000 / read.frequency);
+        const {microphone, memory} = this.context;
+        microphone?.offer('camera');
+        if (nonblocking && !microphone?.connected) memory.memset(address, 0, size);
+        this.micDue = clock.eventMicroseconds + delay;
+        this.micLength = 0;
+        read.cancelDelay = clock.schedule(delay, sceUsbCam.finishMicRead({camera: this, read}));
         return 0;
+    }
+
+    private finishMicRead(read: MicRead) {
+        if (read !== this.micRead) return;
+        const {microphone, memory} = this.context;
+        microphone?.offer('camera');
+        if (microphone?.connected) {
+            microphone.writePcm(memory.getPointerStream(read.address, read.size)!, read.size / 2, read.frequency);
+        } else {
+            memory.memset(read.address, 0, read.size);
+        }
+        this.micRead = undefined;
+        this.micLength = read.size;
+        this.micWaiters?.finishAll(read.size, 0x7f);
     }
 
     @nativeFunction(0x5778B452, 271)
     @I32 sceUsbCamGetMicDataLength() {
-        return this.context.threadManager.clock.microseconds >= this.micDue ? this.micLength : 0;
+        if (this.context.threadManager.clock.microseconds < this.micDue) return 0;
+        if (this.micRead) this.finishMicRead(this.micRead);
+        return this.micLength;
     }
 
     @nativeFunction(0xF8847F60, 271)
@@ -510,6 +566,10 @@ export class sceUsbCam {
     @nativeFunction(0xB048A67D, 271)
     @I32 sceUsbCamWaitReadMicEnd(@THREAD thread: Thread) {
         const wait = this.micDue - this.context.threadManager.clock.microseconds;
-        return wait > 0 ? thread.delay(wait, AcceptCallbacks.NO, this.micLength) : this.micLength;
+        if (wait <= 0) return this.sceUsbCamGetMicDataLength();
+        if (!this.micRead) return thread.delay(wait, AcceptCallbacks.NO, this.micLength);
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const waiters = this.micWaiters ??= new KernelWaitQueue(this, 'sceUsbCamWaitReadMicEnd');
+        return waiters.wait(thread, this.micRead, null, AcceptCallbacks.NO);
     }
 }

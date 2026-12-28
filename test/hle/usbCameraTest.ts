@@ -168,6 +168,63 @@ describe('USB camera', () => {
                 resumeScheduler();
             }
         });
+
+        it(`captures camera microphone PCM and cancels an outstanding read on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('camera microphone', 0, 0x20, 0x2000);
+                const control = threadManager.create('camera controller', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const controller = syscallFixture(interpreted, emulator.context, control.state).call;
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const params = 0x08830000, destination = params + 64, work = params + 0x200;
+                memory.sw(params, 0x24);
+                memory.sw(params + 0x1c, 48000);
+                let token = 0;
+                emulator.microphone.onRequest = request => token = request ?? 0;
+                assert.equal(camera(0x2E930264, params, work, 0x107), 0x8024390A);
+                assert.equal(camera(0x2E930264, params, work, 0x108), 0);
+                assert.equal(camera(0x82A64030), 0);
+                assert.equal(camera(0x36636925, destination, 127), 0x80243903);
+                memory.memset(destination, 0xcc, 129);
+                camera(0x36636925, destination, 128);
+                assert.ok(token && thread.waitingPromise);
+                emulator.microphone.receive({token, connected: true});
+                emulator.microphone.receive({token, sampleRate: 48000, samples: new Float32Array(64).fill(.25)});
+                threadManager.clock.advanceMicroseconds(1200);
+                while (threadManager.clock.runDue()) { }
+                assert.ok(thread.waitingPromise);
+                assert.equal(memory.lbu(destination), 0xcc);
+                threadManager.clock.advanceMicroseconds(200);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 128);
+                assert.equal(memory.readInt16(destination), 8192);
+                assert.equal(memory.readInt16(destination + 126), 8192);
+                assert.equal(memory.lbu(destination + 128), 0xcc);
+                assert.equal(camera(0x5778B452), 128);
+                emulator.microphone.offer();
+                camera(0x36636925, destination, 128);
+                assert.ok(thread.waitingPromise);
+                assert.equal(controller('sceUsbCam', 0x5145868A), 0);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0);
+                threadManager.clock.advanceMicroseconds(5000);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(memory.readInt16(destination), 8192);
+                assert.equal(camera(0x5778B452), 0);
+                assert.equal(emulator.microphone.connected, true);
+                emulator.microphone.release('audio');
+                assert.equal(emulator.microphone.connected, false);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
     }
 
     it('links the PSP camera video and audio imports even without a host device', () => {
@@ -246,20 +303,24 @@ describe('USB camera', () => {
 
     it('clocks silent camera microphone reads in guest time with no host capture', () => withCamera((emulator, usb, cam) => {
         const context = emulator.context, memory = context.memory, params = 0x08810000, dest = params + 128;
-        memory.sw(params + 16, 11025);
-        assert.equal(cam.sceUsbCamSetupMic(params, 0, 0), 0);
-        cam.sceUsbCamStartMic();
-        memory.memset(dest, 0xcc, 884);
-        assert.equal(cam.sceUsbCamReadMic(dest, 882), 0);
-        assert.equal(cam.sceUsbCamReadMic(dest, 882), 0x80243909);
-        assert.equal(memory.lbu(dest + 881), 0);
-        assert.equal(memory.lbu(dest + 882), 0xcc);
-        context.threadManager.clock.advanceMicroseconds(39999);
-        assert.equal(cam.sceUsbCamPollReadMicEnd(), 0);
-        context.threadManager.clock.advanceMicroseconds(1);
-        assert.equal(cam.sceUsbCamPollReadMicEnd(), 882);
-        cam.sceUsbCamStopMic();
-        assert.equal(cam.sceUsbCamGetMicDataLength(), 0);
+        const resumeScheduler = context.threadManager.pauseForSnapshot();
+        try {
+            context.threadManager.clock.leaveIdle();
+            memory.sw(params + 16, 11025);
+            assert.equal(cam.sceUsbCamSetupMic(params, 0, 0), 0);
+            cam.sceUsbCamStartMic();
+            memory.memset(dest, 0xcc, 884);
+            assert.equal(cam.sceUsbCamReadMic(dest, 882), 0);
+            assert.equal(cam.sceUsbCamReadMic(dest, 882), 0x80243909);
+            assert.equal(memory.lbu(dest + 881), 0);
+            assert.equal(memory.lbu(dest + 882), 0xcc);
+            context.threadManager.clock.advanceMicroseconds(39999);
+            assert.equal(cam.sceUsbCamPollReadMicEnd(), 0);
+            context.threadManager.clock.advanceMicroseconds(1);
+            assert.equal(cam.sceUsbCamPollReadMicEnd(), 882);
+            cam.sceUsbCamStopMic();
+            assert.equal(cam.sceUsbCamGetMicDataLength(), 0);
+        } finally { resumeScheduler(); }
     }));
 
     it('restores a pending video read without restoring permission or accepting old host frames', async () => {

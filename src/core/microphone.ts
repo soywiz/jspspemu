@@ -4,12 +4,15 @@ export type MicrophoneInput =
     {token: number, connected: boolean} |
     {token: number, sampleRate: number, samples: Float32Array};
 
+type MicrophoneClient = 'audio' | 'camera';
+
 // Keep live PCM outside the PSP state. Bound the queue if guest capture falls behind.
 export class MicrophonePort {
     onRequest?: (token?: number) => void;
     onConnectionChanged?: () => void;
     private generation = 0;
     private token?: number;
+    private readonly clients = new Set<MicrophoneClient>();
     private queue = new Float32Array(0);
     private sampleRate = 0;
     private head = 0;
@@ -17,13 +20,19 @@ export class MicrophonePort {
     private phase = 0;
     connected = false;
 
-    offer() {
+    offer(client: MicrophoneClient = 'audio') {
+        this.clients.add(client);
         if (this.token !== undefined) return;
         this.token = ++this.generation;
         this.onRequest?.(this.token);
     }
 
+    release(client: MicrophoneClient) {
+        if (this.clients.delete(client) && !this.clients.size) this.close();
+    }
+
     close() {
+        this.clients.clear();
         if (this.token === undefined) return;
         this.token = undefined;
         const wasConnected = this.connected;
