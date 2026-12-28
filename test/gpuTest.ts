@@ -21,7 +21,7 @@ import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReferen
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
-import {geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup} from "../src/core/gpu/gpu_math";
+import {geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
@@ -2690,6 +2690,45 @@ describe('gpu', () => {
             transform(result, x, y, z);
             for (let row = 0; row < 4; row++) assert.ok(Object.is(result[row], geMatrixDot(matrix, row, x, y, z, 1)));
         }
+    });
+
+    it('reuses matrix exponent conversions while preserving GE rounding and exceptional products', () => {
+        const identity = mat4.create();
+        const dense = Float32Array.of(3, -7, 0.125, -1, -8192.25, 1, 3, 0.00125,
+            1.33333, -0.5, 1, -1, 2024.25, -0.25, 1, 3);
+        const ordinary = Float32Array.of(-1, 0, 0.3, -0, 1.001, -0.99999, 2.6, 9.1,
+            0.5, -0.75, -237.07, 0, 3, 2, 1, 1);
+        const exceptional = new Float32Array(20).subarray(4);
+        exceptional.set(ordinary);
+        exceptional.set([Infinity, NaN, 1e-40, -1e-40], 4);
+        const out = new Float32Array(16);
+        for (const [left, right, conversions] of [
+            [identity, ordinary, 0], [dense, dense, 16], [identity, exceptional], [dense, exceptional],
+        ] as const) {
+            const expected = Float32Array.from(out, (_, index) => {
+                const column = index & ~3;
+                return geMatrixDot(left, index & 3, right[column], right[column + 1], right[column + 2], right[column + 3]);
+            });
+            let calls = 0;
+            const bits = MathFloat.reinterpretFloatAsInt;
+            Object_definePropertyTemporarilly(MathFloat, 'reinterpretFloatAsInt', {
+                configurable: true, value: (value: number) => {
+                    calls++;
+                    return bits.call(MathFloat, value);
+                },
+            }, () => multiplyGeMatrices(out, left, right));
+            out.forEach((value, index) => assert.ok(Object.is(value, expected[index])));
+            if (conversions !== undefined) assert.equal(calls, conversions);
+        }
+
+        const leftInPlace = identity.slice();
+        const expected = identity.slice();
+        for (let column = 0; column < 16; column += 4) {
+            const x = ordinary[column], y = ordinary[column + 1], z = ordinary[column + 2], w = ordinary[column + 3];
+            for (let row = 0; row < 4; row++) expected[column + row] = geMatrixDot(expected, row, x, y, z, w);
+        }
+        multiplyGeMatrices(leftInPlace, leftInPlace, ordinary);
+        leftInPlace.forEach((value, index) => assert.ok(Object.is(value, expected[index])));
     });
 
     it('keeps mesh clipping across interleaved GE transfers and discards their histories on clear', () => {

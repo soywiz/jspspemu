@@ -57,9 +57,12 @@ export function geMatrixDot(matrix: Float32Array, row: number, x: number, y: num
     const exponent = Math.max(productExponent(a, x), productExponent(b, y), productExponent(c, z), productExponent(d, w));
     if (exponent === -Infinity) return 0;
     // The GE truncates each product to a common bit weight before summing the row.
-    const scale = productScales[exponent];
-    return truncateFloat24((Math.trunc(a * x * scale) + Math.trunc(b * y * scale) +
-        Math.trunc(c * z * scale) + Math.trunc(d * w * scale)) / scale);
+    return sumGeProducts(a * x, b * y, c * z, d * w, productScales[exponent]);
+}
+
+function sumGeProducts(a: number, b: number, c: number, d: number, scale: number) {
+    return truncateFloat24((Math.trunc(a * scale) + Math.trunc(b * scale) +
+        Math.trunc(c * scale) + Math.trunc(d * scale)) / scale);
 }
 
 export function gePositionTransform(matrix: Float32Array) {
@@ -83,10 +86,68 @@ export function gePositionTransform(matrix: Float32Array) {
     };
 }
 
+const matrixExponents = new Float64Array(16);
+const matrixWords = new WeakMap<Float32Array, Uint32Array>();
+const identityWords = new Int32Array(16);
+const identityProduct = new Float32Array(identityWords.buffer);
+
+function getMatrixWords(matrix: Float32Array) {
+    let words = matrixWords.get(matrix);
+    if (!words) {
+        words = new Uint32Array(matrix.buffer, matrix.byteOffset, matrix.length);
+        matrixWords.set(matrix, words);
+    }
+    return words;
+}
+
+function matrixOperandExponent(word: number) {
+    const magnitude = word & 0x7fffffff;
+    return magnitude === 0 || magnitude > 0x7f800000 ? -Infinity : magnitude >>> 23;
+}
+
+function isIdentityMatrix(matrix: Float32Array) {
+    for (let i = 0; i < 16; i++) {
+        if (matrix[i] !== (i % 5 === 0 ? 1 : 0)) return false;
+    }
+    return true;
+}
+
+function copyGeIdentityProduct(out: Float32Array, right: Uint32Array) {
+    for (let i = 0; i < 16; i++) {
+        const bits = right[i];
+        const magnitude = bits & 0x7fffffff;
+        // A row with one normal product needs only a float24 truncation.
+        // Keep subnormal and non-finite terms on the ordered dot-product path.
+        if (magnitude >= 0x7f800000 || (magnitude !== 0 && magnitude < 0x00800000)) return false;
+        identityWords[i] = magnitude ? bits & 0xffffff00 : 0;
+    }
+    out.set(identityProduct);
+    return true;
+}
+
 export function multiplyGeMatrices(out: Float32Array, left: Float32Array, right: Float32Array) {
+    if (out.buffer === left.buffer || out.buffer === right.buffer) {
+        // Keep the sequential reads when a write can change a later input.
+        for (let column = 0; column < 16; column += 4) {
+            const x = right[column], y = right[column + 1], z = right[column + 2], w = right[column + 3];
+            for (let row = 0; row < 4; row++) out[column + row] = geMatrixDot(left, row, x, y, z, w);
+        }
+        return;
+    }
+    const rightWords = getMatrixWords(right);
+    if (isIdentityMatrix(left) && copyGeIdentityProduct(out, rightWords)) return;
+    const leftWords = getMatrixWords(left);
+    for (let i = 0; i < 16; i++) matrixExponents[i] = matrixOperandExponent(leftWords[i]);
     for (let column = 0; column < 16; column += 4) {
         const x = right[column], y = right[column + 1], z = right[column + 2], w = right[column + 3];
-        for (let row = 0; row < 4; row++) out[column + row] = geMatrixDot(left, row, x, y, z, w);
+        const xe = matrixOperandExponent(rightWords[column]), ye = matrixOperandExponent(rightWords[column + 1]);
+        const ze = matrixOperandExponent(rightWords[column + 2]), we = matrixOperandExponent(rightWords[column + 3]);
+        for (let row = 0; row < 4; row++) {
+            const exponent = Math.max(matrixExponents[row] + xe, matrixExponents[row + 4] + ye,
+                matrixExponents[row + 8] + ze, matrixExponents[row + 12] + we);
+            out[column + row] = exponent === -Infinity ? 0 :
+                sumGeProducts(left[row] * x, left[row + 4] * y, left[row + 8] * z, left[row + 12] * w, productScales[exponent]);
+        }
     }
 }
 
