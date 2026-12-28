@@ -3892,6 +3892,76 @@ describe('gpu', () => {
         assert.equal(getResidentTexture(strip()), undefined);
     });
 
+    it('keeps the filtered edge of a 5650 sprite resident across shifted 5551 targets', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000, pitch = drawWidth * 2;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), restoreRGBA: {}, decode16: [{}],
+        });
+        let downloads = 0;
+        const store = (address: number, rows: number, format: PixelFormat, rgba: number) => {
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return new Uint32Array(drawWidth * rows).fill(rgba);
+            }, undefined, {} as GPUBuffer);
+            frame.storeColor({address, stride: drawWidth, width: drawWidth, rows, format, bytes: 2}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(address, 272, PixelFormat.RGBA_5650, 0xff0000ff);
+        store(address + 272 * pitch, 128, PixelFormat.RGBA_5551, 0xff00ff00);
+        store(address + 272 * pitch + pitch / 2, 128, PixelFormat.RGBA_5551, 0xffff0000);
+
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | drawWidth;
+        data[GpuOpCodes.TSIZE0] = 0x0909;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5650;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const draw = new OptimizedDrawBuffer(memory);
+        draw.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+        const vertices = Int16Array.of(0,0,0,0,0, 64,272,32,128,0, 64,0,32,0,0, 128,272,64,128,0);
+        draw.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+        const batch = draw.createBatch(state, PrimitiveType.Sprites);
+        const source = getResidentTexture(batch) as ResidentFramebufferTexture;
+        assert.ok(source);
+        assert.equal(downloads, 0);
+        assert.equal(source['capturedRows'], 274);
+        const read = new Uint16Array(source.read().buffer);
+        assert.equal(read[271 * drawWidth], 0x001f);
+        assert.equal(read[272 * drawWidth], 0x83e0);
+        assert.equal(read[272 * drawWidth + drawWidth / 2], 0xfc00);
+        assert.equal(read[273 * drawWidth], 0xfc00);
+        assert.equal(read[274 * drawWidth], 0);
+        releaseResidentTexture(batch);
+    });
+
+    it('caps the captured height of offset 5551 sprites in a 256-row texture', () => {
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const state = new GpuState(), data = state.data;
+        data[GpuOpCodes.TEXTUREMAPENABLE] = 1;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 0x040200;
+        data[GpuOpCodes.TSIZE0] = 0x0808;
+        data[GpuOpCodes.TPSM] = PixelFormat.RGBA_5551;
+        data[GpuOpCodes.TWRAP] = 0x101;
+        data[GpuOpCodes.TFLT] = 0x101;
+        data[GpuOpCodes.VERTEXTYPE] = 0x800102;
+        const capture = () => {
+            const draw = new OptimizedDrawBuffer(memory);
+            let rows: number | undefined;
+            draw.setRenderer({fastTextureScale: 4, captureTexture: (_, end) => { rows = end; return undefined; }});
+            const vertices = Int16Array.of(0,0,-1,-2,0, 32,128,31,126,0, 0,0,1,2,0, 32,128,33,130,0);
+            draw.addSpriteVertices(new Uint8Array(vertices.buffer), 4, new VertexInfo().setState(state));
+            draw.createBatch(state, PrimitiveType.Sprites);
+            return rows;
+        };
+        assert.equal(capture(), 130);
+        data[GpuOpCodes.TWRAP] = 1;
+        assert.equal(capture(), undefined);
+    });
+
     it('bounds filtered CLUT16 sprite bands including the wrapped top tap and the lower margin', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);

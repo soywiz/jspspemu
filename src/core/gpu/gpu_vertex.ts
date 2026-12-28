@@ -1014,6 +1014,8 @@ export class OptimizedBatch {
         const clampedColor = texture.pixelFormat === PixelFormat.RGBA_8888 && texture.wrapV === WrapMode.Clamp;
         if (floating && !clampedColor) return;
         const nearest = !((texture.filterMinification | texture.filterMagnification) & 1);
+        const clamped16 = !repeat && texture.pixelFormat <= PixelFormat.RGBA_5551 &&
+            texture.filterMinification === 1 && texture.filterMagnification === 1;
         const indexedCopy = texture.pixelFormat === PixelFormat.PALETTE_T32 && nearest;
         const depthClut = texture.pixelFormat === PixelFormat.PALETTE_T16 &&
             (mip.address & (3 * Memory.EDRAM_SIZE)) === 3 * Memory.EDRAM_SIZE;
@@ -1045,6 +1047,13 @@ export class OptimizedBatch {
             const x = view.getInt16(pos, true), right = view.getInt16(pos + stride, true);
             const width = right - x, height = view.getInt16(pos + stride + 2, true);
             const top = view.getInt16(pos + 2, true);
+            // Upright clamped effects can reduce or shift a view of a 16-bit
+            // framebuffer. Keep the bilinear taps beyond the sprite edge.
+            if (clamped16 && x >= -512 && right <= 512 && width > 0 && top >= -512 && height <= 512 &&
+                height > top && v > first && v - first <= 3 * (height - top)) {
+                last = Math.max(last, Math.min(mip.sampledHeight, v + 2));
+                continue;
+            }
             if (depthColor) {
                 // Nearest reduction of an upright depth sprite. Its final
                 // pixel center is inside the source edge at every host scale.
@@ -1330,8 +1339,10 @@ export class OptimizedBatch {
         const triangles = this.primType === PrimitiveType.Triangles;
         const pair = triangles && this.indexCount === 6;
         const point = this.primType === PrimitiveType.Points && this.indexCount === 1;
+        const clamped16 = sprites && texture.pixelFormat <= PixelFormat.RGBA_5551 && texture.wrapV === WrapMode.Clamp &&
+            texture.filterMinification === 1 && texture.filterMagnification === 1;
         if ((!sprites && !triangles && !point && this.primType !== PrimitiveType.TriangleStrip) || !Memory.isVramAddress(mip.address) ||
-            mip.sampledHeight <= 272 || texture.mipmapMaxLevel) return;
+            mip.sampledHeight <= (clamped16 ? 128 : 272) || texture.mipmapMaxLevel) return;
         if ((triangles || point) && !this.drawBuffer.renderer?.fastTextureScale) return;
         const format = new VertexInfo().setState(state);
         if (point) {

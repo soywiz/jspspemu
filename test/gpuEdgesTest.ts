@@ -2520,6 +2520,64 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('matches RAM when a filtered 5650 sprite samples across two shifted 5551 targets', async () => {
+        const render = async (resident: boolean) => {
+            const {state, memory, buffer} = atlas();
+            const data = state.data, width = 512, pitch = width * 2;
+            const address = Memory.DEFAULT_FRAME_ADDRESS + 0xcc000;
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+            try {
+                const device = driver['device'];
+                if (resident) {
+                    driver['frame'].dispose();
+                    const frame = driver['frame'] = new Framebuffer(device, driver['context'], memory, driver.stats,
+                        4, false, {} as LazyFramebufferReadback);
+                    const plane = width * frame.capacity;
+                    const store = (address: number, rows: number, format: PixelFormat, rgba: number, native: number) => {
+                        const packed = device.createBuffer({size: plane * 10, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+                            mappedAtCreation: true});
+                        const mapped = packed.getMappedRange();
+                        new Uint32Array(mapped, 0, plane).fill(rgba, 0, width * rows);
+                        new Uint16Array(mapped, plane * 8).fill(native, 0, width * rows);
+                        packed.unmap();
+                        const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                            () => packed.destroy(), packed);
+                        frame['storeColor']({address, width, stride: width, rows, format, bytes: 2, size: rows * pitch,
+                            truncated: false}, snapshot, 0, rows);
+                        snapshot.release();
+                    };
+                    store(address, 32, PixelFormat.RGBA_5650, 0xff0000ff, 0x001f);
+                    store(address + 32 * pitch, 4, PixelFormat.RGBA_5551, 0xff00ff00, 0x83e0);
+                    store(address + 32 * pitch + pitch / 2, 4, PixelFormat.RGBA_5551, 0xffff0000, 0xfc00);
+                    buffer.setRenderer({fastTextureScale: 4, captureTexture: frame.captureTexture.bind(frame)});
+                } else {
+                    const texture = memory.getPointerU16Array(address, pitch * 37);
+                    texture.fill(0x001f, 0, width * 32);
+                    texture.fill(0x83e0, width * 32, width * 32 + width / 2);
+                    texture.fill(0xfc00, width * 32 + width / 2, width * 36 + width / 2);
+                }
+                data[Op.VERTEXTYPE] = 0x800102;
+                data[Op.TPSM] = PixelFormat.RGBA_5650;
+                data[Op.TEXADDR0] = address & 0xffffff;
+                data[Op.TEXBUFWIDTH0] = 0x040000 | width;
+                data[Op.TSIZE0] = 0x0909;
+                data[Op.TWRAP] = data[Op.TFLT] = 0x101;
+                const vertices = Int16Array.of(248,30,0,0,0, 264,34,16,8,0);
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+                const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], resident);
+                releaseResidentTexture(batch);
+                await driver.drawBatchesTransfer(transfer);
+                return await pixels(driver, 32);
+            } finally {
+                driver.dispose();
+            }
+        };
+        const ram = await render(false), gpu = await render(true);
+        assert.notEqual(ram(16, 15), ram(48, 15));
+        for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) assert.equal(gpu(x, y), ram(x, y));
+    });
+
     it('prefetches a small native framebuffer after a CPU halfword read', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, firstRow = 5, height = 8, pitch = width * 2;
