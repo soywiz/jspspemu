@@ -155,6 +155,11 @@ export class sceNetInet {
     private wakingWaiters = false;
     private nextLanSession = 1;
     private readonly lanSessions = new Map<string, LanTcpSession>();
+    private readonly lanDatagramClients = new Map<number, {
+        lan: InetLan;
+        receive: (packet: InetLanPacket) => void;
+        disconnect: () => void;
+    }>();
     private readonly wirelessTx = new WlanTransmitQueue(WLAN_TX_BYTES);
 
     constructor(private context: EmulatorContext) {
@@ -165,7 +170,15 @@ export class sceNetInet {
 
     attachLan(lan: InetLan) {
         lan.onPacket.add(packet => {
-            if (!this.initialized || this.context.netManager.lan !== lan || !lan.lease) return;
+            if (this.context.netManager.lan !== lan || !lan.lease) return;
+            if (packet.protocol === 'udp') {
+                const client = this.lanDatagramClients.get(packet.port);
+                if (client?.lan === lan) {
+                    client.receive(packet);
+                    return;
+                }
+            }
+            if (!this.initialized) return;
             if (packet.protocol === 'tcp') this.receiveLanTcp(lan, packet);
             else {
                 const target = this.matchingSocket(SOCK_DGRAM, lan.lease.ip, packet.port);
@@ -176,13 +189,30 @@ export class sceNetInet {
     }
 
     disconnectLan(lan: InetLan, ip?: number) {
-        if (ip === undefined) this.wirelessTx.clear();
+        if (ip === undefined) {
+            this.wirelessTx.clear();
+            for (const [port, client] of this.lanDatagramClients) {
+                if (client.lan !== lan) continue;
+                this.lanDatagramClients.delete(port);
+                client.disconnect();
+            }
+        }
         for (const session of this.lanSessions.values()) {
             if (session.lan !== lan || (ip !== undefined && session.peer.ip !== ip)) continue;
             if (session.socket.connectPending) this.refuseLanConnect(session);
             else this.releaseLanTcp(session, false);
         }
         this.wakeWaiters();
+    }
+
+    openLanDatagramClient(lan: InetLan, receive: (packet: InetLanPacket) => void, disconnect: () => void) {
+        if (this.context.netManager.lan !== lan || !lan.lease) return;
+        const port = this.allocatePort(SOCK_DGRAM, lan.lease.ip);
+        const client = {lan, receive, disconnect};
+        this.lanDatagramClients.set(port, client);
+        return {port, close: () => {
+            if (this.lanDatagramClients.get(port) === client) this.lanDatagramClients.delete(port);
+        }};
     }
 
     @nativeFunction(0x17943399, 150)
@@ -408,7 +438,7 @@ export class sceNetInet {
         do {
             port = this.nextPort;
             this.nextPort = port === 65535 ? 49152 : port + 1;
-        } while (this.matchingSocket(type, ip, port));
+        } while (this.matchingSocket(type, ip, port) || (type === SOCK_DGRAM && this.lanDatagramClients.has(port)));
         return port;
     }
 
@@ -475,6 +505,9 @@ export class sceNetInet {
         const address = readAddress(input);
         if (!address || (address.ip !== 0 && !this.isLoopback(address.ip) && address.ip !== this.context.netManager.lan?.lease?.ip)) {
             return this.fail(thread, EADDRNOTAVAIL);
+        }
+        if (socket.type === SOCK_DGRAM && !this.isLoopback(address.ip) && this.lanDatagramClients.has(address.port)) {
+            return this.fail(thread, EADDRINUSE);
         }
         for (const other of this.sockets.values()) {
             const bound = other.bound;

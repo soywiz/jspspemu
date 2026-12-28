@@ -2,10 +2,13 @@
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {formatIPv4} from '../manager/inet_lan';
+import {makeDnsQuery, readDnsReply} from '../manager/inet_dns';
+import {formatIPv4, type InetLan} from '../manager/inet_lan';
+import type {KernelClock} from '../manager/kernelclock';
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD} from "../utils";
-import {parseIPv4} from './sceNetInet';
+import {sceNetApctl} from './sceNetApctl';
+import {parseIPv4, sceNetInet} from './sceNetInet';
 
 interface ResolverRequest {
 	result?: number;
@@ -111,11 +114,7 @@ export class sceNetResolver {
 		if (pending === undefined) return Errors.ERROR_NET_RESOLVER_BAD_ID;
 		if (pending) return Errors.ERROR_NET_RESOLVER_BUSY;
 		const lan = this.context.netManager.lan;
-		if (!lan?.lease) {
-			if (!async) return Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
-			this.resolvers.set(id, {offline: true, result: Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER});
-			return 0;
-		}
+		if (!lan?.lease) return this.noDnsServer(id, async);
 		if (!reverse && parseIPv4(name, true) !== undefined) {
 			const result = store(name);
 			if (!async) return result;
@@ -123,31 +122,99 @@ export class sceNetResolver {
 			return 0;
 		}
 		if (!async && !this.canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		const servers = this.manualServers(lan);
+		if (servers?.length === 0) return this.noDnsServer(id, async);
 		const request: ResolverRequest = {};
 		const clock = thread.manager.clock;
 		const wireDeadline = clock.eventMicroseconds + 4200;
 		this.resolvers.set(id, request);
 		const promise = request.promise = new PromiseFast<number>(resolve => {
+			let cancelLookup: (() => void) | undefined;
+			let cancelTimer: (() => void) | undefined;
 			let cancelResponse: (() => void) | undefined;
 			const complete = (code: number) => {
-				cancelLookup();
-				cancelTimer();
+				if (request.result !== undefined) return;
+				cancelLookup?.();
+				cancelTimer?.();
 				cancelResponse?.();
 				request.cancel = undefined;
 				request.result = code;
 				if (!async) this.resolvers.set(id, null);
 				resolve(code);
 			};
-			const cancelLookup = lan.lookup(name.toLowerCase(), reverse, result => {
-				if (result === undefined) complete(Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER);
+			const receive = (result?: string | null, timedOut = false) => {
+				if (timedOut) complete(Errors.ERROR_NET_RESOLVER_TIMEOUT);
+				else if (result === undefined) complete(Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER);
 				else cancelResponse = clock.schedule(Math.max(0, wireDeadline - clock.eventMicroseconds),
 					() => complete(result === null ? Errors.ERROR_NET_RESOLVER_INVALID_HOST : store(result)));
-			});
-			const deadline = Math.min(60, Math.max(1, timeout) * (Math.max(0, retries) + 1)) * 1000000;
-			const cancelTimer = clock.schedule(deadline, () => complete(Errors.ERROR_NET_RESOLVER_TIMEOUT));
+			};
 			request.cancel = () => complete(Errors.ERROR_NET_RESOLVER_STOPPED);
+			if (servers) {
+				cancelLookup = this.lookupManual(lan, servers, name, reverse, clock, Math.max(1, timeout) * 1000000, retries, receive);
+			} else {
+				cancelLookup = lan.lookup(name.toLowerCase(), reverse, receive);
+				const deadline = Math.min(60, Math.max(1, timeout) * (Math.max(0, retries) + 1)) * 1000000;
+				cancelTimer = clock.schedule(deadline, () => complete(Errors.ERROR_NET_RESOLVER_TIMEOUT));
+			}
 		});
 		return async ? 0 : new WaitingThreadInfo('sceNetResolver', request, promise, AcceptCallbacks.NO, Compensate.NO, () => request.cancel?.());
+	}
+
+	private noDnsServer(id: number, async: boolean) {
+		if (!async) return Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+		this.resolvers.set(id, {offline: true, result: Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER});
+		return 0;
+	}
+
+	manualServers(lan: InetLan) {
+		const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!;
+		const manual = apctl.manualDnsServers;
+		return manual && [...new Set(manual.filter(ip => ip !== 0 && lan.isOnNetwork(ip) && !lan.isBroadcast(ip)))];
+	}
+
+	lookupManual(lan: InetLan, servers: number[], name: string, reverse: boolean, clock: KernelClock, timeoutUs: number, retries: number,
+		done: (value?: string | null, timedOut?: boolean) => void) {
+		const id = globalThis.crypto?.getRandomValues(new Uint16Array(1))[0] ?? Math.floor(Math.random() * 65536);
+		const query = makeDnsQuery(id, name, reverse);
+		if (!query) return clock.schedule(0, () => done(null));
+		const inet = this.context.moduleManager.getByName('sceNetInet').getInstance(sceNetInet)!;
+		const interval = Math.min(60000000, timeoutUs);
+		const attempts = (Math.max(0, retries) + 1) * servers.length;
+		const deadline = clock.eventMicroseconds + Math.min(60000000, interval * attempts);
+		let next = 0;
+		let timer: (() => void) | undefined;
+		let cancelTransport: (() => void) | undefined;
+		const clear = () => {
+			timer?.();
+			cancelTransport?.();
+			timer = cancelTransport = undefined;
+		};
+		const finish = (value?: string | null, timedOut?: boolean) => {
+			clear();
+			done(value, timedOut);
+		};
+		const attempt = () => {
+			clear();
+			const remaining = deadline - clock.eventMicroseconds;
+			if (next >= attempts || remaining <= 0) return finish(undefined, true);
+			if (!lan.lease) return finish();
+			const server = servers[next++ % servers.length];
+			timer = clock.schedule(Math.min(interval, remaining), attempt);
+			if (server === lan.lease.gateway) {
+				cancelTransport = lan.lookup(name.toLowerCase(), reverse, finish);
+				return;
+			}
+			const client = inet.openLanDatagramClient(lan, packet => {
+				if (packet.from !== server || packet.sourcePort !== 53) return;
+				const reply = readDnsReply(packet.data, query);
+				if (reply?.retry) attempt();
+				else if (reply && 'value' in reply) finish(reply.value);
+			}, finish);
+			cancelTransport = client?.close;
+			if (!client || !lan.send('udp', server, client.port, 53, query.packet)) finish();
+		};
+		timer = clock.schedule(0, attempt);
+		return clear;
 	}
 
 	@nativeFunction(0x12748EB9, 150)

@@ -12,6 +12,7 @@ import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import type {MyStorage} from "../vfs/indexeddb";
 import {sceNetApctl} from "./sceNetApctl";
 import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
+import {sceNetResolver} from "./sceNetResolver";
 
 const methods = ['GET', 'POST', 'HEAD'];
 const maxRedirects = 10;
@@ -696,16 +697,22 @@ export class sceHttp {
         if (address !== undefined) return address;
         const lan = this.context.netManager.lan;
         if (!lan?.lease) throw Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
+        const resolver = this.context.moduleManager.getByName('sceNetResolver').getInstance(sceNetResolver)!;
+        const servers = resolver.manualServers(lan);
+        if (servers?.length === 0) throw Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
         const timeout = request.resolveTimeout || defaultResolveTimeout;
         const retries = Math.max(0, Math.min(20, request.resolveRetry ?? 0));
-        for (let attempt = 0; attempt <= retries; attempt++) {
+        const clock = thread.manager.clock;
+        for (let attempt = 0; attempt <= (servers ? 0 : retries); attempt++) {
             const result = await new Promise<string | null | undefined>(resolve => {
                 let cancelTimer: (() => void) | undefined;
-                const cancelLookup = lan.lookup(hostname, false, value => {
+                const receive = (value?: string | null) => {
                     cancelTimer?.();
                     resolve(value);
-                });
-                cancelTimer = thread.manager.clock.schedule(timeout, () => {
+                };
+                const cancelLookup = servers ? resolver.lookupManual(lan, servers, hostname, false, clock, timeout, retries, receive) :
+                    lan.lookup(hostname, false, receive);
+                if (!servers) cancelTimer = clock.schedule(timeout, () => {
                     cancelLookup();
                     resolve(undefined);
                 });

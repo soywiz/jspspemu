@@ -29,6 +29,9 @@ export interface WlanIpv4Settings {
 	ip?: number;
 	mask?: number;
 	gateway?: number;
+	manualDns?: boolean;
+	primaryDns?: number;
+	secondaryDns?: number;
 }
 
 export interface WlanProfile {

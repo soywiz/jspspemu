@@ -1692,7 +1692,7 @@ export class sceUtility {
 			}
 			case NetParam.Version: return 2;
 			case NetParam.StaticIp: return Number(profile.ipv4?.manual ?? false);
-			case NetParam.ManualDns:
+			case NetParam.ManualDns: return Number(profile.ipv4?.manualDns ?? false);
 			case NetParam.AuthType:
 			case NetParam.StartBrowser:
 			case NetParam.WifiConfig: return 0;
@@ -1700,8 +1700,9 @@ export class sceUtility {
 	}
 
 	private netParamAddress(profile: WlanProfile, id: number, param: NetParam, addressField: ApctlAddressField) {
-		const key = netParamStaticFields[param];
-		if (key && profile.ipv4?.manual) {
+		const key = netParamIpv4Fields[param];
+		const manual = key === 'primaryDns' || key === 'secondaryDns' ? profile.ipv4?.manualDns : profile.ipv4?.manual;
+		if (key && manual && profile.ipv4) {
 			const address = profile.ipv4[key];
 			return address === undefined ? '' : formatIPv4(address);
 		}
@@ -1909,8 +1910,10 @@ export class sceUtility_netparam_internal {
 		if (!input) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const config = this.context.config;
 		const profile = config.wlanProfile(0) ?? {name: '', ssid: ''};
-		const key = netParamStaticFields[param];
-		if (param === NetParam.StaticIp || key) return this.setIpv4(profile, input, key);
+		const key = netParamIpv4Fields[param];
+		if (param === NetParam.StaticIp) return this.setIpv4(profile, input, 'manual');
+		if (param === NetParam.ManualDns) return this.setIpv4(profile, input, 'manualDns');
+		if (key) return this.setIpv4(profile, input, key);
 		const length = netParamStringLengths[param];
 		const proxy = {...(profile.proxy ?? {enabled: false, hostname: '', port: 0})};
 		if (length !== undefined) {
@@ -1942,13 +1945,13 @@ export class sceUtility_netparam_internal {
 		return 0;
 	}
 
-	private setIpv4(profile: WlanProfile, input: Stream, key?: WlanIpv4Field) {
+	private setIpv4(profile: WlanProfile, input: Stream, key: keyof WlanIpv4Settings) {
 		const ipv4 = {...(profile.ipv4 ?? {manual: false})};
-		if (key === undefined) {
+		if (key === 'manual' || key === 'manualDns') {
 			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
 			const mode = input.readUInt32();
 			if (mode > 1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
-			ipv4.manual = mode === 1;
+			ipv4[key] = mode === 1;
 		} else {
 			const data = input.readBytes(Math.min(apctlAddressLength, input.available));
 			const terminator = data.indexOf(0);
@@ -1993,11 +1996,13 @@ const netParamAddressFields: Partial<Record<NetParam, ApctlAddressField>> = {
 	[NetParam.SecondaryDns]: ApctlAddressField.SecondaryDns,
 };
 
-type WlanIpv4Field = Exclude<keyof WlanIpv4Settings, 'manual'>;
-const netParamStaticFields: Partial<Record<NetParam, WlanIpv4Field>> = {
+type WlanIpv4Field = Exclude<keyof WlanIpv4Settings, 'manual' | 'manualDns'>;
+const netParamIpv4Fields: Partial<Record<NetParam, WlanIpv4Field>> = {
 	[NetParam.Ip]: 'ip',
 	[NetParam.Netmask]: 'mask',
 	[NetParam.Gateway]: 'gateway',
+	[NetParam.PrimaryDns]: 'primaryDns',
+	[NetParam.SecondaryDns]: 'secondaryDns',
 };
 
 const netParamStringLengths: Partial<Record<NetParam, number>> = {

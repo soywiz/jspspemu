@@ -40,7 +40,9 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
         if (proxy !== undefined && (typeof proxy?.hostname !== 'string' || typeof proxy.enabled !== 'boolean' ||
             !Number.isInteger(proxy.port) || proxy.port < 0 || proxy.port > 0xffff)) throw new TypeError('Invalid wireless profile proxy');
         if (ipv4 !== undefined && (typeof ipv4?.manual !== 'boolean' ||
-            [ipv4.ip, ipv4.mask, ipv4.gateway].some(address => address !== undefined && !isIPv4(address)))) {
+            (ipv4.manualDns !== undefined && typeof ipv4.manualDns !== 'boolean') ||
+            [ipv4.ip, ipv4.mask, ipv4.gateway, ipv4.primaryDns, ipv4.secondaryDns]
+                .some(address => address !== undefined && !isIPv4(address)))) {
             throw new TypeError('Invalid wireless profile IPv4 settings');
         }
         saved[Number(id)] = copyWlanProfile({name, ssid, proxy, ipv4});

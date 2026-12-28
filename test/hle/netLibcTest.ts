@@ -1,10 +1,37 @@
 import {Config} from '../../src/hle/config';
+import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
+    it('matches DNS replies to the request before reading the wire answer', () => {
+        const query = makeDnsQuery(0x1234, 'DNS.PSP.TEST.', false)!;
+        const answer = new Uint8Array(query.packet.length + 16);
+        answer.set(query.packet);
+        const data = new DataView(answer.buffer);
+        const offset = query.packet.length;
+        data.setUint16(2, 0x8180);
+        data.setUint16(6, 1);
+        data.setUint16(offset, 0xc00c);
+        data.setUint16(offset + 2, 1);
+        data.setUint16(offset + 4, 1);
+        data.setUint16(offset + 10, 4);
+        data.setUint32(offset + 12, 0xc0a84d2a);
+        assert.equal(readDnsReply(answer, query)?.value, '192.168.77.42');
+        assert.equal(readDnsReply(answer.subarray(0, -1), query), undefined);
+        answer[13] = 0x78;
+        assert.equal(readDnsReply(answer, query), undefined);
+        answer[13] = query.packet[13];
+        data.setUint16(0, 0x2345);
+        assert.equal(readDnsReply(answer, query), undefined);
+        data.setUint16(0, query.id);
+        data.setUint16(2, 0x8380);
+        assert.equal(readDnsReply(answer, query)?.retry, true);
+        assert.equal(makeDnsQuery(1, 'dns..psp.test', false), undefined);
+    });
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`allocates shared network driver blocks and dequeues packets from guest memory on the ${backend}`, () => {

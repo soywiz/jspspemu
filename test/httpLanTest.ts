@@ -12,6 +12,43 @@ import {syscallFixture} from './hle/syscallFixture';
 const {WebSocket: RelaySocket} = require('ws');
 const {connectToServer} = require('../utils/adhoc_server');
 
+function dnsResponse(query: Uint8Array, address: number) {
+    const labels: string[] = [];
+    for (let offset = 12; query[offset];) {
+        const length = query[offset++];
+        labels.push(new TextDecoder().decode(query.subarray(offset, offset + length)));
+        offset += length;
+    }
+    const name = labels.join('.');
+    const error = name === 'fallback.psp.test' ? 2 : name === 'missing.psp.test' ? 3 : 0;
+    const alias = name === 'alias.psp.test' ? new TextEncoder().encode('\x06target\x03psp\x04test\0') : undefined;
+    const reverse = name.endsWith('.in-addr.arpa');
+    const data = reverse ? new TextEncoder().encode('\x05guest\x03psp\x04test\0') : new Uint8Array(4);
+    if (!reverse) new DataView(data.buffer).setUint32(0, address);
+    const response = new Uint8Array(query.length + (error ? 0 : 12 + data.length + (alias ? 12 + alias.length : 0)));
+    response.set(query);
+    const header = new DataView(response.buffer);
+    header.setUint16(2, 0x8180 | error);
+    if (!error) {
+        let answer = query.length;
+        header.setUint16(6, alias ? 2 : 1);
+        if (alias) {
+            header.setUint16(answer, 0xc00c);
+            header.setUint16(answer + 2, 5);
+            header.setUint16(answer + 4, 1);
+            header.setUint16(answer + 10, alias.length);
+            response.set(alias, answer + 12);
+            answer += 12 + alias.length;
+        }
+        header.setUint16(answer, 0xc000 | (alias ? query.length + 12 : 12));
+        header.setUint16(answer + 2, reverse ? 12 : 1);
+        header.setUint16(answer + 4, 1);
+        header.setUint16(answer + 10, data.length);
+        response.set(data, answer + 12);
+    }
+    return {name, response};
+}
+
 describe('PSP HTTP on the infrastructure relay', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
@@ -22,7 +59,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
             const relay = connectToServer(server, {resolveName: (name: string, reverse: boolean) => {
                 requests.push(name);
                 if (reverse) return null;
-                if (name === 'guest.psp.test') return formatIPv4(serverIp);
+                if (['guest.psp.test', 'fallback.psp.test', 'silent.psp.test'].includes(name)) return formatIPv4(serverIp);
                 if (name === 'outside.psp.test') return '192.0.2.7';
                 return null;
             }});
@@ -372,8 +409,16 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     clientFixture.memory.getPointerStream(param, 16)!.writeStringz(address);
                     assert.equal(profile(0x5D63AA06, field, param), 0);
                 }
+                clientFixture.memory.sw(param, 1);
+                assert.equal(profile(0x5D63AA06, 8, param), 0);
+                const gateway = client.context.config.wlanProfile(0)!.ipv4!.gateway!;
+                for (const [field, address] of [[9, formatIPv4(serverIp)], [10, formatIPv4(gateway)]] as const) {
+                    clientFixture.memory.getPointerStream(param, 16)!.writeStringz(address);
+                    assert.equal(profile(0x5D63AA06, field, param), 0);
+                }
                 assert.equal(profile(0x4CB183A4, 0, 7), 0);
                 assert.equal(profileAddress(7, 5), '192.168.77.42');
+                assert.equal(profileAddress(7, 9), formatIPv4(serverIp));
                 apctl(0xCFB957C6, 7);
                 assert.equal(await settle(clientThread), 0);
                 clock.advanceMicroseconds(2_500_000);
@@ -386,6 +431,57 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.ok(staticAddress !== dynamicAddress);
                 assert.equal(apctl(0x2BEFDF23, 8, param), 0);
                 assert.equal(clientFixture.memory.getPointerStream(param, 16)!.readStringz(), '192.168.77.42');
+                assert.equal(apctl(0x2BEFDF23, 11, param), 0);
+                assert.equal(clientFixture.memory.getPointerStream(param, 16)!.readStringz(), formatIPv4(serverIp));
+
+                const hostLan = host.context.netManager.lan!;
+                const manualRequests: string[] = [];
+                const dnsSubscription = hostLan.onPacket.add(packet => {
+                    if (packet.protocol !== 'udp' || packet.port !== 53) return;
+                    const {name, response} = dnsResponse(packet.data, serverIp);
+                    manualRequests.push(name);
+                    assert.equal(packet.from, staticAddress);
+                    if (name === 'silent.psp.test' || name === 'stopped.psp.test') return;
+                    assert.ok(hostLan.send('udp', packet.from, 53, packet.sourcePort, response));
+                });
+                const resolver = (nid: number, ...args: number[]) => clientFixture.call('sceNetResolver', nid, ...args);
+                const result = param + 128;
+                assert.equal(resolver(0xF3370E61), 0);
+                assert.equal(resolver(0x244172AF, param, result + 128, 128), 0);
+                const resolverId = clientFixture.memory.lwu(param);
+                const lookUp = async (name: string) => {
+                    clientFixture.memory.getPointerStream(param, 128)!.writeStringz(name);
+                    resolver(0x224C5F44, resolverId, param, result, 1, 0);
+                    assert.equal(await settle(clientThread), 0);
+                    return clientFixture.memory.getPointerStream(result, 4)!.readUInt32BE();
+                };
+                const priorGatewayRequests = requests.length;
+                assert.equal(await lookUp('manual.psp.test'), serverIp);
+                assert.equal(await lookUp('alias.psp.test'), serverIp);
+                assert.equal(requests.length, priorGatewayRequests);
+                const reverse = '42.77.168.192.in-addr.arpa';
+                // The input to AtoN is a network-order address rather than a hostname.
+                clientFixture.memory.getPointerStream(param, 4)!.writeUInt32BE(staticAddress);
+                resolver(0x629E2FB7, resolverId, param, result, 128, 1, 0);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(clientFixture.memory.getPointerStream(result, 128)!.readStringz(), 'guest.psp.test');
+                assert.equal(await lookUp('fallback.psp.test'), serverIp);
+                clientFixture.memory.getPointerStream(param, 128)!.writeStringz('silent.psp.test');
+                resolver(0x224C5F44, resolverId, param, result, 1, 0);
+                await waitFor(() => manualRequests.includes('silent.psp.test'));
+                clock.advanceMicroseconds(1_010_000);
+                while (clock.runDue()) { }
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(clientFixture.memory.getPointerStream(result, 4)!.readUInt32BE(), serverIp);
+                clientFixture.memory.getPointerStream(param, 128)!.writeStringz('missing.psp.test');
+                resolver(0x224C5F44, resolverId, param, result, 1, 0);
+                assert.equal(await settle(clientThread), Errors.ERROR_NET_RESOLVER_INVALID_HOST);
+                clientFixture.memory.getPointerStream(param, 128)!.writeStringz('stopped.psp.test');
+                assert.equal(resolver(0x14C17EF9, resolverId, param, result, 1, 0), 0);
+                await waitFor(() => manualRequests.includes('stopped.psp.test'));
+                assert.equal(resolver(0x808F6063, resolverId), 0);
+                clock.advanceMicroseconds(1_010_000);
+                while (clock.runDue()) { }
                 const {request: staticRequest} = makeRequest('guest.psp.test', '/static-address');
                 http(0xBB70706F, staticRequest, 0, 0);
                 const staticPeer = await accept();
@@ -395,6 +491,13 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.ok((await receive(staticPeer)).startsWith('GET /static-address HTTP/1.1\r\n'));
                 respond(staticPeer, close);
                 assert.equal(await settle(clientThread), 0);
+                assert.equal(manualRequests.join(','), [
+                    'manual.psp.test', 'alias.psp.test', reverse, 'fallback.psp.test', 'silent.psp.test',
+                    'missing.psp.test', 'stopped.psp.test', 'guest.psp.test',
+                ].join(','));
+                assert.equal(requests.slice(priorGatewayRequests).join(','), 'fallback.psp.test,silent.psp.test');
+                dnsSubscription.cancel();
+                assert.equal(resolver(0x6138194A), 0);
                 assert.equal(inet(0x8D7284EA, staticPeer), 0);
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);

@@ -48,11 +48,19 @@ export class sceNetApctl {
         if (this.state === State.GotIp && this.context.netManager.lan?.lease) return this.connectedProfile?.proxy;
     }
 
+    get manualDnsServers() {
+        const ipv4 = this.connectedProfile?.ipv4;
+        if (ipv4?.manualDns) {
+            return [ipv4.primaryDns ?? 0, ipv4.secondaryDns ?? 0];
+        }
+    }
+
     getAddressInfo(code: ApctlAddressField, profileId?: number) {
         if (profileId !== undefined && (this.state !== State.GotIp || this.connectedProfileId !== profileId)) return;
         const lease = this.context.netManager.lan?.lease;
         if (!lease) return;
-        const address = [lease.ip, lease.mask, lease.gateway, lease.gateway, 0][code - ApctlAddressField.Ip];
+        const [primaryDns, secondaryDns] = this.manualDnsServers ?? [lease.gateway, 0];
+        const address = [lease.ip, lease.mask, lease.gateway, primaryDns, secondaryDns][code - ApctlAddressField.Ip];
         if (address !== undefined) return formatIPv4(address);
     }
 

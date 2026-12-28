@@ -66,7 +66,8 @@ describe('PSP network profile persistence', () => {
         it(`commits saved slots independently of temporary edits on the ${backend}`, async () => {
             const storage = await indexedDbOpenAsync(`test-wlan-profiles-${backend}`, 3, ['items']);
             const open = async () => storage;
-            const staticFields = [[5, '192.168.77.42'], [6, '255.255.255.0'], [7, '192.168.77.1']] as const;
+            const manualFields = [[5, '192.168.77.42'], [6, '255.255.255.0'], [7, '192.168.77.1'],
+                [9, '192.168.77.2'], [10, '192.168.77.1']] as const;
             await withGuestProfiles(interpreted, open, async guest => {
                 assert.equal(await guest.edit(0x072DEBF2, 4), 0);
                 guest.text('Saved access point');
@@ -81,7 +82,8 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.edit(0x5D63AA06, 4, output), Errors.ERROR_NETPARAM_BAD_PARAM);
                 guest.number(1);
                 assert.equal(await guest.edit(0x5D63AA06, 4, output), 0);
-                for (const [field, address] of staticFields) {
+                assert.equal(await guest.edit(0x5D63AA06, 8, output), 0);
+                for (const [field, address] of manualFields) {
                     guest.text(address);
                     assert.equal(await guest.edit(0xFC4516F3, field, output), 0);
                 }
@@ -92,6 +94,8 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.edit(0xFC4516F3, 0, output), 0);
                 guest.text('192.168.77.43');
                 assert.equal(await guest.edit(0x5D63AA06, 5, output), 0);
+                guest.text('192.168.77.3');
+                assert.equal(await guest.edit(0x5D63AA06, 9, output), 0);
             });
 
             await withGuestProfiles(interpreted, open, async guest => {
@@ -105,7 +109,9 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.readNumber(), 0);
                 assert.equal(await guest.get(4, 4), 0);
                 assert.equal(guest.readNumber(), 1);
-                for (const [field, address] of staticFields) {
+                assert.equal(await guest.get(4, 8), 0);
+                assert.equal(guest.readNumber(), 1);
+                for (const [field, address] of manualFields) {
                     assert.equal(await guest.get(4, field), 0);
                     assert.equal(guest.readText(), address);
                 }
