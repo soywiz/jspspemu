@@ -21,6 +21,7 @@ import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 import {normalizeOskText} from "../osk";
+import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
@@ -121,6 +122,7 @@ export class sceUtility {
     private osk?: OskDialog;
 	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
+    private gameInstall?: GameDataInstall;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
 	private latestNetParamId?: number;
@@ -163,13 +165,15 @@ export class sceUtility {
 	}
 
     private validateDialogRequest(pointer: Stream | null, validSizes: readonly number[], independent = false) {
-        if (!independent && (this.message || this.savedata || this.osk)) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (!independent && this.dialogBusy) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (!validSizes.includes(size)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
         if (size > pointer.available) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         return 0;
     }
+
+    private get dialogBusy() { return this.message || this.savedata || this.osk || this.gameInstall?.active; }
 
     // Validate the request headers for dialogs without a host implementation.
     private startUnavailableDialog(pointer: Stream | null, validSizes: readonly number[]) {
@@ -287,8 +291,50 @@ export class sceUtility {
     }
 
     @nativeFunction(0x24AC31EB, 150)
-    @U32 sceUtilityGamedataInstallInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x590, 0x598]);
+    @U32 sceUtilityGamedataInstallInitStart(@PTR pointer: Stream | null, @THREAD caller: Thread) {
+        const error = this.validateDialogRequest(pointer, [0x590, 0x598]);
+        if (error || !pointer) return error;
+        const header = pointer.clone();
+        const base = PspUtilityDialogCommon.struct.read(header);
+        const mode = header.readInt32();
+        const game = header.readString(13).split('\0', 1)[0];
+        header.skipThis(3);
+        const directory = game + header.readString(20).split('\0', 1)[0];
+        if (!game || !validGameInstallName(directory)) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        if (caller.state.insideInterrupt || !caller.state.IC || !caller.manager.dispatchEnabled) {
+            return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        }
+        const sfo = PspUtilitySavedataSFOParam.struct.read(header);
+        const install = this.gameInstall = new GameDataInstall(this.context, pointer, mode, savedataPath + directory,
+            directory, sfo, base.language, base.buttonSwap === ButtonPreference.JAP);
+        return install.prepare().then(result => {
+            if (result === 0) this.dialogType = DialogType.GameInstall;
+            return result;
+        });
+    }
+
+    @nativeFunction(0xB57E95D9, 150)
+    @U32 sceUtilityGamedataInstallGetStatus() {
+        if (this.dialogType !== DialogType.GameInstall) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.gameInstall?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0x4AECD179, 150)
+    @U32 sceUtilityGamedataInstallUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.GameInstall) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.gameInstall?.update(thread) ?? SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+    }
+
+    @nativeFunction(0x180F7B62, 150)
+    @U32 sceUtilityGamedataInstallAbort() {
+        if (this.dialogType !== DialogType.GameInstall) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.gameInstall?.abort() ?? SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+    }
+
+    @nativeFunction(0x32E32DCB, 150)
+    @U32 sceUtilityGamedataInstallShutdownStart() {
+        if (this.dialogType !== DialogType.GameInstall) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.gameInstall?.shutdown() ?? SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
     }
 
     @nativeFunction(0xC492F751, 150)
@@ -310,7 +356,6 @@ export class sceUtility {
     @nativeFunction(0xF88155F6, 150) // sceUtilityNetconfShutdownStart
     @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
     @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
-    @nativeFunction(0xB57E95D9, 150) // sceUtilityGamedataInstallGetStatus
     @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
     @nativeFunction(0xBDA7D894, 150) // sceUtilityHtmlViewerGetStatus
     @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
@@ -324,7 +369,7 @@ export class sceUtility {
 
     @nativeFunction(0x50C4CD57, 150)
     @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
-        if (this.savedata || this.message || this.osk) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (this.dialogBusy) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (size !== 1480 && size !== 1500 && size !== 1536) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -1193,7 +1238,7 @@ export class sceUtility {
 
     @nativeFunction(0x2AD8E239, 150)
     @U32 sceUtilityMsgDialogInitStart(@PTR pointer: Stream | null, @THREAD caller: Thread) {
-        if (this.message || this.savedata || this.osk) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (this.dialogBusy) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         if (!pointer || pointer.available < 4) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const size = pointer.clone().readUInt32();
         if (size !== 572 && size !== 580 && size !== 708) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_SIZE;
@@ -1527,7 +1572,7 @@ enum DialogStepEnum {
 	SHUTDOWN = 4,
 }
 
-enum DialogType { Savedata, Message, Osk }
+enum DialogType { Savedata, Message, Osk, GameInstall }
 
 enum OskResult { Unchanged, Cancelled, Changed }
 
