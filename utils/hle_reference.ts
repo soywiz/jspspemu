@@ -106,3 +106,9 @@ export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: str
         evidence: '',
     }}));
 }
+
+export function pendingHle(rows: ReturnType<typeof compareHle>, ledger: string) {
+    return applyHleReviews(rows, ledger).filter(row => row.local
+        ? row.review.status === 'Local placeholder' || row.review.status === 'Partial local behavior'
+        : row.candidate);
+}

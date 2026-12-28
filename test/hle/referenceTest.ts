@@ -1,5 +1,5 @@
 import {assert, describe, it} from "../@microtest";
-import {applyHleReviews, compareHle, readJpcsp, readPpsspp} from "../../utils/hle_reference";
+import {applyHleReviews, compareHle, pendingHle, readJpcsp, readPpsspp} from "../../utils/hle_reference";
 
 describe('HLE reference import tables', () => {
     it('matches registered libraries, shared tables and firmware aliases, ignoring comments and zero placeholders', () => {
@@ -56,5 +56,24 @@ describe('HLE reference import tables', () => {
         assert.equal(reviewed.find(row => row.nid === 0xff000002)!.review.status, 'Reference declares unimplemented');
         assert.equal(reviewed.find(row => row.nid === 0xff000003)!.review.status, 'Candidate awaiting review');
         assert.equal(rows[1].local, 'handler');
+    });
+
+    it('includes reviewed local placeholders and partial handlers in the pending list', () => {
+        const source = readJpcsp('user', [
+            '@HLEFunction(nid = 0x11) public int done() {}',
+            '@HLEFunction(nid = 0x12) public int stub() {}',
+            '@HLEFunction(nid = 0x13) public int missing() {}',
+            '@HLEUnimplemented @HLEFunction(nid = 0x14) public int partial() {}',
+            '@HLEUnimplemented @HLEFunction(nid = 0x15) public int unused() {}',
+        ].join('\n'));
+        const rows = compareHle([], source, (_, nid) => nid === 0x13 || nid === 0x15 ? undefined : 'handler');
+        const reviewed = pendingHle(rows, [
+            'Library\tNID\tStatus\tEvidence',
+            'user\t0x00000012\tLocal placeholder\tThe handler returns a fixed result.',
+            'user\t0x00000014\tPartial local behavior\tThe handler processes one of two formats.',
+        ].join('\n'));
+        assert.equal(reviewed.map(row => row.nid).join(','), '18,19,20');
+        assert.equal(reviewed[0].local, 'handler');
+        assert.equal(reviewed[1].local, null);
     });
 });
