@@ -1143,7 +1143,7 @@ export class CpuState extends Instruction {
 	}
 
 	fcr31_rm: number = 0;
-	private fcr31Exceptions = 0;
+	fcr31Exceptions = 0;
 	fcr31_cc: boolean = false;
 	fcr31_fs: boolean = false;
     private fpuCompareNextPC = -1;

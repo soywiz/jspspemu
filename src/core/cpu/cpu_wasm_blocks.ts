@@ -12,8 +12,8 @@ import type {KernelClock} from '../../hle/manager/kernelclock';
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
 const lo = 64, hi = 65, cc = 66, vectorCondition = 67, remaining = 68;
-const useScalarHelper = remaining + 1;
-const useVectorHelper = useScalarHelper + 1;
+const scalarMode = remaining + 1;
+const useVectorHelper = scalarMode + 1;
 const vfpuBase = useVectorHelper + 1;
 const sourceLatch = vfpuBase + 128;
 const pendingComparePc = sourceLatch + 4;
@@ -23,7 +23,8 @@ const vramWriteBase = useVramStores + 1, vramWriteMask = vramWriteBase + 1;
 const pendingSyscall = vramWriteMask + 1;
 const vfpuControl = pendingSyscall + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
-const scratchWords = vfpuControl + VFPU_CTRL.MAX;
+const scalarExceptions = vfpuControl + VFPU_CTRL.MAX;
+const scratchWords = scalarExceptions + 1;
 // After the register scratch and the GE's page flags, outside saved guest RAM.
 const mathTablesOffset = 8192;
 const mathTables = [reciprocalSegments, reciprocalSqrtSegments, squareRootSegments];
@@ -39,6 +40,8 @@ const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
 const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
+const scalarImport = trigImport + 1;
+const enum ScalarMode { Fast, Nearest, Host }
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
@@ -47,6 +50,13 @@ const biasedExponent = [Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I3
 const normalDotResult = [...biasedExponent, ...constant(minNormalExponent), Op.Sub,
     ...constant(0x7ff - minNormalExponent), Op.LtU];
 const f64Zero = [Op.F64Const, 0, 0, 0, 0, 0, 0, 0, 0];
+function float64Constant(value: number) {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setFloat64(0, value, true);
+    return [Op.F64Const, ...bytes];
+}
+const scalarMinNormal = float64Constant(2 ** -126);
+const scalarMaxFinite = float64Constant((2 - 2 ** -23) * 2 ** 127);
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 
@@ -1322,11 +1332,10 @@ class BlockEmitter {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
-        // Native f32 cannot honor directed rounding, flush or exception enables.
-        // CTC1 ends a block, so the choice holds across links and delay slots.
+        // CTC1 ends a block, so the rounding policy holds across links and delay slots.
         if (floats[op]) return [
-            ...this.read(useScalarHelper), Op.If, voidType,
-            ...transfer(Transfer.ScalarArithmetic, floats[op], constant(di.instruction.IDATA)),
+            ...this.read(scalarMode), Op.If, voidType,
+            ...constant(floats[op]), ...constant(di.instruction.IDATA), Op.Call, scalarImport + Number(this.shared),
             Op.Else,
             ...this.write(fd + 32, [
                 ...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), floats[op],
@@ -1632,6 +1641,69 @@ class BlockEmitter {
             ...get(0), Op.End,
         ];
     }
+
+    scalarArithmetic() {
+        const operation = 0, instructionWord = 1;
+        const left = 2, right = 3, exact = 4, rounded = 5, magnitude = 6;
+        const is = (operationCode: Op) => [...get(operation), ...constant(operationCode), Op.Eq];
+        const register = (shift: number) => [
+            ...get(instructionWord), ...constant(shift), Op.ShrU, ...constant(31), Op.And, ...constant(2), Op.Shl,
+        ];
+        const read = (shift: number) => [...register(shift), Op.F32Load, 2, ...this.offsets[32], Op.F64PromoteF32];
+        const fallback = [
+            ...constant(Transfer.ScalarArithmetic), ...get(operation), ...get(instructionWord), Op.Call, 2,
+            Op.Return,
+        ];
+        const flags = this.read(scalarExceptions);
+        const storeResult = [...register(6), ...get(exact), Op.F32DemoteF64, Op.F32Store, 2, ...this.offsets[32]];
+        return [
+            1, 5, f64,
+            ...this.read(scalarMode), ...constant(ScalarMode.Nearest), Op.Ne,
+            Op.If, voidType, ...fallback, Op.End,
+            ...read(11), ...put(left), ...read(16), ...put(right),
+            ...is(Op.F32Sub), Op.If, voidType, ...get(right), Op.F64Neg, ...put(right), Op.End,
+            ...is(Op.F32Div), Op.If, f64,
+                ...get(left), ...get(right), Op.F64Div,
+            Op.Else,
+                ...is(Op.F32Mul), Op.If, f64, ...get(left), ...get(right), Op.F64Mul,
+                Op.Else, ...get(left), ...get(right), Op.F64Add, Op.End,
+            Op.End,
+            ...put(exact),
+            // Exceptional results and values whose rounded form crosses the normal
+            // range need the same underflow, overflow and NaN handling as the interpreter.
+            ...get(exact), Op.F64Abs, Op.LocalTee, magnitude, ...scalarMinNormal, Op.F64Ge,
+            ...get(magnitude), ...scalarMaxFinite, Op.F64Le, Op.And, Op.Eqz,
+            Op.If, voidType,
+                // Binary32 operands cannot underflow to zero in binary64.
+                // These exact zeros keep their sign and clear only the cause bits.
+                ...get(exact), ...f64Zero, Op.F64Eq, Op.If, voidType,
+                    ...storeResult, ...this.write(scalarExceptions, [...flags, ...constant(0xfff), Op.And]), Op.Return,
+                Op.End,
+                ...fallback,
+            Op.End,
+            ...register(6), ...get(exact), Op.F32DemoteF64, Op.F64PromoteF32, Op.LocalTee, rounded,
+            Op.F32DemoteF64, Op.F32Store, 2, ...this.offsets[32],
+            ...this.write(scalarExceptions, [
+                ...flags, ...constant(0xfff), Op.And,
+                ...is(Op.F32Div), Op.If, i32,
+                    ...get(rounded), ...get(right), Op.F64Mul, ...get(left), Op.F64Ne,
+                Op.Else,
+                    ...get(exact), ...get(rounded), Op.F64Ne,
+                    // Addition can lose a tiny operand even at double precision.
+                    // In that case the rounded result is the other operand.
+                    ...get(operation), ...constant(Op.F32Mul), Op.LtU, Op.If, i32,
+                        ...get(rounded), ...get(left), Op.F64Eq, ...get(right), ...f64Zero, Op.F64Ne, Op.And,
+                        ...get(rounded), ...get(right), Op.F64Eq, ...get(left), ...f64Zero, Op.F64Ne, Op.And, Op.Or,
+                    Op.Else, ...constant(0), Op.End, Op.Or,
+                Op.End,
+                Op.If, i32,
+                    // Set the current cause and add the sticky flag when masked.
+                    ...flags, ...constant(0x80), Op.And, ...constant(5), Op.ShrU, ...constant(0x1004), Op.Xor,
+                Op.Else, ...constant(0), Op.End, Op.Or,
+            ]),
+            Op.End,
+        ];
+    }
 }
 
 function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, blocks: Block[], link = false) {
@@ -1643,9 +1715,10 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     // call it directly and only cross to JavaScript for a memory bus access.
     const emitsBlocks = blocks.length !== 0;
     const importsVramStore = shared && emitsBlocks;
-    const firstBlockFunction = importsVramStore ? 7 : 6;
+    const firstBlockFunction = importsVramStore ? 8 : 7;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
-        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig()];
+        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
+            emitter.scalarArithmetic()];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -1655,18 +1728,20 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32, 0x60, 2, i32, i32, 0]),
-        ...section(2, [5 + +importsVramStore + 3 * +emitsBlocks, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+        ...section(2, [5 + +importsVramStore + 4 * +emitsBlocks, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
             ...field('env'), ...field('transfer'), 0, 2,
             ...(importsVramStore ? [...field('env'), ...field('vramStore'), 0, 4] : []),
             ...(emitsBlocks ? [...field('env'), ...field('random'), 0, 4, ...field('env'), ...field('root'), 0, 1,
-                ...field('env'), ...field('trig'), 0, 1] : []),
+                ...field('env'), ...field('trig'), 0, 1,
+                ...field('env'), ...field('scalarArithmetic'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1] : [3, 4, 1, 1])]),
+        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4] : [3, 4, 1, 1, 4])]),
         ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
-            section(7, [shared ? 5 : 4, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
-                ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6])),
+            section(7, [shared ? 6 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
+                ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
+                ...field('scalarArithmetic'), 0, shared ? 8 : 7])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -1782,7 +1857,7 @@ export class WasmBlockCache {
             gpr: this.gpr, gpr_f: new Float32Array(ram.buffer, this.gpr.byteOffset, 32),
             fpr_i: this.fpr, fpr: floats,
             vfpr_i: vectorBits, vfpr: new Float32Array(ram.buffer, vectorBits.byteOffset, vectorBits.length),
-            vfprc: this.registers.subarray(vfpuControl, scratchWords),
+            vfprc: this.registers.subarray(vfpuControl, scalarExceptions),
             vfpuSourceLatch: this.registers.subarray(sourceLatch, pendingComparePc),
         };
         const scalar = new Instruction(0, 0);
@@ -1825,21 +1900,30 @@ export class WasmBlockCache {
                     case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
                     case Transfer.StoreWordLeft: memory.swl(value, reg ? this.gpr[reg] : 0); break;
                     case Transfer.StoreWordRight: memory.swr(value, reg ? this.gpr[reg] : 0); break;
+                    case Transfer.Truncate: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
-                        scalar.IDATA = value;
-                        const left = floats[scalar.fs], right = floats[scalar.ft];
-                        switch (reg) {
-                            case Op.F32Add: floats[scalar.fd] = state.fpuAdd(left, right); break;
-                            case Op.F32Sub: floats[scalar.fd] = state.fpuAdd(left, right, true); break;
-                            case Op.F32Mul: floats[scalar.fd] = state.fpuMul(left, right); break;
-                            case Op.F32Div: floats[scalar.fd] = state.fpuDiv(left, right); break;
+                        const trackFlags = this.registers[scalarMode] === ScalarMode.Nearest;
+                        if (trackFlags) state.fcr31Exceptions = this.registers[scalarExceptions];
+                        switch (op) {
+                            case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
+                            case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
+                            case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
+                            case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
+                            case Transfer.ScalarArithmetic: {
+                                scalar.IDATA = value;
+                                const left = floats[scalar.fs], right = floats[scalar.ft];
+                                switch (reg) {
+                                    case Op.F32Add: floats[scalar.fd] = state.fpuAdd(left, right); break;
+                                    case Op.F32Sub: floats[scalar.fd] = state.fpuAdd(left, right, true); break;
+                                    case Op.F32Mul: floats[scalar.fd] = state.fpuMul(left, right); break;
+                                    case Op.F32Div: floats[scalar.fd] = state.fpuDiv(left, right); break;
+                                }
+                                break;
+                            }
                         }
+                        if (trackFlags) this.registers[scalarExceptions] = state.fcr31Exceptions;
                         break;
                     }
-                    case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
-                    case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
-                    case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
-                    case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
                     case Transfer.Immediate:
                         state.vfpuWriteImmediate(reg, value);
                         this.registers[useVectorHelper] = 0;
@@ -1893,11 +1977,12 @@ export class WasmBlockCache {
         };
         this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        const {run, vramStore, random, root, trig} = new WebAssembly.Instance(module, this.imports).exports;
+        const {run, vramStore, random, root, trig, scalarArithmetic} = new WebAssembly.Instance(module, this.imports).exports;
         this.run = run as typeof this.run;
         env.random = random;
         env.root = root;
         env.trig = trig;
+        env.scalarArithmetic = scalarArithmetic;
         if (!this.usesMemoryBus) env.vramStore = vramStore;
     }
 
@@ -2153,7 +2238,9 @@ export class WasmBlockCache {
         r[lo] = state.LO;
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
-        r[useScalarHelper] = +!state.fastScalar;
+        const mode = state.fastScalar ? ScalarMode.Fast : state.fcr31_rm === 0 ? ScalarMode.Nearest : ScalarMode.Host;
+        r[scalarMode] = mode;
+        if (mode === ScalarMode.Nearest) r[scalarExceptions] = state.fcr31Exceptions;
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[useVramStores] = +(this.vramPages !== undefined && this.memory.canStoreVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
@@ -2162,6 +2249,7 @@ export class WasmBlockCache {
         try {
             next = this.run(pc, budget);
         } finally {
+            if (mode === ScalarMode.Nearest) state.fcr31Exceptions = r[scalarExceptions];
             this.publishVramStores();
             this.publishVectorComparison(state);
         }

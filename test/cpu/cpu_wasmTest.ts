@@ -28,6 +28,77 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('updates scalar FPU exception bits in Wasm for normal results and exact zeros', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const opcodes = [0, 1, 2, 3];
+        const inputs = [
+            [[0x3f800000, 0x00800000], [0x40000000, 0x40000000], [0x80000000, 0x80000000]],
+            [[0x3f800000, 0x00800000], [0x40000000, 0x3f800000], [0x3f800000, 0x3f800000]],
+            [[0x3f800001, 0x3f800001], [0x40000000, 0x40000000], [0x80000000, 0x3f800000]],
+            [[0x3f800000, 0x40400000], [0x40000000, 0x40000000], [0x3f800000, 0xff800000]],
+        ];
+        for (const op of opcodes) {
+            const pc = entry + op * 16;
+            memory.sw(pc, 0x46031080 | op); // add/sub/mul/div.s f2, f2, f3
+            memory.sw(pc + 4, 0x03e00008);
+            memory.sw(pc + 8, 0);
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+        let hostCalls = 0;
+        const fpu = state.fpuAdd, multiply = state.fpuMul, divide = state.fpuDiv;
+        state.fpuAdd = function (...args) { hostCalls++; return fpu.apply(this, args); };
+        state.fpuMul = function (...args) { hostCalls++; return multiply.apply(this, args); };
+        state.fpuDiv = function (...args) { hostCalls++; return divide.apply(this, args); };
+        for (const op of opcodes) for (const operand of inputs[op]) for (const enabled of [0, 0x80]) {
+            const pc = entry + op * 16;
+            const reset = () => {
+                state.setPC(pc);
+                state.fcr31 = 0x01810040 | enabled; // FS, CC, a prior cause and sticky flag.
+                state.fpr_i[2] = operand[0];
+                state.fpr_i[3] = operand[1];
+            };
+            reset();
+            interpretCpuInstruction(state);
+            const expected = [state.fpr_i[2], state.fcr31];
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, 3));
+            assert.equal([state.fpr_i[2], state.fcr31].join(), expected.join());
+            assert.equal(hostCalls, 0);
+        }
+    });
+
+    it('synchronizes scalar FPU exceptions across native operations and host fallbacks', async () => {
+        const {state} = setup([
+            0x46031100, // add.s f4, f2, f3 (inexact)
+            0x46001143, // div.s f5, f2, f0 (division by zero)
+            0x460011a4, // cvt.w.s f6, f2 (exact)
+            0x03e00008, // jr ra
+            0x460211c0, // add.s f7, f2, f2 (exact)
+        ]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const reset = () => {
+            state.setPC(entry);
+            state.fcr31 = 0x01810040;
+            state.fpr[0] = 0;
+            state.fpr[2] = 1;
+            state.fpr_i[3] = 0x00800000;
+        };
+        const result = () => [state.fcr31, state.PC, ...state.fpr_i.slice(4, 8)].join();
+        reset();
+        for (let i = 0; i < 5; i++) interpretCpuInstruction(state);
+        const expected = result();
+        reset();
+        assert.ok(blocks.execute(state, 5));
+        assert.equal(result(), expected);
+    });
+
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
