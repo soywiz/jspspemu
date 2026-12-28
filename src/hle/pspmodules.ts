@@ -23,6 +23,7 @@ import * as sceDisplay from './module/sceDisplay';
 import * as sceDmac from './module/sceDmac';
 import * as sceGe_user from './module/sceGe_user';
 import * as sceHeap from './module/sceHeap';
+import * as sceLed from './module/sceLed';
 import * as sceHprm from './module/sceHprm';
 import * as sceHttp from './module/sceHttp';
 import * as sceParseHttp from './module/sceParseHttp';
@@ -146,6 +147,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceDmac);
 	manager.registerModule(sceGe_user);
 	manager.registerModule(sceHeap);
+	manager.registerModule(sceLed);
 	manager.registerModule(sceHprm);
     manager.registerAlias('sceHprm_driver', 'sceHprm');
 	manager.registerModule(sceHttp);

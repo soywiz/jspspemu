@@ -27,6 +27,7 @@ import './hle/defltTest';
 import './hle/kernelDmaTest';
 import './hle/kernelNandTest';
 import './hle/kernelDebugTest';
+import './hle/ledTest';
 import './hle/hashRandomTest';
 import './hle/httpParsingTest';
 import './hle/sslPoolTest';
