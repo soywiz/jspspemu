@@ -133,7 +133,7 @@ sceMp3	0x732B042A	Reference placeholder	PPSSPP logs the MP3 end entry as unimple
 sceMp3	0x8AB81558	Reference placeholder	PPSSPP logs the MP3 start entry as unimplemented and changes no state.
 sceMp4	0x113E9E7B	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
 sceMp4	0x4ED4AB1E	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
-sceMp4	0xB4B400D1	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
+sceMp4	0xB4B400D1	Partial local behavior	Finds the sample at or before a 90 kHz presentation timestamp without changing the decode cursor or queued access units. Guest tests cover reordered AVC and AAC. Hardware boundary, rounding, and duplicate-timestamp behavior remain unverified.
 sceMeAudio	0x6AD33F60	Different firmware library	The export resolves in sceMeAudio_driver. Jpcsp lists it under the sceMeAudio Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeAudio_driver.html.
 sceMeAudio	0x81956A0B	Different firmware library	The export resolves in sceMeAudio_driver. Jpcsp lists it under the sceMeAudio Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeAudio_driver.html.
 sceMeAudio	0x9A9E21EE	Different firmware library	The export resolves in sceMeAudio_driver. Jpcsp lists it under the sceMeAudio Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeAudio_driver.html.

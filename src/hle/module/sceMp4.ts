@@ -52,6 +52,13 @@ interface Movie {
     reading?: boolean;
 }
 
+interface PresentationIndex {
+    end: number;
+    samples: {ticks: number; index: number}[];
+}
+
+const presentationIndexes = new WeakMap<Mp4Track, PresentationIndex>();
+
 export class sceMp4 {
     private initialized = false;
     private readonly movies = new Map<number, Movie>();
@@ -229,6 +236,36 @@ export class sceMp4 {
         track.reading = undefined;
         track.sendHeaders = true;
         return 0;
+    }
+
+    @nativeFunction(0xB4B400D1, 150)
+    @I32 sceMp4GetSampleNumWithTimeStamp(@U32 handle: number, @U32 trackAddress: number, @PTR timestamp: Stream | null) {
+        const track = this.movies.get(handle)?.tracks.get(trackAddress);
+        if (!track || !timestamp || timestamp.available < 8 || (timestamp.byteOffset & 3)) return Errors.ERROR_MP4_INVALID_VALUE;
+        const ticks = timestamp.readUInt32() * 0x100000000 + timestamp.readUInt32();
+        if (!Number.isSafeInteger(ticks)) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+        const media = track.video ?? track.audio;
+        let timeline = presentationIndexes.get(media);
+        if (!timeline) {
+            let end = 0;
+            const samples = media.samples.map((sample, index) => {
+                const ticks = mediaTicks(sample.pts, media);
+                end = Math.max(end, ticks + 1, mediaTicks(sample.pts + sample.duration, media));
+                return {ticks, index};
+            });
+            // Return the earliest decode index when several samples have the same timestamp.
+            samples.sort((a, b) => a.ticks - b.ticks || b.index - a.index);
+            timeline = {end, samples};
+            presentationIndexes.set(media, timeline);
+        }
+        if (ticks >= timeline.end) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+        let low = 0, high = timeline.samples.length;
+        while (low < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (timeline.samples[mid].ticks <= ticks) low = mid + 1;
+            else high = mid;
+        }
+        return low ? timeline.samples[low - 1].index : Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
     }
 
     @nativeFunction(0xF7C51EC1, 150)

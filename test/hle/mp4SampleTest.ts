@@ -210,6 +210,12 @@ describe('PSP MP4 sample imports', () => {
                     assert.equal(thread.inCallback, false);
                     return thread.state.V0 >>> 0;
                 };
+                const timestamp = info + 48;
+                const findSample = (ticks: number, high = 0) => {
+                    memory.sw(timestamp, high);
+                    memory.sw(timestamp + 4, ticks);
+                    return mp4(0xB4B400D1, movie, track, timestamp);
+                };
                 assert.equal(mp4(0x68651CBC), 0);
                 assert.equal(mp4(0xB1221EE7, movie, callbackArgs, scratch, 512), 0);
                 assert.equal(mp4(0x7ADFD01C, movie, 0x11, 0, 0, track), 0);
@@ -218,6 +224,17 @@ describe('PSP MP4 sample imports', () => {
 
                 memory.sw(info + 40, 0xAABBCCDD);
                 assert.equal(mp4(0xD8250B75, movie, track, 1), 0);
+                assert.equal(findSample(3002), SceKernelErrors.ERROR_MP4_INVALID_SAMPLE_NUMBER);
+                assert.equal(findSample(3003), 0);
+                assert.equal(findSample(6006), 2);
+                assert.equal(findSample(9008), 2);
+                assert.equal(findSample(9009), 1);
+                assert.equal(findSample(18018), 3);
+                assert.equal(findSample(183183), SceKernelErrors.ERROR_MP4_INVALID_SAMPLE_NUMBER);
+                assert.equal(findSample(9009, 1), SceKernelErrors.ERROR_MP4_INVALID_SAMPLE_NUMBER);
+                assert.equal(mp4(0xB4B400D1, movie, track, 0), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
+                assert.equal(mp4(0xB4B400D1, movie, track, timestamp + 1), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
+                assert.equal(mp4(0xB4B400D1, movie, track + 4, timestamp), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
                 assert.equal(mp4(0xF7C51EC1, movie, track, -1, info), 0);
                 assert.equal(memory.getPointerU32Array(info, 40).join(), '1,64,3936,0,3003,0,0,3003,0,9009');
                 assert.equal(memory.lwu(info + 40), 0xAABBCCDD);
@@ -231,6 +248,7 @@ describe('PSP MP4 sample imports', () => {
                 const bufferSize = mp4(0xBCA9389C, 0x11, 2, 2048, 0, 512);
                 assert.equal(mp4(0x9C8F4FC1, movie, track, scratch - 0x4000, bufferSize, 2, 2048, 0, 512), 0);
                 assert.equal(mp4(0x31BCD7E0, movie, track, 1), 1);
+                assert.equal(findSample(6006), 2);
                 assert.equal(mp4(0x503A3CBA, movie, track, au, info), 0);
                 assert.equal(memory.getPointerU32Array(info, 40).join(), '1,64,3936,0,3003,0,0,3003,0,9009');
                 assert.equal(memory.getPointerU32Array(au, 16).join(), '0,9009,0,3003');
@@ -244,6 +262,11 @@ describe('PSP MP4 sample imports', () => {
                 assert.equal(mp4(0x7ADFD01C, movie, 0x20, 0, 0, track), 0);
                 assert.equal(mp4(0x9CE6F5CF, movie, track, info), 0);
                 assert.equal(memory.getPointerU32Array(info + 8, 12).join(), '432,44100,2');
+                assert.equal(findSample(0), 0);
+                assert.equal(findSample(2089), 0);
+                assert.equal(findSample(2090), 1);
+                assert.equal(findSample(902089), 431);
+                assert.equal(findSample(902090), SceKernelErrors.ERROR_MP4_INVALID_SAMPLE_NUMBER);
                 const audioBufferSize = mp4(0xBCA9389C, 0x20, 2, 2048, 0, 512);
                 assert.equal(mp4(0x9C8F4FC1, movie, track, scratch - 0x4000, audioBufferSize, 2, 2048, 0, 512), 0);
                 assert.equal(mp4(0x31BCD7E0, movie, track, 2), 2);
@@ -263,6 +286,7 @@ describe('PSP MP4 sample imports', () => {
                 memory.sw(au + 20, 0);
                 assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_ERROR);
                 assert.equal(mp4(0x538C2057, movie), 0);
+                assert.equal(findSample(2090), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
             } finally {
                 emulator.stop();
                 resumeScheduler();
