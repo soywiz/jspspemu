@@ -133,6 +133,11 @@ interface LanTcpSession {
     transport?: RemotePtpConnection;
     cancelTimeout?: () => void;
     closing?: 'write' | 'all';
+    client?: {
+        request: Uint8Array;
+        receive: (bytes: Uint8Array) => void;
+        disconnect: () => void;
+    };
 }
 
 interface InetWait {
@@ -155,6 +160,7 @@ export class sceNetInet {
     private wakingWaiters = false;
     private nextLanSession = 1;
     private readonly lanSessions = new Map<string, LanTcpSession>();
+    private readonly lanTcpClientPorts = new Set<number>();
     private readonly lanDatagramClients = new Map<number, {
         lan: InetLan;
         receive: (packet: InetLanPacket) => void;
@@ -178,9 +184,9 @@ export class sceNetInet {
                     return;
                 }
             }
-            if (!this.initialized) return;
-            if (packet.protocol === 'tcp') this.receiveLanTcp(lan, packet);
-            else {
+            if (packet.protocol === 'tcp') {
+                if (this.initialized || this.lanTcpClientPorts.size) this.receiveLanTcp(lan, packet);
+            } else if (this.initialized) {
                 const target = this.matchingSocket(SOCK_DGRAM, lan.lease.ip, packet.port);
                 if (target) this.enqueueDatagram(target, {ip: packet.from, port: packet.sourcePort}, packet.data.slice().buffer);
             }
@@ -213,6 +219,26 @@ export class sceNetInet {
         return {port, close: () => {
             if (this.lanDatagramClients.get(port) === client) this.lanDatagramClients.delete(port);
         }};
+    }
+
+    openLanTcpClient(lan: InetLan, ip: number, port: number, request: Uint8Array,
+        receive: (bytes: Uint8Array) => void, disconnect: () => void) {
+        if (this.context.netManager.lan !== lan || !lan.lease || !lan.isOnNetwork(ip) || lan.isBroadcast(ip) ||
+            this.lanTcpClientPorts.size >= SOCKET_LIMIT) return;
+        const socket = this.createSocket(SOCK_STREAM);
+        const localPort = this.allocatePort(SOCK_STREAM, lan.lease.ip);
+        socket.bound = {ip: lan.lease.ip, port: localPort};
+        socket.peer = {ip, port};
+        socket.connectPending = true;
+        const session = this.registerLanTcp(lan, socket, this.nextLanSession++ >>> 0);
+        session.client = {request, receive, disconnect};
+        this.lanTcpClientPorts.add(localPort);
+        this.sendLanTcp(session, PtpMessage.Open, socket.receiveBuffer);
+        return (reset: boolean) => {
+            if (socket.lanTcp !== session) return;
+            this.sendLanTcp(session, PtpMessage.Close, reset ? 2 : 0);
+            this.releaseLanTcp(session, reset, false);
+        };
     }
 
     @nativeFunction(0x17943399, 150)
@@ -438,8 +464,13 @@ export class sceNetInet {
         do {
             port = this.nextPort;
             this.nextPort = port === 65535 ? 49152 : port + 1;
-        } while (this.matchingSocket(type, ip, port) || (type === SOCK_DGRAM && this.lanDatagramClients.has(port)));
+        } while (this.matchingSocket(type, ip, port) || this.hasLanClientPort(type, port));
         return port;
+    }
+
+    private hasLanClientPort(type: number, port: number) {
+        return type === SOCK_DGRAM ? this.lanDatagramClients.has(port) :
+            type === SOCK_STREAM && this.lanTcpClientPorts.has(port);
     }
 
     private isLoopback(ip: number) {
@@ -506,7 +537,7 @@ export class sceNetInet {
         if (!address || (address.ip !== 0 && !this.isLoopback(address.ip) && address.ip !== this.context.netManager.lan?.lease?.ip)) {
             return this.fail(thread, EADDRNOTAVAIL);
         }
-        if (socket.type === SOCK_DGRAM && !this.isLoopback(address.ip) && this.lanDatagramClients.has(address.port)) {
+        if (!this.isLoopback(address.ip) && this.hasLanClientPort(socket.type, address.port)) {
             return this.fail(thread, EADDRINUSE);
         }
         for (const other of this.sockets.values()) {
@@ -641,9 +672,21 @@ export class sceNetInet {
         session.cancelTimeout?.();
         session.cancelTimeout = undefined;
         session.transport = new RemotePtpConnection(socket.receiveBuffer, Math.min(capacity, SOCKET_BUFFER_LIMIT),
-            this.context.threadManager.clock, (message, data) => this.sendLanTcp(session, message, data), () => this.wakeWaiters());
+            this.context.threadManager.clock, (message, data) => this.sendLanTcp(session, message, data), () => {
+                this.deliverLanTcpClient(session);
+                this.wakeWaiters();
+            });
         socket.endpoint = session.transport.endpoint;
         socket.connectPending = false;
+        if (session.client) session.transport.write(session.client.request);
+    }
+
+    private deliverLanTcpClient(session: LanTcpSession) {
+        const {client, transport} = session;
+        if (!client || !transport?.endpoint.buffered) return;
+        const data = transport.endpoint.read(transport.endpoint.buffered, false, 1)!;
+        transport.read(data.length);
+        client.receive(data);
     }
 
     private receiveLanTcp(lan: InetLan, packet: InetLanPacket) {
@@ -653,7 +696,7 @@ export class sceNetInet {
         const peer = {ip: packet.from, port: packet.sourcePort};
         const session = this.lanSessions.get(this.lanTcpKey(peer, packet.port, id));
         if (message === PtpMessage.Open) {
-            if (session) return;
+            if (session || !this.initialized) return;
             const ip = lan.lease!.ip;
             const listener = Array.from(this.sockets.values()).find(socket =>
                 socket.type === SOCK_STREAM && socket.listener && socket.bound?.port === packet.port &&
@@ -681,7 +724,7 @@ export class sceNetInet {
                     case PtpMessage.Close:
                         if (value === 2) this.releaseLanTcp(session, true);
                         else transport.endReceive(() => {
-                            if (value === 1) transport.endpoint.endOfStream = true;
+                            if (value === 1 && !session.client) transport.endpoint.endOfStream = true;
                             else this.releaseLanTcp(session, false);
                             this.wakeWaiters();
                         });
@@ -706,13 +749,20 @@ export class sceNetInet {
         if (closing === 'all') this.releaseLanTcp(session, false);
     }
 
-    private releaseLanTcp(session: LanTcpSession, reset: boolean) {
+    private releaseLanTcp(session: LanTcpSession, reset: boolean, notifyClient = true) {
+        const {client, transport} = session;
         this.lanSessions.delete(session.key);
         session.cancelTimeout?.();
         session.socket.connectPending = false;
         session.socket.lanTcp = undefined;
-        session.transport?.close();
+        if (client) this.lanTcpClientPorts.delete(session.localPort);
+        if (client && notifyClient && !reset && transport?.endpoint.buffered) {
+            client.receive(transport.endpoint.read(transport.endpoint.buffered, false, 1)!);
+        }
+        session.client = undefined;
+        transport?.close();
         if (reset && session.socket.endpoint) session.socket.endpoint.reset = true;
+        if (notifyClient) client?.disconnect();
     }
 
     private connectStream(id: number, socket: InetSocket, address: InetAddress, thread: Thread) {

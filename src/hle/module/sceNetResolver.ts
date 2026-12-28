@@ -2,7 +2,7 @@
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {makeDnsQuery, readDnsReply} from '../manager/inet_dns';
+import {exchangeDnsTcp, makeDnsQuery, readDnsReply} from '../manager/inet_dns';
 import {formatIPv4, type InetLan} from '../manager/inet_lan';
 import type {KernelClock} from '../manager/kernelclock';
 import type {Thread} from '../manager/thread';
@@ -207,7 +207,17 @@ export class sceNetResolver {
 			const client = inet.openLanDatagramClient(lan, packet => {
 				if (packet.from !== server || packet.sourcePort !== 53) return;
 				const reply = readDnsReply(packet.data, query);
-				if (reply?.retry) attempt();
+				if (reply && 'retry' in reply && reply.truncated) {
+					cancelTransport?.();
+					cancelTransport = exchangeDnsTcp(inet, lan, server, query, response => {
+						if (response && 'value' in response) finish(response.value);
+						else {
+							clear();
+							timer = clock.schedule(0, attempt);
+						}
+					});
+					if (!cancelTransport) attempt();
+				} else if (reply && 'retry' in reply) attempt();
 				else if (reply && 'value' in reply) finish(reply.value);
 			}, finish);
 			cancelTransport = client?.close;

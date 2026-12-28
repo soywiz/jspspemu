@@ -1,10 +1,12 @@
-import {formatIPv4} from './inet_lan';
+import type {sceNetInet} from '../module/sceNetInet';
+import {formatIPv4, type InetLan} from './inet_lan';
 
 const dnsA = 1;
 const dnsCname = 5;
 const dnsPtr = 12;
 const dnsInternet = 1;
 const headerSize = 12;
+const maxTcpMessageSize = 65535;
 
 export function makeDnsQuery(id: number, hostname: string, reverse: boolean) {
     const name = reverse ? hostname.split('.').reverse().join('.') + '.in-addr.arpa' :
@@ -52,15 +54,18 @@ function readName(packet: Uint8Array, offset: number) {
     }
 }
 
-export function readDnsReply(packet: Uint8Array, query: NonNullable<ReturnType<typeof makeDnsQuery>>) {
-    if (packet.length < headerSize || packet.length > 4096) return;
+type DnsQuery = NonNullable<ReturnType<typeof makeDnsQuery>>;
+type DnsReply = {retry: true; truncated?: true} | {value: string | null};
+
+export function readDnsReply(packet: Uint8Array, query: DnsQuery, limit = 4096): DnsReply | undefined {
+    if (packet.length < headerSize || packet.length > limit) return;
     const data = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
     const flags = data.getUint16(2);
     if (data.getUint16(0) !== query.id || (flags & 0xf800) !== 0x8000 || data.getUint16(4) !== 1) return;
     const question = readName(packet, headerSize);
     if (!question || question.text !== query.name || question.next + 4 > packet.length ||
         data.getUint16(question.next) !== query.type || data.getUint16(question.next + 2) !== dnsInternet) return;
-    if (flags & 0x0200) return {retry: true};
+    if (flags & 0x0200) return {retry: true, truncated: true};
     const code = flags & 0xf;
     if (code === 3) return {value: null}; // NXDOMAIN.
     if (code !== 0) return {retry: true};
@@ -97,4 +102,43 @@ export function readDnsReply(packet: Uint8Array, query: NonNullable<ReturnType<t
         name = next;
     }
     return {value: null};
+}
+
+export function exchangeDnsTcp(inet: sceNetInet, lan: InetLan, server: number, query: DnsQuery,
+    done: (reply?: DnsReply) => void) {
+    const request = new Uint8Array(2 + query.packet.length);
+    new DataView(request.buffer).setUint16(0, query.packet.length);
+    request.set(query.packet, 2);
+    let response: Uint8Array | undefined;
+    let responseOffset = 0;
+    let lengthBytes = 0;
+    let length = 0;
+    let finished = false;
+    const finish = (reply?: DnsReply) => {
+        if (finished) return;
+        finished = true;
+        close?.(reply === undefined);
+        done(reply);
+    };
+    const close = inet.openLanTcpClient(lan, server, 53, request, data => {
+        if (finished) return;
+        let offset = 0;
+        while (lengthBytes < 2 && offset < data.length) {
+            length = (length << 8) | data[offset++];
+            lengthBytes++;
+        }
+        if (lengthBytes < 2) return;
+        if (length < headerSize) return finish();
+        response ??= new Uint8Array(length);
+        const available = Math.min(data.length - offset, response.length - responseOffset);
+        response.set(data.subarray(offset, offset + available), responseOffset);
+        responseOffset += available;
+        if (responseOffset === response.length) finish(readDnsReply(response, query, maxTcpMessageSize));
+    }, () => finish());
+    if (!close) return;
+    return () => {
+        if (finished) return;
+        finished = true;
+        close(true);
+    };
 }
