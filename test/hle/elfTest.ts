@@ -675,6 +675,45 @@ describe('elf', () => {
             }
         });
 
+        it(`calls the original PSP guest procedure through a SystemCtrl trampoline on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, state, modules, call} = syscallFixture(interpreted, context);
+            const base = 0x08900000, patch = base + 0x40, original = base + 0x70;
+            const replacement = base + 0xc0, procedure = base + 0xe0;
+            const image = guestImage(base);
+            image.sliceFrom(0x1b0).writeUInt32(0x10000000).writeUInt32(0); // beq zero, zero, next
+            image.sliceFrom(0x1c0).writeUInt32(0x03e00008).writeUInt32(0x2402006b); // jr ra, li v0, 0x6b
+            image.sliceFrom(0x1e0).writeUInt32(0x00851021).writeUInt32(0x24420002) // addu v0, a0, a1; addiu v0, v0, 2
+                .writeUInt32(0x03e00008).writeUInt32(0x24420001); // jr ra, addiu v0, v0, 1
+            const loader = new PspElfLoader(memory, context.memoryManager, modules, state.syscallManager);
+            const id = loader.load(image.sliceFrom(0));
+            const run = (address: number) => {
+                state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                state.setPC(address);
+                state.setGPR(4, 3);
+                state.setGPR(5, 4);
+                try { CpuExecutor.executeAtPC(state, performance.now() + 30); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                assert.equal(state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+                return state.V0 >>> 0;
+            };
+            const hook = (library: string, address: number, entry = patch) => call(library, 0xDB39A3EC, entry, address, replacement, original);
+            try {
+                assert.equal(run(procedure), 10);
+                assert.equal(hook('SystemCtrlForKernel', procedure, procedure + 4), 0xffffffff);
+                assert.equal(hook('SystemCtrlForKernel', base + 0xb0), 0xffffffff);
+                assert.equal(call('SystemCtrlForUser', 0xDB39A3EC, patch, procedure, replacement, original | 0x80000000), 0xffffffff);
+                assert.equal(memory.lwu(procedure), 0x00851021);
+                assert.equal(hook('SystemCtrlForUser', procedure), 0);
+                assert.equal(memory.lwu(original), patch);
+                assert.equal(run(procedure), 0x6b);
+                assert.equal(run(patch), 10);
+            } finally {
+                modules.unregisterGuestModule(id);
+                loader.release();
+            }
+        });
+
         it(`loads a plain PRX from both kernel buffer ABIs on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const emulator = new Emulator();

@@ -224,7 +224,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(SysclibForUser);
 	manager.registerModule(SystemCtrlForKernel);
 	manager.registerAlias('SystemCtrlForUser', 'SystemCtrlForKernel', [0x159AF5CC, 0x16C3B7EE, 0x17691875, 0x1C90BECB, 0x1DDDAD0C,
-		0x22A45DB7, 0x2D10FB28, 0x31C6160D, 0x5A35C948, 0x70B92B45, 0x72F47790, 0xABEF849B, 0xB00B1E55, 0xBA21998E, 0xBC939DC1]);
+		0x22A45DB7, 0x2D10FB28, 0x31C6160D, 0x5A35C948, 0x70B92B45, 0x72F47790, 0xABEF849B, 0xB00B1E55, 0xBA21998E, 0xBC939DC1, 0xDB39A3EC]);
 	manager.registerReexports('ArkCtrl', 'SystemCtrlForKernel', [0xB00B1E55]);
 	manager.registerReexports('SystemCtrlForKernel', 'SysclibForUser', [0xA65E8BC4]);
 	manager.registerModule(SysMemUserForUser);

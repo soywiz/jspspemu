@@ -1,5 +1,7 @@
 import {NativeFunction, type CpuState, type IEmulatorContext} from '../../core/cpu/cpu_core';
+import {CpuInstructions} from '../../core/cpu/cpu_instructions';
 import {DataCacheOperation} from '../../core/cpu_data_cache';
+import {Memory} from '../../core/memory';
 import type {EmulatorContext} from '../../emu/context';
 import {registerStateCallback} from '../../global/state_callback';
 import {OutOfMemoryError} from '../manager/memory';
@@ -25,6 +27,11 @@ const isoTypeOffset = 9;
 const isoPathOffset = 10;
 const umdPathSize = 256;
 const guestSyscallLimit = 8;
+
+function guestJump(from: number, to: number) {
+    if (((from + 4) >>> 28) !== (to >>> 28)) return;
+    return 0x08000000 | ((to >>> 2) & 0x03ffffff);
+}
 
 export class SystemCtrlForKernel {
     private static readonly finishGuestSyscall = registerStateCallback('systemctrl.finishGuestSyscall',
@@ -273,13 +280,60 @@ export class SystemCtrlForKernel {
             if (syscall === undefined) return -3;
             delay = (syscall << 6) | 0x0c;
         } else {
-            if (((stub + 4) >>> 28) !== (target >>> 28)) return -1;
-            instruction = 0x08000000 | ((target >>> 2) & 0x03ffffff); // j target
+            const jump = guestJump(stub, target);
+            if (jump === undefined) return -1;
+            instruction = jump;
         }
         memory.sw(stub, instruction);
         memory.sw(stub + 4, delay);
         memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, stub, 8);
         state.icache.invalidateGuestRange(stub, 8);
+        return 0;
+    }
+
+    @nativeFunction(0xDB39A3EC, 150)
+    @I32 sctrlHENHijackFunction(@U32 patch: number, @U32 procedure: number, @U32 replacement: number,
+        @U32 originalPointer: number, @CPUSTATE state: CpuState) {
+        const kernel = !!(procedure & 0x80000000);
+        if (kernel && !state.thread?.isKernelMode) return -1;
+        const trampoline = kernel ? (patch | 0x80000000) >>> 0 : patch;
+        const target = kernel ? (replacement | 0x80000000) >>> 0 : replacement;
+        const {memory} = state;
+        const ranges = [[trampoline, 20], [procedure, 12], [target, 4], [originalPointer, 4]];
+        if (ranges.some(([address, size]) => (address & 3) || !memory.isValidRange(address, size) ||
+            ((address & 0x80000000) && !state.thread?.isKernelMode))) return -1;
+        const physical = ranges.map(([address, size]) => [address & Memory.MASK, size]);
+        if (physical.some(([start, size], index) => physical.slice(index + 1).some(([other, length]) =>
+            start < other + length && other < start + size))) return -1;
+
+        const owner = this.context.moduleManager.findGuestModuleIdBySegment(procedure);
+        if (owner === undefined || this.context.moduleManager.findGuestModuleIdBySegment(procedure + 8) !== owner) return -1;
+        const redirect = guestJump(procedure, target);
+        const resume = guestJump(trampoline + 12, procedure + 8);
+        if (redirect === undefined || resume === undefined) return -1;
+        const first = memory.lwu(procedure);
+        const second = memory.lwu(procedure + 4);
+        try {
+            for (const word of [first, second]) {
+                const instruction = CpuInstructions.instance.findByData(word);
+                if (instruction.isJumpOrBranch || instruction.isSyscall || instruction.isBreak || instruction.name === 'eret') return -1;
+            }
+        } catch {
+            return -1;
+        }
+
+        memory.sw(trampoline, first);
+        memory.sw(trampoline + 4, second);
+        memory.sw(trampoline + 8, 0);
+        memory.sw(trampoline + 12, resume);
+        memory.sw(trampoline + 16, 0);
+        memory.sw(procedure, redirect);
+        memory.sw(procedure + 4, 0);
+        memory.sw(originalPointer, trampoline);
+        memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, trampoline, 20);
+        memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, procedure, 8);
+        state.icache.invalidateGuestRange(trampoline, 20);
+        state.icache.invalidateGuestRange(procedure, 8);
         return 0;
     }
 
