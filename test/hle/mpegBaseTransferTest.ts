@@ -99,5 +99,59 @@ describe('MPEG base transfers', () => {
                 assert.equal(memory.lwu(output), 0xcccccccc);
             } finally { emulator.stop(); }
         });
+
+        it(`copies tiled decoder output into separate Y, Cb and Cr planes on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const descriptor = 0x08830000, source = descriptor + 0x100, output = descriptor + 0x2000;
+                const width = 48, height = 32, slot = 0x200;
+                const sizes = [512, 256, 512, 256, 256, 128, 256, 128];
+                const order = [0, 2, 4, 6, 1, 3, 5, 7];
+                memory.sw(descriptor, width);
+                memory.sw(descriptor + 4, height);
+                for (const [index, plane] of order.entries()) {
+                    const address = plane % 2 ? 0x00180000 + plane * slot : source + plane * slot;
+                    const bytes = Uint8Array.from({length: sizes[plane]}, (_, offset) =>
+                        plane < 4 ? 0x20 + plane * 8 + Math.floor(offset / 16) % 8 :
+                            0x10 + plane * 8 + Math.floor(offset / 16) % 8 + (offset & 1) * 0x60);
+                    if (plane % 2) emulator.context.mediaEngine.writeLocalRam(address, bytes);
+                    else memory.writeUint8Array(address, bytes);
+                    memory.sw(descriptor + 12 + index * 4, address);
+                }
+                const lumaSize = width * height, chromaSize = lumaSize / 4;
+                const cb = output + lumaSize + 4, cr = cb + chromaSize + 4;
+                memory.sw(descriptor + 44, output);
+                memory.sw(descriptor + 48, cb);
+                memory.sw(descriptor + 52, cr);
+                memory.memset(output, 0xcc, cr + chromaSize + 4 - output);
+                assert.equal(call('sceVideocodec', 0xD95C24D5, descriptor, 0), 0);
+                const y = memory.getPointerU8Array(output, lumaSize);
+                for (let row = 0; row < height; row++) {
+                    for (let x = 0; x < width; x++) {
+                        assert.equal(y[row * width + x], 0x20 + ((row % 2) * 2 + ((x >> 4) & 1)) * 8 + (row >> 1) % 8);
+                    }
+                }
+                for (const [address, component] of [[cb, 0], [cr, 0x60]]) {
+                    const uv = memory.getPointerU8Array(address, chromaSize);
+                    for (let row = 0; row < height / 2; row++) {
+                        for (let x = 0; x < width / 2; x++) {
+                            assert.equal(uv[row * (width / 2) + x],
+                                0x30 + ((row % 2) * 2 + ((x >> 3) & 1)) * 8 + (row >> 1) % 8 + component);
+                        }
+                    }
+                    assert.equal(memory.lbu(address + chromaSize), 0xcc);
+                }
+                assert.equal(memory.lbu(output + lumaSize), 0xcc);
+                memory.sw(descriptor + 52, 0);
+                memory.memset(output, 0xcc, lumaSize);
+                assert.equal(call('sceVideocodec', 0xD95C24D5, descriptor, 0), 0xffffffff);
+                assert.ok(y.every(byte => byte === 0xcc));
+                memory.sw(descriptor, width - 1);
+                assert.equal(call('sceVideocodec', 0xD95C24D5, descriptor, 0), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+            } finally { emulator.stop(); }
+        });
     }
 });

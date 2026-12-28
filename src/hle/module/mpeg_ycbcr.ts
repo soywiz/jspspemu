@@ -3,7 +3,7 @@ import type {AvcFrame} from '../../core/openh264';
 
 const HEADER_SIZE = 128;
 
-function planeSizes(width: number, height: number) {
+export function avcTileSizes(width: number, height: number) {
     const even = Math.ceil(width / 32) * height * 8;
     const odd = Math.floor(width / 32) * height * 8;
     return [even, odd, even, odd, even >> 1, odd >> 1, even >> 1, odd >> 1];
@@ -31,7 +31,7 @@ export function initAvcYCbCr(memory: Memory, address: number, width: number, hei
         for (let i = 0; i < 8; i++) pointers.writeUInt32(2);
         return true;
     }
-    const sizes = planeSizes(width, height);
+    const sizes = avcTileSizes(width, height);
     let plane = address + HEADER_SIZE;
     for (const index of [0, 2, 4, 6, 1, 3, 5, 7]) {
         pointers.sliceFrom(index * 4).writeUInt32(plane);
@@ -45,7 +45,7 @@ function getPlanes(memory: Memory, address: number, width: number, height: numbe
     const descriptor = memory.getPointerStream(address + 16, 32)!;
     const planes: Uint8Array[] = [];
     const pointers: number[] = [];
-    for (const size of planeSizes(width, height)) {
+    for (const size of avcTileSizes(width, height)) {
         const pointer = descriptor.readUInt32();
         if (size && (!memory.isValidAddress(pointer) || memory.availableAfterAddress(pointer) < size)) return;
         planes.push(size ? memory.getPointerU8Array(pointer, size) : new Uint8Array(0));
@@ -136,6 +136,10 @@ function planarPicture(memory: Memory, address: number, pictures: AvcFrame[]) {
     if (!getAvcYCbCrSize(width, height)) return;
     const buffers = getPlanes(memory, address, width, height);
     if (!buffers) return;
+    return {width, height, yuv: untileAvcYCbCr(buffers.planes, width, height)};
+}
+
+export function untileAvcYCbCr(planes: readonly Uint8Array[], width: number, height: number) {
     const y = new Uint8Array(width * height);
     const cb = new Uint8Array(y.length >> 2), cr = new Uint8Array(y.length >> 2);
     // Read guest-owned mode 1 tiles, including any edits since decode.
@@ -143,12 +147,12 @@ function planarPicture(memory: Memory, address: number, pictures: AvcFrame[]) {
         const column = (tile >> 4) & 1;
         const offset = (tile >> 5) * (height >> 1) * 16;
         for (let row = 0; row < height; row++) {
-            const plane = buffers.planes[column + (row & 1) * 2];
+            const plane = planes[column + (row & 1) * 2];
             const src = offset + (row >> 1) * 16;
             y.set(plane.subarray(src, src + 16), row * width + tile);
         }
         for (let row = 0; row < height >> 1; row++) {
-            const plane = buffers.planes[4 + column + (row & 1) * 2];
+            const plane = planes[4 + column + (row & 1) * 2];
             const src = (offset >> 1) + (row >> 1) * 16;
             const dst = (row * width + tile) >> 1;
             for (let i = 0; i < 8; i++) {
@@ -157,7 +161,7 @@ function planarPicture(memory: Memory, address: number, pictures: AvcFrame[]) {
             }
         }
     }
-    return {width, height, yuv: {y, cb, cr}};
+    return {y, cb, cr};
 }
 
 export function exportAvcYuv420(memory: Memory, destination: number, source: number, pictures: AvcFrame[]) {

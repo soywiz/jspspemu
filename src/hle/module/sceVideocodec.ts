@@ -10,6 +10,7 @@ import type {MemoryPartition} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {I32, THREAD, U32, nativeFunction} from '../utils';
 import {registerStateTypes} from "../../global/state_callback";
+import {avcTileSizes, untileAvcYCbCr} from './mpeg_ycbcr';
 
 const contextMagic = 0x05100601;
 const contextSize = 0x60;
@@ -79,6 +80,35 @@ export class sceVideocodec {
         if (!memory.isValidRange(address, contextSize)) return -1;
         memory.writeInt32(address + 4, 0x78);
         return this.wait(thread, 94);
+    }
+
+    @nativeFunction(0xD95C24D5, 150)
+    @I32 sceVideocodecCopyYCbCr(@U32 address: number, @I32 _type: number) {
+        const {memory, mediaEngine} = this.context;
+        if (!memory.isValidRange(address, 56)) return -1;
+        const width = memory.readUInt32(address), height = memory.readUInt32(address + 4);
+        if (!width || !height || width > 720 || height > 576 || ((width | height) & 15)) {
+            return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        }
+        const sizes = avcTileSizes(width, height);
+        // The copy descriptor groups left and right columns instead of alternating them.
+        const order = [0, 2, 4, 6, 1, 3, 5, 7];
+        const planes: Uint8Array[] = [];
+        for (const [index, plane] of order.entries()) {
+            const pointer = memory.readUInt32(address + 12 + index * 4);
+            const size = sizes[plane];
+            const data = !size ? new Uint8Array(0) : memory.isValidRange(pointer, size) ? memory.readBytes(pointer, size) :
+                pointer ? mediaEngine.readLocalRam(pointer, size) : undefined;
+            if (!data) return -1;
+            planes[plane] = data;
+        }
+        const lumaSize = width * height, chromaSize = lumaSize >> 2;
+        const destination = [memory.readUInt32(address + 44), memory.readUInt32(address + 48), memory.readUInt32(address + 52)];
+        if (!memory.isValidRange(destination[0], lumaSize) ||
+            !memory.isValidRange(destination[1], chromaSize) || !memory.isValidRange(destination[2], chromaSize)) return -1;
+        const {y, cb, cr} = untileAvcYCbCr(planes, width, height);
+        for (const [index, data] of [y, cb, cr].entries()) memory.writeUint8Array(destination[index], data);
+        return 0;
     }
 
     private wait(thread: Thread, microseconds: number) {
