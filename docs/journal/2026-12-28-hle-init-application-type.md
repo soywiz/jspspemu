@@ -8,6 +8,7 @@
 
 - The targeted suite first passed 16/26. The guest import returned the old constant for VSH, updater, app, and POPS launch cases. With the new lookup, all 26 tests passed. The JIT and interpreter fixtures cover firmware API values through the actual import, a frontend launch at a guest `flash0:` path, the existing PBP and UMD boot paths, and executable replacement via SystemCtrl. The SystemCtrl cases start the pinned `simple.prx`, check metadata during startup and after cleanup, and verify its `Hello world!` output. They use plain PSP code under the requested launch metadata.
 - Build passed with 1,104 unit tests and 12 web server checks. `modules/loadexec/loader`, `modules/startoptions/startoptions`, `sysmem/freesize`, `power/power`, `umd/io/umd_io`, and `umd/callbacks/umd` passed on JIT, interpreter, and Wasm.
+- All 808 JIT integration tests passed on Deno 2.9.9 with macOS WebGPU. The six shards passed 241/241, 114/114, 114/114, 113/113, 113/113, and 113/113.
 - The pinned audit reports 419 reviewed pending rows, including 390 unregistered, 10 local placeholders, and 19 registered partial implementations. `InitForKernel/0x7233B5BC` is no longer partial. Physical hardware captures across each firmware launch mode were unavailable.
 
 ## Execution metadata
