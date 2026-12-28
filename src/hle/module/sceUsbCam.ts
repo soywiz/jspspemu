@@ -132,10 +132,14 @@ const invalidPointer = 0x80243907;
 const busy = 0x80243909;
 const tooSmall = 0x8024390A;
 const notPending = 0x8024390C;
+const unknownControl = 0x8024390D;
 const noFrame = 0x8024390E;
 const noCallback = 0x8024390F;
 const callbackAlreadyRegistered = 0x80243910;
 const defaultImageControls: CameraImageControls = {brightness: 128, contrast: 64, saturation: 125, sharpness: 0, effectMode: 0};
+const directImageControls: Readonly<Partial<Record<number, keyof CameraImageControls>>> = {
+    1: 'brightness', 2: 'contrast', 3: 'saturation', 4: 'sharpness', 7: 'effectMode', 0x14: 'evLevel',
+};
 
 interface VideoRead { address: number; size: number; }
 interface StillRead extends VideoRead { started: boolean; format: CameraFormat; result?: number; cancelDelay?: () => void; }
@@ -365,6 +369,27 @@ export class sceUsbCam {
 
     @nativeFunction(0x994471E0, 271)
     @I32 sceUsbCamGetImageEffectMode(@U32 output: number) { return this.getImageControl('effectMode', output); }
+
+    @nativeFunction(0x1E958148, 271)
+    @I32 sceUsbCamIoctl(@U32 command: number, @U32 address: number) {
+        if (!address) return invalidPointer;
+        const get = (command >>> 31) !== 0;
+        const id = command & 0x7fffffff;
+        const control = directImageControls[id];
+        if (!control && id !== 5 && id !== 6) return unknownControl;
+        if (!this.valid(address, 4)) return invalidAddress;
+        if (get) {
+            if (id === 5) return this.sceUsbCamGetZoom(address);
+            if (id === 6) return this.sceUsbCamGetReverseMode(address);
+            return this.getImageControl(control!, address);
+        }
+        const value = this.context.memory.lwu(address);
+        if (id === 5) return this.sceUsbCamSetZoom(value);
+        if (id === 6) return this.sceUsbCamSetReverseMode(value);
+        if (id === 7) return this.sceUsbCamSetImageEffectMode(value);
+        if (id === 0x14) return this.sceUsbCamSetEvLevel(value);
+        return this.setImageControl(control!, value);
+    }
 
     private setImageControl(control: keyof CameraImageControls, value: number) {
         if (value > 255) return invalidAdjustment;

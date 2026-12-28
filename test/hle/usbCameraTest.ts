@@ -125,6 +125,59 @@ describe('USB camera', () => {
             }
         });
 
+        it(`routes the private camera control dispatcher to live image controls on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const params = 0x08830000, value = params + 128;
+                const control = (id: number, address = value) => camera(0x1E958148, id, address) >>> 0;
+                memory.getPointerU32Array(params, 48).set([48, 0, 6, 0, 125, 128, 64, 0, 0, 16384, 0, 8]);
+                let lastRequest: CameraRequest | undefined;
+                emulator.camera.onRequest = request => { lastRequest = request; };
+                assert.equal(camera(0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(camera(0x574A8C3F), 0);
+
+                assert.equal(control(0x80000001), 0);
+                assert.equal(memory.lwu(value), 128);
+                memory.sw(value, 173);
+                assert.equal(control(1), 0);
+                assert.equal(lastRequest?.format?.image?.brightness, 173);
+                memory.sw(value, 0);
+                assert.equal(camera(0x70F522C5, value), 0);
+                assert.equal(memory.lwu(value), 173);
+                assert.equal(camera(0x09C26C7E, 50), 0);
+                assert.equal(control(0x80000002), 0);
+                assert.equal(memory.lwu(value), 50);
+
+                memory.sw(value, 0x00010101);
+                assert.equal(control(6), 0);
+                assert.equal(lastRequest?.format?.flip, true);
+                assert.equal(lastRequest?.format?.mirror, true);
+                assert.equal(control(0x80000006), 0);
+                assert.equal(memory.lwu(value), 0x00010101);
+                memory.sw(value, 20);
+                assert.equal(control(5), 0);
+                assert.equal(lastRequest?.format?.zoom, 2);
+                assert.equal(control(0x80000005), 0);
+                assert.equal(memory.lwu(value), 20);
+
+                memory.sw(value, 256);
+                assert.equal(control(1), 0x80243906);
+                assert.equal(control(0x14), 0x80243905);
+                assert.equal(control(0x80000001, 0), 0x80243907);
+                assert.equal(control(0x80000001, 0x09fffffe), 0x80243904);
+                assert.equal(control(0x10), 0x8024390d);
+                assert.equal(control(0x8000000a), 0x8024390d);
+                assert.equal(memory.lwu(value), 256);
+                assert.equal(lastRequest?.format?.image?.brightness, 173);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`exposes the fixed lens and callback registration lifecycle on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
