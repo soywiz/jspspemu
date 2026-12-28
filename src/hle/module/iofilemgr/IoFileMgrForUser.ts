@@ -281,11 +281,22 @@ export class IoFileMgrForUser {
     static STDERR_ID = 2
 	fileUids = new UidCollection<HleFile>(3);
 	private readonly asyncIo = new AsyncIo(this.context, this.fileUids);
+    private stdioPipes?: Map<number, number>;
 
 	directoryUids = new UidCollection<HleDirectory>(1);
 
 	hasFileById(id:number):boolean { return this.fileUids.has(id); }
 	getFileById(id:number):HleFile { return this.fileUids.get(id); }
+
+    registerOutputPipe(fileId: number, pipe: number) {
+        if (pipe < 0) {
+            this.stdioPipes?.delete(fileId);
+        } else {
+            if (!this.context.threadManager.messagePipes.has(pipe)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+            (this.stdioPipes ??= new Map()).set(fileId, pipe);
+        }
+        return 0;
+    }
 
     @nativeFunction(0x08BD7374, 150, {disableInsideInterrupt: true})
     @U32 sceIoGetDevType(@I32 id: number) {
@@ -479,6 +490,8 @@ export class IoFileMgrForUser {
         if (error) return error;
         if (length === 0) return 0;
         if (standardOutput) {
+            const pipe = this.stdioPipes?.get(fileId);
+            if (pipe !== undefined) return this.context.threadManager.messagePipes.writeStream(thread, pipe, address, length);
             // Some games print from every vblank interrupt. Avoid decoding
             // stdout when neither a debugger nor a headless client needs it.
             const stderr = fileId === IoFileMgrForUser.STDERR_ID;

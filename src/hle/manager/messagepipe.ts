@@ -27,11 +27,12 @@ class Transfer {
     transferred = 0;
 
     constructor(readonly address: number, readonly size: number, readonly partial: boolean,
-                private output: Stream | null) { }
+                private output: Stream | null, readonly streaming = false) { }
 
     get cursor() { return this.address + this.transferred; }
     get remaining() { return this.size - this.transferred; }
     get complete() { return !this.remaining || (this.partial && this.transferred > 0); }
+    get result() { return this.streaming ? this.transferred : 0; }
 
     writeCount() {
         if (this.output && this.output.available >= 4) this.output.slice().writeUInt32(this.transferred);
@@ -48,7 +49,7 @@ class MessagePipe {
         }
         pipe.exchangeWithWaiters(transfer, sending, thread);
         transfer.writeCount();
-        return transfer.complete ? 0 : undefined;
+            return transfer.complete ? transfer.result : undefined;
     });
     readonly senders = new KernelWaitQueue<Transfer>(this, 'sceKernelSendMsgPipe');
     readonly receivers = new KernelWaitQueue<Transfer>(this, 'sceKernelReceiveMsgPipe');
@@ -107,7 +108,7 @@ class MessagePipe {
                 waiter.value.writeCount();
                 transferred = true;
                 if (waiter.value.complete) {
-                    waiter.finish(0);
+                    waiter.finish(waiter.value.result);
                     preempt ||= waiter.thread.priority < current.priority;
                 }
             }
@@ -129,7 +130,7 @@ class MessagePipe {
             other.transferred += count;
             other.writeCount();
             if (other.complete) {
-                waiter.finish(0);
+                waiter.finish(other.result);
                 preempt ||= waiter.thread.priority < current.priority;
             }
         }
@@ -143,9 +144,11 @@ class MessagePipe {
         if (!this.capacity) {
             preempt = this.exchangeWithWaiters(transfer, sending, thread);
         } else if (sending) {
-            if (!this.senders.entries.length && (transfer.partial || transfer.remaining <= this.free)) {
-                this.copyBuffer(transfer, Math.min(transfer.remaining, this.free), true);
-                preempt = this.drainBufferedWaiters(false, thread);
+            if (!this.senders.entries.length && (transfer.streaming || transfer.partial || transfer.remaining <= this.free)) {
+                do {
+                    this.copyBuffer(transfer, Math.min(transfer.remaining, this.free), true);
+                    preempt = this.drainBufferedWaiters(false, thread) || preempt;
+                } while (transfer.streaming && transfer.remaining && this.free);
             }
         } else {
             while (transfer.remaining && this.buffered) {
@@ -156,7 +159,7 @@ class MessagePipe {
 
         if (transfer.complete) {
             transfer.writeCount();
-            return thread.rescheduleAfterWake(preempt);
+            return thread.rescheduleAfterWake(preempt, transfer.result);
         }
         if (callbacks === undefined) {
             if (!this.capacity && transfer.partial) transfer.writeCount();
@@ -195,6 +198,18 @@ export class MessagePipeManager {
 
     constructor(private memory: Memory, private memoryManager: MemoryManager, registry: KernelObjects) {
         this.pipes = new KernelObjectCollection(registry, KernelObjectType.MessagePipe);
+    }
+
+    has(id: number) { return this.pipes.has(id); }
+
+    writeStream(thread: Thread, id: number, address: number, size: number) {
+        const pipe = this.pipes.get(id);
+        if (!pipe) return Errors.ERROR_KERNEL_NOT_FOUND_MESSAGE_PIPE;
+        if (!this.memory.isValidRange(address, size)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        thread.manager.clock.advance(2400);
+        return pipe.transfer(thread, new Transfer(address, size, false, null, true), true, null, AcceptCallbacks.NO);
     }
 
     create(name: string | null, partition: number, attributes: number, size: number, thread: Thread) {
