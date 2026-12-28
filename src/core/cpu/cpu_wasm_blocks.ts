@@ -115,7 +115,7 @@ const loads: Record<string, Op> = {
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, Truncate,
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional, Truncate,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords }
 
@@ -1452,6 +1452,8 @@ class BlockEmitter {
                 }
                 return transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA));
             case 'cache': return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
+            case 'll': case 'sc': return transfer(op === 'll' ? Transfer.LoadLinked : Transfer.StoreConditional,
+                rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'ext': return this.write(rt, [...this.read(rs), ...constant(di.instruction.pos), Op.ShrU,
                 ...constant(BitUtils.mask(di.instruction.size_e)), Op.And]);
             case 'ins': {
@@ -1916,7 +1918,7 @@ export class WasmBlockCache {
             // Scalar conversions must update FCR31 even when normal
             // arithmetic runs at host precision.
             transfer: (op: Transfer, reg: number, value: number) => {
-                if (op <= Transfer.StoreWordRight || op === Transfer.Cache ||
+                if (op <= Transfer.StoreConditional || op === Transfer.Cache ||
                     op === Transfer.LoadHalfwords || op === Transfer.LoadUnsignedHalfwords) {
                     this.publishVramStores();
                 }
@@ -1943,6 +1945,8 @@ export class WasmBlockCache {
                     case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
                     case Transfer.StoreWordLeft: memory.swl(value, reg ? this.gpr[reg] : 0); break;
                     case Transfer.StoreWordRight: memory.swr(value, reg ? this.gpr[reg] : 0); break;
+                    case Transfer.LoadLinked: state.loadLinked(value, reg); break;
+                    case Transfer.StoreConditional: state.storeConditional(value, reg); break;
                     case Transfer.Truncate: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
                         const trackFlags = this.registers[scalarMode] === ScalarMode.Nearest;

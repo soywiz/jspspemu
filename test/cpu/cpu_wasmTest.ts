@@ -421,6 +421,47 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('keeps load-linked and store-conditional in Wasm across a delay slot and cache modes', async () => {
+        const {state, memory} = setup([
+            0xc0820000, // ll v0, 0(a0)
+            0x24420005, // addiu v0, v0, 5
+            0x03e00008, // jr ra
+            0xe0820004, // sc v0, 4(a0)
+        ]);
+        state.config.backend = 'wasm';
+        const input = entry + 0x100;
+        memory.sw(input, 17);
+        state.setGPR(4, input);
+        for (const dataCache of [false, true]) {
+            memory.setDataCacheEnabled(dataCache);
+            memory.sw((input + 4) | 0x40000000, 0);
+            state.setPC(entry);
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            assert.ok(blocks.execute(state, 4));
+            assert.equal(state.PC, state.RA);
+            assert.equal(memory.lw(input + 4), 22);
+            assert.equal(memory.lw((input + 4) | 0x40000000), dataCache ? 0 : 22);
+            assert.equal(state.V0, 1);
+        }
+
+        const store = entry + 0x200;
+        memory.sw(store | 0x40000000, 0xe0820008); // sc v0, 8(a0)
+        memory.sw((store + 4) | 0x40000000, 0x03e00008);
+        memory.sw((store + 8) | 0x40000000, 0);
+        state.clearLoadLink();
+        state.V0 = 34;
+        state.setPC(store);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(store, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 3));
+        assert.equal(state.V0, 0);
+        assert.equal(memory.lw(input + 8), 0);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('can yield before an interpreted syscall delay slot and resume at that slot', async () => {
         const {state, memory, clock} = setup([0x03e00008, 0]); // jr ra / syscall
         state.config.backend = 'wasm';
