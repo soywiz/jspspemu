@@ -18,6 +18,7 @@ interface ClipCacheEntry {
     primitive: PrimitiveType;
     trackNear: boolean;
     input: Uint8Array;
+    copiedInput: boolean;
     indices: Uint32Array;
     bounds?: Float32Array;
     result: ReturnType<typeof clipPrimitives>;
@@ -58,7 +59,7 @@ export class GeClipCache {
          primitive: PrimitiveType, indices: Uint32Array<ArrayBuffer>, trackNear: boolean) {
         const previous = this.entries[slot];
         const entry = previous?.vertexType === vertex.value && ArrayBufferUtils.equalBytes(input, previous.input) ? previous : undefined;
-        if (entry && entry.primitive === primitive && entry.trackNear === trackNear &&
+        if (entry && (!this.copyInput || entry.copiedInput) && entry.primitive === primitive && entry.trackNear === trackNear &&
             matrix.every((value, i) => Object.is(value, entry.transform[i])) &&
             clipRegisters.every((op, i) => state.data[op] === entry.registers[i]) &&
             equalWords(indices, entry.indices)) {
@@ -66,15 +67,18 @@ export class GeClipCache {
             // Hold the current frame's views even on a hit, so old draw buffers can be collected.
             if (entry.result?.indices === entry.indices) entry.result = {...entry.result, indices};
             entry.input = input;
+            entry.copiedInput = false;
             entry.indices = indices;
             return entry.result;
         }
         const bounds = entry ? entry.bounds ?? vertexBounds(vertex, input) : undefined;
         const result = clipPrimitives(state, matrix, vertex, input, primitive, indices, trackNear, bounds);
-        // The GE worker can overwrite the submitted geometry after replay releases it.
+        // The GE worker can overwrite submitted geometry. Reuse an independent
+        // copy when only the transform, indices, or clipping registers changed.
+        const persistentInput = this.copyInput ? (entry?.copiedInput ? entry.input : input.slice()) : input;
         const persistentIndices = this.copyInput ? indices.slice() : indices;
         this.entries[slot] = {vertexType: vertex.value, transform: matrix.slice(), registers: clipRegisters.map(op => state.data[op]),
-            primitive, trackNear, input: this.copyInput ? input.slice() : input, indices: persistentIndices, bounds,
+            primitive, trackNear, input: persistentInput, copiedInput: this.copyInput, indices: persistentIndices, bounds,
             result: result?.indices === indices && this.copyInput ? {...result, indices: persistentIndices} : result};
         return result;
     }

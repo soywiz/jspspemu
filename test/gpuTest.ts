@@ -3147,6 +3147,41 @@ describe('gpu', () => {
         assert.equal(clip()?.indices.length, 0);
     });
 
+    it('reuses an independent copy of mesh data as the clipping transform changes', () => {
+        const state = new GpuState();
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VIEWPORTZ1] = state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state), matrix = mat4.create();
+        const vertices = Float32Array.of(2, 0, 0, 2, 0.5, 0, 2.5, 0, 0);
+        const input = new Uint8Array(vertices.buffer), indices = Uint32Array.of(0, 1, 2);
+        const cache = new GeClipCache();
+        let copies = 0;
+        input.slice = function (...args) {
+            copies++;
+            return Uint8Array.prototype.slice.apply(this, args);
+        };
+        const clip = (copyInput = true) => {
+            cache.begin(1, copyInput);
+            return cache.clip(0, state, matrix, format, input, PrimitiveType.Triangles, indices, false);
+        };
+        assert.equal(clip()?.indices.length, 0);
+        matrix[12] = -2;
+        assert.equal(clip(), undefined);
+        matrix[12] = 0;
+        assert.equal(clip()?.indices.length, 0);
+        assert.equal(copies, 1);
+        assert.equal(clip(false)?.indices.length, 0);
+        assert.equal(clip()?.indices.length, 0);
+        assert.equal(copies, 2);
+        vertices[0] = 0;
+        assert.equal(clip(), undefined);
+        assert.equal(copies, 3);
+    });
+
     it('reuses clipped primitives only while their source data and transform still match', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
