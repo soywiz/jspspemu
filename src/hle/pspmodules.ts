@@ -41,6 +41,7 @@ import * as sceMp3 from './module/sceMp3';
 import * as sceMeMemory from './module/sceMeMemory';
 import * as sceMePower from './module/sceMePower';
 import * as sceMpeg from './module/sceMpeg';
+import * as sceMt19937 from './module/sceMt19937';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNand from './module/sceNand';
@@ -211,6 +212,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceSasCore);
 	manager.registerReexports('sceMeWrapper_driver', 'sceMeCore_driver', [0x635397BB, 0xFA398D71]);
 	manager.registerModule(sceSfmt19937);
+	manager.registerModule(sceMt19937);
 	manager.registerModule(sceSha1);
 	manager.registerModule(sceSha256);
 	manager.registerModule(sceSsl);

@@ -152,8 +152,8 @@ sceMpeg	0xDBB60658	Reference placeholder	PPSSPP logs unimplemented operations an
 sceMpeg	0xE95838F6	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xCF3547A2	Verified local behavior	Writes the picture record pointer with dimensions, decoded-picture status and tiled Media Engine planes after either decode output path. The stable record updates across RGB decodes and Decode Stop, and clears on flush.
 sceMpegbase	0xAC9E717E	Partial local behavior	Both firmware libraries apply the supplied signed Q3.7 coefficients and luma footroom to actual AVC and VME output. The firmware table uses mode 1. Other control bits and custom matrices on physical PSP hardware remain unverified.
-sceMt19937	0xECF5D379	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.
-sceMt19937	0xF40C98E6	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.
+sceMt19937	0xECF5D379	Partial local behavior	The fallback seeds and twists the 2500-byte guest context using PPSSPP's layout and gives a loaded game export priority. Jpcsp uses older seeding and no capture of the game library is available.
+sceMt19937	0xF40C98E6	Partial local behavior	The fallback advances the guest context word by word using PPSSPP's sequence. Linking and unloading the game export are verified on all three backends. Direct physical PSP verification covers UtilsForUser, with the game library still unverified.
 sceNand	0xB07C41D4	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
 sceNand	0xC1376222	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
 sceNand	0xCE9843E6	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.

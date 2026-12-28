@@ -2,18 +2,11 @@
 import {SceKernelErrors} from "../SceKernelErrors";
 import {EmulatorContext} from "../../emu/context";
 import {md5Hash, sha1Hash} from "../manager/hash";
+import {getMt19937Context, initMt19937, nextMt19937} from '../manager/mt19937';
 import {CPUSTATE, I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
 import {Memory} from "../../core/memory";
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import {CpuState} from '../../core/cpu/cpu_core';
-
-const MT_STATE_WORDS = 624;
-const MT_CONTEXT_BYTES = (1 + MT_STATE_WORDS) * 4;
-
-function twistMtWord(state: Uint32Array, index: number) {
-    const word = (state[index] & 0x80000000) | (state[(index + 1) % MT_STATE_WORDS] & 0x7fffffff);
-    state[index] = state[(index + 397) % MT_STATE_WORDS] ^ (word >>> 1) ^ ((word & 1) ? 0x9908b0df : 0);
-}
 
 export class UtilsForUser {
 	constructor(private context: EmulatorContext) { }
@@ -102,34 +95,16 @@ export class UtilsForUser {
 
 	@nativeFunction(0xE860E75E, 150)
 	@U32 sceKernelUtilsMt19937Init(@MEMORY memory: Memory, @U32 contextPtr: number, @U32 seed: number) {
-        if ((contextPtr & 3) !== 0 || !memory.isValidAddress(contextPtr) ||
-            !memory.isValidAddress(contextPtr + MT_CONTEXT_BYTES - 1)) return SceKernelErrors.ERROR_INVALID_POINTER;
-        const context = memory.getPointerU32Array(contextPtr, MT_CONTEXT_BYTES);
-        const state = context.subarray(1);
-        context[0] = 0;
-        state[0] = seed;
-        for (let i = 1; i < MT_STATE_WORDS; i++) {
-            const previous = state[i - 1];
-            state[i] = Math.imul(1812433253, previous ^ (previous >>> 30)) + i;
-        }
-        for (let i = 0; i < MT_STATE_WORDS; i++) twistMtWord(state, i);
+        const context = getMt19937Context(memory, contextPtr);
+        if (!context) return SceKernelErrors.ERROR_INVALID_POINTER;
+        initMt19937(context, seed);
         return 0;
     }
 
 	@nativeFunction(0x06FB8A63, 150)
 	@U32 sceKernelUtilsMt19937UInt(@MEMORY memory: Memory, @U32 contextPtr: number) {
-        if ((contextPtr & 3) !== 0 || !memory.isValidAddress(contextPtr) ||
-            !memory.isValidAddress(contextPtr + MT_CONTEXT_BYTES - 1)) return 0;
-        const context = memory.getPointerU32Array(contextPtr, MT_CONTEXT_BYTES);
-        const state = context.subarray(1);
-        const index = context[0] % MT_STATE_WORDS;
-        let value = state[index];
-        twistMtWord(state, index);
-        context[0] = (index + 1) % MT_STATE_WORDS;
-        value ^= value >>> 11;
-        value ^= (value << 7) & 0x9d2c5680;
-        value ^= (value << 15) & 0xefc60000;
-        return (value ^ (value >>> 18)) >>> 0;
+        const context = getMt19937Context(memory, contextPtr);
+        return context ? nextMt19937(context) : 0;
     }
 
     @nativeFunction(0x71EC4271, 150, {doNotWait: true})

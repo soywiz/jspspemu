@@ -921,6 +921,77 @@ describe('elf', () => {
         return image;
     }
 
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`uses the loaded MT19937 library ahead of its HLE fallback on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+                const thread = threadManager.create('MT19937 library test', 0x08810000, 0x20);
+                const {state, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const init = 0xECF5D379, next = 0xF40C98E6;
+                const work = 0x08840000, importer = 0x08860000, exporter = 0x08880000;
+                const load = (address: number, suppliesExports: boolean) => {
+                    const image = guestImage(address);
+                    image.sliceFrom(0x180).writeStringz('sceMt19937');
+                    const table = image.sliceFrom(0x1a0).writeUInt32(init).writeUInt32(next);
+                    if (suppliesExports) {
+                        image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + 0x50);
+                        ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
+                            nameOffset: address + 0x80, entrySize: 4, functionCount: 2, exports: address + 0xa0,
+                        }));
+                        table.writeUInt32(address + 0xe0).writeUInt32(address + 0xe8);
+                        image.sliceFrom(0x1e0).writeUInt32(0x03e00008).writeUInt32(0x2402004d)
+                            .writeUInt32(0x03e00008).writeUInt32(0x24020059);
+                    } else {
+                        image.sliceFrom(0x12c).writeUInt32(address + 0x40).writeUInt32(address + 0x54);
+                        ElfPspModuleImport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleImport(), {
+                            nameOffset: address + 0x80, entrySize: 5, functionCount: 2,
+                            nidAddress: address + 0xa0, callAddress: address + 0xe0,
+                        }));
+                    }
+                    return new PspElfLoader(memory, memoryManager, moduleManager, state.syscallManager).load(image.sliceFrom(0));
+                };
+                const invoke = (address: number, args: number[]) => state.preserveRegisters(() => {
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    args.forEach((value, index) => state.setGPR(4 + index, value));
+                    state.setPC(address);
+                    CpuExecutor.executeAtPC(state);
+                    return state.V0 >>> 0;
+                });
+                const unload = (id: number) => assert.equal(call('ModuleMgrForUser', 0x2E0911AA, id), id);
+                const imports = load(importer, false);
+                const initialize = (address: number, context: number) => invoke(address + 0xe0, [context, 5489]);
+                const draw = (address: number, context: number) => invoke(address + 0xe8, [context]);
+
+                memory.sw(work + 2500, 0xAABBCCDD);
+                assert.equal(initialize(importer, work), 0);
+                assert.equal(memory.lwu(work), 0);
+                assert.equal(memory.lwu(work + 2500), 0xAABBCCDD);
+                assert.equal(draw(importer, work), 0xd091bb5c);
+                assert.equal(draw(importer, work + 1), 0xffffffff);
+                assert.equal(initialize(importer, 0x00013ffc), 0xffffffff);
+                assert.equal(memory.lwu(work), 1);
+                const library = load(exporter, true);
+                assert.equal(initialize(importer, work), 0x4d);
+                assert.equal(draw(importer, work), 0x59);
+                assert.equal(memory.lwu(work), 1);
+                unload(library);
+                assert.equal(draw(importer, work), 0x22ae9ef6);
+                unload(imports);
+
+                const otherLibrary = load(exporter, true);
+                load(importer, false);
+                assert.equal(draw(importer, work), 0x59);
+                unload(otherLibrary);
+                assert.equal(draw(importer, work), 0xe7e1faee);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     it('relinks guest function stubs on load and unload, including after switching save states', async () => {
         const emulator = new Emulator();
         const messages: string[] = [];

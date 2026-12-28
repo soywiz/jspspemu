@@ -120,6 +120,7 @@ export class NativeFunction {
 	name: string = '';
 	nid: number = 0;
 	firmwareVersion: number = 0;
+    declare preferGuestExport?: boolean;
     // @ts-ignore
     call: (context: IEmulatorContext, state: CpuState, native?: NativeFunction) => void;
     // @ts-ignore
@@ -3520,6 +3521,7 @@ export class FunctionGenerator {
 export interface CreateOptions {
     originalName?: string;
 	disableInsideInterrupt?: boolean;
+    preferGuestExport?: boolean;
 	doNotWait?: boolean
 }
 
@@ -3662,6 +3664,7 @@ export function createNativeFunction(
     nativeFunction.name = name ?? 'unknown';
     nativeFunction.nid = exportId;
     nativeFunction.firmwareVersion = firmwareVersion;
+    if (options.preferGuestExport) nativeFunction.preferGuestExport = true;
 	
 	if (DEBUG_FUNCGEN) {
 		console.log(code);

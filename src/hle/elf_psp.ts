@@ -777,7 +777,7 @@ export class PspElfLoader implements ISymbolLookup {
         for (let index = 0; index < moduleImport.functionCount; index++) {
             const nid = nidsStream.readUInt32();
             let native = library?.getByNid(nid);
-            const needsGuestLink = !native;
+            const needsGuestLink = !native || native.preferGuestExport;
             if (!native) {
                 const nidHex = sprintf('0x%08X', nid);
                 const name = ModuleKnownFunctionNamesDatabase?.[libraryName]?.[nidHex];
