@@ -14,6 +14,8 @@ The Power and Syscon driver imports now control the virtual AC charger from five
 - An ELF loaded by the normal headless entry point observed AC charging, prohibition, the delayed release, and restored charging in JavaScript JIT, interpreter and Wasm. It waited via the guest ThreadMan import.
 - The captured PSP cases `power/power`, `power/freq`, `power/volatile/lock`, `power/volatile/trylock`, and `power/volatile/unlock` passed in all three backends.
 - Before the concurrent Wasm rebase, the production build and 1,154 unit tests passed. The serving suite passed all 12 checks with loopback permission. The first sandboxed run blocked the listener bind.
+- The published `46cd6106` revision passed the production build, all 1,156 unit tests, all 12 serving tests, the headless charging ELF, and the five captured PSP cases in each CPU backend.
+- The pre-rebase `487bebce` revision passed all 811 JavaScript JIT integration cases across six Deno WebGPU shards, including the paired networking tests. The published revision adds concurrent Wasm VFPU and call-target changes, which were present for the targeted verification above.
 
 ## Remaining checks
 
