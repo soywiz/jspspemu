@@ -1,4 +1,4 @@
-import type {Memory} from '../../core/memory';
+import {Memory} from '../../core/memory';
 import {writeVideoPixels} from '../../core/openh264';
 import {PixelFormat} from '../../core/pixelformat';
 import {EmulatorContext} from '../../emu/context';
@@ -13,6 +13,58 @@ export class sceMpegbase {
     private format = PixelFormat.RGBA_8888;
 
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0xBEA18F91, 150)
+    @I32 sceMpegBasePESpacketCopy(@U32 address: number) {
+        const {memory, mediaEngine} = this.context;
+        const seen = new Set<number>();
+        const packets: {source: number; destination: number; size: number; local: boolean}[] = [];
+        while (address) {
+            const physical = address & Memory.MASK;
+            if ((address & 3) || !memory.isValidRange(address, 16)) return Errors.ERROR_MPEG_INVALID_ADDR;
+            if (seen.has(physical)) return Errors.ERROR_MPEG_INVALID_VALUE;
+            seen.add(physical);
+            const source = memory.lwu(address), destination = memory.lwu(address + 4);
+            const size = memory.lwu(address + 12) & 0xfff;
+            const local = mediaEngine.isLocalRamRange(destination, size);
+            if (size === 0) return Errors.ERROR_INVALID_SIZE;
+            if (!memory.isValidRange(source, size) || (!local && !memory.isValidRange(destination, size))) {
+                return Errors.ERROR_MPEG_INVALID_ADDR;
+            }
+            packets.push({source, destination, size, local});
+            address = memory.lwu(address + 8);
+        }
+        for (const packet of packets) {
+            if (packet.local) mediaEngine.writeLocalRam(packet.destination, memory.readBytes(packet.source, packet.size));
+            else memory.copy(packet.source, packet.destination, packet.size);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0x7AC0321A, 150)
+    @I32 sceMpegBaseYCrCbCopy(@PTR destination: Stream | null, @PTR source: Stream | null, @I32 flags: number) {
+        if (!destination || destination.available < 48 || !source || source.available < 48) return Errors.ERROR_MPEG_INVALID_ADDR;
+        const height = source.readInt32(), width = source.readInt32();
+        if (!validDimensions(width, height)) return Errors.ERROR_INVALID_SIZE;
+        const left = ((width + 16) >> 5) * (height >> 1) * 16;
+        const right = (width >> 5) * (height >> 1) * 16;
+        const sizes = [left, right, left, right, left >> 1, right >> 1, left >> 1, right >> 1];
+        const {memory, mediaEngine} = this.context;
+        const from = source.sliceFrom(16), to = destination.sliceFrom(16);
+        const planes: {address: number; data: Uint8Array}[] = [];
+        for (let index = 0; index < sizes.length; index++) {
+            const sourceAddress = from.readUInt32(), address = to.readUInt32();
+            const size = sizes[index], flag = (index & 2) === 0 ? 1 : 2;
+            if (!size || !(flags & flag)) continue;
+            if (!memory.isValidRange(address, size)) return Errors.ERROR_MPEG_INVALID_ADDR;
+            const data = mediaEngine.readLocalRam(sourceAddress, size) ??
+                (memory.isValidRange(sourceAddress, size) ? memory.readBytes(sourceAddress, size) : undefined);
+            if (!data) return Errors.ERROR_MPEG_INVALID_ADDR;
+            planes.push({address, data});
+        }
+        for (const {address, data} of planes) memory.writeUint8Array(address, data);
+        return 0;
+    }
 
     @nativeFunction(0x492B5E4B, 150)
     @I32 sceMpegBaseCscInit(@I32 stride: number) {

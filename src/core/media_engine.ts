@@ -44,6 +44,7 @@ class MediaEngineMemory extends Memory {
     resetVme() { this.vme.fill(0); }
     get ramSize() { return this.ram.byteLength; }
     clearRam(address: number, size: number) { new Uint8Array(this.ram.buffer).fill(0, address, address + size); }
+    readRam(address: number, size: number) { return new Uint8Array(this.ram.buffer, address, size); }
     writeRam(address: number, data: Uint8Array) { new Uint8Array(this.ram.buffer).set(data, address); }
 
     private local(address: number, value?: number) {
@@ -132,6 +133,10 @@ export class MediaEngine implements WordMmio {
 
     writeLocalRam(address: number, data: Uint8Array) {
         this.memory.writeRam(address & Memory.MASK, data);
+    }
+
+    readLocalRam(address: number, size: number) {
+        if (this.isLocalRamRange(address, size)) return this.memory.readRam(address & Memory.MASK, size);
     }
 
     setDmacPlusClock(enabled: boolean) {
