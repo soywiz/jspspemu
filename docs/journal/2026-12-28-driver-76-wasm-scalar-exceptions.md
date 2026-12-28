@@ -24,6 +24,8 @@ The final alternating 4× replay measured 6.081–6.205 s warm versus 6.063–7.
 
 The production build passed, along with 1,211 unit tests and 12 serving tests. Seven PSP FPU fixtures passed on both Wasm and the interpreter, including denormals, NaNs, control flags, rounding modes and branch hazards.
 
+The published revision `faf16ad7` passed 1,214 unit tests and 12 serving tests. The full Wasm integration run passed 814 of 815. In `threads/scheduling/callcosts`, the second mono ATRAC decode completed at the expected time, while the lower-priority thread's measured share fell in the 50–90% bucket. The captured PSP expectation was over 90%. The same Wasm bundle passed the case on an isolated rerun. [Earlier occurrence](2026-12-28-resistance-wasm-vfpu-division.md)
+
 ## Execution metadata
 
 - Date — 2026-12-28
