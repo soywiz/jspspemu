@@ -31,6 +31,12 @@ export class sceVaudio {
 		return thread.delay(250, AcceptCallbacks.NO, result);
 	}
 
+	@nativeFunction(0x27ACC20B, 150)
+	@I32 sceVaudioChReserveBuffering(@I32 sampleCount: number, @I32 frequency: number, @I32 format: number, @THREAD thread: Thread) {
+		// Firmware selects a buffering mode in the same SRC reserve path. Its separate timing is unverified.
+		return this.sceVaudioChReserve(sampleCount, frequency, format, thread);
+	}
+
 	@nativeFunction(0x67585DFD, 150)
 	@I32 sceVaudioChRelease(@THREAD thread: Thread) {
 		this.reserved = false;

@@ -2589,12 +2589,14 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     "sceUtility_netparam_internal": {},
     "sceVaudio_driver": {
         "0x03B6807D": "sceVaudioChReserve",
+        "0x27ACC20B": "sceVaudioChReserveBuffering",
         "0x67585DFD": "sceVaudioChRelease",
         "0x8986295E": "sceVaudioOutputBlocking",
         "0xCBD4AC51": "sceVaudioSetAlcMode"
     },
     "sceVaudio": {
         "0x03B6807D": "sceVaudioChReserve",
+        "0x27ACC20B": "sceVaudioChReserveBuffering",
         "0x67585DFD": "sceVaudioChRelease",
         "0x8986295E": "sceVaudioOutputBlocking"
     },

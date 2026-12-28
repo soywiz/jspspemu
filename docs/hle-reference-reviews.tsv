@@ -307,16 +307,16 @@ sceUtility	0xE7B778D8	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0xED0FAD38	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0xF3FBC572	Partial reference behavior	PPSSPP simulates sign-in success after a delay. Jpcsp marks the account signed in through guest memory. JSPspEmu can report the service unavailable through InitStart.
 sceUtility	0x78A2FE0C	Different firmware library	The applet unloader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
-sceVaudio	0x27ACC20B	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio	0x27ACC20B	Partial local behavior	The guest import reserves and drains the shared SRC channel and submits stereo PCM. The firmware buffering flag's effect on queue depth and playback timing is unverified.
 sceVaudio	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0x504E4745	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0xCBD4AC51	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0xE8E78DC8	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
-sceVaudio_driver	0x27ACC20B	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio_driver	0x27ACC20B	Partial local behavior	The verified driver export shares reservation, PCM, and release with sceVaudio. The firmware buffering flag's effect on queue depth and playback timing is unverified.
 sceVaudio_driver	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
-sceVaudio_driver	0x504E4745	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio_driver	0x504E4745	Different firmware library	The firmware catalog exports this parameter control through sceVaudio only. PPSSPP includes it in both HLE tables. The ME processing served by the user export remains unverified. See https://pspdev.github.io/psplibdoc/modules/vaudio.prx_sceVaudio.html.
 sceVaudio_driver	0xCBD4AC51	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
-sceVaudio_driver	0xE8E78DC8	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVaudio_driver	0xE8E78DC8	Different firmware library	The firmware catalog exports this ME reservation through sceVaudio only. PPSSPP includes it in both HLE tables. The ME effect served by the user export remains unverified. See https://pspdev.github.io/psplibdoc/modules/vaudio.prx_sceVaudio.html.
 sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations return success without reporting the coded frame crop.
 sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
 sceVideocodec	0x745A7B7A	Reference placeholder	The pinned HLE implementations do not configure the caller-supplied memory fields.

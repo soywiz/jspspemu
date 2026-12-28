@@ -85,5 +85,63 @@ describe('PSP audio frequency and aliases', () => {
                 emulator.stop();
             }
         });
+
+        it(`reserves, plays, and drains buffered Vaudio through guest imports on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const thread = threadManager.create('Buffered Vaudio', 0, 0x20, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, emulator.context, thread.state);
+                const reserve = 0x27ACC20B, release = 0x67585DFD, output = 0x8986295E;
+                const settle = (microseconds: number) => {
+                    assert.ok(thread.waitingPromise);
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                    assert.equal(thread.waitingPromise, null);
+                    return thread.state.V0 >>> 0;
+                };
+
+                assert.equal(call('sceVaudio', reserve, 255, 22050, 1), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(call('sceVaudio_driver', reserve, 576, 22050, 1), SceKernelErrors.ERROR_INVALID_FORMAT);
+                assert.equal(call('sceAudio', 0x01562BA3, 512), 0);
+                call('sceVaudio_driver', reserve, 576, 22050, 2);
+                assert.equal(settle(300), SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED);
+                assert.equal(call('sceAudio', 0x43196845), 0);
+                assert.equal(call('sceVaudio', reserve, 576, 22050, 2), SceKernelErrors.ERROR_BUSY);
+                assert.equal(call('sceVaudio', release), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED);
+
+                call('sceVaudio', reserve, 576, 22050, 2);
+                assert.equal(settle(300), 0);
+                assert.equal(call('sceVaudio_driver', 0x03B6807D, 576, 22050, 2), SceKernelErrors.ERROR_BUSY);
+                assert.equal(call('sceAudio', 0x01562BA3, 512), SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED);
+
+                const pcm = 0x08830000;
+                memory.memset(pcm, 0, 576 * 4);
+                memory.sh(pcm, 0x1234);
+                memory.sh(pcm + 2, -0x2345);
+                const playback: number[][] = [];
+                emulator.audio.onPlayDataAsync.add((id, channels, samples) => {
+                    playback.push([emulator.audio.getChannelFrequency(id), channels, samples.length, samples[0], samples[1]]);
+                    return Promise.resolve(0);
+                });
+                assert.equal(call('sceVaudio_driver', output, 0x8000, pcm), 576);
+                assert.equal(playback.length, 1);
+                assert.equal(playback[0].join(','), [22050, 2, 1152, 0x1234, -0x2345].join(','));
+                assert.equal(call('sceAudio', 0x647CEF33), 576);
+                call('sceVaudio_driver', release);
+                assert.equal(settle(30000), 0);
+                assert.equal(call('sceVaudio', output, 0x8000, pcm), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_RESERVED);
+                assert.equal(call('sceAudio', 0x01562BA3, 512), 0);
+                assert.equal(call('sceAudio', 0x43196845), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
     }
 });
