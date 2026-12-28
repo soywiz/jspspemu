@@ -338,3 +338,37 @@ ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected time
 ThreadManForUser	0x532A522E	Different firmware library	Firmware defines _sceKernelExitThread in ThreadManForKernel. JSPspEmu has an internal return sentinel. See https://github.com/uofw/uofw/blob/master/src/kd/threadman/exports.exp.
 UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 UtilsForUser	0x80001C4C	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
+sceDdrdb	0xF013F8BF	Reference placeholder	Both pinned handlers return success without verifying the provided signature.
+sceLed	0xEA24BE03	Reference placeholder	Jpcsp logs LED commands and their configuration. It does not update a virtual LED or execute its blink program.
+sceLibFont	0x2F67356A	Reference placeholder	PPSSPP logs an unimplemented memory size query. Jpcsp marks the function unimplemented.
+sceLibFttt	0x2F67356A	Reference placeholder	PPSSPP reuses the unimplemented sceLibFont memory size query in this library.
+sceMpeg	0x11CAB459	Firmware ABI unverified	Jpcsp writes two fixed values to outputs whose purpose remains unspecified. PPSSPP has no handler.
+sceNpMatching2	0x4EE3A8EC	Partial reference behavior	PPSSPP synthesizes a callback with guessed output fields. Jpcsp marks the server request unimplemented. Neither queries a matching service.
+sceNpMatching2	0xA3C298D1	Partial reference behavior	PPSSPP records callback pointers without producing signaling events. Jpcsp marks the registration unimplemented.
+sceNpMatching2	0xF47342FC	Reference placeholder	PPSSPP returns fabricated server IDs derived from an index. Jpcsp marks the local list query unimplemented.
+scePopsMan	0x29B3FB24	Unsupported guest subsystem	Jpcsp loads and starts the generation-specific POPS firmware module. JSPspEmu currently has no POPS runtime.
+scePower	0x0442D852	Unsupported guest subsystem	Jpcsp clears the display and runs its firmware reboot. PPSSPP leaves the handler null. JSPspEmu starts individual PSP titles and has no cold firmware boot path.
+scePower_driver	0x5F5006D2	Reference placeholder	PPSSPP returns a fixed zero and does not identify a firmware operation.
+scePower_driver	0xBA566CD0	Reference placeholder	PPSSPP logs an unimplemented wake source update. Its suspend path does not arm those sources.
+sceSircs	0x71EEF62D	Unsupported guest subsystem	PPSSPP forwards commands to the host infrared transmitter on Android. There is no infrared transmitter interface in JSPspEmu's browser or headless runtime.
+sceSyscon	0x21AC8621	Unsupported guest subsystem	The callback depends on the PSP wired remote's power state. JSPspEmu has no wired remote device.
+sceSyscon	0x39456DE1	Unsupported guest subsystem	The callback depends on the PSP wired remote wake line. JSPspEmu has no wired remote device.
+sceSyscon	0x3B657A27	Partial reference behavior	Jpcsp returns a fixed raw sensor reading of 13094. JSPspEmu has no calibrated Tachyon thermal sensor.
+sceSyscon	0x3E0C521B	Unsupported guest subsystem	The callback listens for a Syscon accelerometer event. JSPspEmu has no virtual accelerometer wired to Syscon.
+sceSyscon	0x5C4C1130	Unsupported guest subsystem	The callback depends on Bluetooth power changes. JSPspEmu has no emulated Bluetooth adapter.
+sceSyscon	0x672B79E8	Unsupported guest subsystem	The callback depends on a PSP headphone jack connection edge. JSPspEmu has no headphone jack model.
+sceSyscon	0xD6C2FD5F	Unsupported guest subsystem	The physical UMD lid switch drives the callback. Mounting a file supplies virtual disc data without a lid signal.
+sceSyscon	0xD76A105E	Unsupported guest subsystem	The callback listens for the physical power switch. The emulator's session lifecycle has no guest-visible switch line.
+sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
+sceUsb	0xE20B23A6	Partial reference behavior	Jpcsp performs USB activation, including the PSP communication driver notification, and ignores the charging argument. JSPspEmu has no USB cable power source model.
+SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
+SysMemForKernel	0x25A760F0	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
+SysMemForKernel	0x310802A9	Unsupported guest subsystem	Both references forward registration to POPS. JSPspEmu has no POPS firmware runtime to invoke the callback.
+SystemCtrlForKernel	0x1090A2E1	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
+SystemCtrlForKernel	0x221400A6	Unsupported guest subsystem	PPSSPP stores the extra handler without invoking it. ARK calls it from its firmware boot-start module wrapper, which JSPspEmu does not run.
+SystemCtrlForKernel	0x5328B431	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
+SystemCtrlForKernel	0x78E46415	Reference placeholder	PPSSPP returns a null driver descriptor. Jpcsp marks the lookup unimplemented. Mounted filesystems do not provide a guest PspIoDrv table.
+SystemCtrlForKernel	0xB47C9D77	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
+SystemCtrlForUser	0x1090A2E1	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
+SystemCtrlForUser	0x5328B431	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
+SystemCtrlForUser	0xB47C9D77	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
