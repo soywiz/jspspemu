@@ -1,4 +1,5 @@
 import {Memory} from '../../core/memory';
+import type {MediaEngine} from '../../core/media_engine';
 import {OpenH264Decoder} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import type {EmulatorContext} from '../../emu/context';
@@ -22,6 +23,26 @@ const edramToken = 0x5c;
 const recordSize = 0xa4;
 const pictureSlots = 4;
 const descriptorSize = 0x2c;
+
+function prepareOutputPlanes(mediaEngine: MediaEngine, store: MemoryPartition | undefined, sizes: number[]) {
+    const padded = sizes.map(size => (size + 63) & ~63);
+    const length = padded.reduce((total, size) => total + size, 0);
+    if (!store?.allocated || store.size < length) {
+        // Avoid the low address range shared with the CPU's scratchpad.
+        const replacement = mediaEngine.allocateMemoryBlock(length, true);
+        if (!replacement) return;
+        if (store?.allocated) store.deallocate();
+        store = replacement;
+    }
+    let next = store.low;
+    const addresses = padded.map(size => {
+        const pointer = next;
+        next += size;
+        return pointer;
+    });
+    const planes = sizes.map((size, index) => mediaEngine.readLocalRam(addresses[index], size)!);
+    return {store, addresses, planes};
+}
 
 interface CodecDecode {
     codec: sceVideocodec;
@@ -280,25 +301,10 @@ export class sceVideocodec {
     }
 
     private frameStore(session: VideoCodecSession, sizes: number[], slots: number) {
-        const mediaEngine = this.context.mediaEngine;
-        const padded = sizes.map(size => (size + 63) & ~63);
-        const length = padded.reduce((total, size) => total + size, 0);
         const slot = session.frameCount % slots;
-        let store = session.stores[slot];
-        if (!store?.allocated || store.size < length) {
-            // Avoid the low address range shared with the CPU's scratchpad.
-            const replacement = mediaEngine.allocateMemoryBlock(length, true);
-            if (!replacement) return;
-            if (store?.allocated) store.deallocate();
-            session.stores[slot] = store = replacement;
-        }
-        let next = store.low;
-        const addresses = padded.map(size => {
-            const pointer = next;
-            next += size;
-            return pointer;
-        });
-        return {addresses, planes: sizes.map((size, index) => mediaEngine.readLocalRam(addresses[index], size)!)};
+        const output = prepareOutputPlanes(this.context.mediaEngine, session.stores[slot], sizes);
+        if (output) session.stores[slot] = output.store;
+        return output;
     }
 
     private publishTiled(session: VideoCodecSession, address: number, output: number, frames: AvcFrame[]) {
@@ -422,6 +428,7 @@ export class MediaAvcContext {
     // Undefined when the decoder has no previous picture awaiting presentation.
     private previousIntra?: boolean;
     private output?: {width: number; height: number; intra: boolean; records: number; recordsChanged: boolean};
+    private pictureStore?: MemoryPartition;
 
     constructor(private readonly memory: Memory, readonly address: number, private readonly extended = false) {
         const work = address + 0x80;
@@ -433,6 +440,7 @@ export class MediaAvcContext {
             0x15c00, 0x4a000, 0, this.descriptors, this.vui, 0, 0, pictureSlots, 480, 272, 2, 0, 0, 0, 0, 0]) {
             context.writeUInt32(value);
         }
+        this.memory.memset(work, 0, this.descriptors - work);
         this.memory.memset(this.descriptors, 0, descriptorSize * pictureSlots);
         this.memory.memset(this.vui, 0, 0x64);
     }
@@ -442,6 +450,7 @@ export class MediaAvcContext {
         this.lastIndex ^= 1;
         const current = this.supplemental[this.lastIndex];
         this.output = undefined;
+        if (this.pictureStore) this.memory.memset(this.descriptors, 0, 32);
         this.memory.writeInt32(this.address + 0x28, bytes.length);
 
         let accessUnit: AvcAccessUnitInfo;
@@ -469,13 +478,42 @@ export class MediaAvcContext {
             if (recordBuffer) this.memory.writeUint8Array(recordBuffer, pending ? previous : current);
             this.output = {width: frame.width, height: frame.height, intra, records: recordBuffer, recordsChanged};
         }
+        this.writePictureInfo(frame);
         this.previousIntra = pending || !frame ? accessUnit.intra : undefined;
         return frame;
+    }
+
+    private writePictureInfo(frame: AvcFrame | undefined) {
+        const info = this.address + 0x80;
+        if (frame) {
+            this.memory.sw(info + 8, frame.width);
+            this.memory.sw(info + 12, frame.height);
+        }
+        this.memory.sw(info + 32, Number(!!frame));
+    }
+
+    publishPicture(frame: AvcFrame | undefined, mediaEngine: MediaEngine) {
+        this.memory.memset(this.descriptors, 0, 32);
+        this.writePictureInfo(undefined);
+        if (!frame) return 0;
+        if (!frame.yuv) return Errors.ERROR_AVC_VIDEO_FATAL;
+        const width = (frame.width + 15) & ~15, height = (frame.height + 15) & ~15;
+        const output = prepareOutputPlanes(mediaEngine, this.pictureStore, avcTileSizes(width, height));
+        if (!output) return Errors.ERROR_MPEG_NO_MEMORY;
+        this.pictureStore = output.store;
+        tileAvcYCbCr(frame, frame.yuv, output.planes, width, height);
+        output.addresses.forEach((address, plane) => this.memory.sw(this.descriptors + plane * 4, address));
+        this.writePictureInfo(frame);
+        return 0;
     }
 
     resetOutput() {
         this.output = undefined;
         this.previousIntra = undefined;
+        if (this.pictureStore?.allocated) this.pictureStore.deallocate();
+        this.pictureStore = undefined;
+        this.memory.memset(this.descriptors, 0, 32);
+        this.writePictureInfo(undefined);
     }
 
     copyDetail(destination: Stream, imageIndex = 0) {

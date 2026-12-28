@@ -124,6 +124,34 @@ describe('PSP MP4 sample imports', () => {
                 }
                 assert.ok(ringOutput.length > 0);
                 assert.equal(ringOutput.join(), observed.slice(0, ringOutput.length).join());
+
+                mpeg(0x4571CC64, handle);
+                assert.equal(await settle(), 0);
+                const csc = detail + 0x40;
+                const convertDetailPicture = () => {
+                    memory.sw(detail, 0xA1B2C3D4);
+                    assert.equal(mpeg(0xCF3547A2, handle, detail), 0);
+                    const record = memory.lwu(detail);
+                    assert.ok(memory.isValidRange(record, 96));
+                    const info = memory.lwu(record + 16), planes = memory.lwu(record + 44);
+                    assert.equal(memory.lwu(info + 8), track.width);
+                    assert.equal(memory.lwu(info + 12), track.height);
+                    memory.getPointerU32Array(csc, 16).set([(track.height + 15) >> 4, (track.width + 15) >> 4, 0, 0]);
+                    memory.getPointerU32Array(csc + 16, 32).set(memory.getPointerU32Array(planes, 32));
+                    assert.equal(call('sceMpegbase', 0x91929A21, firstFrame, 0, stride, csc), 0);
+                    return readFrameNumber(firstFrame);
+                };
+                const converted: number[] = [];
+                for (let index = 0; index < 5; index++) {
+                    loadSample(index);
+                    assert.equal(prepare(), 0);
+                    mpeg(0x0E3C2E9D, handle, au, stride, 0, status);
+                    assert.equal(await settle(), 0);
+                    if (memory.lwu(status)) converted.push(convertDetailPicture());
+                }
+                assert.equal(mpeg(0x740FCCD1, handle, stride, 0, status), 0);
+                if (memory.lwu(status)) converted.push(convertDetailPicture());
+                assert.equal(converted.join(), '0,1,2,3,4');
             } finally {
                 emulator.stop();
                 resumeScheduler();

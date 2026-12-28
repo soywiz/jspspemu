@@ -17,6 +17,7 @@ The PSP example also calls the decoder with a null RGB destination and converts 
 - Before incorporating the concurrent headless Wasm change, the build passed with 1,129 unit tests and 12 web server checks. The pinned inventory now has 373 unregistered entries, 10 local placeholders and 26 partial local implementations. The NAL export left the list and the two newly recorded MPEG cases brought the total to 409.
 - After rebasing onto native headless Wasm, the build passed with 1,132 unit tests and 12 web server checks. The AVC and MP4 callback regressions passed in JavaScript JIT, interpreter and Wasm. Five hardware captures passed on the first revision in all three modes. The same captures passed again with native headless Wasm on the rebased revision. They cover `video/mp4/avchold`, `video/mpeg/avcdetail`, `video/mpeg/decoderepeat`, `video/mpeg/ringbuffer/avail` and `video/psmfplayer/getvideodata`.
 - Targeted guest probes verified the two open MPEG cases on all three engines. A null RGB destination returns `ERROR_MPEG_INVALID_VALUE` before decode. The two-argument detail call returns the internal context address in the result register instead of writing the requested output record pointer.
+- The six full JIT integration shards before the concurrent Wasm rebase passed 810 of 810 cases in one run on Deno 2.9.9 and macOS WebGPU. The results were 243/243, 114/114, 114/114, 113/113, 113/113 and 113/113. The [follow-up](2026-12-28-hle-mpeg-avc-picture-detail.md) implements the no-framebuffer path identified by the probes.
 
 ## Execution metadata
 
