@@ -111,6 +111,54 @@ describe('PSP Media Engine power', () => {
                 resumeScheduler();
             }
         });
+
+        it(`updates indexed system clocks and I/O through firmware aliases on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const sysreg = (nid: number, value: number) => call('sceSysreg_driver', nid, value);
+                const indexed = [
+                    {address: 0xbc100050, mask: 0x8000, nids: [0x8B1DD83A, 0x789597AB, 0xE7849809, 0xC7FC7669, 0x643169E5]},
+                    {address: 0xbc100058, mask: 0x10000, nids: [0xB1751B06, 0x8E9E76AE, 0xB733A263, 0x823FFD7A, 0x67583EF1]},
+                    {address: 0xbc100078, mask: 0x80, nids: [0x4634C9DC, 0xD1999F94, 0x5D3DD0B3, 0x410C74F7, 0xE08034E0]},
+                ];
+                for (const {address, mask, nids} of indexed) {
+                    for (const nid of nids) {
+                        memory.sw(address, 0x11);
+                        assert.equal(sysreg(nid, -1), 0x80000102);
+                        assert.equal(sysreg(nid, 2), 0x80000102);
+                        assert.equal(memory.lwu(address), 0x11);
+                        assert.equal(sysreg(nid, 1), 0);
+                        assert.equal(memory.lwu(address), 0x11 | (mask << 1));
+                        assert.equal(sysreg(nid, 0), 0);
+                        assert.equal(sysreg(nid, 1), 1);
+                        assert.equal(memory.lwu(address), 0x11 | mask | (mask << 1));
+                    }
+                }
+
+                for (const nid of [0x4B4CCE80, 0x9984A972, 0x94914740, 0xE46A0890, 0x21797DCF]) {
+                    memory.sw(0xbc100078, 0x180);
+                    assert.equal(sysreg(nid, 0), 0);
+                    assert.equal(memory.lwu(0xbc100078), 0x980);
+                    assert.equal(sysreg(nid, 0), 1);
+                }
+
+                for (const nid of [0x41B0337B, 0x9E80B4E2, 0x47966D28, 0x48869494, 0xC4B60AB3]) {
+                    memory.sw(0xbc100060, 0x81);
+                    assert.equal(sysreg(nid, 1), 0);
+                    assert.equal(sysreg(nid, -1), 0x800001fe);
+                    assert.equal(sysreg(nid, 2), 0x800001fe);
+                    assert.equal(memory.lwu(0xbc100060), 0x40081);
+                    assert.equal(sysreg(nid, 0), 1);
+                    assert.equal(memory.lwu(0xbc100060), 0x81);
+                    assert.equal(sysreg(nid, 0), 0);
+                }
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 
     it('updates the DMACPlus clock and the AVC power and reset registers through their driver imports', () => {

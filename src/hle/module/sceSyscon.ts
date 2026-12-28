@@ -83,4 +83,47 @@ export class sceSysreg_driver {
     @nativeFunction(0xFD6C562B, 150)
     @nativeFunction(0x55FF02E9, 660)
     @I32 sceSysregAvcResetDisable() { return this.context.mediaEngine.setSystemBit(0x4c, 0x20, false); }
+
+    @nativeFunction(0x8B1DD83A, 660)
+    @nativeFunction(0x789597AB, 660)
+    @nativeFunction(0xE7849809, 660)
+    @nativeFunction(0xC7FC7669, 660)
+    @nativeFunction(0x643169E5, 660)
+    @I32 sceSysreg_driver_8B1DD83A(@I32 index: number) { return this.setIndexedBit(0x50, 0x8000, index); }
+
+    @nativeFunction(0xB1751B06, 660)
+    @nativeFunction(0x8E9E76AE, 660)
+    @nativeFunction(0xB733A263, 660)
+    @nativeFunction(0x823FFD7A, 660)
+    @nativeFunction(0x67583EF1, 660)
+    @I32 sceSysreg_driver_B1751B06(@I32 index: number) { return this.setIndexedBit(0x58, 0x10000, index); }
+
+    @nativeFunction(0x4634C9DC, 660)
+    @nativeFunction(0xD1999F94, 660)
+    @nativeFunction(0x5D3DD0B3, 660)
+    @nativeFunction(0x410C74F7, 660)
+    @nativeFunction(0xE08034E0, 660)
+    @I32 sceSysreg_driver_4634C9DC(@I32 index: number) { return this.setIndexedBit(0x78, 0x80, index); }
+
+    @nativeFunction(0x4B4CCE80, 660)
+    @nativeFunction(0x9984A972, 660)
+    @nativeFunction(0x94914740, 660)
+    @nativeFunction(0xE46A0890, 660)
+    @nativeFunction(0x21797DCF, 660)
+    @I32 sceSysreg_driver_4B4CCE80() { return this.context.mediaEngine.setSystemBit(0x78, 0x800, true); }
+
+    @nativeFunction(0x41B0337B, 660)
+    @nativeFunction(0x9E80B4E2, 660)
+    @nativeFunction(0x47966D28, 660)
+    @nativeFunction(0x48869494, 660)
+    @nativeFunction(0xC4B60AB3, 660)
+    @I32 sceSysreg_driver_41B0337B(@I32 value: number) {
+        if (value !== 0 && value !== 1) return SceKernelErrors.ERROR_INVALID_VALUE;
+        return this.context.mediaEngine.setSystemBit(0x60, 1 << 18, value !== 0);
+    }
+
+    private setIndexedBit(register: number, bit: number, index: number) {
+        if (index !== 0 && index !== 1) return SceKernelErrors.ERROR_INVALID_INDEX;
+        return this.context.mediaEngine.setSystemBit(register, bit << index, true);
+    }
 }
