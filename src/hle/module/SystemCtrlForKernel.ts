@@ -4,7 +4,7 @@ import type {EmulatorContext} from '../../emu/context';
 import {registerStateCallback} from '../../global/state_callback';
 import {OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
-import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32, VOID} from '../utils';
 import {KDebugForKernel} from './KDebugForKernel';
 import {LoadExecForKernel} from './LoadExecForKernel';
 import {ModuleMgrForUser} from './ModuleMgrForUser';
@@ -18,6 +18,11 @@ const arkLauncherOffset = 124;
 const arkLauncherSize = 20;
 const seConfigFieldsSize = 34;
 const seConfigSize = 36;
+const rebootConfigSize = 0x240;
+const rebootBufferSize = 0x5000;
+const isoModeOffset = 8;
+const isoTypeOffset = 9;
+const isoPathOffset = 10;
 const umdPathSize = 256;
 const guestSyscallLimit = 8;
 
@@ -42,6 +47,8 @@ export class SystemCtrlForKernel {
     private guestSyscalls?: Map<number, number>;
     private arkConfig = 0;
     private seConfig = 0;
+    private rebootConfig = 0;
+    // Older save states can still hold pointers to a standalone UMD path allocation.
     private umdPath = 0;
     private bootConfigIndex = 0;
 
@@ -141,7 +148,9 @@ export class SystemCtrlForKernel {
 
     @nativeFunction(0xBA21998E, 150)
     @U32 sctrlSEGetUmdFile() {
-        return this.umdPath ||= this.allocateConfig(umdPathSize, 'SystemCtrl UMD path');
+        if (this.umdPath) return this.umdPath;
+        const address = this.rebootConfigAddress();
+        return address ? address + isoPathOffset : 0;
     }
 
     @nativeFunction(0x5A35C948, 150)
@@ -161,12 +170,50 @@ export class SystemCtrlForKernel {
     }
 
     @nativeFunction(0x70B92B45, 150)
-    @U32 sctrlSEGetBootConfFileIndex() { return this.bootConfigIndex ?? 0; }
+    @U32 sctrlSEGetBootConfFileIndex() {
+        return this.rebootConfig ? this.context.memory.lbu(this.rebootConfig + isoModeOffset) : this.bootConfigIndex ?? 0;
+    }
 
     @nativeFunction(0xBC939DC1, 150)
     @I32 sctrlSESetBootConfFileIndex(@U32 index: number) {
         this.bootConfigIndex = index & 0xff;
+        if (this.rebootConfig) this.context.memory.sb(this.rebootConfig + isoModeOffset, this.bootConfigIndex);
         return 0;
+    }
+
+    private rebootConfigAddress() {
+        if (!this.rebootConfig) {
+            this.rebootConfig = this.allocateConfig(rebootConfigSize, 'ARK reboot configuration');
+            if (this.rebootConfig) {
+                const {memory} = this.context;
+                memory.sw(this.rebootConfig, configMagic);
+                memory.sw(this.rebootConfig + 4, rebootBufferSize);
+                memory.sb(this.rebootConfig + isoModeOffset, this.bootConfigIndex ?? 0);
+            }
+        }
+        return this.rebootConfig;
+    }
+
+    @nativeFunction(0x18B687A6, 150)
+    @U32 sctrlHENGetRebootexConfig(@U32 output: number) {
+        const {memory} = this.context;
+        if (output && !memory.isValidRange(output, rebootConfigSize)) return 0;
+        const address = this.rebootConfigAddress();
+        if (!address) return 0;
+        if (this.umdPath) memory.copy(this.umdPath, address + isoPathOffset, umdPathSize);
+        if (output) memory.copy(address, output, rebootConfigSize);
+        return address;
+    }
+
+    @nativeFunction(0x31C6160D, 150)
+    @VOID sctrlSESetDiscType(@U32 type: number) {
+        const address = this.rebootConfigAddress();
+        if (address) this.context.memory.sb(address + isoTypeOffset, type);
+    }
+
+    @nativeFunction(0xABEF849B, 150)
+    @U32 sctrlSEGetDiscType() {
+        return this.rebootConfig ? this.context.memory.lbu(this.rebootConfig + isoTypeOffset) : 0;
     }
 
     @nativeFunction(0x1C90BECB, 150)

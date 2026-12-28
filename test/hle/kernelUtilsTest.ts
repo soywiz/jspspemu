@@ -225,6 +225,39 @@ describe('PSP SystemCtrl utilities', () => {
             assert.equal(memory.readStringz(stable), '');
         });
 
+        it(`exposes the shared ARK reboot record and its ISO fields on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const kernel = 'SystemCtrlForKernel', user = 'SystemCtrlForUser';
+            const output = 0x08830000, path = output + 0x300;
+            const getReboot = 0x18B687A6, setType = 0x31C6160D, getType = 0xABEF849B;
+            assert.equal(call(user, 0xBC939DC1, 0x103), 0);
+            memory.getPointerStream(path, 64)!.writeStringz('ms0:/ISO/game.iso');
+            assert.equal(call(user, 0x5A35C948, path), 0);
+            const isoPath = call(kernel, 0xBA21998E);
+            const record = call(kernel, getReboot, 0);
+            assert.ok(record >= 0x88000000);
+            assert.equal(record + 10, isoPath);
+            assert.equal(call(kernel, getType), 0);
+            call(user, setType, 0x124);
+            assert.equal(call(kernel, getType), 0x24);
+
+            memory.memset(output - 1, 0x4b, 0x242);
+            assert.equal(call(kernel, getReboot, output), record);
+            assert.equal(memory.lwu(output), 0xB00B1E55);
+            assert.equal(memory.lwu(output + 4), 0x5000);
+            assert.equal(memory.lbu(output + 8), 3);
+            assert.equal(memory.lbu(output + 9), 0x24);
+            assert.equal(memory.readStringz(output + 10), 'ms0:/ISO/game.iso');
+            assert.equal(memory.lwu(output + 0x23c), 0);
+            assert.equal(memory.lbu(output - 1), 0x4b);
+            assert.equal(memory.lbu(output + 0x240), 0x4b);
+            memory.sb(record + 8, 7);
+            memory.sb(record + 9, 0x40);
+            assert.equal(call(user, 0x70B92B45), 7);
+            assert.equal(call(user, getType), 0x40);
+            assert.equal(call(kernel, getReboot, 2), 0);
+        });
+
         it(`finds guest threads, flushes both caches and owns kernel allocations on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
