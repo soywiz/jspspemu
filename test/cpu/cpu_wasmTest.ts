@@ -745,6 +745,52 @@ describe('shared worker CPU blocks', () => {
         assert.equal(stores.join(), [alias, alias + 4, alias + 8, alias + 12].join());
     });
 
+    it('batches sparse VRAM stores and publishes exact ranges before moving to another group', async () => {
+        const {state, memory} = setup([
+            0xac820000, // sw r2, 0(r4)
+            0xac830008, // sw r3, 8(r4)
+            0xac82000c, // sw r2, 12(r4)
+            0xac83007c, // sw r3, 124(r4)
+            0xac820080, // sw r2, 128(r4)
+            0x03e00008, // jr ra
+            0xac830088, // sw r3, 136(r4)
+        ]);
+        state.setGPR(4, entry + 0x100);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+
+        const start = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const alias = start | 0x40000000;
+        const store = memory.sw.bind(memory);
+        store(start + 4, 321);
+        memory.takeCpuVramWriteRanges();
+        memory.setVramAccessHandler(() => { throw new Error('The GE does not own this page'); }, workerVramPages(memory));
+        const busWrites: number[] = [];
+        memory.sw = (address, value) => {
+            busWrites.push(address);
+            assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([
+                {start, end: start + 4},
+                {start: start + 8, end: start + 16},
+                {start: start + 124, end: start + 128},
+            ]));
+            store(address, value);
+        };
+        state.setGPR(4, alias);
+        state.setGPR(2, 123);
+        state.setGPR(3, 456);
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, 7));
+        assert.equal(state.PC, state.RA);
+        assert.equal(busWrites.join(), String(alias + 128));
+        assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([
+            {start: start + 128, end: start + 132},
+            {start: start + 136, end: start + 140},
+        ]));
+        assert.equal([0, 4, 8, 12, 124, 128, 132, 136].map(offset => memory.lw(start + offset)).join(),
+            [123, 321, 456, 123, 456, 123, 0, 456].join());
+    });
+
     it('keeps grouped VRAM stores direct until the GE takes ownership', async () => {
         const {state, memory} = setup([
             0xac820000, // sw r2, 0(r4)

@@ -17,9 +17,10 @@ const sourceLatch = vfpuBase + 128;
 const pendingComparePc = sourceLatch + 4;
 const previousVectorCondition = pendingComparePc + 1;
 const useVramStores = previousVectorCondition + 1;
-const vramWriteStart = useVramStores + 1, vramWriteEnd = vramWriteStart + 1;
-const pendingSyscall = vramWriteEnd + 1;
+const vramWriteBase = useVramStores + 1, vramWriteMask = vramWriteBase + 1;
+const pendingSyscall = vramWriteMask + 1;
 const scratchWords = pendingSyscall + 1;
+const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 2048;
@@ -315,20 +316,22 @@ class BlockEmitter {
         // translated banks and any word the GE can still supply.
         const address = [...get(2), ...constant(ramBusMask & ~3), Op.And];
         const offset = [...address, ...constant(base), Op.Sub];
-        const writeEnd = this.read(vramWriteEnd);
+        const group = [...address, ...constant(-vramWriteGroupSize), Op.And];
+        const mask = this.read(vramWriteMask);
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         return [
             ...this.read(useVramStores), ...offset, ...constant(Memory.EDRAM_SIZE), Op.LtU, Op.And,
             Op.If, i32,
-            ...writeEnd, Op.Eqz, ...writeEnd, ...address, Op.Eq, Op.Or,
+            ...mask, Op.Eqz, ...this.read(vramWriteBase), ...group, Op.Eq, Op.Or,
             ...offset, ...constant(pageShift), Op.ShrU, ...constant(2), Op.Shl,
             0xfe, 0x10, 2, ...unsignedLeb(this.vramPagesOffset), // i32.atomic.load
             Op.Eqz, Op.And,
             Op.Else, ...constant(0), Op.End,
             Op.If, voidType,
-            ...writeEnd, Op.Eqz, Op.If, voidType, ...this.write(vramWriteStart, address), Op.End,
             ...address, ...this.read(index), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
-            ...this.write(vramWriteEnd, [...address, ...constant(4), Op.Add]),
+            ...this.write(vramWriteBase, group),
+            // Wasm masks the shift count to five bits within this aligned group.
+            ...this.write(vramWriteMask, [...mask, ...constant(1), ...address, ...constant(2), Op.ShrU, Op.Shl, Op.Or]),
             Op.Else, ...get(2), ...this.read(index), ...constant(Op.Store), Op.Call, 1, Op.End,
         ];
     }
@@ -1543,14 +1546,19 @@ export class WasmBlockCache {
     }
 
     private publishVramStores() {
-        // The bytes are already visible to the GE. Publish their exact dirty
-        // span before any bus call can send a command or inspect that span.
+        // Publish only the words written by this batch before a bus call can
+        // send a command, or before the scheduler runs a different thread.
         const r = this.registers;
-        const end = r[vramWriteEnd];
-        if (end) {
-            const start = r[vramWriteStart];
-            r[vramWriteEnd] = 0;
-            this.memory.markVramWrite(start, end - start);
+        let mask = r[vramWriteMask];
+        if (!mask) return;
+        const group = r[vramWriteBase];
+        r[vramWriteMask] = 0;
+        while (mask) {
+            const first = 31 - Math.clz32(mask & -mask);
+            const gaps = ~(mask | ((1 << first) - 1));
+            const end = gaps ? 31 - Math.clz32(gaps & -gaps) : 32;
+            this.memory.markVramWrite(group + first * 4, (end - first) * 4);
+            mask = end < 32 ? mask & (-1 << end) : 0;
         }
     }
 
