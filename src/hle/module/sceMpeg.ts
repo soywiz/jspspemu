@@ -90,8 +90,9 @@ export class sceMpeg {
 		if (mpeg.rawVideo && readyAt !== undefined) {
 			frames = mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder, ycbcr);
 		} else {
-			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(wait.bytes, frame, () => mpeg.decoder?.flush(ycbcr || !buffer));
-			if (!buffer) return module.outputAvcDetail(mpeg, frame, status);
+			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(wait.bytes, frame, () => mpeg.decoder?.flush(true));
+			const details = module.publishAvcDetail(mpeg, buffer, frame, status);
+			if (details !== undefined) return details;
 			if (!ycbcr) return module.outputVideo(mpeg, frame, wait.address, stride, status);
 			frames = frame ? [frame] : [];
 		}
@@ -785,7 +786,7 @@ export class sceMpeg {
 		}
 		if (!bytes) return SceKernelErrors.ERROR_AVC_VIDEO_FATAL;
 		const address = ycbcr ? 0 : buffer?.slice().readUInt32() ?? 0;
-		const decodePlanes = ycbcr || !buffer;
+		const decodePlanes = ycbcr || !!mpeg.videoCodec;
 		const generation = mpeg.videoGeneration;
 		const streamGeneration = mpeg.generation;
 		mpeg.units.delete(auAddr);
@@ -841,6 +842,8 @@ export class sceMpeg {
 	@U32 sceMpegAvcDecodeDetail2(@U32 mpegAddr: number, @PTR output: Stream | null) {
 		const codec = this.getMpeg(mpegAddr)?.videoCodec;
 		if (!codec || (output && output.available < 4)) return SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE;
+		const result = codec.exposePictureDetails(this.context.mediaEngine);
+		if (result) return result;
 		if (!output) return codec.address;
 		output.writeUInt32(codec.address);
 		return 0;
@@ -861,18 +864,25 @@ export class sceMpeg {
 		if (!mpeg || !status || status.available < 4 || (buffer ? buffer.available < 4 : !mpeg.videoCodec)) {
 			return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
 		}
-		if (!buffer) return this.outputAvcDetail(mpeg, mpeg.decoder?.flush(true), status);
 		if (mpeg.rawVideo) {
-			return this.outputVideoFrames(mpeg, mpeg.rawVideo.flush(mpeg.decoder), buffer, frameWidth || mpeg.frameWidth, status);
+			return this.outputVideoFrames(mpeg, mpeg.rawVideo.flush(mpeg.decoder), buffer!, frameWidth || mpeg.frameWidth, status);
 		}
-		const address = buffer.readUInt32();
-		return this.outputVideo(mpeg, mpeg.decoder?.flush(), address, frameWidth || mpeg.frameWidth, status);
+		const frame = mpeg.decoder?.flush(!!mpeg.videoCodec);
+		mpeg.videoCodec?.stagePicture(frame);
+		const details = this.publishAvcDetail(mpeg, buffer, frame, status);
+		if (details !== undefined) return details;
+		return this.outputVideo(mpeg, frame, buffer!.readUInt32(), frameWidth || mpeg.frameWidth, status);
 	}
 
-	private outputAvcDetail(mpeg: Mpeg, frame: AvcFrame | undefined, status: Stream) {
-		const result = mpeg.videoCodec!.publishPicture(frame, this.context.mediaEngine);
-		status.slice().writeUInt32(Number(result === 0 && !!frame));
-		return result;
+	private publishAvcDetail(mpeg: Mpeg, framebuffer: Stream | null, frame: AvcFrame | undefined, status: Stream): number | undefined {
+		const codec = mpeg.videoCodec;
+		if (!codec || (framebuffer && !codec.pictureDetailsExposed)) return;
+		const result = !framebuffer && frame && !frame.yuv ? SceKernelErrors.ERROR_AVC_VIDEO_FATAL :
+			codec.publishPicture(this.context.mediaEngine);
+		if (result || !framebuffer) {
+			status.slice().writeUInt32(Number(result === 0 && !!frame));
+			return result;
+		}
 	}
 
 	private outputVideoFrames(mpeg: Mpeg, frames: AvcFrame[], buffer: Stream, stride: number, status: Stream) {

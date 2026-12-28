@@ -145,7 +145,7 @@ sceMpeg	0x921FCCCF	Reference placeholder	PPSSPP logs unimplemented operations an
 sceMpeg	0xD1CE4950	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xDBB60658	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
 sceMpeg	0xE95838F6	Reference placeholder	PPSSPP logs unimplemented operations and Jpcsp marks them unimplemented.
-sceMpeg	0xCF3547A2	Partial local behavior	Writes the output record pointer, decoded dimensions and actual tiled planes for decodes without an RGB destination. Plane descriptors after direct RGB output and additional firmware metadata remain unverified.
+sceMpeg	0xCF3547A2	Verified local behavior	Writes the picture record pointer with dimensions, decoded-picture status and tiled Media Engine planes after either decode output path. The stable record updates across RGB decodes and Decode Stop, and clears on flush.
 sceMpegbase	0xAC9E717E	Partial local behavior	Both firmware libraries apply the supplied signed Q3.7 coefficients and luma footroom to actual AVC and VME output. The firmware table uses mode 1. Other control bits and custom matrices on physical PSP hardware remain unverified.
 sceMt19937	0xECF5D379	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.
 sceMt19937	0xF40C98E6	Game-shipped library	PPSSPP says the library comes from some games and leaves its HLE disabled by default. JSPspEmu already implements the firmware UtilsForUser RNG exports.

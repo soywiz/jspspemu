@@ -75,7 +75,7 @@ export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame, 
     return true;
 }
 
-export function tileAvcYCbCr(frame: AvcFrame, yuv: NonNullable<AvcFrame['yuv']>, planes: Uint8Array[], width: number, height: number) {
+export function tileAvcYCbCr(frame: Pick<AvcFrame, 'width' | 'height'>, yuv: NonNullable<AvcFrame['yuv']>, planes: Uint8Array[], width: number, height: number) {
     const chromaWidth = (frame.width + 1) >> 1;
 
     // The Media Engine splits even and odd scanlines and alternating 16-pixel columns into separate buffers.

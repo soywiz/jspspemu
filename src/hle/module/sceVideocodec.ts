@@ -24,6 +24,12 @@ const recordSize = 0xa4;
 const pictureSlots = 4;
 const descriptorSize = 0x2c;
 
+interface AvcPicturePlanes {
+    width: number;
+    height: number;
+    yuv: NonNullable<AvcFrame['yuv']>;
+}
+
 function prepareOutputPlanes(mediaEngine: MediaEngine, store: MemoryPartition | undefined, sizes: number[]) {
     const padded = sizes.map(size => (size + 63) & ~63);
     const length = padded.reduce((total, size) => total + size, 0);
@@ -429,6 +435,8 @@ export class MediaAvcContext {
     private previousIntra?: boolean;
     private output?: {width: number; height: number; intra: boolean; records: number; recordsChanged: boolean};
     private pictureStore?: MemoryPartition;
+    private pendingPicture?: AvcPicturePlanes;
+    pictureDetailsExposed = false;
 
     constructor(private readonly memory: Memory, readonly address: number, private readonly extended = false) {
         const work = address + 0x80;
@@ -450,7 +458,6 @@ export class MediaAvcContext {
         this.lastIndex ^= 1;
         const current = this.supplemental[this.lastIndex];
         this.output = undefined;
-        if (this.pictureStore) this.memory.memset(this.descriptors, 0, 32);
         this.memory.writeInt32(this.address + 0x28, bytes.length);
 
         let accessUnit: AvcAccessUnitInfo;
@@ -478,12 +485,14 @@ export class MediaAvcContext {
             if (recordBuffer) this.memory.writeUint8Array(recordBuffer, pending ? previous : current);
             this.output = {width: frame.width, height: frame.height, intra, records: recordBuffer, recordsChanged};
         }
-        this.writePictureInfo(frame);
+        this.stagePicture(frame);
         this.previousIntra = pending || !frame ? accessUnit.intra : undefined;
         return frame;
     }
 
-    private writePictureInfo(frame: AvcFrame | undefined) {
+    stagePicture(frame: AvcFrame | undefined) {
+        if (this.pictureStore) this.memory.memset(this.descriptors, 0, 32);
+        this.pendingPicture = frame?.yuv ? {width: frame.width, height: frame.height, yuv: frame.yuv} : undefined;
         const info = this.address + 0x80;
         if (frame) {
             this.memory.sw(info + 8, frame.width);
@@ -492,28 +501,31 @@ export class MediaAvcContext {
         this.memory.sw(info + 32, Number(!!frame));
     }
 
-    publishPicture(frame: AvcFrame | undefined, mediaEngine: MediaEngine) {
-        this.memory.memset(this.descriptors, 0, 32);
-        this.writePictureInfo(undefined);
+    publishPicture(mediaEngine: MediaEngine) {
+        const frame = this.pendingPicture;
         if (!frame) return 0;
-        if (!frame.yuv) return Errors.ERROR_AVC_VIDEO_FATAL;
         const width = (frame.width + 15) & ~15, height = (frame.height + 15) & ~15;
         const output = prepareOutputPlanes(mediaEngine, this.pictureStore, avcTileSizes(width, height));
         if (!output) return Errors.ERROR_MPEG_NO_MEMORY;
         this.pictureStore = output.store;
         tileAvcYCbCr(frame, frame.yuv, output.planes, width, height);
         output.addresses.forEach((address, plane) => this.memory.sw(this.descriptors + plane * 4, address));
-        this.writePictureInfo(frame);
+        this.pendingPicture = undefined;
         return 0;
+    }
+
+    exposePictureDetails(mediaEngine: MediaEngine) {
+        const result = this.publishPicture(mediaEngine);
+        if (!result) this.pictureDetailsExposed = true;
+        return result;
     }
 
     resetOutput() {
         this.output = undefined;
         this.previousIntra = undefined;
+        this.stagePicture(undefined);
         if (this.pictureStore?.allocated) this.pictureStore.deallocate();
         this.pictureStore = undefined;
-        this.memory.memset(this.descriptors, 0, 32);
-        this.writePictureInfo(undefined);
     }
 
     copyDetail(destination: Stream, imageIndex = 0) {
