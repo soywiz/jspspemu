@@ -57,13 +57,14 @@ function roots() {
     });
 }
 
-function withTlsBytes<T>(wasm: TlsEngineModule, bytes: Uint8Array, use: (pointer: number) => T) {
+function withTlsBytes<T>(wasm: TlsEngineModule, bytes: Uint8Array, use: (pointer: number) => T, wipe = false) {
     const pointer = wasm._malloc(bytes.length);
     if (!pointer) throw Errors.ERROR_HTTP_NO_MEMORY;
     try {
         wasm.HEAPU8.set(bytes, pointer);
         return use(pointer);
     } finally {
+        if (wipe) wasm.HEAPU8.fill(0, pointer, pointer + bytes.length);
         wasm._free(pointer);
     }
 }
@@ -113,8 +114,23 @@ interface TlsTransport {
     receive(): Promise<Uint8Array>;
 }
 
+export interface TlsClientCredentials {
+    chain: Uint8Array;
+    key: Uint8Array;
+}
+
+function withTlsCredentials<T>(wasm: TlsEngineModule, {chain, key}: TlsClientCredentials,
+    use: (chainPointer: number, chainSize: number, keyPointer: number, keySize: number) => T) {
+    return withTlsBytes(wasm, chain, chainPointer =>
+        withTlsBytes(wasm, key, keyPointer => use(chainPointer, chain.length, keyPointer, key.length), true));
+}
+
 export class HttpTlsError extends Error {
     constructor(readonly code: number, readonly detail = 0) { super('HTTPS connection failed'); }
+
+    static invalidCertificate() {
+        return new HttpTlsError(Errors.ERROR_HTTPS_CERT_ERROR, HttpsDetail.InvalidCertificate);
+    }
 }
 
 // Mbed TLS X.509 verification flags reported by tls_verify_result.
@@ -132,6 +148,14 @@ const enum HttpsDetail {
     Expired = 0x08,
     NotYetValid = 0x10,
     Untrusted = 0x20,
+}
+
+export async function validateHttpClientCredentials(credentials: TlsClientCredentials) {
+    const wasm = await engine();
+    const leaf = withTlsCredentials(wasm, credentials, (chain, chainSize, key, keySize) =>
+        wasm._tls_leaf_import(chain, chainSize, key, keySize, 0, 0));
+    if (!leaf) throw HttpTlsError.invalidCertificate();
+    wasm._tls_leaf_free(leaf);
 }
 
 function handshakeError(flags: number) {
@@ -152,17 +176,26 @@ export class HttpTlsSession {
 
     private constructor(private wasm: TlsEngineModule, private session: number, private buffer: number) {}
 
-    static async create(hostname: string, certificates?: Uint8Array[]) {
+    static async create(hostname: string, certificates?: Uint8Array[], credentials?: TlsClientCredentials) {
         const [wasm, trusted] = await Promise.all([engine(), certificates ?? roots()]);
         const store = createTrustStore(wasm, trusted);
         try {
             const name = new TextEncoder().encode(hostname);
             const session = withTlsBytes(wasm, name, pointer => wasm._tls_client_new_name(store, pointer, name.length, 0, 0, 0));
             if (!session) throw Errors.ERROR_HTTP_SSL;
-            const buffer = wasm._malloc(bufferSize);
-            if (buffer) return new HttpTlsSession(wasm, session, buffer);
-            wasm._tls_session_free(session);
-            throw Errors.ERROR_HTTP_NO_MEMORY;
+            try {
+                if (credentials) {
+                    const result = withTlsCredentials(wasm, credentials, (chain, chainSize, key, keySize) =>
+                        wasm._tls_client_cert(session, chain, chainSize, key, keySize, 0, 0));
+                    if (result !== 0) throw HttpTlsError.invalidCertificate();
+                }
+                const buffer = wasm._malloc(bufferSize);
+                if (!buffer) throw Errors.ERROR_HTTP_NO_MEMORY;
+                return new HttpTlsSession(wasm, session, buffer);
+            } catch (error) {
+                wasm._tls_session_free(session);
+                throw error;
+            }
         } finally {
             wasm._tls_ca_free(store);
         }

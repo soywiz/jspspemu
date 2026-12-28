@@ -3,12 +3,12 @@ import type {CpuState} from "../../core/cpu/cpu_core";
 import {EmulatorContext} from "../../emu/context";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
-import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
+import {AcceptCallbacks, ArrayBufferUtils, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
 import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
 import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
-import {decodeHttpCertificates, HttpTlsError, HttpTlsSession, validateHttpTrust} from "../manager/http_tls";
+import {decodeHttpCertificates, HttpTlsError, HttpTlsSession, validateHttpClientCredentials, validateHttpTrust} from "../manager/http_tls";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -29,7 +29,7 @@ const defaultSendTimeout = 30_000_000;
 const defaultReceiveTimeout = 30_000_000;
 const systemCookieHeapSize = 130 * 1024;
 const systemCookieKey = 'system-v1';
-const maxTrustFileSize = 2 * 1024 * 1024;
+const maxTlsFileSize = 2 * 1024 * 1024;
 const authFieldSize = 256;
 
 const enum HttpKind {
@@ -145,6 +145,12 @@ interface HttpRetry {
 
 interface HttpTrust {
     certificates?: Uint8Array[];
+    identity?: HttpClientIdentity;
+}
+
+interface HttpClientIdentity {
+    chain: Uint8Array;
+    keyPath: string;
 }
 
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
@@ -153,6 +159,8 @@ const cookieOperations = new WeakMap<sceHttp, object>();
 const systemRequests = new WeakMap<sceHttp, Set<HttpRequest>>();
 const tlsOperations = new WeakMap<sceHttp, object>();
 const tlsSessions = new WeakMap<HttpRequest, HttpTlsSession>();
+// Save states carry the public chain and guest path. The engine's copy of the key stays outside the state graph.
+const tlsClientKeys = new WeakMap<HttpClientIdentity, Uint8Array>();
 
 export class sceHttp {
     private initialized = false;
@@ -190,13 +198,21 @@ export class sceHttp {
     }
 
     @nativeFunction(0x68AB0F86, 150)
-    @I32 sceHttpsInitWithPath(@PTR caPath: Stream | null, @U32 clientCert: number, @U32 key: number, @THREAD thread: Thread) {
+    @I32 sceHttpsInitWithPath(@PTR caPath: Stream | null, @PTR clientCert: Stream | null, @PTR key: Stream | null, @THREAD thread: Thread) {
         if (this.https || tlsOperations.has(this)) return Errors.ERROR_HTTP_ALREADY_INIT;
-        if (clientCert || key) return Errors.ERROR_HTTP_INVALID_PARAMETER;
-        const path = caPath?.readStringz(1024);
-        if (caPath && (!path || caPath.position !== path.length + 1)) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const path = tlsFilePath(caPath);
+        const certificatePath = tlsFilePath(clientCert);
+        const keyPath = tlsFilePath(key);
+        if (path === null || certificatePath === null || keyPath === null || !!certificatePath !== !!keyPath) {
+            return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        }
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
-        return this.setHttpsTrust(path);
+        const {fileManager} = this.context;
+        const client = certificatePath && keyPath ? {
+            certificatePath: fileManager.resolvePath(certificatePath).path,
+            keyPath: fileManager.resolvePath(keyPath).path,
+        } : undefined;
+        return this.setHttpsTrust(path ? fileManager.resolvePath(path).path : undefined, client);
     }
 
     @nativeFunction(0x87797BDD, 150)
@@ -211,40 +227,104 @@ export class sceHttp {
     @nativeFunction(0xF9D8EB63, 150)
     @I32 sceHttpsEnd() {
         if (!this.https && !tlsOperations.has(this)) return Errors.ERROR_HTTP_NOT_INIT;
-        this.https = undefined;
         this.disconnectTls();
+        this.https = undefined;
         return 0;
     }
 
-    private async setHttpsTrust(path?: string) {
+    private async readTlsFile(path: string) {
+        const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0);
+        try {
+            const size = file.entry.size;
+            if (size <= 0 || size > maxTlsFileSize) throw Errors.ERROR_HTTP_INVALID_PARAMETER;
+            const bytes = new Uint8Array(await file.entry.readChunkAsync(0, size));
+            if (bytes.length !== size) throw Errors.ERROR_HTTP_SSL;
+            return bytes;
+        } finally {
+            file.close();
+        }
+    }
+
+    private async loadClientKey(identity: HttpClientIdentity) {
+        const bytes = await this.readTlsFile(identity.keyPath);
+        const pem = bytes[0] !== 0x30;
+        const terminated = bytes[bytes.length - 1] === 0;
+        if (pem && bytes.subarray(0, terminated ? bytes.length - 1 : bytes.length).includes(0)) throw Errors.ERROR_HTTP_SSL;
+        const key = new Uint8Array(bytes.length + (pem && !terminated ? 1 : 0));
+        key.set(bytes);
+        try {
+            await validateHttpClientCredentials({chain: identity.chain, key});
+            return key;
+        } catch (error) {
+            key.fill(0);
+            throw error;
+        }
+    }
+
+    private async setHttpsTrust(path?: string, client?: {certificatePath: string; keyPath: string}) {
         const token = {};
         tlsOperations.set(this, token);
+        let key: Uint8Array | undefined;
         try {
-            let certificates: Uint8Array[] | undefined;
-            if (path) {
-                const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read, 0);
-                try {
-                    if (file.entry.size <= 0 || file.entry.size > maxTrustFileSize) return Errors.ERROR_HTTP_INVALID_PARAMETER;
-                    certificates = decodeHttpCertificates(new Uint8Array(await file.entry.readAllAsync()));
-                } finally {
-                    file.close();
-                }
-            }
+            const certificates = path ? decodeHttpCertificates(await this.readTlsFile(path)) : undefined;
             await validateHttpTrust(certificates);
+            let identity = this.https?.identity;
+            if (client) {
+                const chain = ArrayBufferUtils.concatU8(decodeHttpCertificates(await this.readTlsFile(client.certificatePath)));
+                identity = {chain, keyPath: client.keyPath};
+                key = await this.loadClientKey(identity);
+            }
             if (tlsOperations.get(this) !== token) return Errors.ERROR_HTTP_ABORTED;
-            this.https = {certificates};
+            if (identity && key) {
+                tlsClientKeys.set(identity, key);
+                key = undefined;
+            }
+            this.https = {certificates, identity};
             return 0;
         } catch (error) {
             if (tlsOperations.get(this) !== token) return Errors.ERROR_HTTP_ABORTED;
             return typeof error === 'number' ? error : Errors.ERROR_HTTP_SSL;
         } finally {
+            key?.fill(0);
             if (tlsOperations.get(this) === token) tlsOperations.delete(this);
         }
+    }
+
+    private forgetClientKey() {
+        const identity = this.https?.identity;
+        if (!identity) return;
+        tlsClientKeys.get(identity)?.fill(0);
+        tlsClientKeys.delete(identity);
+    }
+
+    private async clientCredentials(identity: HttpClientIdentity, operation: HttpOperation) {
+        let key = tlsClientKeys.get(identity);
+        if (!key) {
+            try {
+                key = await this.loadClientKey(identity);
+            } catch (error) {
+                if (error instanceof HttpTlsError || error === Errors.ERROR_HTTP_NO_MEMORY) throw error;
+                throw HttpTlsError.invalidCertificate();
+            }
+            if (operation.error !== undefined || this.https?.identity !== identity) {
+                key.fill(0);
+                throw operation.error ?? Errors.ERROR_HTTP_ABORTED;
+            }
+            const existing = tlsClientKeys.get(identity);
+            if (existing) {
+                key.fill(0);
+                key = existing;
+            } else {
+                tlsClientKeys.set(identity, key);
+            }
+        }
+        return {chain: identity.chain, key};
     }
 
     // Payloads already delivered to the guest are in RAM. Live TLS sessions are never saved.
     disconnectTls() {
         tlsOperations.delete(this);
+        this.forgetClientKey();
         for (const object of this.objects.values()) {
             if (object.kind !== HttpKind.Request || !object.secure) continue;
             object.error = Errors.ERROR_HTTP_SSL;
@@ -255,6 +335,7 @@ export class sceHttp {
     stop() {
         for (const request of systemRequests.get(this) ?? []) this.cancel(request);
         systemRequests.delete(this);
+        this.forgetClientKey();
         this.https = undefined;
         tlsOperations.delete(this);
         this.resetGuestSession();
@@ -1187,7 +1268,8 @@ export class sceHttp {
                 if (tunnel.proxyConnectRejected) return tunnel;
                 pending = tunnel.input.pending;
             }
-            const session = await HttpTlsSession.create(url.hostname, trust.certificates);
+            const credentials = trust.identity && message.includePrivateHeaders ? await this.clientCredentials(trust.identity, operation) : undefined;
+            const session = await HttpTlsSession.create(url.hostname, trust.certificates, credentials);
             if (operation.error !== undefined) {
                 session.dispose();
                 throw operation.error;
@@ -1345,6 +1427,12 @@ function parseHttpUrl(address: string | null, base?: string) {
     } catch {
         return undefined;
     }
+}
+
+function tlsFilePath(pointer: Stream | null) {
+    if (!pointer) return undefined;
+    const path = pointer.readStringz(1024);
+    return path && pointer.position === path.length + 1 ? path : null;
 }
 
 function resolveNumericHost(host: string) {

@@ -1,7 +1,7 @@
+import {createPrivateKey} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import type {Socket} from 'node:net';
 import {Duplex} from 'node:stream';
-import {createSecureContext, TLSSocket} from 'node:tls';
+import {createServer, type TLSSocket} from 'node:tls';
 import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {waitAsync} from '../../src/global/async';
@@ -16,9 +16,10 @@ describe('PSP HTTPS over virtual TCP', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
         it(`authenticates direct and tunneled HTTPS and reports failures on ${backend}`, async () => {
             const key = readFileSync(fixtures + 'server.key');
-            const secureContext = (certificate: string) => createSecureContext({
-                cert: readFileSync(fixtures + certificate), key, minVersion: 'TLSv1.2',
-            });
+            const ca = readFileSync(fixtures + 'ca.pem');
+            const clientCertificate = readFileSync(fixtures + 'client.pem');
+            const clientDer = Buffer.from(clientCertificate.toString('ascii').replace(/-----[^-]+-----|\s/g, ''), 'base64');
+            const clientKey = readFileSync(fixtures + 'client.key');
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
             emulator.start();
@@ -61,8 +62,12 @@ describe('PSP HTTPS over virtual TCP', () => {
                 const template = http(0x9B1F1F36, 0, 1, 0);
 
                 const card = new MemoryVfs();
-                card.addFile('/test-ca.pem', Uint8Array.from(readFileSync(fixtures + 'ca.pem')).buffer);
+                card.addFile('/test-ca.pem', Uint8Array.from(ca).buffer);
                 card.addFile('/bad-ca.pem', new TextEncoder().encode('not a certificate').buffer);
+                card.addFile('/client.pem', Uint8Array.from(Buffer.concat([clientCertificate, ca])).buffer);
+                card.addFile('/client.key', Uint8Array.from(clientKey).buffer);
+                card.addFile('/client.der', Uint8Array.from(createPrivateKey(clientKey).export({format: 'der', type: 'pkcs8'})).buffer);
+                card.addFile('/wrong.key', Uint8Array.from(key).buffer);
                 context.fileManager.mount('ms0', card);
                 const string = (address: number, text: string) => memory.getPointerStream(address, 256)!.writeStringz(text);
                 const object = (host: string, proxied = false) => {
@@ -75,12 +80,19 @@ describe('PSP HTTPS over virtual TCP', () => {
                     }
                     const request = http(0x47347B50, connection, 0, path, 0, 0, 0);
                     assert.ok(request >= 0x02000001 && request < 0x03000000);
-                    return {request, connection};
+                    return {request, connection, proxied};
                 };
                 const certificateDetails = {identity: 0x04, expired: 0x08, future: 0x10, trust: 0x20};
-                const exchange = async (host: string, expected: keyof typeof certificateDetails | 'accepted' | 'truncate' | 'end' | 'proxy-denied',
-                    proxied = false) => {
-                    const {request: id, connection} = object(host, proxied);
+                type Outcome = keyof typeof certificateDetails | 'accepted' | 'truncate' | 'end' | 'proxy-denied' | 'no-client' | 'invalid-client';
+                interface PeerOptions {
+                    requireClient?: boolean;
+                    version?: 'TLSv1.2' | 'TLSv1.3';
+                    redirectPort?: number;
+                    targetPort?: number;
+                }
+                const startExchange = (host: string, proxied: boolean, redirect = false) => {
+                    const target = object(host, proxied);
+                    const id = target.request;
                     if (proxied) {
                         for (const [name, value] of [['Proxy-Authorization', 'Basic proxy-test'], ['Authorization', 'Basic origin-test'],
                             ['Cookie', 'origin=yes']]) {
@@ -89,6 +101,13 @@ describe('PSP HTTPS over virtual TCP', () => {
                             assert.equal(http(0x3EABA285, id, url, path, 0), 0);
                         }
                     }
+                    if (redirect) assert.equal(http(0x0809C831, target.connection), 0);
+                    http(0xBB70706F, id, 0, 0);
+                    assert.ok(client.waitingPromise);
+                    return target;
+                };
+                const serve = async ({request: id, connection, proxied}: ReturnType<typeof object>, host: string, expected: Outcome,
+                    options: PeerOptions = {}) => {
                     const diagnostics = (code: number, detail = 0) => {
                         assert.equal(http(0xAB1540D5, id, output, output + 4), 0);
                         assert.equal(memory.lwu(output), code);
@@ -98,8 +117,6 @@ describe('PSP HTTPS over virtual TCP', () => {
                         assert.equal(http(0x2255551E, connection, output + 4), 0);
                         assert.equal(memory.lwu(output + 4), code);
                     };
-                    http(0xBB70706F, id, 0, 0);
-                    assert.ok(client.waitingPromise);
                     inet(0xDB094E1B, listener, 0, 0);
                     await waitFor(() => !server.waitingPromise);
                     const peer = server.state.V0 >>> 0;
@@ -114,7 +131,9 @@ describe('PSP HTTPS over virtual TCP', () => {
                             assert.ok(count > 0 && count <= 4096);
                             header += memory.getPointerStream(buffer, count)!.readString(count);
                         } while (!header.endsWith('\r\n\r\n'));
-                        assert.equal(header, `CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\nProxy-Authorization: Basic proxy-test\r\n\r\n`);
+                        const authority = `${host}:${options.targetPort ?? 443}`;
+                        const proxyHeader = options.targetPort ? '' : 'Proxy-Authorization: Basic proxy-test\r\n';
+                        assert.equal(header, `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${proxyHeader}\r\n`);
                         const reply = expected === 'proxy-denied' ?
                             'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="guest"\r\nContent-Length: 0\r\n\r\n' :
                             'HTTP/1.1 200 Connection Established\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n';
@@ -136,19 +155,39 @@ describe('PSP HTTPS over virtual TCP', () => {
                         write(bytes: Buffer, _encoding, done) { records.push(Uint8Array.from(bytes)); done(); },
                     });
                     const certificate = expected === 'expired' || expected === 'future' ? `server-${expected}.pem` : 'server.pem';
-                    const socket = new TLSSocket(bridge as Socket, {isServer: true, secureContext: secureContext(certificate)});
-                    socket.on('error', () => {});
                     let request = '';
                     let clientHello = false;
-                    socket.on('data', (chunk: Buffer) => {
-                        request += chunk.toString('ascii');
-                        if (request.endsWith('\r\n\r\n')) {
-                            socket.write(expected === 'truncate' ? 'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n' :
+                    let tcpEnded = false;
+                    let tlsFailed = false;
+                    let socket: TLSSocket | undefined;
+                    const tlsServer = createServer({
+                        cert: readFileSync(fixtures + certificate), key, ca,
+                        minVersion: options.version ?? 'TLSv1.2', maxVersion: options.version,
+                        requestCert: options.requireClient, rejectUnauthorized: true,
+                    }, accepted => {
+                        socket = accepted;
+                        accepted.on('error', () => {});
+                        accepted.on('data', (chunk: Buffer) => {
+                            request += chunk.toString('ascii');
+                            if (!request.endsWith('\r\n\r\n')) return;
+                            if (options.redirectPort) {
+                                accepted.write(`HTTP/1.1 302 Found\r\nLocation: https://${host}:${options.redirectPort}/next\r\nContent-Length: 0\r\n\r\n`);
+                                return;
+                            }
+                            accepted.write(expected === 'truncate' ? 'HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n' :
                                 'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n');
-                            socket.write('pong');
-                        }
+                            accepted.write('pong');
+                        });
                     });
+                    tlsServer.on('tlsClientError', () => { tlsFailed = true; });
+                    tlsServer.emit('connection', bridge);
                     const pump = async () => {
+                        if (peerClosed) return;
+                        if (tlsFailed && !records.length) {
+                            assert.equal(inet(0x8D7284EA, peer), 0);
+                            peerClosed = true;
+                            return;
+                        }
                         const count = inet(0xCDA85C99, peer, buffer, 4096, 0x80);
                         if (count > 0 && count <= 4096) {
                             const bytes = memory.getPointerStream(buffer, count)!.readBytes(count);
@@ -158,6 +197,7 @@ describe('PSP HTTPS over virtual TCP', () => {
                             }
                             bridge.push(Buffer.from(bytes));
                         }
+                        if (count === 0) tcpEnded = true;
                         const record = records[0];
                         if (record) {
                             const chunk = record.subarray(0, 257);
@@ -168,12 +208,33 @@ describe('PSP HTTPS over virtual TCP', () => {
                         }
                     };
                     try {
-                        await waitFor(() => !client.waitingPromise, pump);
+                        await waitFor(() => !client.waitingPromise || !!options.redirectPort && tcpEnded, pump);
+                        if (expected === 'invalid-client') {
+                            assert.equal(result(), Errors.ERROR_HTTP_SSL);
+                            assert.ok(!clientHello);
+                            diagnostics(Errors.ERROR_HTTPS_CERT_ERROR, 0x02);
+                            return;
+                        }
                         assert.ok(clientHello);
+                        if (expected === 'no-client') {
+                            assert.equal(result(), Errors.ERROR_HTTP_SSL);
+                            assert.equal(request, '');
+                            assert.ok(!socket);
+                            return;
+                        }
                         if (expected === 'identity' || expected === 'trust' || expected === 'expired' || expected === 'future') {
                             assert.equal(result(), Errors.ERROR_HTTP_SSL);
                             diagnostics(Errors.ERROR_HTTPS_CERT_ERROR, certificateDetails[expected]);
                             assert.equal(request, '');
+                            return;
+                        }
+                        if (options.requireClient) {
+                            assert.ok(socket?.authorized);
+                            assert.ok(socket && Buffer.from(socket.getPeerCertificate().raw).equals(clientDer));
+                            if (options.version) assert.equal(socket?.getProtocol(), options.version);
+                        }
+                        if (options.redirectPort) {
+                            assert.ok(client.waitingPromise);
                             return;
                         }
                         assert.equal(result(), 0);
@@ -205,9 +266,19 @@ describe('PSP HTTPS over virtual TCP', () => {
                         }
                         assert.equal(http(0xEDEEB999, id, output, 4), 0);
                     } finally {
-                        socket.destroy();
+                        socket?.destroy();
+                        bridge.destroy();
                         if (!peerClosed) assert.equal(inet(0x8D7284EA, peer), 0);
                     }
+                };
+                const exchange = (host: string, expected: Outcome, proxied = false, options: PeerOptions = {}) =>
+                    serve(startExchange(host, proxied, !!options.redirectPort), host, expected, options);
+                const initIdentity = (keyFile: string) => {
+                    string(url, 'ms0:/test-ca.pem');
+                    string(path, 'ms0:/client.pem');
+                    string(path + 256, keyFile);
+                    http(0x68AB0F86, url, path, path + 256);
+                    return settle();
                 };
 
                 assert.equal(http(0xF9D8EB63), Errors.ERROR_HTTP_NOT_INIT);
@@ -226,6 +297,7 @@ describe('PSP HTTPS over virtual TCP', () => {
                 assert.equal(http(0x2255551E, template, output), Errors.ERROR_HTTP_INVALID_ID);
                 assert.equal(http(0xE4D21302, 0, 0, 0, 0), Errors.ERROR_HTTP_ALREADY_INIT);
                 await exchange('127.0.0.1', 'accepted');
+                await exchange('127.0.0.1', 'no-client', false, {requireClient: true, version: 'TLSv1.2'});
                 await exchange('127.0.0.1', 'truncate');
                 await exchange('127.0.0.2', 'identity');
                 await exchange('127.0.0.1', 'expired');
@@ -237,10 +309,29 @@ describe('PSP HTTPS over virtual TCP', () => {
                 assert.equal(await settle(), 0);
                 await exchange('127.0.0.1', 'trust');
                 assert.equal(http(0xF9D8EB63), 0);
-                string(path, 'ms0:/test-ca.pem');
-                http(0x68AB0F86, path, 0, 0);
-                assert.equal(await settle(), 0);
-                await exchange('127.0.0.1', 'end');
+                string(path, 'ms0:/client.pem');
+                assert.equal(http(0x68AB0F86, 0, path, 0), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(await initIdentity('ms0:/wrong.key'), Errors.ERROR_HTTP_SSL);
+                assert.equal(await initIdentity('client.key'), 0);
+                card.addFile('/client.key', Uint8Array.from(key).buffer);
+                await exchange('127.0.0.1', 'accepted', false, {requireClient: true, version: 'TLSv1.2'});
+                await exchange('127.0.0.1', 'accepted', true, {requireClient: true, version: 'TLSv1.3'});
+                const redirected = startExchange('127.0.0.1', true, true);
+                await serve(redirected, '127.0.0.1', 'accepted', {requireClient: true, redirectPort: 9443});
+                await serve(redirected, '127.0.0.1', 'no-client', {requireClient: true, targetPort: 9443});
+                card.addFile('/client.key', Uint8Array.from(clientKey).buffer);
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                await emulator.loadState();
+                const wrongCard = new MemoryVfs();
+                wrongCard.addFile('/client.key', Uint8Array.from(key).buffer);
+                context.fileManager.mount('ms0', wrongCard);
+                await exchange('127.0.0.1', 'invalid-client');
+                context.fileManager.mount('ms0', card);
+                await exchange('127.0.0.1', 'accepted', false, {requireClient: true});
+                assert.equal(http(0xF9D8EB63), 0);
+                assert.equal(await initIdentity('ms0:/client.der'), 0);
+                await exchange('127.0.0.1', 'end', false, {requireClient: true});
                 http(0xE4D21302, 0, 0, 0, 0);
                 assert.equal(await settle(), 0);
                 assert.equal(http(0xF9D8EB63), 0);
