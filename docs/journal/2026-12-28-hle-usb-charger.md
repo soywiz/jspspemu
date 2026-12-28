@@ -13,10 +13,12 @@ The Power driver and USB activation now share the charger request. Explicit driv
 - The guest fixture first failed because the original USB charging enable import was absent. JavaScript JIT and interpreter now verify the driver aliases, PSP-1000 rejection, cable power, battery charge level, AC precedence, the original and 6.60 Syscon imports, timeout cancellation and expiry, reconnection, and the charger timer through an in-memory save and restore. The existing USB session test also verifies that a driver disable survives cable reconnect until the guest requests charging again.
 - A MIPS ELF used the normal headless loader with host cable and AC events. It verified the charge path, loss of supply via `sceKernelDelayThread`, and recovery after AC input in JavaScript JIT, interpreter and Wasm.
 - Before the concurrent Wasm rebase, the production build, all 1,160 unit tests, and all 12 serving tests passed. Five captured PSP power, clock and volatile-memory autotests passed in each of the three CPU backends.
+- The published `bf86e833` revision passed the production build, all 1,162 unit tests, all 12 serving checks, the charging ELF, and the five captured PSP cases in each CPU backend.
+- The six full JIT integration shards on `bf86e833` passed 810 of 811 cases. In `threads/scheduling/callcosts`, the second mono ATRAC decode succeeded at about 700 microseconds, while the lower-priority thread's CPU share fell in the 50–90% bucket against the captured expectation of more than 90%. The same published bundle passed the case in isolation. [Earlier reproduction on both sides of the standby change](2026-12-28-hle-power-standby.md)
 
 ## Remaining checks
 
-The virtual cable supply stands in for the firmware's Polestar and Syscon electrical signals. The modeled five-second recheck does not provide a physical capture of that signal mapping or of the asynchronous Syscon packet timing. Additional Syscon command values, USB enumeration, and USB data transfer remain pending. The affected status queries stay partial in the audit.
+The virtual cable supply stands in for the firmware's Polestar and Syscon electrical signals. The modeled five-second recheck does not provide a physical capture of that signal mapping or of the asynchronous Syscon packet timing. Additional Syscon command values, USB enumeration, and USB data transfer remain pending. The audit reports 368 unregistered pairs, 10 local placeholders, and 36 partial implementations. The two Syscon command NIDs and the existing partial USB activation driver alias account for the three additional pending rows.
 
 ## Execution metadata
 
