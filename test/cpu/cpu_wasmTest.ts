@@ -248,7 +248,7 @@ describe('shared worker CPU blocks', () => {
     });
 
     it('rejects replies from another compiler build and disables that worker', async () => {
-        const settings = {scratch: 0, ramSize: 0, vramPagesOffset: 0, simd: false, pages: 0, link: false};
+        const settings = {scratch: 0, ramSize: 0, vramPagesOffset: 0, simd: false, pages: 0, link: false, shared: true};
         for (const reply of [{build: 'different build'}, {}]) {
             const requests: WasmCompilerRequest[] = [];
             let terminated = false;
@@ -362,6 +362,63 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(uncached + 4), 0);
         assert.equal(config.vfpuPrecision, 'accurate');
         assert.equal(config.compilation.javascript.count, 0);
+    });
+
+    it('compiles accurate CPU code for a worker with plain shared guest memory', async () => {
+        const {memory, buffer} = createSharedMemory(allocateWorkerRam(false));
+        const graphics = createSharedMemory(buffer).memory;
+        const config = new CpuConfig();
+        config.backend = 'wasm';
+        let batches = 0;
+        config.compileWasmRegions = (settings, regions) => {
+            batches++;
+            return new WasmRegionCompiler(settings).compile(regions);
+        };
+        const state = new CpuState(memory, new SyscallManager({}), config);
+        memory.setDataCacheEnabled(true);
+        const words = [0x8c820000, 0x24420005, 0x03e00008, 0xac820004]; // load, add 5, return and store
+        words.forEach((word, i) => memory.sw((entry + i * 4) | 0x40000000, word));
+        const input = entry + 0x100;
+        const uncached = input | 0x40000000;
+        memory.sw(uncached, 7);
+        memory.sw(input, 20);
+        state.setGPR(4, input);
+        state.RA = entry + 0x800;
+        state.setPC(entry);
+
+        const blocks = state.icache.prepareWasmBlocks();
+        if (!blocks) throw new Error('Wasm did not allocate worker register memory');
+        assert.ok(blocks.usesMemoryBus);
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.equal(batches, 1);
+        assert.ok(blocks.execute(state, 4));
+        assert.equal(state.PC, state.RA);
+        assert.equal(memory.lw(input + 4), 25);
+        assert.equal(graphics.lw(uncached + 4), 0);
+        assert.equal(config.compilation.javascript.count, 0);
+    });
+
+    it('keeps worker CPU blocks available when switching precision or enabling the PSP data cache', async () => {
+        const {state, memory} = setup([0x03e00008, 0x2402000c]); // return 12
+        state.config.backend = 'wasm';
+        for (const [precision, dataCache, bus] of [
+            ['fast', false, false], ['accurate', false, true], ['fast', false, false],
+            ['fast', true, true], ['fast', false, false],
+        ] as const) {
+            state.config.vfpuPrecision = precision;
+            memory.setDataCacheEnabled(dataCache);
+            state.setPC(entry);
+            state.V0 = 0;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            assert.equal(blocks.usesMemoryBus, bus);
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            assert.ok(blocks.execute(state, 2));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.V0, 12);
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
     });
 
     it('can yield before an interpreted syscall delay slot and resume at that slot', async () => {

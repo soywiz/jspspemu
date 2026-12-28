@@ -276,7 +276,8 @@ export class WorkerEmulatorController implements DebugRenderer {
         try {
             const {extendedRam} = await this.request(cpu, session.cpuReplies, {kind: 'prepare', source}, []);
             const mainRamSize = extendedRam ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE;
-            const ram = allocateWorkerRam(backend !== 'interpreter' && this.cpuConfig.vfpuPrecision === 'fast', mainRamSize);
+            const useWasmRam = backend === 'wasm' || (backend === 'javascript' && this.cpuConfig.vfpuPrecision === 'fast');
+            const ram = allocateWorkerRam(useWasmRam, mainRamSize);
             await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram, mainRamSize,
                 mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
             this.geReady = true;

@@ -237,6 +237,7 @@ export interface WasmCompilerSettings {
     simd: boolean;
     pages: number;
     link: boolean;
+    shared: boolean;
 }
 
 export interface WasmCompileRegion {
@@ -1796,13 +1797,13 @@ export class WasmRegionCompiler {
     private readonly emitter;
 
     constructor(private settings: WasmCompilerSettings) {
-        const {scratch, ramSize, vramPagesOffset, simd, pages} = settings;
+        const {scratch, ramSize, vramPagesOffset, simd, pages, shared} = settings;
         const tableBytes = pages * 65536 - scratch - mathTablesOffset;
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, true, tableBytes);
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, shared, tableBytes);
     }
 
     compile(regions: WasmCompileRegion[]) {
-        const {pages, link} = this.settings;
+        const {pages, link, shared} = this.settings;
         const emitter = this.emitter;
         const modules: Promise<CompiledWasmModule>[] = [];
         const usedSlots = new Set<number>();
@@ -1810,7 +1811,7 @@ export class WasmRegionCompiler {
         const submit = () => {
             if (!blocks.length) return;
             const entries = blocks.map(block => block.pc);
-            modules.push(WebAssembly.compile(moduleBytes(pages, true, emitter, blocks, link)).then(module => ({module, entries})));
+            modules.push(WebAssembly.compile(moduleBytes(pages, shared, emitter, blocks, link)).then(module => ({module, entries})));
             blocks = [];
             usedSlots.clear();
         };
@@ -1865,12 +1866,20 @@ export class WasmBlockCache {
     private disabled = false;
     private active?: CpuState;
 
+    static createWithWorkerBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
+                               onCompilerIdle: (cache: WasmBlockCache) => void) {
+        // The GE still shares guest RAM with the CPU. This page only holds
+        // the dispatcher's registers and tables, with all PSP accesses on the bus.
+        const scratchMemory = new WebAssembly.Memory({initial: 1, maximum: 1});
+        return new WasmBlockCache(memory, scratchMemory, true, compileRegions, onCompilerIdle, 0);
+    }
+
     constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false,
                 private compileRegions?: CompileWasmRegions,
-                private readonly onCompilerIdle?: (cache: WasmBlockCache) => void) {
+                private readonly onCompilerIdle?: (cache: WasmBlockCache) => void,
+                scratch = savedBufferLength(ram.buffer)) {
         this.pages = ram.buffer.byteLength / 65536;
         this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
-        const scratch = savedBufferLength(ram.buffer);
         let tableOffset = scratch + mathTablesOffset;
         const tableBytes = ram.buffer.byteLength - tableOffset;
         if (tableBytes >= mathTablesSize) {
@@ -1896,11 +1905,11 @@ export class WasmBlockCache {
         };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
-        this.vramPages = workerVramPages(memory);
+        this.vramPages = this.usesMemoryBus ? undefined : workerVramPages(memory);
         const ramSize = memory.mainRamSize, vramPagesOffset = this.vramPages?.byteOffset ?? 0, simd = supportsWasmSimd();
         this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus, tableBytes);
-        if (compileRegions && compileSyscalls && !this.usesMemoryBus) {
-            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link};
+        if (compileRegions && compileSyscalls) {
+            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link, shared: !this.usesMemoryBus};
         }
         const env: WebAssembly.ModuleImports = {
             ram, table: this.table,

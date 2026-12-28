@@ -2983,7 +2983,7 @@ export class InstructionCache {
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
     blocks?: WasmBlockCache;
-    private triedBlocks = false;
+    private blockModeUsesBus?: boolean;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, private config?: CpuConfig) {
 		this.functionGenerator = new FunctionGenerator(memory, syscallManager, this);
@@ -3083,16 +3083,28 @@ export class InstructionCache {
     }
 
     prepareWasmBlocks() {
-        if (!this.triedBlocks) {
-            this.triedBlocks = true;
-            const ram = workerWasmMemory(this.memory) ?? (this.config?.backend === 'wasm' ? this.memory.wasmLayout?.memory : undefined);
-            if (ram && this.config && !this.config.interpreted) {
-                try {
-                    this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm', this.config.compileWasmRegions,
-                        blocks => this.prepareWasmCalls(blocks));
-                }
-                catch { this.config.compilation.wasmFailures++; }
+        const {config, memory} = this;
+        if (!config || config.interpreted) return;
+        const sharedRam = workerWasmMemory(memory);
+        const explicitWasm = config.backend === 'wasm';
+        const usesBus = explicitWasm && (!sharedRam || config.vfpuPrecision !== 'fast' || !memory.coherentRam);
+        if (this.blockModeUsesBus === usesBus) return this.blocks;
+        if (this.blockModeUsesBus !== undefined) {
+            this.invalidateAll();
+            this.blocks = undefined;
+        }
+        this.blockModeUsesBus = usesBus;
+        const ram = usesBus ? memory.wasmLayout?.memory : sharedRam;
+        const onIdle = (blocks: WasmBlockCache) => this.prepareWasmCalls(blocks);
+        try {
+            if (ram) {
+                this.blocks = new WasmBlockCache(memory, ram, explicitWasm, config.compileWasmRegions, onIdle);
+            } else if (usesBus && typeof SharedArrayBuffer !== 'undefined' &&
+                memory.physicalViewRange(Memory.MAIN_OFFSET, 0).buffer instanceof SharedArrayBuffer) {
+                this.blocks = WasmBlockCache.createWithWorkerBus(memory, config.compileWasmRegions, onIdle);
             }
+        } catch {
+            config.compilation.wasmFailures++;
         }
         return this.blocks;
     }
@@ -3118,6 +3130,7 @@ export class InstructionCache {
     }
 
     private prepareWasmCalls(blocks: WasmBlockCache) {
+        if (this.blocks !== blocks) return;
         const deadline = performance.now() + 1;
         let attempted = 0;
         for (const target of this.pendingWasmCalls) {
