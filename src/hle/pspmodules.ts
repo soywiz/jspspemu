@@ -197,7 +197,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerClass(sceP3da);
 	manager.registerClass(scePaf);
 	manager.registerModule(scePower);
-    manager.registerAlias('scePower_driver', 'scePower');
+    manager.registerReexports('scePower_driver', 'scePower');
 	manager.registerModule(scePsmf);
 	manager.registerModule(scePsmfPlayer);
 	manager.registerModule(scePspNpDrm_user);
@@ -255,7 +255,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerReexports('Kernel_Library', 'ThreadManForUser', [0xD13BDE95]);
 	manager.registerReexports('ThreadManForUser', 'UtilsForUser', [0x71EC4271, 0x79D1C3FA, 0x91E4F6A7, 0xB435DEC5]);
 	manager.registerReexports('InterruptManager', 'InterruptManagerForKernel', [0xFE28C6D9]);
-	manager.registerReexports('sceSuspendForKernel', 'sceSuspendForUser', [0x3E0271D3, 0xA14F40B2, 0xA569E425]);
+	manager.registerReexports('sceSuspendForKernel', 'sceSuspendForUser', [0x090CCB3F, 0x3E0271D3, 0xA14F40B2, 0xA569E425]);
 }
 
 function registerSyscalls(syscallManager: SyscallManager, moduleManager: ModuleManager) {

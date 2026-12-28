@@ -1,11 +1,15 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
 import {Battery} from "../../core/battery";
+import type {CpuState} from "../../core/cpu/cpu_core";
+import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
 import {Memory} from "../../core/memory";
+import {Integer64} from "../../global/int64";
+import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
-import {F32, I32, nativeFunction, PTR, THREAD} from "../utils";
+import {CPUSTATE, F32, I32, I64, nativeFunction, PTR, THREAD, U32} from "../utils";
 
 const PLL_FREQUENCIES = [190.285721, 222, 266.399994, 333];
 const BUS_FREQUENCIES = [95.142860, 111, 133.199997, 166.5];
@@ -14,9 +18,137 @@ const PLL_TRANSITION_DELAYS = [15700, 150000, 16600];
 const MAX_DIVIDER_STEPS = 511;
 const USER_CALLBACK_SLOTS = 16;
 const TOTAL_CALLBACK_SLOTS = 32;
+const IDLE_SLOTS = 8;
+const VBLANK_POWER_SUBINTERRUPT = 26;
+const IDLE_IGNORE_AC = 0x100;
+const IDLE_IGNORE_TICK = 0x200;
+const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
+const enum IdlePhase { Registered, Counting, Expired }
+
+interface IdleSlot {
+    base: number;
+    due: Integer64;
+    attributes: number;
+    address: number;
+    common: number;
+    gp: number;
+    reset: boolean;
+    phase: IdlePhase;
+}
 
 export class scePower {
     constructor(private context: EmulatorContext) { }
+
+    private static readonly onIdleVblank = registerStateCallback('power.onIdleVblank', (power: scePower) => power.onIdleVblank());
+    private static readonly advanceIdle = registerStateCallback('power.advanceIdle', (power: scePower) => power.advanceIdle());
+    private static readonly prepareIdleCall = registerStateCallback('power.prepareIdleCall',
+        ({gp, common}: {gp: number; common: number}, state: CpuState) => {
+            state.GP = gp;
+            state.setGPR(6, common);
+        });
+    private idleSlots?: IdleSlot[];
+    private idleEnabled?: number;
+    private idleVblankUs = 0;
+    private idleInterrupt?: InterruptHandler;
+
+    private idleTime() {
+        return Math.floor(this.context.threadManager.clock.microseconds);
+    }
+
+    private getIdleSlots() {
+        if (!this.idleSlots) {
+            this.idleSlots = Array.from({length: IDLE_SLOTS}, () => ({
+                base: 0, due: Integer64.ZERO, attributes: 0, address: 0, common: 0, gp: 0, reset: false, phase: IdlePhase.Counting,
+            }));
+            this.idleVblankUs = this.idleTime();
+            this.idleInterrupt = new InterruptHandler(VBLANK_POWER_SUBINTERRUPT, PspInterrupts.PSP_VBLANK_INT);
+            this.idleInterrupt.enabled = true;
+            this.idleInterrupt.onEnter = scePower.advanceIdle(this);
+            this.context.display.vblank.add(scePower.onIdleVblank(this));
+        }
+        return this.idleSlots;
+    }
+
+    private onIdleVblank() {
+        const interrupt = this.idleInterrupt!;
+        const {interruptManager} = this.context;
+        if (!this.idleSlots!.some(slot => slot.address)) {
+            this.idleVblankUs = this.idleTime();
+        } else if (!interruptManager.queue.includes(interrupt)) {
+            interruptManager.queueHandler(interrupt);
+        }
+    }
+
+    private advanceIdle() {
+        const now = this.idleVblankUs = this.idleTime();
+        const enabled = this.idleEnabled ?? DEFAULT_IDLE_ENABLED;
+        for (const [index, slot] of this.idleSlots!.entries()) {
+            if (!slot.address || !(enabled & (1 << index))) continue;
+            if (this.context.battery.charging && !(slot.attributes & IDLE_IGNORE_AC)) {
+                slot.base = now;
+                slot.reset = true;
+            }
+
+            let elapsed = now - slot.base;
+            if (slot.reset) {
+                slot.reset = false;
+                if (slot.phase === IdlePhase.Counting) continue;
+                slot.phase = IdlePhase.Counting;
+                elapsed = 0;
+            } else {
+                if (slot.phase === IdlePhase.Expired || slot.due.high < 0 || elapsed < slot.due.number) continue;
+                slot.phase = IdlePhase.Expired;
+            }
+
+            const handler = new InterruptHandler(index, PspInterrupts.PSP_VBLANK_INT);
+            handler.address = slot.address;
+            handler.argument = elapsed | 0;
+            handler.prepare = scePower.prepareIdleCall({gp: slot.gp, common: slot.common});
+            handler.enabled = true;
+            // These callback calls belong to the VBlank interrupt already being serviced.
+            this.context.interruptManager.queue.push(handler);
+        }
+    }
+
+    setIdleCallback(slot: number, attributes: number, due: Integer64, address: number, common: number, gp: number) {
+        if (slot < 0 || slot >= IDLE_SLOTS) return SceKernelErrors.ERROR_INVALID_INDEX;
+        if (address && ((address & 3) || !this.context.memory.isValidRange(address, 4))) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        const slots = this.getIdleSlots();
+        if (address && slots[slot].address) return SceKernelErrors.ERROR_ALREADY;
+        slots[slot] = {base: this.idleTime(), due, attributes, address, common, gp, reset: false, phase: IdlePhase.Registered};
+        return 0;
+    }
+
+    @nativeFunction(0xEDC13FE5, 150)
+    @I32 scePowerGetIdleTimer(@I32 slot: number, @U32 elapsed: number, @U32 due: number) {
+        if (slot < 0 || slot >= IDLE_SLOTS) return SceKernelErrors.ERROR_INVALID_INDEX;
+        const {memory} = this.context;
+        if ((elapsed && !memory.isValidRange(elapsed, 8)) || (due && !memory.isValidRange(due, 8))) {
+            return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        }
+        const timer = this.getIdleSlots()[slot], now = this.idleTime();
+        const time = Integer64.fromNumber(now - timer.base);
+        if (elapsed) memory.getPointerStream(elapsed, 8)!.writeUInt64(time);
+        if (due) memory.getPointerStream(due, 8)!.writeUInt64(Integer64.fromNumber(now).sub(timer.due));
+        return time.low;
+    }
+
+    @nativeFunction(0x7F30B3B1, 150)
+    @I32 scePowerIdleTimerEnable(@I32 slot: number) {
+        if (slot < 0 || slot >= IDLE_SLOTS) return SceKernelErrors.ERROR_INVALID_INDEX;
+        const enabled = this.idleEnabled ?? DEFAULT_IDLE_ENABLED;
+        this.idleEnabled = enabled | (1 << slot);
+        return (enabled >>> slot) & 1;
+    }
+
+    @nativeFunction(0x972CE941, 150)
+    @I32 scePowerIdleTimerDisable(@I32 slot: number) {
+        if (slot < 0 || slot >= IDLE_SLOTS) return SceKernelErrors.ERROR_INVALID_INDEX;
+        const enabled = this.idleEnabled ?? DEFAULT_IDLE_ENABLED;
+        // Firmware disables the selected slot and all lower slots.
+        this.idleEnabled = enabled & (~1 << slot);
+        return (enabled >>> slot) & 1;
+    }
 
     @nativeFunction(0x23C31FFE, 150)
     @I32 scePowerVolatileMemLock(@THREAD thread: Thread, @I32 mode: number, @PTR address: Stream | null, @PTR size: Stream | null) {
@@ -192,12 +324,45 @@ export class scePower {
     @nativeFunction(0xCA3D34C1, 150)
     @I32 scePowerUnlock(@I32 unknown: number) { return 0; }
     @nativeFunction(0xEFD3C963, 150)
-    @I32 scePowerTick(type: number) { return 0; } // all = 0, suspend = 1, display = 6
+    @I32 scePowerTick(@U32 type: number) {
+        for (const [index, slot] of this.getIdleSlots().entries()) {
+            if ((type !== 0 && !(type & (1 << index))) || slot.reset || (slot.attributes & IDLE_IGNORE_TICK)) continue;
+            slot.base = this.idleVblankUs;
+            slot.reset = true;
+        }
+        return 0;
+    }
 
 	@nativeFunction(0xB4432BC8, 150)
     @I32 scePowerGetBatteryChargingStatus() {
 		return PowerFlagsSet.BatteryExists | PowerFlagsSet.AcPower | PowerFlagsSet.BatteryPower;
 	}
+}
+
+export class scePower_driver {
+    constructor(private context: EmulatorContext) { }
+
+    private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    @nativeFunction(0x1BA2FCAE, 150)
+    @I32 scePowerSetIdleCallback(@CPUSTATE state: CpuState, @I32 slot: number, @U32 attr: number, @I64 due: Integer64,
+        @U32 address: number, @U32 common: number) {
+        return this.power.setIdleCallback(slot, attr, due, address, common, state.GP);
+    }
+
+    @nativeFunction(0xDF336CDE, 150)
+    @I32 scePowerGetIdleTimer(@I32 slot: number, @U32 elapsed: number, @U32 due: number) {
+        return this.power.scePowerGetIdleTimer(slot, elapsed, due);
+    }
+
+    @nativeFunction(0x1E3B1FAE, 150)
+    @I32 scePowerIdleTimerEnable(@I32 slot: number) { return this.power.scePowerIdleTimerEnable(slot); }
+
+    @nativeFunction(0x961A06A5, 150)
+    @I32 scePowerIdleTimerDisable(@I32 slot: number) { return this.power.scePowerIdleTimerDisable(slot); }
+
+    @nativeFunction(0x0EFEE60E, 150)
+    @I32 scePowerTick(@U32 type: number) { return this.power.scePowerTick(type); }
 }
 
 

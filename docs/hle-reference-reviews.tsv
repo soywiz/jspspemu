@@ -213,10 +213,10 @@ scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working
 sceSasCore	0xA232CBE6	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no triangle waveform.
 sceSasCore	0xD5EBBBCD	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no steep waveform.
 scePsmfPlayer	0x05B193B7	Emulator internal helper	The PPSSPP table identifies this as its private player-finish function.
-sceSuspendForKernel	0x090CCB3F	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
+sceSuspendForKernel	0x090CCB3F	Verified local behavior	The kernel re-export resets selected registered idle timers and delivers the guest reset callback on VBlank. The PSP power capture preserves user-library return values.
 sceSuspendForKernel	0x3AEE7261	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
 sceSuspendForKernel	0xEADB1BD7	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
-sceSuspendForUser	0x090CCB3F	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
+sceSuspendForUser	0x090CCB3F	Verified local behavior	The user export and scePower share idle-slot state. Guest tests observe the selected timer reset and its VBlank callback on both engines.
 sceSuspendForUser	0x3AEE7261	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSuspendForUser	0xEADB1BD7	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSyscon	0x0B51E34D	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.

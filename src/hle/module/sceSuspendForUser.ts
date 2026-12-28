@@ -3,6 +3,7 @@ import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
 import {Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {scePower} from "./scePower";
 
 export class sceSuspendForUser {
 	constructor(private context: EmulatorContext) { }
@@ -35,8 +36,7 @@ export class sceSuspendForUser {
 	}
 
 	@nativeFunction(0x090CCB3F, 150)
-	@U32 sceKernelPowerTick(@U32 value: number) {
-		// prevent screen from turning off!
-		return 0;
-	}
+	@U32 sceKernelPowerTick(@U32 type: number) {
+        return this.context.moduleManager.getByName('scePower').getInstance(scePower)!.scePowerTick(type);
+    }
 }
