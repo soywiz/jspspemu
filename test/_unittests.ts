@@ -48,6 +48,7 @@ import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
 import './hle/mediaEngineMemoryTest';
 import './hle/mpegTest';
+import './hle/mpegStreamsTest';
 import './hle/mp4SampleTest';
 import './hle/psmfTest';
 import './hle/vfsTest';

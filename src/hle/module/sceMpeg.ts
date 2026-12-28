@@ -253,6 +253,21 @@ export class sceMpeg {
 		return 0;
 	}
 
+	@nativeFunction(0x234586AE, 150, {disableInsideInterrupt: true})
+	@U32 sceMpegChangeGetAvcAuMode(@U32 mpegAddr: number, @U32 streamId: number, @I32 mode: number) {
+		const mpeg = this.getMpeg(mpegAddr);
+		if (!mpeg?.streams.has(streamId) || (mode !== 0 && mode !== 2)) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		const flags = streamId + streamFlagsOffset;
+		const memory = this.context.memory;
+		memory.writeInt32(flags, (memory.readUInt32(flags) & ~2) | mode);
+		return 0;
+	}
+
+	@nativeFunction(0x500F0429, 150, {disableInsideInterrupt: true})
+	@U32 sceMpegFlushStream(@U32 mpegAddr: number, @U32 streamId: number) {
+		return this.getMpeg(mpegAddr)?.flushStream(streamId) ?? SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+	}
+
 	@nativeFunction(0x707B7629, 150)
 	@U32 sceMpegFlushAllStream(@U32 mpegAddr: number) {
 		const mpeg = this.getMpeg(mpegAddr);
@@ -810,8 +825,8 @@ class Mpeg {
 		return id;
 	}
 
-	private openTrack(type: StreamType, num: number) {
-		const offset = Math.max(0, this.bytesWritten - this.bufferedPackets * sceMpeg.RING_BUFFER_PACKET_SIZE);
+	private openTrack(type: StreamType, num: number,
+		offset = Math.max(0, this.bytesWritten - this.bufferedPackets * sceMpeg.RING_BUFFER_PACKET_SIZE)) {
 		const track = new MpegTrack(type, num, offset, this.startPts);
 		this.openReader(track);
 		return track;
@@ -856,10 +871,28 @@ class Mpeg {
 	unregisterStream(id: number) {
 		const track = this.streams.get(id);
 		if (!track) return;
-		track.active = false;
+		this.discardTrack(track);
 		this.streams.delete(id);
-		for (const [address, prepared] of this.units) if (prepared.track === track) this.units.delete(address);
 		this.updateAvailablePackets();
+	}
+
+	private discardTrack(track: MpegTrack) {
+		track.active = false;
+		for (const [address, prepared] of this.units) if (prepared.track === track) this.units.delete(address);
+	}
+
+	flushStream(id: number) {
+		const track = this.streams.get(id);
+		if (!track) return SceKernelErrors.ERROR_MPEG_INVALID_VALUE;
+		this.discardTrack(track);
+		const replacement = this.openTrack(track.type, track.num, this.bytesWritten);
+		replacement.requested = track.requested;
+		replacement.needsPackets = true;
+		this.streams.set(id, replacement);
+		const flags = id + streamFlagsOffset;
+		this.memory.writeInt32(flags, this.memory.readUInt32(flags) & ~4);
+		this.updateAvailablePackets();
+		return 0;
 	}
 
 	allocAvcEsBuf() {
@@ -924,7 +957,8 @@ class Mpeg {
 	getAu(track: MpegTrack, address: number) {
 		// Skip still consumes the unit and reports its timestamps and size.
 		// Keep the mode in guest memory across reader resets and save states.
-		const skip = this.memory.readUInt32(this.streamAddress(track.type, track.num) + streamFlagsOffset) & 1;
+		const flags = this.memory.readInt32(this.streamAddress(track.type, track.num) + streamFlagsOffset);
+		const skip = (flags & 1) !== 0 || (flags >= 0 && (flags & 2) !== 0);
 		if (skip) this.units.delete(address);
 		const prepared = this.units.get(address);
 		if (prepared?.track === track) return prepared.unit;
