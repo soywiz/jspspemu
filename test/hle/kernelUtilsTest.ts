@@ -114,6 +114,51 @@ describe('PSP kernel utility exports', () => {
             }
         });
 
+        it(`advances PSP savedata cipher records across calls on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const ctx = 0x08830000, copy = ctx + 0x40, iv = copy + 0x40, key = iv + 0x20, data = key + 0x40;
+            const user = 'sceChnnlsv', driver = 'sceChnnlsv_driver';
+            const create = 0xABFDFC8B, crypt = 0x850A7FA1;
+            const vectors = [
+                [1, '7e89dc570947b9e99226a1b79087bdd08b8034'],
+                [3, 'a31f23460e3ccd0c869e7639018773fd13a1e4'],
+                [5, '9c7941c67fc72af36efbcbdad225c4d59646fc'],
+            ] as const;
+            const originalIv = Buffer.from('101112131415161718191a1b1c1d1e1f', 'hex');
+            memory.writeUint8Array(key, Uint8Array.from({length: 16}, (_, index) => index));
+            for (const [mode, payload] of vectors) {
+                memory.writeUint8Array(iv, originalIv);
+                memory.memset(data, 0, 32);
+                memory.writeUint8Array(data, Buffer.from(payload, 'hex'));
+                assert.equal(call(user, create, ctx, mode, 2, iv, mode === 1 ? 0 : key), 0);
+                assert.equal(memory.lwu(ctx + 4), 1);
+                assert.equal(call(driver, crypt, ctx, 0, 0), 0);
+                assert.equal(call(driver, crypt, ctx, data, 17), 0xfffffbff);
+                assert.equal(memory.lwu(ctx + 4), 1);
+                assert.equal(call(driver, crypt, ctx, data, 16), 0);
+                memory.copy(ctx, copy, 24);
+                assert.equal(call(user, crypt, copy, data + 16, 16), 0);
+                assert.equal(memory.lwu(copy + 4), 3);
+                assert.equal(Buffer.from(memory.readBytes(data, payload.length / 2)).toString(), 'PSP savedata bytes!');
+                assert.ok(memory.readBytes(iv, 16).every((byte, index) => byte === originalIv[index]));
+            }
+
+            const bytes = Uint8Array.from({length: 0x830}, (_, index) => index & 0xff);
+            for (const mode of [1, 2, 3, 4, 5, 6]) {
+                memory.writeUint8Array(data, bytes);
+                assert.equal(call(driver, create, ctx, mode, 1, iv, key), 0);
+                assert.equal(call(user, crypt, ctx, data, bytes.length), 0);
+                assert.ok(memory.readBytes(data, bytes.length).some((byte, index) => byte !== bytes[index]));
+                assert.equal(call(driver, create, copy, mode, 2, iv, key), 0);
+                assert.equal(call(driver, crypt, copy, data, 16), 0);
+                assert.equal(call(user, crypt, copy, data + 16, bytes.length - 16), 0);
+                assert.ok(memory.readBytes(data, bytes.length).every((byte, index) => byte === bytes[index]));
+                assert.equal(memory.lwu(copy + 4), 1 + bytes.length / 16);
+                assert.equal(call(user, 0x21BE78B4, copy), 0);
+                assert.ok(memory.readBytes(copy, 24).every(byte => byte === 0));
+            }
+        });
+
         it(`reads the same NP environment through user and kernel SysMem imports on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const input = 0x08830000, output = input + 0x100;

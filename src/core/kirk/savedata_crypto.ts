@@ -1,6 +1,6 @@
 import {Stream} from "../../global/stream";
 import {decryptKirkCbc, encryptKirkCbc, kirkCmac, savedataFuseKey} from "./kirk";
-import {encrypt_aes128_cbc} from "./jsaes2";
+import {decrypt_aes128_cbc, encrypt_aes128_cbc} from "./jsaes2";
 
 export type SavedataCryptMode = 1 | 3 | 5;
 
@@ -83,32 +83,59 @@ function randomNonce() {
     return nonce;
 }
 
-function cryptPayload(data: Uint8Array, mode: SavedataCryptMode, iv: Uint8Array, key?: Uint8Array) {
-    if (data.length === 0) return;
-    const settings = modes[mode];
-    const header = xor(iv.slice(), key);
-    const seed = 'headerOutputMask' in settings ? xor(header, settings.headerOutputMask) : header;
-    const prefix = decryptKirkCbc(seed, settings.headerSeed);
+function savedataHeader(mode: number) {
+    const family = macFamily(mode);
+    const settings = modes[family || 5];
+    const nonce = randomNonce();
+    if ('headerInputMask' in settings) xor(nonce, settings.headerInputMask);
+    const iv = family && !(mode & 1)
+        ? encrypt_aes128_cbc(nonce, fuseKey ??= savedataFuseKey()) : encryptKirkCbc(nonce, settings.headerSeed);
+    if ('headerOutputMask' in settings) xor(iv, settings.headerOutputMask);
+    return iv;
+}
+
+export function createSavedataCipher(mode: number, header?: Uint8Array, key?: Uint8Array) {
+    const iv = header ?? savedataHeader(mode);
+    return {iv, vector: xor(iv.slice(), key)};
+}
+
+export function cryptSavedataMember(data: Uint8Array, mode: number, vector: Uint8Array, firstCounter: number) {
+    if (!data.length) return firstCounter;
+    const family = macFamily(mode);
+    const settings = modes[family || 5];
+    const seed = xor(vector.slice(), 'headerOutputMask' in settings ? settings.headerOutputMask : undefined);
+    const prefix = family && !(mode & 1)
+        ? decrypt_aes128_cbc(seed, fuseKey ??= savedataFuseKey()) : decryptKirkCbc(seed, settings.headerSeed);
     if ('headerInputMask' in settings) xor(prefix, settings.headerInputMask);
-    const counters = new Uint8Array(alignedSize(data.length));
-    const view = new DataView(counters.buffer);
-    for (let offset = 0, counter = 1; offset < counters.length; offset += blockSize, counter++) {
-        counters.set(prefix.subarray(0, 12), offset);
-        view.setUint32(offset + 12, counter, true);
+
+    let counter = firstCounter;
+    for (let start = 0; start < data.length; start += 0x800) {
+        const chunk = data.subarray(start, start + 0x800);
+        const counters = new Uint8Array(alignedSize(chunk.length));
+        const view = new DataView(counters.buffer);
+        const chunkCounter = counter;
+        for (let offset = 0; offset < counters.length; offset += blockSize) {
+            counters.set(prefix.subarray(0, 12), offset);
+            view.setUint32(offset + 12, counter, true);
+            counter = (counter + 1) >>> 0;
+        }
+        const keystream = decryptKirkCbc(counters, settings.memberSeed);
+        if (chunkCounter !== 1) {
+            // Resume the CBC stream with the previous counter block as its IV.
+            view.setUint32(12, chunkCounter - 1, true);
+            xor(keystream.subarray(0, blockSize), counters.subarray(0, blockSize));
+        }
+        xor(chunk, keystream);
     }
-    xor(data, decryptKirkCbc(counters, settings.memberSeed));
+    return counter;
 }
 
 export function encryptSavedata(data: Uint8Array, mode: SavedataCryptMode, key?: Uint8Array) {
-    const settings = modes[mode];
-    const nonce = randomNonce();
-    if ('headerInputMask' in settings) xor(nonce, settings.headerInputMask);
-    const iv = encryptKirkCbc(nonce, settings.headerSeed);
-    if ('headerOutputMask' in settings) xor(iv, settings.headerOutputMask);
+    const {iv, vector} = createSavedataCipher(mode, undefined, key);
     const padded = new Uint8Array(blockSize + alignedSize(data.length));
     padded.set(iv);
     padded.set(data, blockSize);
-    cryptPayload(padded.subarray(blockSize, blockSize + data.length), mode, iv, key);
+    cryptSavedataMember(padded.subarray(blockSize, blockSize + data.length), mode, vector, 1);
     return {data: padded.slice(0, blockSize + data.length), hash: mac(padded, mode, key)};
 }
 
@@ -119,7 +146,8 @@ export function decryptSavedata(data: Uint8Array, mode: SavedataCryptMode, hash:
     const actualHash = mac(padded, mode, key);
     if (!actualHash.every((byte, index) => byte === hash[index])) return;
     const payload = data.slice(blockSize);
-    cryptPayload(payload, mode, data.subarray(0, blockSize), key);
+    const {vector} = createSavedataCipher(mode, data.subarray(0, blockSize), key);
+    cryptSavedataMember(payload, mode, vector, 1);
     return payload;
 }
 
