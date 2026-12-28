@@ -1708,7 +1708,7 @@ export class WasmBlockCache {
         const settings = this.compilerSettings!;
         this.compilingRegions++;
         try {
-            while (pending.length && !this.disabled) {
+            compile: while (pending.length && !this.disabled) {
                 const reservations = new Map<number, {owner: number}>();
                 const regions: WasmCompileRegion[] = [];
                 for (const {start, words, entries, reservation} of pending) {
@@ -1718,11 +1718,16 @@ export class WasmBlockCache {
                     for (const pc of current) reservations.set(pc, reservation);
                 }
                 if (!regions.length) return;
+                const worker = this.compileRegions;
                 let modules: CompiledWasmModule[] | undefined;
-                if (this.compileRegions) {
-                    try { modules = await this.compileRegions(settings, regions); }
+                if (worker) {
+                    try { modules = await worker(settings, regions); }
                     catch { this.compileRegions = undefined; }
                 }
+                // Another batch can discover a worker failure while this one
+                // is in flight. Compile its surviving entries locally too.
+                if (worker !== this.compileRegions) modules = undefined;
+                const fromWorker = modules !== undefined;
                 modules ??= await new WasmRegionCompiler(settings).compile(regions);
                 if (this.disabled) return;
                 const retry = new Set<number>();
@@ -1734,7 +1739,14 @@ export class WasmBlockCache {
                         continue;
                     }
                     for (const pc of entries) this.retainSlot(slot(pc));
-                    new WebAssembly.Instance(module, this.imports);
+                    try { new WebAssembly.Instance(module, this.imports); }
+                    catch (error) {
+                        if (!fromWorker || !(error instanceof WebAssembly.LinkError)) throw error;
+                        this.compileRegions = undefined;
+                        // Installed entries have already released their
+                        // reservations. Only current, unlinked entries retry.
+                        continue compile;
+                    }
                     for (const pc of entries) {
                         this.owners.set(pc, reservations.get(pc)!.owner);
                         this.entries[slot(pc)] = pc;
