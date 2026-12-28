@@ -1,3 +1,4 @@
+import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -99,6 +100,112 @@ describe('PSP Vaudio automatic level control', () => {
                 assert.equal(odd[(size - 1) * 2], -600);
             } finally {
                 resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+});
+
+describe('PSP Vaudio tone presets', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`filters Vaudio PCM through the user and driver libraries on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Vaudio tone', 0, 0x20, 0x2000);
+                const {call, memory, modules} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const user = 'sceVaudio', driver = 'sceVaudio_driver', size = 2048, rate = 44100, address = 0x08830000;
+                const effect = 0x346FBE94, output = 0x8986295E;
+                let pcm: Int16Array | undefined;
+                emulator.audio.onPlayDataAsync.add((_id, _channels, samples) => {
+                    pcm = samples.slice();
+                    return Promise.resolve(0);
+                });
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+                const setEffect = (preset: number, library: string = driver) => call(library, effect, preset, 0x6000);
+                const play = (library: string = user, nid = output, frames = size) => {
+                    pcm = undefined;
+                    assert.equal(call(library, nid, 0x8000, address), frames);
+                    const recorded = pcm!;
+                    assert.equal(recorded.length, frames * 2);
+                    advance(60000);
+                    return recorded;
+                };
+                const write = (frequency: number, amplitude = 2000, frames = size) => {
+                    const source = new Int16Array(frames * 2);
+                    for (let frame = 0; frame < frames; frame++) {
+                        source[frame * 2] = Math.round(amplitude * Math.sin(2 * Math.PI * frequency * frame / rate));
+                    }
+                    memory.getPointerU16Array(address, source.byteLength).set(source);
+                    return source;
+                };
+                const energy = (samples: Int16Array) => samples.reduce((power, sample) => power + sample * sample, 0);
+
+                assert.equal(modules.getByName(driver).getByNid(effect), modules.getByName(user).getByNid(effect));
+                assert.equal(setEffect(-1), SceKernelErrors.ERROR_INVALID_INDEX);
+                assert.equal(setEffect(5), SceKernelErrors.ERROR_INVALID_INDEX);
+                call(driver, 0x03B6807D, size, rate, 2);
+                advance(500);
+                assert.equal(thread.state.V0, 0);
+
+                const [off, heavy, pops, jazz, unique] = [0, 1, 2, 3, 4].map(preset => [70, 900, 11000].map(frequency => {
+                    assert.equal(setEffect(0), 0);
+                    assert.equal(setEffect(preset), 0);
+                    const input = write(frequency);
+                    play();
+                    const measured = play(driver);
+                    assert.ok(measured.every((sample, index) => !(index & 1) || sample === 0));
+                    assert.equal(memory.lh(address + 4), input[2]);
+                    return Math.sqrt(energy(measured) / energy(input));
+                }));
+                assert.equal(off.join(), '1,1,1');
+                assert.ok(heavy[0] > jazz[0] && heavy[2] > jazz[2]);
+                assert.ok(jazz[0] > 1.2 && jazz[2] > 1.2);
+                assert.ok(pops[1] > pops[0] && pops[1] > pops[2] && pops[1] > 1.2);
+                assert.ok(unique[0] > 1.2 && unique[2] > 1.2 && unique[1] > jazz[1]);
+
+                assert.equal(setEffect(1, user), 0);
+                const loud = write(11000, 31000);
+                const clipped = play(driver);
+                assert.ok(clipped.includes(32767) && clipped.includes(-32768));
+                assert.equal(call(driver, 0xCBD4AC51, 1), 0);
+                const limited = play();
+                assert.ok(energy(limited) < energy(clipped));
+                assert.equal(call(user, 0xCBD4AC51, 0), 0);
+                assert.equal(play('sceAudio', 0x2D53F36E).join(), loud.join());
+
+                assert.equal(setEffect(0), 0);
+                assert.equal(setEffect(1), 0);
+                memory.memset(address, 0, size * 4);
+                memory.sh(address + (size - 1) * 4, 16000);
+                play();
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                memory.memset(address, 0, size * 4);
+                const tail = play();
+                assert.ok(tail.some(sample => sample !== 0));
+                await emulator.loadState();
+                memory.memset(address, 0, size * 4);
+                assert.equal(play(driver).join(), tail.join());
+                assert.equal(setEffect(0), 0);
+                assert.ok(play().every(sample => sample === 0));
+
+                assert.equal(call(user, 0x67585DFD), 0);
+                assert.equal(call('sceAudio', 0x38553111, 257, rate, 2), 0);
+                assert.equal(setEffect(1), 0);
+                const odd = write(900, 2000, 257);
+                assert.equal(play(driver, output, 257).join(), odd.join());
+            } finally {
+                resume();
                 emulator.stop();
             }
         });

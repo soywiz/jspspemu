@@ -1,5 +1,6 @@
 ﻿import {EmulatorContext} from "../../emu/context";
 import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
+import {MathUtils} from "../../global/math";
 import {Stream} from "../../global/stream";
 import {registerStateCallback} from "../../global/state_callback";
 import {AcceptCallbacks} from "../../global/utils";
@@ -8,11 +9,29 @@ import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, THREAD} from "../utils";
 
+// Approximate the tone characteristics named in the PSP manual.
+const effectBoost = [
+	{bass: 0, middle: 0, treble: 0}, // Off
+	{bass: 0.8, middle: 0, treble: 0.8}, // Heavy
+	{bass: 0, middle: 0.6, treble: 0}, // Pops
+	{bass: 0.4, middle: 0, treble: 0.5}, // Jazz
+	{bass: 0.5, middle: 0.28, treble: 0.48}, // Unique
+];
+
+interface VaudioToneState {
+	channelId: number;
+	rate: number;
+	bass: [number, number];
+	bassAndMiddle: [number, number];
+}
+
 export class sceVaudio {
 	private static readonly stopReleased = registerStateCallback('vaudio.stopReleased', (channel: PspAudioChannel) => channel.stop());
 	private reserved = false;
 	private alcEnabled = false;
 	private alcState?: {channelId: number; gain: number};
+	private effect = 0;
+	private toneState?: VaudioToneState;
 
 	constructor(private context: EmulatorContext) { }
 
@@ -51,6 +70,7 @@ export class sceVaudio {
 
 		// Release the reservation while the hardware finishes the queued audio.
 		audio.srcChannel = null;
+		this.toneState = undefined;
 		if (channel.playbackEnd > now) clock.schedule(channel.playbackEnd - now, sceVaudio.stopReleased(channel.channel));
 		else channel.channel.stop();
 
@@ -63,10 +83,19 @@ export class sceVaudio {
 
 	@nativeFunction(0x8986295E, 150)
 	@I32 sceVaudioOutputBlocking(@I32 volume: number, @PTR buffer: Stream | null, @THREAD thread: Thread) {
-		const filter = this.alcEnabled
-			? (samples: Int16Array, rate: number, channelId: number) => this.normalizeLevel(samples, rate, channelId)
+		const filter = this.effect || this.alcEnabled
+			? (samples: Int16Array, rate: number, channelId: number) => this.processPcm(samples, rate, channelId)
 			: undefined;
 		return outputSrc(this.context.audio, volume, buffer, thread, filter);
+	}
+
+	@nativeFunction(0x346FBE94, 150, {disableInsideInterrupt: true})
+	@I32 sceVaudioSetEffectType(@I32 effect: number, @I32 _volume: number) {
+		if (effect < 0 || effect >= effectBoost.length) return SceKernelErrors.ERROR_INVALID_INDEX;
+		// The firmware wrapper discards the public volume argument.
+		this.effect = effect;
+		if (!effect) this.toneState = undefined;
+		return 0;
 	}
 
 	@nativeFunction(0xCBD4AC51, 150, {disableInsideInterrupt: true})
@@ -78,15 +107,42 @@ export class sceVaudio {
 		return 0;
 	}
 
-	private normalizeLevel(samples: Int16Array, rate: number, channelId: number) {
+	private processPcm(samples: Int16Array, rate: number, channelId: number) {
+		if (samples.length % 16) return samples;
+		const adjusted = this.effect ? this.equalize(samples, rate, channelId) : samples;
+		if (this.alcEnabled) return this.normalizeLevel(adjusted, rate, channelId);
+		return Int16Array.from(adjusted, value => MathUtils.clamp(Math.round(value), -32768, 32767));
+	}
+
+	private equalize(samples: Int16Array, rate: number, channelId: number) {
+		let state = this.toneState;
+		if (state?.channelId !== channelId || state.rate !== rate) {
+			state = this.toneState = {channelId, rate, bass: [0, 0], bassAndMiddle: [0, 0]};
+		}
+		const {bass, middle, treble} = effectBoost[this.effect];
+		const bassCoefficient = -Math.expm1(-2 * Math.PI * 240 / rate);
+		const middleCoefficient = -Math.expm1(-2 * Math.PI * Math.min(3300, rate * 0.4) / rate);
+		const adjusted = new Float64Array(samples.length);
+		for (let index = 0; index < samples.length; index++) {
+			const channel = index & 1;
+			const sample = samples[index];
+			const low = state.bass[channel] + bassCoefficient * (sample - state.bass[channel]);
+			const lowAndMid = state.bassAndMiddle[channel] + middleCoefficient * (sample - state.bassAndMiddle[channel]);
+			state.bass[channel] = low;
+			state.bassAndMiddle[channel] = lowAndMid;
+			adjusted[index] = sample + bass * low + middle * (lowAndMid - low) + treble * (sample - lowAndMid);
+		}
+		return adjusted;
+	}
+
+	private normalizeLevel(samples: Int16Array | Float64Array, rate: number, channelId: number) {
 		const frames = samples.length / 2;
-		if (frames % 8) return samples;
 		let peak = 0, power = 0;
 		for (const sample of samples) {
 			peak = Math.max(peak, Math.abs(sample));
 			power += sample * sample;
 		}
-		if (!peak) return samples;
+		if (!peak) return samples instanceof Int16Array ? samples : new Int16Array(samples.length);
 
 		// Approximate the ME normalizer with linked stereo RMS gain and a peak limit.
 		const ceiling = 32767 / peak;
