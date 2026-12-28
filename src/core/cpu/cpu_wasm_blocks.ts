@@ -84,7 +84,9 @@ const loads: Record<string, Op> = {
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots, ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords }
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, Truncate,
+    ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
+    ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -906,6 +908,23 @@ class BlockEmitter {
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...code, Op.End];
     }
 
+    private divide(rs: number, rt: number, signed: boolean) {
+        const dividend = this.read(rs), divisor = this.read(rt);
+        // Widen signed division so INT32_MIN / -1 wraps to the Allegrex result.
+        const quotient = signed ? [...dividend, Op.ExtendS, ...divisor, Op.ExtendS, Op.I64DivS, Op.I32WrapI64]
+            : [...dividend, ...divisor, Op.DivU];
+        const zeroQuotient = signed ? [...constant(1), ...constant(-1), ...dividend, ...constant(0), Op.LtS, Op.Select]
+            : [...constant(0xffff), ...constant(-1), ...dividend, ...constant(0xffff), Op.LeU, Op.Select];
+        return [
+            ...divisor, Op.If, voidType,
+            ...this.write(lo, quotient),
+            ...this.write(hi, [...dividend, ...divisor, signed ? Op.RemS : Op.RemU]),
+            Op.Else,
+            ...this.write(lo, zeroQuotient), ...this.write(hi, dividend),
+            Op.End,
+        ];
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
@@ -932,7 +951,7 @@ class BlockEmitter {
             ], Op.F32Store),
             Op.End,
         ];
-        // Keep compare/branch hazards on the dynarec path, including delay slots.
+        // Leave compare/branch hazards to the fallback, including delay slots.
         if (compares[op] && next && !next.type.hasDelayedBranch && !next.type.isSyscall &&
             !next.type.isBreak && next.type.name !== 'eret') {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
@@ -1027,6 +1046,9 @@ class BlockEmitter {
             case 'seh': return this.write(rd, [...this.read(rt), Op.Extend16S]);
             case 'mflo': return this.write(rd, this.read(lo));
             case 'mfhi': return this.write(rd, this.read(hi));
+            case 'div': case 'divu': return this.divide(rs, rt, op === 'div');
+            case 'swl': case 'swr': return transfer(op === 'swl' ? Transfer.StoreWordLeft : Transfer.StoreWordRight,
+                rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'mult': case 'multu': {
                 const extend = op === 'mult' ? Op.ExtendS : Op.ExtendU;
                 return this.write(lo, [...this.read(rs), extend, ...this.read(rt), extend, Op.I64Mul], Op.I64Store);
@@ -1248,7 +1270,7 @@ export class WasmBlockCache {
             // Scalar conversions must update FCR31 even when normal
             // arithmetic runs at host precision.
             transfer: (op: Transfer, reg: number, value: number) => {
-                if (op <= Transfer.StoreScalar || op === Transfer.Cache ||
+                if (op <= Transfer.StoreWordRight || op === Transfer.Cache ||
                     op === Transfer.LoadHalfwords || op === Transfer.LoadUnsignedHalfwords) {
                     this.publishVramStores();
                 }
@@ -1273,6 +1295,8 @@ export class WasmBlockCache {
                     }
                     case Transfer.LoadScalar: v[reg] = memory.lw(value); break;
                     case Transfer.StoreScalar: memory.sw(value, v[reg]); break;
+                    case Transfer.StoreWordLeft: memory.swl(value, reg ? this.gpr[reg] : 0); break;
+                    case Transfer.StoreWordRight: memory.swr(value, reg ? this.gpr[reg] : 0); break;
                     case Transfer.ScalarArithmetic: {
                         scalar.IDATA = value;
                         const left = floats[scalar.fs], right = floats[scalar.ft];

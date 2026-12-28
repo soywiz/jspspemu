@@ -740,6 +740,57 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('merges unaligned stores in RAM and VRAM, including a return delay slot', async () => {
+        const {state, memory} = setup([
+            0xa8850003, // swl r5, 3(r4)
+            0x03e00008, // jr ra
+            0xb8850000, // swr r5, 0(r4)
+        ]);
+        state.setGPR(4, entry + 256);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const base of [entry + 256, Memory.DEFAULT_FRAME_ADDRESS]) for (let offset = 0; offset < 4; offset++) {
+            const expected = new Uint8Array(8).fill(0x55);
+            expected.set([0x98, 0xba, 0xdc, 0xfe], offset);
+            memory.sw(base, 0x55555555);
+            memory.sw(base + 4, 0x55555555);
+            state.setPC(entry);
+            state.setGPR(4, (base + offset) | 0x40000000);
+            state.setGPR(5, 0xfedcba98);
+            assert.ok(blocks.execute(state, 3));
+            assert.equal(state.PC, state.RA);
+            assert.equal(expected.join(), expected.map((_, i) => memory.lbu(base + i)).join());
+        }
+    });
+
+    it('keeps signed and unsigned integer division linked without trapping on PSP edge cases', async () => {
+        const {state} = setup([
+            0x0085001a, // div r4, r5
+            0x00004012, // mflo r8
+            0x00004810, // mfhi r9
+            0x0085001b, // divu r4, r5
+            0x00005012, // mflo r10
+            0x03e00008, // jr ra
+            0x00005810, // mfhi r11
+        ]);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const [left, right] of [[11, -3], [-11, 3], [0x80000000, -1], [0, 0], [65535, 0], [65536, 0], [-1, 0]]) {
+            state.div(left, right);
+            const expected = [state.LO, state.HI];
+            state.divu(left, right);
+            expected.push(state.LO, state.HI);
+            state.setPC(entry);
+            state.setGPR(4, left);
+            state.setGPR(5, right);
+            assert.ok(blocks.execute(state, 7));
+            assert.equal(state.PC, state.RA);
+            assert.equal([8, 9, 10, 11].map(reg => state.getGPR(reg)).join(), expected.join());
+        }
+    });
+
     it('keeps signed extrema, rotates and in-place bit reversal linked through a return', async () => {
         const {state} = setup([
             0x0085382c, // max r7, r4, r5
