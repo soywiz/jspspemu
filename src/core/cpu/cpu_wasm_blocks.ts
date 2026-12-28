@@ -5,6 +5,7 @@ import {type DecodedInstruction, Instruction} from './cpu_instruction';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
+import type {KernelClock} from '../../hle/manager/kernelclock';
 
 // Worker RAM is rounded up to whole Wasm pages. The registers live in the
 // final padding, outside all guest views, cache data and persistent saves.
@@ -18,6 +19,7 @@ const previousVectorCondition = pendingComparePc + 1;
 const scratchWords = previousVectorCondition + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
+const maxDispatchCycles = 2048;
 const ramBusMask = Memory.MASK | 0x10000000;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const get = (index: number) => [Op.LocalGet, index];
@@ -1268,10 +1270,13 @@ export class WasmBlockCache {
         registers[pendingComparePc] = 0;
     }
 
-    execute(state: CpuState, budget: number): boolean {
+    execute(state: CpuState, cycleLimit: number | KernelClock): boolean {
         const pc = state.PC;
-        if (this.disabled || !pc || budget < 1) return false;
-        if (this.entries[slot(pc)] !== pc && (!this.displaced.size || !this.promote(pc))) return false;
+        if (this.disabled || !pc) return false;
+        const entryMatches = this.entries[slot(pc)] === pc;
+        if (!entryMatches && !this.displaced.size) return false;
+        const budget = typeof cycleLimit === 'number' ? cycleLimit : cycleLimit.boundedCyclesUntilDeadline(maxDispatchCycles);
+        if (budget < 1 || (!entryMatches && !this.promote(pc))) return false;
         if (!state.canRunWasmBlocks) return false;
         if (this.active !== state) {
             if (WasmBlockCache.inUse.has(this.registers.buffer)) return false;

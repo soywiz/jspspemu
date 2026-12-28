@@ -41,7 +41,7 @@ export class CpuExecutor {
     private static dispatch(state: CpuState) {
         const clock = state.kernelClock;
         while (true) {
-            if (clock && state.icache.blocks?.execute(state, Math.min(2048, clock.cyclesUntilDeadline))) continue;
+            if (clock && state.icache.blocks?.execute(state, clock)) continue;
             const linked = state.jumpCall;
             const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
             next.run(state, clock);

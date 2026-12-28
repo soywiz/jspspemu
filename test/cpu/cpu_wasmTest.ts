@@ -22,6 +22,40 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('reads the scheduler budget only when a Wasm entry can run', async () => {
+        const {state, clock} = setup([0x03e00008, 0x24420001]); // jr ra / addiu r2, r2, 1
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        clock.setCpuFrequency(333);
+        const cancel = clock.schedule(1 / 222, () => {});
+        assert.equal(clock.boundedCyclesUntilDeadline(2048), 2);
+        cancel();
+
+        const limitUntilDeadline = clock.boundedCyclesUntilDeadline.bind(clock);
+        let polls = 0;
+        const boundedCycles = (limit: number) => {
+            polls++;
+            return limitUntilDeadline(limit);
+        };
+        Object_definePropertyTemporarilly(clock, 'boundedCyclesUntilDeadline', {
+            configurable: true, value: boundedCycles,
+        }, () => {
+            assert.equal(blocks.execute(state, clock), false);
+            assert.equal(polls, 0);
+            state.setPC(entry);
+            clock.schedule(0, () => {});
+            assert.equal(blocks.execute(state, clock), false);
+            assert.equal(state.PC, entry);
+            assert.equal(polls, 1);
+            assert.ok(clock.runDue());
+            assert.ok(blocks.execute(state, clock));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(2), 2);
+            assert.equal(polls, 2);
+        });
+    });
+
     it('links integer and scalar blocks, charging branches with their slots and respecting the clock budget', async () => {
         const {state, memory, clock} = setup([
             0x24010003, // li r1, 3

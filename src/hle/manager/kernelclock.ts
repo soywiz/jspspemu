@@ -48,6 +48,11 @@ export class KernelClock {
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }
     get deadlineReached() { return this.cycles >= this.nextDeadline; }
 
+    boundedCyclesUntilDeadline(limit: number) {
+        const remaining = this.timeUntilDeadline, scale = this.cpuCycleScale;
+        return remaining > limit * scale ? limit : Math.ceil(remaining / scale);
+    }
+
     get fastForward() { return KernelClock.unthrottled.has(this); }
 
     setFastForward(enabled: boolean, waitingForHost: () => boolean = () => false) {
