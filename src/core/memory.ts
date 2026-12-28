@@ -57,7 +57,7 @@ interface PendingVramWrite {
     overwritten?: VramRange[];
 }
 
-interface VramRange {
+export interface VramRange {
     start: number;
     end: number;
 }
@@ -347,11 +347,19 @@ export abstract class Memory {
         return ranges;
     }
 
-    invalidateVramRanges(ranges: readonly VramRange[]) {
-        for (const {start, end} of ranges) {
-            this.overwriteVramWrites(start, end);
-            this.markVramWrite(start, end - start);
+    invalidateVramRanges(ranges: readonly VramRange[] | Uint32Array) {
+        if (ranges instanceof Uint32Array) {
+            for (let index = 0; index < ranges.length; index += 2) {
+                this.invalidateVramRange(ranges[index], ranges[index + 1]);
+            }
+            return;
         }
+        for (const {start, end} of ranges) this.invalidateVramRange(start, end);
+    }
+
+    private invalidateVramRange(start: number, end: number) {
+        this.overwriteVramWrites(start, end);
+        this.markVramWrite(start, end - start);
     }
 
     setVramAccessHandler(handler?: VramAccess, pendingPages?: Int32Array) {

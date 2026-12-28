@@ -2,7 +2,7 @@ import type {DisplayFrameBuffer} from '../core/display';
 import type {IdleGeState} from '../core/gpu/gpu_core';
 import {GpuState, type SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
-import {type DisplayRows, Memory} from '../core/memory';
+import {type DisplayRows, Memory, type VramRange} from '../core/memory';
 
 export interface GeCallback {
     id: number;
@@ -21,7 +21,8 @@ export interface GeInterrupt {
 
 export interface GeVramChanges {
     translation: number;
-    writes: {start: number; end: number}[];
+    // Transferred arrays alternate inclusive starts and exclusive ends.
+    writes: VramRange[] | Uint32Array;
 }
 
 export type GeCommand =
@@ -178,7 +179,7 @@ export class GeListMailbox {
         return true;
     }
 
-    tryAdvanceStall(address: number, writes?: GeVramChanges['writes']) {
+    tryAdvanceStall(address: number, writes?: VramRange[]) {
         const current = Atomics.load(this.words, ReplyWord.Stall);
         const word = (address & Memory.MASK) >>> 2;
         if (current < drawingStall || word <= (current & stallWordMask)) return false;
@@ -197,7 +198,7 @@ export class GeListMailbox {
         return Atomics.compareExchange(this.words, ReplyWord.Stall, current, next) === current;
     }
 
-    endDrawingStall(writes: GeVramChanges['writes']) {
+    endDrawingStall(writes: VramRange[]) {
         const state = Atomics.exchange(this.words, ReplyWord.Stall, 0);
         const count = (state >>> stallCountShift) & maxStallWrites;
         for (let i = 0; i < count; i++) {

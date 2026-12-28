@@ -5,7 +5,7 @@ import {GpuState, SyncType} from '../core/gpu/gpu_state';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {OptimizedBatch, OptimizedDrawBuffer} from '../core/gpu/gpu_vertex';
 import {InterruptHandler, InterruptManager} from '../core/interrupt';
-import {Memory} from '../core/memory';
+import {Memory, type VramRange} from '../core/memory';
 import {Stream} from '../global/stream';
 import {Microtask, PromiseFast} from '../global/utils';
 import {gePageSize, type GeCommand, type GeInterrupt, type GeListMailbox, type GeListReply,
@@ -53,7 +53,7 @@ class WorkerGpu extends PspGpu {
     readonly workerCallbacks = new Map<number, PspGpuCallback>();
     private stallList?: number;
     private stallSequence = 0;
-    private readonly stallWrites: GeVramChanges['writes'] = [];
+    private readonly stallWrites: VramRange[] = [];
 
     constructor(memory: Memory, display: DummyPspDisplay, private workerInterrupts: GeWorkerInterrupts, stats: GpuStats) {
         super(memory, display, workerInterrupts, stats);

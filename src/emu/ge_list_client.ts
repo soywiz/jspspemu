@@ -12,6 +12,7 @@ import {gePageSize, type GeCommand, type GeListMailbox, type GeListRequest, type
     type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 
 type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessage' | 'close'>;
+const packedVramRangeThreshold = 32;
 
 export class GeListClient implements GeInterface {
     private sequence = 0;
@@ -112,6 +113,17 @@ export class GeListClient implements GeInterface {
         this.stallList = undefined;
         this.canOverwriteVram = false;
         this.readableEnd = 0;
+        if ('vram' in request && Array.isArray(request.vram.writes) && request.vram.writes.length >= packedVramRangeThreshold) {
+            const ranges = request.vram.writes;
+            const writes = new Uint32Array(ranges.length * 2);
+            for (let index = 0; index < ranges.length; index++) {
+                const {start, end} = ranges[index];
+                writes[index * 2] = start;
+                writes[index * 2 + 1] = end;
+            }
+            request = {...request, vram: {...request.vram, writes}};
+            transfer.push(writes.buffer);
+        }
         this.port.postMessage(request, transfer);
     }
 

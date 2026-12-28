@@ -2014,6 +2014,57 @@ describe('gpu', () => {
         }
     });
 
+    it('transfers large VRAM write batches and keeps gaps between CPU writes on the GE', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
+            if (data.kind === 'error') throw new Error(data.message);
+        }, async () => {}, () => {});
+        const packets: {writes: unknown; transfers: number}[] = [];
+        const port = {
+            onmessage: null, onmessageerror: null,
+            postMessage(request: GeListRequest, options?: Transferable[] | StructuredSerializeOptions) {
+                const transfer = Array.isArray(options) ? options : options?.transfer ?? [];
+                const clone = structuredClone(request, {transfer});
+                if (clone.kind === 'command') packets.push({writes: clone.vram.writes, transfers: transfer.length});
+                processor.handle(clone);
+            },
+            close() {},
+        };
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        try {
+            for (let index = 0; index < 40; index++) cpu.sb(base + index * 4, index + 1);
+            ge.deferVramWrite(base, 160, 160, bytes => bytes?.fill(0x5a));
+            client.flushVram();
+            assert.equal(packets[0].transfers, 1);
+            const writes = packets[0].writes;
+            if (!(writes instanceof Uint32Array)) throw new Error('Expected packed VRAM ranges');
+            assert.equal(writes.length, 80);
+            for (let index = 0; index < 40; index++) {
+                assert.equal(writes[index * 2], base + index * 4);
+                assert.equal(writes[index * 2 + 1], base + index * 4 + 1);
+                assert.equal(ge.lbu(base + index * 4), index + 1);
+                assert.equal(ge.lbu(base + index * 4 + 1), 0x5a);
+            }
+
+            cpu.sb(base + 1, 0x11);
+            client.flushVram();
+            assert.equal(packets[1].transfers, 0);
+            const smallBatch = packets[1].writes;
+            if (!Array.isArray(smallBatch)) throw new Error('Expected a plain VRAM range array');
+            assert.equal(smallBatch.length, 1);
+            assert.equal(smallBatch[0].start, base + 1);
+            assert.equal(smallBatch[0].end, base + 2);
+            assert.equal(ge.lbu(base + 1), 0x11);
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
     it('converts CPU-written rows in place with one GE check per row and keeps the padding on the GPU', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
