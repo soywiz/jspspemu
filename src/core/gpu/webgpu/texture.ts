@@ -11,8 +11,12 @@ import {TextureScaler, type ReconstructionRegion, type TextureReconstruction} fr
 const textureVersionBudget = 24 * 1024 * 1024;
 
 function textureFingerprint(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
-    let hash = 0x811c9dc5;
-    for (const bytes of [palette, ...sources]) {
+    let hash = Math.imul(0x811c9dc5 ^ palette.length, 0x01000193);
+    // A CLUT4 draw can change a few bytes in a 2 KiB palette snapshot.
+    // Sample the large image data, but include every palette entry so a
+    // different color can keep its own cache entry at the same address.
+    for (let i = 0; i < palette.length; i++) hash = Math.imul(hash ^ palette[i], 0x01000193);
+    for (const bytes of sources) {
         hash = Math.imul(hash ^ (bytes?.length ?? -1), 0x01000193);
         if (!bytes) continue;
         const step = Math.max(1, Math.floor(bytes.length / 64));
