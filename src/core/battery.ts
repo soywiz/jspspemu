@@ -6,6 +6,7 @@ export class Battery {
 	public charging: boolean = true
     acSupplied?: boolean;
     acChargingAllowed = true;
+    usbChargingAllowed?: boolean;
     usbPower = false;
 	public level: number = 1
 	public lifetime: number = 3 * 3600

@@ -216,7 +216,7 @@ scePower	0x2B7C7CF4	Partial local behavior	The user export and 6.60 driver alias
 scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
 scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
 scePower	0xAC32C9CC	Partial local behavior	Software suspend runs guest query, preparation, freeze, wake and completion events with the boot PARAM.SFO when available. It waits for busy handlers and pauses guest execution until a virtual switch or RTC alarm wakes it. Additional firmware resume information remains pending.
-scePower	0xB4432BC8	Partial local behavior	Both libraries report charging, AC prohibition, no battery, and the detecting state on a new insertion. Guest tests check both errors and recovery. Hardware polling timings and the internal USB transition state remain unverified.
+scePower	0xB4432BC8	Partial local behavior	Both libraries report AC prohibition, unavailable and detecting batteries, and USB status 3 after a five-second loss of virtual supply. Hardware polling timings and the electrical signal mapping remain unverified.
 scePower	0xCA3D34C1	Verified local behavior	User unlock returns the remaining shared user count and allows a deferred suspend when both lock classes reach zero.
 scePower	0xD6D016EF	Verified local behavior	User power locks share a nested count with sceSuspendForUser. Guests defer suspend while locked and wait for wake when locking during the suspend preparation phase.
 scePower	0xDB62C9CF	Verified local behavior	The user and driver exports cancel the latched hardware switch request and return its code. Software suspend requests remain queued.
@@ -391,7 +391,8 @@ sceSyscon_driver	0x47C04A04	Verified local behavior	The Syscon driver versions r
 sceSyscon_driver	0x2D6F2728	Verified local behavior	Reports the virtual headphone jack for the 6.60 export. The original E0DDFE18 export reports the same state.
 sceSyscon_driver	0x672B79E8	Verified local behavior	The original BBFB70C0 and the 6.60 callback share one slot. A guest receives both jack edges with its registered argument and GP and can remove the registration.
 sceSyscon_driver	0xD76A105E	Verified local behavior	The 6.60 driver callback delivers both switch edges through the GPIO interrupt path with its registered argument.
-sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and honor the virtual host cable's power on the PSP-2000 model. Physical charging behavior and upstream USB data transfer remain unverified.
+sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and share the Power driver's charge request on the PSP-2000 model. Upstream USB enumeration and data transfer remain unverified.
+sceUsb_driver	0xE20B23A6	Partial local behavior	The driver alias lets guest activation and deactivation control the virtual USB charging path. Physical enumeration and data transfer remain unverified.
 SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
 SysMemForKernel	0x25A760F0	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.
 SysMemForKernel	0x310802A9	Unsupported guest subsystem	Both references forward registration to POPS. JSPspEmu has no POPS firmware runtime to invoke the callback.
@@ -461,7 +462,7 @@ scePower_driver	0x0DA940D2	Verified local behavior	The 6.60 polling request shar
 scePower_driver	0x31AEA94C	Verified local behavior	The 6.60 life-percent query exposes the current virtual battery percentage after detection and returns the same errors as the user export.
 scePower_driver	0x40870DAC	Verified local behavior	The 6.60 temperature query shares the user's nominal virtual battery reading and availability errors.
 scePower_driver	0x41ADFF48	Verified local behavior	The 6.60 remaining-capacity query shares the user's virtual capacity and availability errors.
-scePower_driver	0x67492C52	Partial local behavior	The driver and user aliases share charging and battery-detection state. Hardware polling timings and the internal USB transition state remain unverified.
+scePower_driver	0x67492C52	Partial local behavior	The driver and user aliases share charging, the timed USB supply-loss state, and battery detection. Hardware polling timings and the electrical signal mapping remain unverified.
 scePower_driver	0x7A9EA6DE	Verified local behavior	The 6.60 charging predicate shares the user's normalized result and returns the no-battery and detecting errors unchanged.
 scePower_driver	0x872F4ECE	Verified local behavior	The 6.60 online query sees the virtual AC supply even after the guest detects battery removal.
 scePower_driver	0x88C79735	Verified local behavior	The 6.60 suspend-required query shares the user's low-capacity check and requires an available battery without AC supply.
@@ -469,10 +470,17 @@ scePower_driver	0x8C873AA7	Verified local behavior	The 6.60 presence query repor
 scePower_driver	0xC79F9157	Verified local behavior	The 6.60 lifetime query reports zero on AC and the same virtual discharging estimate and availability errors as the user export.
 scePower_driver	0xF7DE0E81	Verified local behavior	The 6.60 voltage query shares the user's nominal virtual battery reading and availability errors.
 scePower_driver	0xFA651CE1	Verified local behavior	The 6.60 low battery query requires a detected battery and shares the user's low threshold.
-sceSyscon_driver	0x22240B41	Partial local behavior	Reports physical presence, AC charging and the PSP-2000 low flag. Guest tests check both board models and the earlier alias. Other hardware status bits are unverified.
-sceSyscon_driver	0xFC32141A	Partial local behavior	The earlier power-supply status alias reports the same verified bits as 22240B41. Other hardware status bits are unverified.
+sceSyscon_driver	0x22240B41	Partial local behavior	Reports virtual presence, AC charging, the PSP-2000 low flag and usable USB supply. Guest tests check both board models and the earlier alias. Additional hardware bits and the electrical meaning of bit 0x40 remain unverified.
+sceSyscon_driver	0xFC32141A	Partial local behavior	The earlier power-supply status alias shares virtual presence, AC charging, low battery, and USB supply with 22240B41. Additional hardware status bits remain unverified.
 sceSyscon	0x22240B41	Different firmware library	The firmware export resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
 sceSyscon	0xFC32141A	Different firmware library	The earlier export resolves in sceSyscon_driver. See https://github.com/uofw/uofwinst/blob/master/SystemControl/nid_660_data.c.
+scePower_driver	0x72D1B53A	Verified local behavior	The 6.60 operation enables USB charging on PSP-2000 and returns the previous enable state. The PSP-1000 guest receives the unsupported-model error.
+scePower_driver	0x733F973B	Verified local behavior	The earlier driver alias shares the 6.60 USB charging request and returns its previous state.
+scePower_driver	0x7EAA4247	Verified local behavior	The 6.60 operation disables the charge request without changing USB data connection. The guest verifies that a cable reconnect cannot undo the request.
+scePower_driver	0x90285886	Verified local behavior	The earlier driver alias disables the same charging request as the 6.60 export.
+sceSyscon	0x2BE8EBC2	Different firmware library	The firmware export resolves in sceSyscon_driver. Jpcsp declares the operation under its Java class and leaves it unimplemented.
+sceSyscon_driver	0x2BE8EBC2	Partial local behavior	The 6.60 driver command applies the known 0, 4 and 6 charger states independently of the USB data connection. Other command-byte combinations and packet timing remain unverified.
+sceSyscon_driver	0xE9FF8226	Partial local behavior	The original USB status command shares the 6.60 driver's three known charger states. Other command-byte combinations and packet timing remain unverified.
 semaphore	0x4C537C72	KIRK driver contract unverified	The reference entry accepts a general KIRK command buffer. Existing internal crypto helpers cover individual emulator operations. A complete guest command validation path has not been verified.
 semaphore	0x77E97079	KIRK driver contract unverified	The reference entry accepts a general KIRK command buffer. Existing internal crypto helpers cover individual emulator operations. A complete guest command validation path has not been verified.
 SystemCtrlForKernel	0xEB74FE45	Privilege model unverified	PPSSPP stores a reported user level. ARK updates the current ThreadMan privilege state. JSPspEmu has no verified mapping from that user level to its thread permission checks.

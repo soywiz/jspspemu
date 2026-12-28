@@ -21,6 +21,89 @@ function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) =
 describe('USB camera', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`controls USB charging and reports a supply timeout through the Power driver on the ${backend}`, async () => {
+            const emulator = new Emulator(create(Memory.EXTENDED_RAM_SIZE));
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {call, memory} = syscallFixture(interpreted, context);
+                const status = () => call('scePower', 0xB4432BC8);
+                const isCharging = () => call('scePower', 0x1E490401);
+                const driver = (nid: number) => call('scePower_driver', nid);
+                const syscon = (mode: number) => call('sceSyscon_driver', 0x2BE8EBC2, mode);
+                const output = 0x08830000;
+                const expectSupplyStatus = (expected: number) => {
+                    assert.equal(call('sceSyscon_driver', 0x22240B41, output), 0);
+                    assert.equal(memory.lwu(output), expected);
+                };
+                const ac = (connected: boolean, level = 0.6) =>
+                    emulator.setBatteryInfo({acSupplied: connected, charging: connected, level, lifetime: 3600});
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                };
+
+                ac(false);
+                assert.equal(driver(0x733F973B), 0);
+                assert.equal(driver(0x72D1B53A), 1);
+                assert.equal(status(), 0);
+                advance(4_000_000);
+                emulator.setUsbHostConnection(true);
+                advance(1_100_000);
+                assert.equal(status(), 1);
+                expectSupplyStatus(0x42);
+                assert.equal(call('sceSyscon_driver', 0xE9FF8226, 0), 0);
+                assert.equal(status(), 0);
+                assert.equal(syscon(6), 0);
+                assert.equal(syscon(4), 0);
+                assert.equal(status(), 0);
+                assert.equal(syscon(6), 0);
+                assert.equal(status(), 1);
+                ac(false, 1);
+                assert.equal(status(), 0);
+                expectSupplyStatus(0x42);
+                ac(true);
+                assert.equal(status(), 0x80);
+                expectSupplyStatus(0x82);
+                ac(false);
+                assert.equal(status(), 1);
+
+                emulator.setUsbHostConnection(true, false);
+                advance(4_990_000);
+                assert.equal(status(), 0);
+                await emulator.saveState();
+                advance(20_000);
+                assert.equal(status(), 3);
+                await emulator.loadState();
+                assert.equal(status(), 0);
+                advance(20_000);
+                assert.equal(status(), 3);
+                assert.equal(isCharging(), 0);
+                expectSupplyStatus(0x02);
+                emulator.setUsbHostConnection(true);
+                assert.equal(status(), 3);
+                ac(true);
+                assert.equal(status(), 0x80);
+                ac(false);
+                assert.equal(status(), 0);
+                assert.equal(driver(0x72D1B53A), 0);
+                assert.equal(status(), 1);
+                assert.equal(driver(0x90285886), 0);
+                assert.equal(status(), 0);
+                assert.equal(driver(0x733F973B), 0);
+                assert.equal(status(), 1);
+                assert.equal(driver(0x7EAA4247), 0);
+                assert.equal(status(), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`tracks host USB power and driver state through both PSP libraries on the ${backend}`, () => {
             for (const slim of [false, true]) {
                 const emulator = new Emulator(create(Memory.STANDARD_RAM_SIZE * (slim ? 2 : 1)));
@@ -37,6 +120,10 @@ describe('USB camera', () => {
                     const bus = 0x08830000, product = 0x1c8;
                     memory.getPointerStream(bus, 32)!.writeStringz('USBBusDriver');
                     assert.equal(chargingCapability(), Number(slim));
+                    if (!slim) {
+                        assert.equal(call('scePower_driver', 0x72D1B53A), SceKernelErrors.ERROR_NOT_SUPPORTED);
+                        assert.equal(call('scePower_driver', 0x7EAA4247), SceKernelErrors.ERROR_NOT_SUPPORTED);
+                    }
                     assert.equal(usb(0x112CC951, bus), 2);
                     assert.equal(driver(0xAE5DE6AF, bus, 0, 0), 0);
                     assert.equal(driver(0x112CC951, bus), 1);
@@ -71,7 +158,7 @@ describe('USB camera', () => {
                     assert.equal(memory.lwu(supplyStatus), 0);
                     emulator.setBatteryInfo({charging: false, present: true, level: 0.1, lifetime: 3600});
                     assert.equal(call('sceSyscon_driver', 0x22240B41, supplyStatus), 0);
-                    assert.equal(memory.lwu(supplyStatus), slim ? 0x22 : 0x02);
+                    assert.equal(memory.lwu(supplyStatus), slim ? 0x62 : 0x02);
                     assert.equal(call('scePower', 0x27F3292C), 0);
                     while (emulator.context.threadManager.clock.runDue()) { }
                     assert.equal(charging(), SceKernelErrors.PSP_POWER_ERROR_DETECTING);
@@ -82,6 +169,15 @@ describe('USB camera', () => {
                     assert.equal(charging(), 0);
                     assert.equal(usb(0xE20B23A6, product, 1), 0);
                     assert.equal(charging(), Number(slim));
+                    if (slim) {
+                        assert.equal(call('scePower_driver', 0x7EAA4247), 0);
+                        assert.equal(charging(), 0);
+                        emulator.setUsbHostConnection(false);
+                        emulator.setUsbHostConnection(true);
+                        assert.equal(charging(), 0);
+                        assert.equal(usb(0xE20B23A6, product, 1), 0);
+                        assert.equal(charging(), 1);
+                    }
                     emulator.setUsbHostConnection(false);
                     assert.equal(charging(), 0);
                     emulator.setUsbHostConnection(true);

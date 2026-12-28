@@ -9,6 +9,7 @@ import {SceKernelErrors} from '../SceKernelErrors';
 import {CPUSTATE, I32, I64, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceLed_driver} from './sceLed';
 import {sceNetApctl} from './sceNetApctl';
+import {scePower} from './scePower';
 import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
@@ -17,7 +18,8 @@ type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2C
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 const enum ResetDevice { Psp = 1, Wlan = 4 }
-const enum PowerSupplyStatus { BatteryEquipped = 0x02, LowBattery = 0x20, BatteryCharging = 0x80 }
+const enum PowerSupplyStatus { BatteryEquipped = 0x02, LowBattery = 0x20, UsbSupply = 0x40, BatteryCharging = 0x80 }
+const enum UsbChargingStatus { Reset = 0, Disabled = 4, Enabled = 6 }
 const wlanIndicator = 1;
 
 export class sceSyscon_driver {
@@ -56,8 +58,22 @@ export class sceSyscon_driver {
             status |= PowerSupplyStatus.BatteryEquipped;
             if (battery.isChargingOnAc) status |= PowerSupplyStatus.BatteryCharging;
             if (battery.isLowBattery && pspModelForMemory(memory).series >= 2) status |= PowerSupplyStatus.LowBattery;
+            if (battery.usbPower) status |= PowerSupplyStatus.UsbSupply;
         }
         return this.writeWord(output, status);
+    }
+
+    @nativeFunction(0xE9FF8226, 280)
+    @nativeFunction(0x2BE8EBC2, 660)
+    @I32 sceSysconSetUSBStatus(@U32 status: number) {
+        const command = status & 0xFF;
+        if (!pspModelForMemory(this.context.memory).usbChargingSupported ||
+            (command !== UsbChargingStatus.Reset && command !== UsbChargingStatus.Disabled && command !== UsbChargingStatus.Enabled)) {
+            return SceKernelErrors.ERROR_NOT_SUPPORTED;
+        }
+        this.context.battery.usbChargingAllowed = command === UsbChargingStatus.Enabled;
+        this.context.moduleManager.getByName('scePower').getInstance(scePower)!.updateUsbCharging();
+        return 0;
     }
 
     @nativeFunction(0x19D5A97A, 100)

@@ -1,6 +1,6 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
-import {Battery} from "../../core/battery";
+import {Battery, ChargingEnum} from "../../core/battery";
 import type {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
 import {Memory} from "../../core/memory";
@@ -32,7 +32,9 @@ const IDLE_IGNORE_AC = 0x100;
 const IDLE_IGNORE_TICK = 0x200;
 const SYSCON_BATTERY_CHARGING = 0x80;
 const AC_CHARGING_FORBIDDEN = 2;
+const USB_CHARGING_SUPPLY_LOST = 3;
 const PERMIT_CHARGING_DELAY_US = 5_000_000;
+const USB_CHARGING_SUPPLY_TIMEOUT_US = 5_000_000;
 const BATTERY_POLL_INTERVAL_US = 5_000_000;
 const BATTERY_DETECTION_INTERVAL_US = 20_000;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
@@ -83,6 +85,8 @@ export class scePower {
         power.context.battery.acChargingAllowed = true;
     });
     private static readonly pollBattery = registerStateCallback('power.pollBattery', (power: scePower) => power.pollBattery());
+    private static readonly checkUsbChargingSupply = registerStateCallback('power.checkUsbChargingSupply',
+        (power: scePower) => power.checkUsbChargingSupply());
     private static readonly prepareIdleCall = registerStateCallback('power.prepareIdleCall',
         ({gp, common}: {gp: number; common: number}, state: CpuState) => {
             state.GP = gp;
@@ -95,6 +99,10 @@ export class scePower {
     private powerLocks?: Record<PowerLockOwner, number>;
     private chargingInhibitions = 0;
     private cancelPermitCharging?: () => void;
+    private usbChargingEnabled?: boolean;
+    private usbChargingForSession?: boolean;
+    private usbChargingSupplyLost?: boolean;
+    private cancelUsbChargingCheck?: () => void;
     private polledBatteryAvailability?: BatteryAvailability;
     private cancelBatteryPoll?: () => void;
     private phase?: PowerPhase;
@@ -275,7 +283,10 @@ export class scePower {
 
     batteryChanged(acChanged: boolean, wasPresent: boolean) {
         const {battery} = this.context;
-        if (acChanged && battery.isAcSupplied && this.chargingInhibitions > 0) battery.acChargingAllowed = false;
+        if (acChanged) {
+            if (battery.isAcSupplied && this.chargingInhibitions > 0) battery.acChargingAllowed = false;
+            this.updateUsbCharging();
+        }
         const presenceChanged = wasPresent !== battery.isPresent;
         if (presenceChanged) {
             this.polledBatteryAvailability ??= wasPresent ? BatteryAvailability.Available : BatteryAvailability.Absent;
@@ -779,7 +790,7 @@ export class scePower {
     @I32 scePowerIsBatteryCharging() {
         const status = this.scePowerGetBatteryChargingStatus();
         if (status > 0x7FFFFFFF) return status;
-        return status === AC_CHARGING_FORBIDDEN ? 0 : Number(status !== 0);
+        return Number(status === SYSCON_BATTERY_CHARGING || status === ChargingEnum.Charging);
     }
 	
 	// in minutes
@@ -852,12 +863,66 @@ export class scePower {
         return 0;
     }
 
+    private get isUsbChargingEnabled() {
+        return this.usbChargingEnabled ?? Boolean(this.context.usb?.chargingRequested);
+    }
+
+    private get usbChargingSupplyAvailable() {
+        const {usb, usbHostConnection} = this.context;
+        const forSession = this.usbChargingForSession ?? Boolean(usb?.chargingRequested);
+        return usbHostConnection.powered && (!forSession || Boolean(usb?.chargingSessionActive));
+    }
+
+    setUsbChargingEnabled(enabled: boolean, forSession = false) {
+        if (!pspModelForMemory(this.context.memory).usbChargingSupported) return SceKernelErrors.ERROR_NOT_SUPPORTED;
+        if (enabled && this.phase === 'sleeping') return 0;
+        const wasEnabled = this.isUsbChargingEnabled;
+        if (wasEnabled !== enabled || (enabled && forSession)) {
+            this.usbChargingEnabled = enabled;
+            this.usbChargingForSession = enabled && forSession;
+            this.context.battery.usbChargingAllowed = enabled;
+            if (!enabled) this.usbChargingSupplyLost = false;
+        }
+        this.updateUsbCharging();
+        if (!enabled && !forSession) this.scePowerBatteryUpdateInfo();
+        return enabled ? Number(wasEnabled) : 0;
+    }
+
+    updateUsbCharging() {
+        if (!pspModelForMemory(this.context.memory).usbChargingSupported) return;
+        const {battery} = this.context;
+        const supplied = this.usbChargingSupplyAvailable;
+        const enabled = this.isUsbChargingEnabled;
+        battery.usbPower = !battery.isAcSupplied && supplied && (battery.usbChargingAllowed ?? enabled);
+        if (battery.isAcSupplied) this.usbChargingSupplyLost = false;
+        if (enabled && !supplied && !battery.isAcSupplied) {
+            this.cancelUsbChargingCheck ??= this.context.threadManager.clock.schedule(USB_CHARGING_SUPPLY_TIMEOUT_US,
+                scePower.checkUsbChargingSupply(this));
+        } else {
+            this.cancelUsbChargingCheck?.();
+            this.cancelUsbChargingCheck = undefined;
+        }
+    }
+
+    private checkUsbChargingSupply() {
+        this.cancelUsbChargingCheck = undefined;
+        if (this.isUsbChargingEnabled && !this.context.battery.isAcSupplied && !this.usbChargingSupplyAvailable) {
+            this.usbChargingEnabled = false;
+            this.usbChargingSupplyLost = true;
+            this.context.battery.usbChargingAllowed = false;
+        }
+        this.updateUsbCharging();
+    }
+
 	@nativeFunction(0xB4432BC8, 150)
     @I32 scePowerGetBatteryChargingStatus() {
         const {battery} = this.context;
         const error = this.batteryError;
         if (error !== 0) return error;
-        if (!battery.isAcSupplied) return battery.chargingType;
+        if (!battery.isAcSupplied) {
+            if (this.usbChargingSupplyLost) return USB_CHARGING_SUPPLY_LOST;
+            return this.isUsbChargingEnabled ? battery.chargingType : 0;
+        }
         if (this.chargingInhibitions > 0) return AC_CHARGING_FORBIDDEN;
         return battery.isChargingOnAc ? SYSCON_BATTERY_CHARGING : 0;
     }
@@ -950,6 +1015,14 @@ export class scePower_driver {
 
     @nativeFunction(0x5F5006D2, 660)
     @I32 scePowerGetUsbChargingCapability() { return Number(pspModelForMemory(this.context.memory).usbChargingSupported); }
+
+    @nativeFunction(0x733F973B, 360)
+    @nativeFunction(0x72D1B53A, 660)
+    @I32 scePowerBatteryEnableUsbCharging() { return this.power.setUsbChargingEnabled(true); }
+
+    @nativeFunction(0x90285886, 360)
+    @nativeFunction(0x7EAA4247, 660)
+    @I32 scePowerBatteryDisableUsbCharging() { return this.power.setUsbChargingEnabled(false); }
 
     @nativeFunction(0xF535D928, 100)
     @nativeFunction(0xBA566CD0, 660)

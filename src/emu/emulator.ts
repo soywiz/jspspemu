@@ -414,6 +414,7 @@ export class Emulator {
         this.microphone.close();
         this.gps.close();
         this.battery.acChargingAllowed = true;
+        this.battery.usbChargingAllowed = undefined;
         this.battery.usbPower = false;
         this.dismissSystemMessages?.();
         this.savedStates.clear();
@@ -571,7 +572,10 @@ export class Emulator {
 
     setUsbHostConnection(connected: boolean, powered = connected) {
         this.context.usbHostConnection = {connected, powered: connected && powered};
-        this.context.usb?.updateState();
+        if (this.context.usb) this.context.usb.updateState();
+        else if (this.moduleManager?.initializedModules.includes('scePower')) {
+            this.moduleManager.getByName('scePower').getInstance(scePower)!.updateUsbCharging();
+        }
     }
 
     setHeadphoneConnection(connected: boolean) {

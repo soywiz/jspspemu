@@ -1,5 +1,4 @@
 import type {CameraFormat, CameraImageControls} from '../../core/camera';
-import {pspModelForMemory} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
 import type {Stream} from '../../global/stream';
@@ -8,6 +7,7 @@ import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
 import {KernelWaitQueue} from '../manager/waitqueue';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
+import {scePower} from './scePower';
 
 const cameraProduct = 0x282;
 const microphoneProduct = 0x25B;
@@ -26,6 +26,11 @@ export class sceUsb {
     private waiters?: KernelWaitQueue<UsbStateRequest>;
 
     constructor(private context: EmulatorContext) { context.usb = this; }
+
+    private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    get chargingRequested() { return this.product !== 0 && this.chargeRequested; }
+    get chargingSessionActive() { return this.product !== 0 && this.drivers.has(busDriver); }
 
     @nativeFunction(0xAE5DE6AF, 150)
     @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number) {
@@ -55,6 +60,7 @@ export class sceUsb {
         if (this.product && this.product !== product) this.sceUsbDeactivate(this.product);
         this.product = product;
         this.chargeRequested = charging !== 0;
+        if (this.context.battery) this.power.setUsbChargingEnabled(this.chargingRequested, true);
         if (product === cameraProduct) {
             this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
         }
@@ -68,6 +74,7 @@ export class sceUsb {
         if (this.product === product) {
             this.product = 0;
             this.chargeRequested = false;
+            if (product !== 0 && this.context.battery) this.power.setUsbChargingEnabled(false, true);
             if (product === cameraProduct) this.context.usbCam?.deactivate();
             if (product === microphoneProduct) this.context.microphone?.release('audio');
             this.updateState();
@@ -104,10 +111,7 @@ export class sceUsb {
     }
 
     updateState() {
-        if (this.context.battery) {
-            this.context.battery.usbPower = Boolean(this.product && this.chargeRequested && this.hostConnected &&
-                this.context.usbHostConnection.powered && pspModelForMemory(this.context.memory).usbChargingSupported);
-        }
+        if (this.context.battery) this.power.updateUsbCharging();
         const waiters = this.waiters;
         if (!waiters || !this.context.threadManager.running) return;
         const state = this.currentState();
