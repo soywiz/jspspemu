@@ -3,7 +3,7 @@ import {NetManager} from '../hle/manager/net';
 import {workerAdhoc} from './adhoc_port';
 import {PspControllerContributor} from '../core/controller';
 import {OptimizedDrawBufferTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
-import {createSharedMemory} from '../core/memory';
+import {createSharedMemory, workerVramPages} from '../core/memory';
 import {requiresExtendedRam} from '../format/game_info';
 import {type AsyncStream, BufferedAsyncStream, FileAsyncStream, UrlAsyncStream} from '../global/stream';
 import {Microtask} from '../global/utils';
@@ -71,9 +71,9 @@ class WorkerRuntime {
     private failure?: Error;
 
     constructor(private launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
-        this.mailbox = new GeListMailbox(launch.mailbox);
         this.input = new SharedInputContributor(new WorkerInput(launch.input));
         const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
+        this.mailbox = new GeListMailbox(launch.mailbox, workerVramPages(memory));
         const emulator = this.emulator = new Emulator(memory);
         if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;

@@ -2,7 +2,7 @@ import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu
 import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
-import {allocateWorkerRam, createSharedMemory, Memory, TestMemory} from '../../src/core/memory';
+import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
@@ -441,6 +441,67 @@ describe('shared worker CPU blocks', () => {
                 ['read', address - 4], ['write', address], ['read', address + 4],
             ] : []));
         }
+    });
+
+    it('publishes compiled VRAM stores before the bus handles a GE-owned page', async () => {
+        const {state, memory} = setup([
+            0xac820000, // sw r2, 0(r4)
+            0xac830004, // sw r3, 4(r4)
+            0,
+            0x8ce60000, // lw r6, 0(r7)
+            0xe4800008, // swc1 f0, 8(r4)
+            0x03e00008, // jr ra
+            0xac85000c, // sw r5, 12(r4)
+        ]);
+        state.setGPR(4, entry + 0x100);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+
+        const start = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const pages = workerVramPages(memory)!;
+        const stores: number[] = [];
+        const store = memory.sw.bind(memory);
+        memory.sw = (address, value) => {
+            stores.push(address);
+            store(address, value);
+        };
+        const owned: number[] = [];
+        memory.setVramAccessHandler((address, size, writing) => {
+            assert.ok(writing);
+            assert.equal(size, 4);
+            owned.push(address);
+        }, pages);
+        const device = 0x10000000;
+        state.setGPR(7, device);
+        memory.wordMmio = {
+            readWord: address => {
+                assert.equal(address, device);
+                assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start, end: start + 8}]));
+                Atomics.store(pages, 1, 1);
+                return 42;
+            },
+            writeWord: () => false,
+        };
+        const alias = start | 0x40000000;
+        state.setGPR(4, alias);
+        state.setGPR(2, 123);
+        state.setGPR(3, 456);
+        state.fpr_i[0] = 0xffc00012;
+        state.setGPR(5, 789);
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, 7));
+        assert.equal(stores.join(), [alias + 8, alias + 12].join());
+        assert.equal(owned.join(), [start + 8, start + 12].join());
+        assert.equal(state.getGPR(6), 42);
+        assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start: start + 8, end: start + 16}]));
+        memory.setVramAccessHandler();
+        assert.equal([0, 4, 8, 12].map(offset => memory.lw(start + offset) >>> 0).join(), [123, 456, 0xffc00012, 789].join());
+
+        stores.length = 0;
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, 7));
+        assert.equal(stores.join(), [alias, alias + 4, alias + 8, alias + 12].join());
     });
 
     for (const [mnemonic, opcode, first, last] of [

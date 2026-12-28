@@ -371,6 +371,11 @@ export abstract class Memory {
         else Memory.beforeVramAccess.delete(this);
     }
 
+    canStoreVramWithPages(pages: Int32Array) {
+        const active = this.#pendingGePages;
+        return active?.buffer === pages.buffer && active.byteOffset === pages.byteOffset && !this.pendingVramWrites.size;
+    }
+
     pendingVramPages(pages: Uint8Array, pageSize: number) {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         pages.fill(0);
@@ -1401,6 +1406,15 @@ const workerMemories = new WeakMap<Memory, WebAssembly.Memory>();
 const guestLengths = new WeakMap<ArrayBufferLike, number>();
 export function workerWasmMemory(memory: Memory) { return workerMemories.get(memory); }
 export function savedBufferLength(buffer: ArrayBufferLike) { return guestLengths.get(buffer) ?? buffer.byteLength; }
+
+// Keep GE ownership flags in the Wasm allocation beside the CPU scratch
+// registers so compiled stores can check them without calling out to JS.
+export function workerVramPages(memory: Memory) {
+    const buffer: ArrayBufferLike | undefined = workerWasmMemory(memory)?.buffer;
+    if (buffer && buffer instanceof SharedArrayBuffer) {
+        return new Int32Array(buffer, savedBufferLength(buffer) + 4096, Memory.EDRAM_SIZE / Memory.VRAM_PAGE_SIZE);
+    }
+}
 
 export function allocateWorkerRam(useWasm: boolean, mainRamSize = Memory.STANDARD_RAM_SIZE) {
     const bytes = guestMemoryBase + Memory.MAIN_OFFSET + mainRamSize + 4;

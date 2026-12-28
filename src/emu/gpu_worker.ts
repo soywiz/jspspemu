@@ -2,7 +2,7 @@ import './global';
 import {GpuStats} from '../core/gpu/gpu_stats';
 import {OptimizedDrawBufferTransfer} from '../core/gpu/gpu_vertex';
 import {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
-import {createSharedMemory, Memory} from '../core/memory';
+import {createSharedMemory, Memory, workerVramPages} from '../core/memory';
 import {Microtask} from '../global/utils';
 import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 import {GeListProcessor} from './ge_list_processor';
@@ -47,7 +47,7 @@ async function receive(request: GpuWorkerRequest) {
             case 'initLists': {
                 Microtask.useMessageChannel = true;
                 const {memory: ram} = createSharedMemory(request.ram, request.mainRamSize);
-                const mailbox = new GeListMailbox(request.mailbox);
+                const mailbox = new GeListMailbox(request.mailbox, workerVramPages(ram));
                 const port = request.port;
                 const reply = (message: GeRendererReply) => port.postMessage(message);
                 driver = await WebGpuPspDrawDriver.create(request.canvas, stats, ram, false, true);

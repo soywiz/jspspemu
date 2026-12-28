@@ -1,5 +1,5 @@
 import {BitUtils, MathFloat} from '../../global/math';
-import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
+import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
 import {type CpuState, type FunctionInfo, VCondition, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
@@ -16,7 +16,9 @@ const vfpuBase = useVectorHelper + 1;
 const sourceLatch = vfpuBase + 128;
 const pendingComparePc = sourceLatch + 4;
 const previousVectorCondition = pendingComparePc + 1;
-const scratchWords = previousVectorCondition + 1;
+const useVramStores = previousVectorCondition + 1;
+const vramWriteStart = useVramStores + 1, vramWriteEnd = vramWriteStart + 1;
+const scratchWords = vramWriteEnd + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 2048;
@@ -191,7 +193,7 @@ class BlockEmitter {
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
     private floatLocals = 2;
-    constructor(scratch: number, private readonly ramSize: number) {
+    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number) {
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
         this.loads = reads(Op.Load);
@@ -232,8 +234,33 @@ class BlockEmitter {
                 ...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
                 ...this.read(rt), ...constant(-1), ...get(2), shift, ...constant(-1), Op.Xor, Op.And, Op.Or]);
         }
+        const store = [...get(2), ...this.read(index), ...constant(op), Op.Call, 1];
         return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
-            Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
+            Op.Else, ...(op === Op.Store ? this.storeVramWord(index, store) : store), Op.End];
+    }
+
+    private storeVramWord(index: number, fallback: number[]) {
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        // Keep the MMIO bit in the bounds check. The bus must also handle
+        // translated banks and any word the GE can still supply.
+        const address = [...get(2), ...constant(ramBusMask & ~3), Op.And];
+        const offset = [...address, ...constant(base), Op.Sub];
+        const writeEnd = this.read(vramWriteEnd);
+        const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
+        return [
+            ...this.read(useVramStores), ...offset, ...constant(Memory.EDRAM_SIZE), Op.LtU, Op.And,
+            Op.If, i32,
+            ...writeEnd, Op.Eqz, ...writeEnd, ...address, Op.Eq, Op.Or,
+            ...offset, ...constant(pageShift), Op.ShrU, ...constant(2), Op.Shl,
+            0xfe, 0x10, 2, ...unsignedLeb(this.vramPagesOffset), // i32.atomic.load
+            Op.Eqz, Op.And,
+            Op.Else, ...constant(0), Op.End,
+            Op.If, voidType,
+            ...writeEnd, Op.Eqz, Op.If, voidType, ...this.write(vramWriteStart, address), Op.End,
+            ...address, ...this.read(index), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
+            ...this.write(vramWriteEnd, [...address, ...constant(4), Op.Add]),
+            Op.Else, ...fallback, Op.End,
+        ];
     }
 
     private halfwordLoadRun(instructions: DecodedInstruction[], start: number, budget: number) {
@@ -1077,6 +1104,7 @@ export class WasmBlockCache {
     private readonly emitter: BlockEmitter;
     private readonly imports: WebAssembly.Imports;
     private readonly registers: Int32Array;
+    private readonly vramPages: Int32Array;
     private readonly gpr: Int32Array;
     private readonly fpr: Int32Array;
     private readonly views;
@@ -1087,7 +1115,7 @@ export class WasmBlockCache {
     private disabled = false;
     private active?: CpuState;
 
-    constructor(memory: Memory, ram: WebAssembly.Memory) {
+    constructor(private readonly memory: Memory, ram: WebAssembly.Memory) {
         this.pages = ram.buffer.byteLength / 65536;
         const scratch = savedBufferLength(ram.buffer);
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
@@ -1103,12 +1131,17 @@ export class WasmBlockCache {
         };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
-        this.emitter = new BlockEmitter(scratch, memory.mainRamSize);
+        this.vramPages = workerVramPages(memory)!;
+        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset);
         this.imports = {env: {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
             // arithmetic runs at host precision.
             transfer: (op: Transfer, reg: number, value: number) => {
+                if (op <= Transfer.StoreScalar || op === Transfer.Cache ||
+                    op === Transfer.LoadHalfwords || op === Transfer.LoadUnsignedHalfwords) {
+                    this.publishVramStores();
+                }
                 const state = this.active!;
                 const v = state.vfpr_i;
                 switch (op) {
@@ -1180,6 +1213,7 @@ export class WasmBlockCache {
                 }
             },
             load: (address: number, op: Op) => {
+                this.publishVramStores();
                 switch (op) {
                     case Op.Load: return memory.lw(address);
                     case Op.Load16S: return memory.lh(address);
@@ -1189,6 +1223,7 @@ export class WasmBlockCache {
                 }
             },
             store: (address: number, value: number, op: Op) => {
+                this.publishVramStores();
                 if (op === Op.Store) memory.sw(address, value);
                 else if (op === Op.Store16) memory.sh(address, value);
                 else memory.sb(address, value);
@@ -1316,6 +1351,18 @@ export class WasmBlockCache {
         registers[pendingComparePc] = 0;
     }
 
+    private publishVramStores() {
+        // The bytes are already visible to the GE. Publish their exact dirty
+        // span before any bus call can send a command or inspect that span.
+        const r = this.registers;
+        const end = r[vramWriteEnd];
+        if (end) {
+            const start = r[vramWriteStart];
+            r[vramWriteEnd] = 0;
+            this.memory.markVramWrite(start, end - start);
+        }
+    }
+
     execute(state: CpuState, cycleLimit: number | KernelClock): boolean {
         const pc = state.PC;
         if (this.disabled || !pc) return false;
@@ -1334,11 +1381,13 @@ export class WasmBlockCache {
         r[cc] = +state.fcr31_cc;
         r[useScalarHelper] = +!state.fastScalar;
         r[useVectorHelper] = +state.hasVfpuPrefix;
+        r[useVramStores] = +this.memory.canStoreVramWithPages(this.vramPages);
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         let next: number;
         try {
             next = this.run(pc, budget);
         } finally {
+            this.publishVramStores();
             this.publishVectorComparison(state);
         }
         const elapsed = budget - r[remaining];

@@ -99,10 +99,10 @@ export class GeListMailbox {
 
     private readonly words = new Int32Array(this.buffer, 0, ReplyWord.Count);
     readonly data = new Uint8Array(this.buffer, dataOffset, GpuState.contextSize);
-    readonly pendingVram = new Int32Array(this.buffer, dataOffset + GpuState.contextSize, pageCount);
     private readonly stallWrites = new Int32Array(this.buffer, stallWritesOffset, maxStallWrites * 2);
 
-    constructor(readonly buffer: SharedArrayBuffer) {}
+    constructor(readonly buffer: SharedArrayBuffer,
+                readonly pendingVram = new Int32Array(buffer, dataOffset + GpuState.contextSize, pageCount)) {}
 
     // The page is the only writer. Odd generations are hidden. Counting both
     // edges also catches a complete suspension while the CPU is in Atomics.wait.
