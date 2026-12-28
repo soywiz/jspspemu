@@ -1,15 +1,20 @@
+import {Memory} from '../../core/memory';
 import type {EmulatorContext} from '../../emu/context';
-import {readMp4AvcSample, readMp4AvcTracks, readMp4BoxHeader} from '../../format/mp4';
-import type {Mp4AvcSample, Mp4AvcTrack} from '../../format/mp4';
+import {readMp4AvcSample, readMp4Tracks, readMp4BoxHeader} from '../../format/mp4';
+import type {Mp4AacTrack, Mp4AvcTrack, Mp4Sample, Mp4Track} from '../../format/mp4';
 import type {Stream} from '../../global/stream';
+import {AacDecodeError, AacFrameDecoder, AAC_FRAME_LENGTH} from '../../me/aac/AacFrameDecoder';
+import {AAC_SAMPLE_RATES} from '../../me/aac/aac-tables';
+import {CodecUtils} from '../../me/MeUtils';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
 import {I32, PTR, THREAD, U32, nativeFunction} from '../utils';
 
 const videoTrackType = 0x11;
+const audioTrackType = 0x20;
 const mediaTimescale = 90000;
 
-function mediaTicks(ticks: number, track: Mp4AvcTrack) { return Math.round(ticks * mediaTimescale / track.timescale); }
+function mediaTicks(ticks: number, track: Mp4Track) { return Math.round(ticks * mediaTimescale / track.timescale); }
 
 function writeTimestamp(output: Stream, ticks: number) {
     output.writeUInt32(Math.floor(ticks / 0x100000000)).writeUInt32(ticks);
@@ -26,23 +31,23 @@ interface SampleBuffer {
     maxSampleSize: number;
     capacity: number;
     used: number;
-    samples: {index: number; sample: Mp4AvcSample; bytes: Uint8Array}[];
+    samples: {index: number; sample: Mp4Sample; bytes: Uint8Array}[];
 }
 
-interface Track {
-    video: Mp4AvcTrack;
+type Track = {
     file: FileCallbacks;
     next: number;
     buffer?: SampleBuffer;
     reading?: object;
     sendHeaders: boolean;
-}
+} & ({video: Mp4AvcTrack; audio?: never} | {audio: Mp4AacTrack; video?: never});
 
 interface Movie {
     file: FileCallbacks;
     scratch: number;
     scratchSize: number;
     video: Mp4AvcTrack[];
+    audio?: Mp4AacTrack[];
     tracks: Map<number, Track>;
     reading?: boolean;
 }
@@ -50,6 +55,7 @@ interface Movie {
 export class sceMp4 {
     private initialized = false;
     private readonly movies = new Map<number, Movie>();
+    private aacDecoders?: Map<number, {rate?: number; decoder?: AacFrameDecoder}>;
 
     constructor(private readonly context: EmulatorContext) { }
 
@@ -64,6 +70,7 @@ export class sceMp4 {
     @I32 sceMp4Finish() {
         this.initialized = false;
         this.movies.clear();
+        this.aacDecoders?.clear();
         return 0;
     }
 
@@ -94,7 +101,9 @@ export class sceMp4 {
                     this.readAt(thread, movie, file, position + header.headerSize, size, metadata => {
                         if (metadata?.byteLength !== size || this.movies.get(handle) !== movie) return finish(Errors.ERROR_MP4_INVALID_VALUE);
                         try {
-                            movie.video = readMp4AvcTracks(metadata);
+                            const {video, audio} = readMp4Tracks(metadata);
+                            movie.video = video;
+                            movie.audio = audio;
                             finish(0);
                         } catch {
                             finish(Errors.ERROR_MP4_INVALID_VALUE);
@@ -120,15 +129,18 @@ export class sceMp4 {
         const movie = this.movies.get(handle);
         if (!movie) return Errors.ERROR_MP4_INVALID_VALUE;
         if (info && info.available < 12) return Errors.ERROR_MP4_INVALID_VALUE;
-        const duration = movie.video.reduce((maximum, track) => Math.max(maximum, this.duration(track)), 0);
-        info?.writeUInt32(movie.video.length).writeUInt32(0).writeUInt32(duration);
+        const tracks = [...movie.video, ...(movie.audio ?? [])];
+        const duration = tracks.reduce((maximum, track) => Math.max(maximum, this.duration(track)), 0);
+        info?.writeUInt32(tracks.length).writeUInt32(0).writeUInt32(duration);
         return 0;
     }
 
     @nativeFunction(0x5EB65F26, 150)
     @I32 sceMp4GetNumberOfSpecificTrack(@U32 handle: number, @I32 type: number) {
         const movie = this.movies.get(handle);
-        return !movie ? Errors.ERROR_MP4_INVALID_VALUE : type === videoTrackType ? movie.video.length : 0;
+        if (!movie) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (type === audioTrackType) return movie.audio?.length ?? 0;
+        return type === videoTrackType ? movie.video.length : 0;
     }
 
     @nativeFunction(0x7ADFD01C, 150)
@@ -136,9 +148,12 @@ export class sceMp4 {
                           @U32 trackAddress: number) {
         const movie = this.movies.get(handle);
         const video = type === videoTrackType ? movie?.video[index] : undefined;
+        const audio = type === audioTrackType ? movie?.audio?.[index] : undefined;
         const file = callbacks ? this.readCallbacks(callbacks) : movie?.file;
-        if (!movie || !video || !file || !this.context.memory.isValidAddress(trackAddress)) return Errors.ERROR_MP4_INVALID_VALUE;
-        movie.tracks.set(trackAddress, {video, file, next: 0, sendHeaders: true});
+        if (!movie || !file || !this.context.memory.isValidAddress(trackAddress)) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (video) movie.tracks.set(trackAddress, {video, file, next: 0, sendHeaders: true});
+        else if (audio) movie.tracks.set(trackAddress, {audio, file, next: 0, sendHeaders: true});
+        else return Errors.ERROR_MP4_INVALID_VALUE;
         return 0;
     }
 
@@ -152,7 +167,7 @@ export class sceMp4 {
     @I32 sceMp4TrackSampleBufQueryMemSize(@I32 type: number, @I32 count: number, @I32 sampleSize: number, @I32 reserve: number,
                                        @I32 scratchSize: number) {
         const bytes = Math.max(count * sampleSize, reserve * 2) + count * 64 + scratchSize + 256;
-        return type !== videoTrackType || count <= 0 || sampleSize <= 0 || reserve < 0 || scratchSize < 0 || bytes > 0x7fffffff
+        return (type !== videoTrackType && type !== audioTrackType) || count <= 0 || sampleSize <= 0 || reserve < 0 || scratchSize < 0 || bytes > 0x7fffffff
             ? Errors.ERROR_MP4_INVALID_VALUE : bytes;
     }
 
@@ -160,8 +175,9 @@ export class sceMp4 {
     @I32 sceMp4TrackSampleBufConstruct(@U32 handle: number, @U32 trackAddress: number, @U32 address: number, @I32 size: number,
                                        @I32 count: number, @I32 sampleSize: number, @I32 reserve: number, @I32 scratchSize: number) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
-        const required = this.sceMp4TrackSampleBufQueryMemSize(videoTrackType, count, sampleSize, reserve, scratchSize);
-        if (!track || required > 0x7fffffff) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (!track) return Errors.ERROR_MP4_INVALID_VALUE;
+        const required = this.sceMp4TrackSampleBufQueryMemSize(track.video ? videoTrackType : audioTrackType, count, sampleSize, reserve, scratchSize);
+        if (required > 0x7fffffff) return Errors.ERROR_MP4_INVALID_VALUE;
         const memory = this.context.memory;
         if (size < required || !memory.isValidAddress(address) || size > memory.availableAfterAddress(address)) return Errors.ERROR_MP4_NO_MEMORY;
         track.buffer = {count, maxSampleSize: sampleSize, capacity: Math.max(count * sampleSize, reserve * 2), used: 0, samples: []};
@@ -181,8 +197,17 @@ export class sceMp4 {
     @nativeFunction(0x0F0187D2, 150)
     @I32 sceMp4GetAvcTrackInfoData(@U32 handle: number, @U32 trackAddress: number, @PTR info: Stream | null) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
-        if (!track || !info || info.available < 12) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (!track?.video || !info || info.available < 12) return Errors.ERROR_MP4_INVALID_VALUE;
         info.writeUInt32(0).writeUInt32(this.duration(track.video)).writeUInt32(track.video.samples.length);
+        return 0;
+    }
+
+    @nativeFunction(0x9CE6F5CF, 150)
+    @I32 sceMp4GetAacTrackInfoData(@U32 handle: number, @U32 trackAddress: number, @PTR info: Stream | null) {
+        const audio = this.movies.get(handle)?.tracks.get(trackAddress)?.audio;
+        if (!audio || !info || info.available < 20 || (info.byteOffset & 3)) return Errors.ERROR_MP4_INVALID_VALUE;
+        info.writeUInt32(0).writeUInt32(this.duration(audio)).writeUInt32(audio.samples.length)
+            .writeUInt32(audio.timescale).writeUInt32(audio.channels);
         return 0;
     }
 
@@ -199,7 +224,7 @@ export class sceMp4 {
     @nativeFunction(0xD8250B75, 150)
     @I32 sceMp4PutSampleNum(@U32 handle: number, @U32 trackAddress: number, @I32 index: number) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
-        if (!track || index < 0 || index >= track.video.samples.length) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+        if (!track || index < 0 || index >= (track.video ?? track.audio).samples.length) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
         track.next = index;
         track.reading = undefined;
         track.sendHeaders = true;
@@ -210,15 +235,16 @@ export class sceMp4 {
     @I32 sceMp4GetSampleInfo(@U32 handle: number, @U32 trackAddress: number, @I32 index: number, @PTR info: Stream | null) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
         if (!track || !info || info.available < 40 || (info.byteOffset & 3)) return Errors.ERROR_MP4_INVALID_VALUE;
+        const media = track.video ?? track.audio;
         const sampleIndex = index === -1 ? track.next : index;
-        const sample = track.video.samples[sampleIndex];
+        const sample = media.samples[sampleIndex];
         if (!sample) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
         if (sample.offset > 0xffffffff) return Errors.ERROR_MP4_INVALID_VALUE;
-        this.writeSampleInfo(info, track.video, sample, sampleIndex);
+        this.writeSampleInfo(info, media, sample, sampleIndex);
         return 0;
     }
 
-    private writeSampleInfo(info: Stream, track: Mp4AvcTrack, sample: Mp4AvcSample, sampleIndex: number) {
+    private writeSampleInfo(info: Stream, track: Mp4Track, sample: Mp4Sample, sampleIndex: number) {
         info.writeUInt32(sampleIndex).writeUInt32(sample.size).writeUInt32(sample.offset).writeUInt32(0)
             .writeUInt32(mediaTicks(sample.duration, track)).writeUInt32(0);
         writeTimestamp(info, mediaTicks(sample.dts, track));
@@ -229,7 +255,7 @@ export class sceMp4 {
     @I32 sceMp4SearchSyncSampleNum(@U32 handle: number, @U32 trackAddress: number, @I32 direction: number, @I32 index: number) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
         if (!track || (direction !== 0 && direction !== 1)) return Errors.ERROR_MP4_INVALID_VALUE;
-        const samples = track.video.samples;
+        const samples = (track.video ?? track.audio).samples;
         if (index < 0 || index >= samples.length) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
         if (direction === 1) {
             for (let candidate = index; candidate < samples.length; candidate++) if (samples[candidate].sync) return candidate;
@@ -257,9 +283,10 @@ export class sceMp4 {
         if (!movie || !track || !buffer || count < 0 || movie.reading || track.reading) return Errors.ERROR_MP4_INVALID_VALUE;
         if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         const request = track.reading = {};
+        const media = track.video ?? track.audio;
         let added = 0;
         const fill = () => {
-            const sample = track.video.samples[track.next];
+            const sample = media.samples[track.next];
             if (added === count || !sample || buffer.samples.length >= buffer.count ||
                 sample.size > Math.min(buffer.maxSampleSize, buffer.capacity - buffer.used)) {
                 track.reading = undefined;
@@ -296,29 +323,77 @@ export class sceMp4 {
 
     @nativeFunction(0x503A3CBA, 150)
     @I32 sceMp4GetAvcAu(@U32 handle: number, @U32 trackAddress: number, @PTR au: Stream | null, @PTR info: Stream | null) {
+        return this.readAu(handle, trackAddress, au, info, true);
+    }
+
+    @nativeFunction(0x5601A6F0, 150)
+    @I32 sceMp4GetAacAu(@U32 handle: number, @U32 trackAddress: number, @PTR au: Stream | null, @PTR info: Stream | null) {
+        return this.readAu(handle, trackAddress, au, info, false);
+    }
+
+    private readAu(handle: number, trackAddress: number, au: Stream | null, info: Stream | null, video: boolean) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
+        const media = video ? track?.video : track?.audio;
         const buffer = track?.buffer;
-        if (!track || !buffer || !au || au.available < 24) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (!track || !media || !buffer || !au || au.available < 24) return Errors.ERROR_MP4_INVALID_VALUE;
         const next = buffer.samples[0];
         if (!next) return Errors.ERROR_MP4_NO_MORE_DATA;
         if (info && (info.available < 40 || (info.byteOffset & 3) || next.sample.offset > 0xffffffff)) return Errors.ERROR_MP4_INVALID_VALUE;
         const address = au.sliceFrom(16).readUInt32();
         const memory = this.context.memory;
-        const headers = track.sendHeaders ? track.video.parameterSets : undefined;
-        let data: Uint8Array;
-        try { data = readMp4AvcSample(next.bytes, track.video.nalLengthSize, headers); }
-        catch { return Errors.ERROR_MP4_INVALID_VALUE; }
+        let data = next.bytes;
+        if (track.video) {
+            const headers = track.sendHeaders ? track.video.parameterSets : undefined;
+            try { data = readMp4AvcSample(next.bytes, track.video.nalLengthSize, headers); }
+            catch { return Errors.ERROR_MP4_INVALID_VALUE; }
+        }
         if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < data.length) return Errors.ERROR_MP4_NO_MEMORY;
         memory.writeUint8Array(address, data);
         const output = au.slice();
-        writeTimestamp(output, mediaTicks(next.sample.pts, track.video));
-        writeTimestamp(output, mediaTicks(next.sample.dts, track.video));
+        writeTimestamp(output, mediaTicks(next.sample.pts, media));
+        writeTimestamp(output, mediaTicks(next.sample.dts, media));
         output.writeUInt32(address).writeUInt32(data.length);
-        if (info) this.writeSampleInfo(info, track.video, next.sample, next.index ?? track.video.samples.indexOf(next.sample));
+        if (info) this.writeSampleInfo(info, media, next.sample, next.index ?? media.samples.indexOf(next.sample));
         buffer.used -= next.bytes.length;
         buffer.samples.shift();
         track.sendHeaders = false;
         return 0;
+    }
+
+    @nativeFunction(0x10EE0D2C, 150)
+    @I32 sceMp4AacDecodeInit(@U32 address: number) {
+        const memory = this.context.memory;
+        if ((address & 3) || !memory.isValidRange(address, 4)) return Errors.ERROR_MP4_AAC_DECODE_INIT_ERROR;
+        (this.aacDecoders ??= new Map()).set(address & Memory.MASK, {});
+        memory.sw(address, 0);
+        return 0;
+    }
+
+    @nativeFunction(0x7663CB5C, 150)
+    @I32 sceMp4AacDecode(@U32 context: number, @PTR au: Stream | null, @U32 output: number, @I32 init: number, @I32 rate: number) {
+        const state = this.aacDecoders?.get(context & Memory.MASK);
+        if (!state) return Errors.ERROR_MP4_AAC_DECODE_INIT_ERROR;
+        const memory = this.context.memory;
+        const pcmBytes = AAC_FRAME_LENGTH * 4;
+        if (!au || au.available < 24 || !AAC_SAMPLE_RATES.includes(rate) || !memory.isValidRange(output, pcmBytes)) {
+            return Errors.ERROR_MP4_AAC_DECODE_ERROR;
+        }
+        const buffers = au.sliceFrom(16);
+        const source = buffers.readUInt32(), size = buffers.readUInt32();
+        if (!size || !memory.isValidRange(source, size)) return Errors.ERROR_MP4_AAC_DECODE_ERROR;
+        if (init || !state.decoder || state.rate !== rate) {
+            state.decoder = new AacFrameDecoder(rate);
+            state.rate = rate;
+        }
+        try {
+            const {channels} = state.decoder.decodeFrame(memory.getPointerU8Array(source, size));
+            if (channels.length < 1 || channels.length > 2) return Errors.ERROR_MP4_AAC_DECODE_ERROR;
+            CodecUtils.writeOutput(channels, memory.getPointerStream(output, pcmBytes)!, AAC_FRAME_LENGTH, channels.length, 2);
+            return 0;
+        } catch (error) {
+            if (error instanceof AacDecodeError) return Errors.ERROR_MP4_AAC_DECODE_ERROR;
+            throw error;
+        }
     }
 
     private readCallbacks(input: Stream | null) {
@@ -361,7 +436,7 @@ export class sceMp4 {
         });
     }
 
-    private duration(track: Mp4AvcTrack) {
+    private duration(track: Mp4Track) {
         const last = track.samples[track.samples.length - 1];
         return last ? mediaTicks(last.dts + last.duration, track) : 0;
     }

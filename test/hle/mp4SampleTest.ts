@@ -9,7 +9,7 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MP4 sample imports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`opens MP4 through guest file callbacks and reads sample timing on the ${backend}`, async () => {
+        it(`reads MP4 sample timing and decodes AAC through guest file callbacks on the ${backend}`, async () => {
             const bytes = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/hold/ref3b2.mp4'));
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -69,6 +69,34 @@ describe('PSP MP4 sample imports', () => {
                 assert.equal(mp4(0x503A3CBA, movie, track, au, info), 0);
                 assert.equal(memory.getPointerU32Array(info, 40).join(), '1,64,3936,0,3003,0,0,3003,0,9009');
                 assert.equal(memory.getPointerU32Array(au, 16).join(), '0,9009,0,3003');
+                assert.equal(mp4(0x538C2057, movie), 0);
+
+                const audioMovie = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/mp4/sample.mp4'));
+                memory.writeUint8Array(file, audioMovie);
+                memory.getPointerU32Array(fileState, 12).set([file, audioMovie.length, 0]);
+                assert.equal(mp4(0xB1221EE7, movie, callbackArgs, scratch, 512), 0);
+                assert.equal(mp4(0x5EB65F26, movie, 0x20), 1);
+                assert.equal(mp4(0x7ADFD01C, movie, 0x20, 0, 0, track), 0);
+                assert.equal(mp4(0x9CE6F5CF, movie, track, info), 0);
+                assert.equal(memory.getPointerU32Array(info + 8, 12).join(), '432,44100,2');
+                const audioBufferSize = mp4(0xBCA9389C, 0x20, 2, 2048, 0, 512);
+                assert.equal(mp4(0x9C8F4FC1, movie, track, scratch - 0x4000, audioBufferSize, 2, 2048, 0, 512), 0);
+                assert.equal(mp4(0x31BCD7E0, movie, track, 2), 2);
+                const codec = info + 64, pcm = scratch - 0x8000;
+                assert.equal(mp4(0x7663CB5C, codec, au, pcm, 1, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_INIT_ERROR);
+                assert.equal(mp4(0x10EE0D2C, codec), 0);
+                assert.equal(mp4(0x131BDE57, movie, scratch, au), 0);
+                assert.equal(mp4(0x5601A6F0, movie, track, au, info), 0);
+                assert.equal(memory.getPointerU32Array(info, 40).join(), '0,297,10001,0,2090,0,0,0,0,0');
+                assert.ok(memory.getPointerU8Array(scratch, 297).every((byte, index) => byte === audioMovie[10001 + index]));
+                assert.equal(mp4(0x7663CB5C, codec, au, pcm, 1, 44100), 0);
+                assert.equal(mp4(0x5601A6F0, movie, track, au, info), 0);
+                assert.equal(memory.getPointerU32Array(info, 40).join(), '1,358,20394,0,2090,0,0,2090,0,2090');
+                assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), 0);
+                assert.ok(memory.getPointerU16Array(pcm, 4096).some(sample => sample !== 0));
+                assert.equal(mp4(0x5601A6F0, movie, track, au, 0), SceKernelErrors.ERROR_MP4_NO_MORE_DATA);
+                memory.sw(au + 20, 0);
+                assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_ERROR);
                 assert.equal(mp4(0x538C2057, movie), 0);
             } finally {
                 emulator.stop();

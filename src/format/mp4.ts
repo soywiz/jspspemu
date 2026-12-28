@@ -1,3 +1,5 @@
+import {AAC_SAMPLE_RATES} from '../me/aac/aac-tables';
+
 export interface Mp4Box {
     readonly type: string;
     readonly size: number;
@@ -40,7 +42,7 @@ function table(data: Uint8Array, stride: number) {
     return {fields, count};
 }
 
-export interface Mp4AvcSample {
+export interface Mp4Sample {
     readonly offset: number;
     readonly size: number;
     readonly dts: number;
@@ -49,13 +51,21 @@ export interface Mp4AvcSample {
     readonly sync: boolean;
 }
 
-export interface Mp4AvcTrack {
+export interface Mp4Track {
+    readonly timescale: number;
+    readonly samples: Mp4Sample[];
+}
+
+export interface Mp4AvcTrack extends Mp4Track {
     readonly width: number;
     readonly height: number;
-    readonly timescale: number;
     readonly nalLengthSize: number;
     readonly parameterSets: Uint8Array[];
-    readonly samples: Mp4AvcSample[];
+}
+
+export interface Mp4AacTrack extends Mp4Track {
+    readonly sampleRate: number;
+    readonly channels: number;
 }
 
 function parseAvcConfiguration(data: Uint8Array) {
@@ -92,17 +102,12 @@ function expandSampleTimes(data: Uint8Array, sampleCount: number, signed = false
     return values;
 }
 
-function readAvcTrack(media: Uint8Array): Mp4AvcTrack | undefined {
-    const sampleTable = new Map(Array.from(boxes(box(box(media, 'minf'), 'stbl')), entry => [entry.type, entry.bytes]));
+function readTrackTimeline(media: Uint8Array, sampleTable: Map<string, Uint8Array>): Mp4Track {
     const required = (name: string) => {
         const data = sampleTable.get(name);
         if (!data) throw new Error(`Missing MP4 sample table ${name}`);
         return data;
     };
-    const description = Array.from(boxes(required('stsd').subarray(8))).find(entry => entry.type === 'avc1' || entry.type === 'avc3');
-    if (!description) return;
-    const descriptor = view(description.bytes);
-    const config = parseAvcConfiguration(box(description.bytes.subarray(78), 'avcC'));
     const mediaHeader = view(box(media, 'mdhd'));
     const timescale = mediaHeader.getUint32(mediaHeader.getUint8(0) === 1 ? 20 : 12);
     if (!timescale) throw new RangeError('Invalid MP4 timescale');
@@ -125,7 +130,7 @@ function readAvcTrack(media: Uint8Array): Mp4AvcTrack | undefined {
     const chunkSize = wideChunks ? 8 : 4;
     const chunks = table(required(wideChunks ? 'co64' : 'stco'), chunkSize);
     const layout = table(required('stsc'), 12);
-    const samples: Mp4AvcSample[] = [];
+    const samples: Mp4Sample[] = [];
     if (sampleCount && (!chunks.count || !layout.count || layout.fields.getUint32(8) !== 1)) throw new RangeError('Missing MP4 sample chunks');
     let entry = 0, dts = 0;
     for (let chunk = 1; chunk <= chunks.count; chunk++) {
@@ -145,19 +150,80 @@ function readAvcTrack(media: Uint8Array): Mp4AvcTrack | undefined {
         }
     }
     if (samples.length !== sampleCount) throw new RangeError('Incomplete MP4 sample chunks');
-    return {timescale, width: descriptor.getUint16(24), height: descriptor.getUint16(26), ...config, samples};
+    return {timescale, samples};
 }
 
-export function readMp4AvcTracks(movie: Uint8Array) {
-    const tracks: Mp4AvcTrack[] = [];
+function readAvcTrack(media: Uint8Array, table: Map<string, Uint8Array>, descriptions: Iterable<{type: string; bytes: Uint8Array}>) {
+    for (const {type, bytes} of descriptions) {
+        if (type !== 'avc1' && type !== 'avc3') continue;
+        const fields = view(bytes);
+        return {...readTrackTimeline(media, table), width: fields.getUint16(24), height: fields.getUint16(26),
+            ...parseAvcConfiguration(box(bytes.subarray(78), 'avcC'))};
+    }
+}
+
+function readDescriptor(bytes: Uint8Array, offset: number, tag: number) {
+    if (bytes[offset++] !== tag) throw new RangeError('Unexpected MP4 descriptor');
+    let length = 0;
+    for (let count = 0; count < 4 && offset < bytes.length; count++) {
+        const part = bytes[offset++];
+        length = length * 128 + (part & 127);
+        if (part & 128) continue;
+        if (offset + length <= bytes.length) return bytes.subarray(offset, offset + length);
+        break;
+    }
+    throw new RangeError('Truncated MP4 descriptor');
+}
+
+function readAacConfiguration(bytes: Uint8Array) {
+    const version = view(bytes).getUint16(8);
+    if (version > 1) return;
+    const es = readDescriptor(box(bytes.subarray(version ? 44 : 28), 'esds'), 4, 3);
+    const flags = es[2];
+    let offset = 3 + ((flags & 0x80) ? 2 : 0);
+    if (flags & 0x40) offset += 1 + es[offset];
+    if (flags & 0x20) offset += 2;
+    const decoder = readDescriptor(es, offset, 4);
+    if (decoder[0] !== 0x40 && decoder[0] !== 0x67) return;
+    const config = readDescriptor(decoder, 13, 5);
+    if (config.length < 2 || (config[0] >> 3) !== 2) return;
+    const sampleRate = AAC_SAMPLE_RATES[((config[0] & 7) << 1) | (config[1] >> 7)];
+    const channels = (config[1] >> 3) & 15;
+    if (sampleRate && (channels === 1 || channels === 2)) return {sampleRate, channels};
+}
+
+function readAacTrack(media: Uint8Array, table: Map<string, Uint8Array>, descriptions: Iterable<{type: string; bytes: Uint8Array}>) {
+    for (const {type, bytes} of descriptions) {
+        if (type !== 'mp4a') continue;
+        const config = readAacConfiguration(bytes);
+        if (config) return {...readTrackTimeline(media, table), ...config};
+    }
+}
+
+export function readMp4Tracks(movie: Uint8Array) {
+    const video: Mp4AvcTrack[] = [], audio: Mp4AacTrack[] = [];
     for (const track of boxes(movie)) {
         if (track.type !== 'trak') continue;
         const media = box(track.bytes, 'mdia');
-        if (view(box(media, 'hdlr')).getUint32(8) !== 0x76696465) continue; // vide
-        const avc = readAvcTrack(media);
-        if (avc) tracks.push(avc);
+        const handler = view(box(media, 'hdlr')).getUint32(8);
+        const isVideo = handler === 0x76696465;
+        if (!isVideo && handler !== 0x736f756e) continue;
+        try {
+            const table = new Map(Array.from(boxes(box(box(media, 'minf'), 'stbl')), entry => [entry.type, entry.bytes]));
+            const description = table.get('stsd');
+            if (!description) throw new RangeError('Missing MP4 sample descriptions');
+            if (isVideo) {
+                const avc = readAvcTrack(media, table, boxes(description.subarray(8)));
+                if (avc) video.push(avc);
+            } else {
+                const aac = readAacTrack(media, table, boxes(description.subarray(8)));
+                if (aac) audio.push(aac);
+            }
+        } catch (error) {
+            if (isVideo) throw error;
+        }
     }
-    return tracks;
+    return {video, audio};
 }
 
 export function readMp4AvcSample(sample: Uint8Array, lengthSize: number, headers: readonly Uint8Array[] = []) {
