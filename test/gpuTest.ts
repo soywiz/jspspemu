@@ -521,8 +521,11 @@ describe('gpu', () => {
         };
         assert.equal(run(135), '2/136,136');
         assert.equal(run(136), '1,1/137,137');
+        assert.equal(run(135, 1), '2/136,136');
+        assert.equal(run(136, 1), '1,1/137,137');
         assert.equal(run(135, 0), '1,1/-,-');
         assert.equal(run(135, 4, 0), '1,1/-,-');
+        assert.equal(run(135, 1, 0), '1,1/-,-');
     });
 
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
