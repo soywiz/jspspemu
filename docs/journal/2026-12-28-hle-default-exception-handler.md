@@ -17,6 +17,8 @@ The implementation follows the record layout and dispatch registers shown by uOF
 - A portable state probe saved a guest after exception delivery, then ran the handler and verified its saved v0 and cleared EXL after restoring on each backend.
 - The audit moves the older placeholder to partial behavior and includes three newly audited 6.60 imports. It reports 417 pending pairs, comprising 348 unregistered imports, three placeholders and 66 partial implementations.
 
+The published build at `2fbd73b0` passed the complete interpreted integration suite in six shards using Deno 2.9.9 on Apple M1 Max. The shard counts were 248, 114, 114, 113, 113 and 113, for 815 of 815 cases. This included the enabled PSP fixtures and standalone WebGPU and networking suites.
+
 ## Execution metadata
 
 - Date — 2026-12-28
