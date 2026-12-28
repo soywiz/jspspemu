@@ -22,6 +22,8 @@ import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 import {normalizeOskText} from "../osk";
 import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
+import {sceNetAdhocctl} from "./sceNetAdhocctl";
+import {sceNetApctl} from "./sceNetApctl";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
@@ -123,6 +125,7 @@ export class sceUtility {
 	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
     private gameInstall?: GameDataInstall;
+    private netconf?: NetconfDialog;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
 	private latestNetParamId?: number;
@@ -173,7 +176,7 @@ export class sceUtility {
         return 0;
     }
 
-    private get dialogBusy() { return this.message || this.savedata || this.osk || this.gameInstall?.active; }
+    private get dialogBusy() { return this.message || this.savedata || this.osk || this.gameInstall?.active || this.activeNetconf(); }
 
     // Validate the request headers for dialogs without a host implementation.
     private startUnavailableDialog(pointer: Stream | null, validSizes: readonly number[]) {
@@ -182,7 +185,116 @@ export class sceUtility {
 
     @nativeFunction(0x4DB1E739, 150)
     @U32 sceUtilityNetconfInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x38, 0x40, 0x44]);
+        const error = this.validateDialogRequest(pointer, [0x38, 0x40, 0x44]);
+        if (error || !pointer) return error;
+        const args = pointer.sliceFrom(PspUtilityDialogCommon.struct.length);
+        const action = args.readInt32() as NetconfAction;
+        const dataAddress = args.readUInt32();
+        let group = '';
+        if (action === NetconfAction.ConnectAdhoc || action === NetconfAction.CreateAdhoc || action === NetconfAction.JoinAdhoc) {
+            const data = this.context.memory.getPointerStream(dataAddress);
+            if (!data || (dataAddress & 3) || data.available < 12) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+            group = data.readString(8).split('\0', 1)[0];
+            if (!/^[a-zA-Z0-9]{0,8}$/.test(group)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        }
+        const now = this.context.threadManager.clock.microseconds;
+        this.dialogType = DialogType.Netconf;
+        this.netconf = {pointer, group, action, status: DialogStepEnum.INIT, transition: now + 200000, expires: now + 15000000};
+        return 0;
+    }
+
+    private activeNetconf() {
+        const dialog = this.netconf;
+        if (!dialog || this.context.threadManager.clock.microseconds < dialog.transition) return dialog;
+        if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+        if (dialog.status === DialogStepEnum.SHUTDOWN) this.netconf = undefined;
+        return this.netconf;
+    }
+
+    @nativeFunction(0x6332AA39, 150)
+    @U32 sceUtilityNetconfGetStatus() {
+        if (this.dialogType !== DialogType.Netconf) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeNetconf()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0xF88155F6, 150)
+    @U32 sceUtilityNetconfShutdownStart() {
+        if (this.dialogType !== DialogType.Netconf) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeNetconf();
+        if (!dialog || dialog.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 200000;
+        return 0;
+    }
+
+    @nativeFunction(0x91E70E35, 150)
+    @U32 sceUtilityNetconfUpdate(@I32 _animationSpeed: number) {
+        if (this.dialogType !== DialogType.Netconf) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeNetconf();
+        if (!dialog || dialog.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        const timedOut = this.context.threadManager.clock.microseconds >= dialog.expires;
+        switch (dialog.action) {
+            case NetconfAction.ConnectAccessPoint:
+            case NetconfAction.ShowAccessPointStatus:
+            case NetconfAction.ConnectLastAccessPoint:
+                return this.updateNetconfAccessPoint(dialog, timedOut);
+            case NetconfAction.ConnectAdhoc:
+            case NetconfAction.CreateAdhoc:
+            case NetconfAction.JoinAdhoc:
+                return this.updateNetconfAdhoc(dialog, timedOut);
+            default:
+                return this.finishNetconf(dialog, 1);
+        }
+    }
+
+    private updateNetconfAccessPoint(dialog: NetconfDialog, timedOut: boolean) {
+        const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!;
+        const status = apctl.connectionResult;
+        if (status === 0 || dialog.action === NetconfAction.ShowAccessPointStatus || status === SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED) {
+            if (status === 0 && dialog.profile !== undefined) this.latestNetParamId = dialog.profile;
+            return this.finishNetconf(dialog, status);
+        }
+        if (timedOut) {
+            if (dialog.profile !== undefined && apctl.associationPending) apctl.sceNetApctlDisconnect();
+            return this.finishNetconf(dialog, status);
+        }
+        if (apctl.associationPending) return 0;
+        if (dialog.profile !== undefined) return this.finishNetconf(dialog, status);
+        const profile = dialog.action === NetconfAction.ConnectLastAccessPoint ? this.latestNetParamId ?? 1 :
+            Object.keys(this.context.config.wlanProfiles).map(Number).find(id => Number.isInteger(id) && id >= 1 && id <= 24) ?? 1;
+        const result = apctl.sceNetApctlConnect(profile);
+        if (result === 0) dialog.profile = profile;
+        return result ? this.finishNetconf(dialog, result) : 0;
+    }
+
+    private updateNetconfAdhoc(dialog: NetconfDialog, timedOut: boolean) {
+        const adhoc = this.context.moduleManager.getByName('sceNetAdhocctl').getInstance(sceNetAdhocctl)!;
+        if (this.context.netManager.adhocGroup === dialog.group && adhoc.connected && !adhoc.transitioning) {
+            return this.finishNetconf(dialog, 0);
+        }
+        if (timedOut) return this.finishNetconf(dialog, SceKernelErrors.ERROR_NET_ADHOCCTL_TIMEOUT);
+        if (adhoc.transitioning) return 0;
+        if (dialog.started) return this.finishNetconf(dialog, SceKernelErrors.ERROR_NET_ADHOCCTL_DISCONNECTED);
+
+        let result: number | undefined;
+        if (dialog.action === NetconfAction.JoinAdhoc) {
+            result = adhoc.joinDiscoveredNetwork(dialog.group);
+            if (result === undefined) {
+                const scan = adhoc.sceNetAdhocctlScan();
+                return scan ? this.finishNetconf(dialog, scan) : 0;
+            }
+        } else {
+            result = dialog.action === NetconfAction.CreateAdhoc ?
+                adhoc.sceNetAdhocctlCreate(dialog.group) : adhoc.sceNetAdhocctlConnect(dialog.group);
+        }
+        if (result === 0) dialog.started = true;
+        return result ? this.finishNetconf(dialog, result) : 0;
+    }
+
+    private finishNetconf(dialog: NetconfDialog, result: number) {
+        dialog.pointer.sliceFrom(PspUtilityDialogCommon.struct.offsetOfField('result')).writeInt32(result);
+        dialog.status = DialogStepEnum.SUCCESS;
+        return 0;
     }
 
     @nativeFunction(0xF6269B82, 150)
@@ -352,8 +464,6 @@ export class sceUtility {
         return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
     }
 
-    @nativeFunction(0x6332AA39, 150) // sceUtilityNetconfGetStatus
-    @nativeFunction(0xF88155F6, 150) // sceUtilityNetconfShutdownStart
     @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
     @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
     @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
@@ -362,7 +472,6 @@ export class sceUtility {
     @nativeFunction(0xF5CE1134, 150) // sceUtilityHtmlViewerShutdownStart
     @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
-    @nativeFunction(0x91E70E35, 150) // sceUtilityNetconfUpdate
     @nativeFunction(0x7853182D, 150) // sceUtilityGameSharingUpdate
     @nativeFunction(0x05AFB9E4, 150) // sceUtilityHtmlViewerUpdate
     @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
@@ -1572,7 +1681,20 @@ enum DialogStepEnum {
 	SHUTDOWN = 4,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf }
+
+enum NetconfAction { ConnectAccessPoint, ShowAccessPointStatus, ConnectAdhoc, ConnectLastAccessPoint, CreateAdhoc, JoinAdhoc }
+
+interface NetconfDialog {
+    pointer: Stream;
+    group: string;
+    action: NetconfAction;
+    status: DialogStepEnum;
+    transition: number;
+    expires: number;
+    started?: boolean;
+    profile?: number;
+}
 
 enum OskResult { Unchanged, Cancelled, Changed }
 

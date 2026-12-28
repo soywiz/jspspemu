@@ -31,6 +31,15 @@ export class sceNetApctl {
 
     constructor(private context: EmulatorContext) { }
 
+    get associationPending() {
+        return this.state === State.Joining || this.state === State.GettingIp;
+    }
+
+    get connectionResult() {
+        if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        return this.state === State.GotIp ? 0 : Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+    }
+
     @nativeFunction(0xE2F91F9B, 150)
     @I32 sceNetApctlInit(@I32 stackSize: number, @I32 priority: number) {
         if (this.initialized) return Errors.ERROR_NET_APCTL_ALREADY_INITIALIZED;
@@ -84,7 +93,7 @@ export class sceNetApctl {
     }
 
     @nativeFunction(0xCFB957C6, 150)
-    @I32 sceNetApctlConnect(@I32 profile: number, @THREAD thread: Thread) {
+    @I32 sceNetApctlConnect(@I32 profile: number, @THREAD thread?: Thread) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         if (profile < 0) return Errors.ERROR_NETPARAM_BAD_CONFIG_ID;
         const config = this.context.config;
@@ -122,7 +131,7 @@ export class sceNetApctl {
                 }
             });
         });
-        return accessPoint?.localNetwork ? thread.runKernelWork(11150, 0, false) : 0;
+        return accessPoint?.localNetwork && thread ? thread.runKernelWork(11150, 0, false) : 0;
     }
 
     @nativeFunction(0x24FE91A1, 150)

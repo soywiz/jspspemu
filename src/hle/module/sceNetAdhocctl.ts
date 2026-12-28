@@ -51,6 +51,7 @@ export class sceNetAdhocctl {
     }
 
     get disconnected() { return this.state === State.Disconnected; }
+    get connected() { return this.state === State.Connected; }
     get transitioning() { return this.cancelPending !== undefined || this.cancelGameModeJoin !== undefined; }
 
     enterDiscovery(wakeOnLan: boolean) {
