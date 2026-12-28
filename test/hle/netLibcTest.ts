@@ -7,6 +7,51 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP network utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`allocates shared network driver blocks and dequeues packets from guest memory on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const driver = 'sceNetIfhandle_driver', library = 'sceNetIfhandle_lib';
+            const allocate = 0x15CFE3C0, free = 0x76BAD213, dequeue = 0xE2F4F1C9;
+            assert.equal(call(library, allocate, 0), 0);
+            assert.equal(call(library, allocate, -1), 0);
+            const first = call(library, allocate, 76);
+            const second = call(driver, allocate, 76);
+            assert.ok(first > 0 && second >= first + 76);
+            memory.sw(first, 0x12345678);
+            memory.sw(first + 4, second);
+            memory.sw(second + 4, 0);
+            const handle = 0x08830000;
+            memory.memset(handle, 0xa5, 44);
+            memory.sw(handle + 24, first);
+            memory.sw(handle + 28, second);
+            memory.sw(handle + 32, 2);
+            assert.equal(call(driver, dequeue, 0), 0);
+            assert.equal(call(driver, dequeue, handle + 1), 0);
+            memory.sw(handle + 24, 0xDEADBEEF);
+            assert.equal(call(driver, dequeue, handle), 0);
+            assert.equal(memory.lwu(handle + 32), 2);
+            memory.sw(handle + 24, first);
+            assert.equal(call(driver, dequeue, handle), first);
+            assert.equal(memory.lwu(handle + 24), second);
+            assert.equal(memory.lwu(handle + 28), second);
+            assert.equal(memory.lwu(handle + 32), 1);
+            assert.equal(memory.lwu(first), 0x12345678);
+            assert.equal(call(driver, dequeue, handle), second);
+            assert.equal(call(driver, dequeue, handle), 0);
+            assert.equal(memory.lwu(handle + 24), 0);
+            assert.equal(memory.lwu(handle + 28), 0);
+            assert.equal(memory.lwu(handle + 32), 0);
+            assert.equal(memory.lwu(handle + 20), 0xa5a5a5a5);
+            assert.equal(memory.lwu(handle + 36), 0xa5a5a5a5);
+            assert.equal(call(driver, free, first + 4), 0);
+            const extra = call(library, allocate, 76);
+            assert.ok(extra >= second + 76);
+            assert.equal(call(driver, free, first), 0);
+            assert.equal(call(library, free, first), 0);
+            assert.equal(call(library, allocate, 76), first);
+            assert.equal(call(library, free, second), 0);
+            assert.equal(call(driver, allocate, 76), second);
+        });
+
         it(`round-trips the network driver drop settings on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const result = 0x08830000;

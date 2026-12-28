@@ -1,7 +1,9 @@
-﻿import {mac2string} from "../../global/utils";
+﻿import {Memory} from "../../core/memory";
+import {mac2string} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 
@@ -116,4 +118,51 @@ export class sceNetIfhandle {
 		if ((duration & 3) === 0 && memory.isValidRange(duration, 4)) memory.sw(duration, this.dropDuration ?? 0);
 		return 0;
 	}
+}
+
+export class sceNetIfhandle_driver {
+    private readonly allocations = new Map<number, MemoryPartition>();
+
+    constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x15CFE3C0, 150)
+    @U32 sceNetMallocInternal(@U32 size: number) {
+        const partition = this.context.memoryManager.userPartition;
+        if (!size || size > partition.size) return 0;
+        const reserved = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
+        try {
+            const block = partition.allocateLow(reserved, 'sceNetMallocInternal', memoryBlockAlignment);
+            this.allocations.set(block.low, block);
+            return block.low;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return 0;
+            throw error;
+        }
+    }
+
+    @nativeFunction(0x76BAD213, 150)
+    @I32 sceNetFreeInternal(@U32 address: number) {
+        const physical = address & Memory.MASK;
+        const block = this.allocations.get(physical);
+        if (block) {
+            block.deallocate();
+            this.allocations.delete(physical);
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xE2F4F1C9, 150)
+    @U32 sceNetIfDequeue(@U32 handle: number) {
+        const {memory} = this.context;
+        const headAddress = handle + 24, tailAddress = handle + 28, countAddress = handle + 32;
+        if ((handle & 3) || !memory.isValidRange(handle, 36)) return 0;
+        const head = memory.lwu(headAddress);
+        const count = memory.lw(countAddress);
+        if (count <= 0 || !head || (head & 3) || !memory.isValidRange(head, 8)) return 0;
+        const next = memory.lwu(head + 4);
+        memory.sw(headAddress, next);
+        if (!next) memory.sw(tailAddress, 0);
+        memory.sw(countAddress, count - 1);
+        return head;
+    }
 }
