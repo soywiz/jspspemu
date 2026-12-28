@@ -5,7 +5,7 @@ import {Emulator} from "../src/emu/emulator";
 import {loggerPolicies} from "../src/global/utils";
 import {applyHleReviews, compareHle, pendingHle, readJpcsp, readPpsspp} from "./hle_reference";
 
-function inventory(ppsspp: string, jpcsp: string) {
+function inventory(ppsspp: string, jpcsp: string, ledger: string | undefined, pending: boolean) {
     const cpp = join(ppsspp, 'Core/HLE');
     const java = join(jpcsp, 'src/jpcsp/HLE/modules');
     const tables = readPpsspp(readdirSync(cpp).sort().filter(file => file.endsWith('.cpp'))
@@ -19,7 +19,10 @@ function inventory(ppsspp: string, jpcsp: string) {
     emulator.start();
     try {
         const modules = emulator.context.moduleManager;
-        return compareHle(tables, annotations, (library, nid) => modules.findByName(library)?.getByNid(nid)?.name);
+        const lookup = (library: string, nid: number) => modules.findByName(library)?.getByNid(nid)?.name;
+        const rows = compareHle(tables, annotations, lookup);
+        if (ledger === undefined) return {rows};
+        return {rows, reviewed: pending ? pendingHle(rows, ledger, lookup) : applyHleReviews(rows, ledger)};
     } finally {
         emulator.stop();
     }
@@ -32,18 +35,20 @@ if (!ppsspp || !jpcsp || flags.some(flag => !/^(?:--module=.+|--all|--missing|--
 }
 const library = flags.find(flag => flag.startsWith('--module='))?.slice(9);
 const pending = flags.includes('--pending');
-const rows = inventory(ppsspp, jpcsp).filter(row =>
-    (pending || flags.includes('--all') || row.candidate) && (!flags.includes('--missing') || !row.local) && (!library || row.library === library));
+const ledger = pending || flags.includes('--review') ? readFileSync('docs/hle-reference-reviews.tsv', 'utf8') : undefined;
+const {rows: compared, reviewed} = inventory(ppsspp, jpcsp, ledger, pending);
+const includesRow = (row: typeof compared[number]) => (pending || flags.includes('--all') || row.candidate) &&
+    (!flags.includes('--missing') || !row.local) && (!library || row.library === library);
+const rows = compared.filter(includesRow);
 const hexNid = (nid: number) => '0x' + nid.toString(16).padStart(8, '0').toUpperCase();
 const label = (ref: typeof rows[number]['ppsspp']) => ref ? (ref.candidate ? '+' : '-') + ref.name : '';
 
-if (pending || flags.includes('--review')) {
-    const ledger = readFileSync('docs/hle-reference-reviews.tsv', 'utf8');
-    const reviewed = pending ? pendingHle(rows, ledger) : applyHleReviews(rows, ledger);
-    if (flags.includes('--json')) console.log(JSON.stringify(reviewed, null, 2));
+if (reviewed) {
+    const filtered = reviewed.filter(includesRow);
+    if (flags.includes('--json')) console.log(JSON.stringify(filtered, null, 2));
     else {
         console.log('Library\tNID\tPPSSPP\tJpcsp\tJSPspEmu\tStatus\tEvidence');
-        for (const row of reviewed) {
+        for (const row of filtered) {
             console.log([row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), row.local || 'missing',
                 row.review.status, row.review.evidence].join('\t'));
         }

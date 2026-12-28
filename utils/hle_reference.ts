@@ -7,6 +7,12 @@ interface Reference {
     candidate: boolean;
 }
 
+type HleLookup = (library: string, nid: number) => string | undefined;
+
+function byLibraryAndNid(a: Pick<Reference, 'library' | 'nid'>, b: Pick<Reference, 'library' | 'nid'>) {
+    return a.library.localeCompare(b.library, 'en') || a.nid - b.nid;
+}
+
 function stripComments(text: string) {
     return text.replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g, value => value[0] === '"' ? value : ' ');
 }
@@ -72,7 +78,7 @@ export function readJpcsp(module: string, file: string): Reference[] {
     return entries;
 }
 
-export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: (library: string, nid: number) => string | undefined) {
+export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: HleLookup) {
     const key = (entry: Reference) => entry.library + '/' + entry.nid;
     const byId = (entries: Reference[]) => {
         const map = new Map<string, Reference>();
@@ -85,11 +91,13 @@ export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: (lib
         const {library, nid} = ppsspp ?? jpcsp!;
         const candidate = !!(ppsspp?.candidate || jpcsp?.candidate);
         return {library, nid, ppsspp, jpcsp, candidate, local: lookup(library, nid) ?? null};
-    }).sort((a, b) => a.library.localeCompare(b.library, 'en') || a.nid - b.nid);
+    }).sort(byLibraryAndNid);
 }
 
-export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: string) {
-    const reviews = new Map<string, {status: string, evidence: string}>();
+type HleReview = {status: string, evidence: string};
+
+function readHleReviews(ledger: string) {
+    const reviews = new Map<string, {library: string, nid: number, review: HleReview}>();
     const [header, ...lines] = ledger.trimEnd().split(/\r?\n/);
     if (header !== 'Library\tNID\tStatus\tEvidence') throw new Error('Invalid HLE review header');
     for (const [index, line] of lines.entries()) {
@@ -99,16 +107,31 @@ export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: str
         }
         const key = `${library}/${Number(nid)}`;
         if (reviews.has(key)) throw new Error(`Duplicate HLE review for ${library}/${nid}`);
-        reviews.set(key, {status, evidence});
+        reviews.set(key, {library, nid: Number(nid), review: {status, evidence}});
     }
-    return rows.map(row => ({...row, review: reviews.get(`${row.library}/${row.nid}`) ?? {
+    return reviews;
+}
+
+function applyReviews(rows: ReturnType<typeof compareHle>, reviews: ReturnType<typeof readHleReviews>) {
+    return rows.map(row => ({...row, review: reviews.get(`${row.library}/${row.nid}`)?.review ?? {
         status: row.local ? 'Registration only' : row.candidate ? 'Candidate awaiting review' : 'Reference declares unimplemented',
         evidence: '',
     }}));
 }
 
-export function pendingHle(rows: ReturnType<typeof compareHle>, ledger: string) {
-    return applyHleReviews(rows, ledger).filter(row => row.local
-        ? row.review.status === 'Local placeholder' || row.review.status === 'Partial local behavior'
-        : row.candidate);
+export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: string) {
+    return applyReviews(rows, readHleReviews(ledger));
+}
+
+export function pendingHle(rows: ReturnType<typeof compareHle>, ledger: string, lookup: HleLookup) {
+    const reviews = readHleReviews(ledger);
+    const pendingLocal = (review: HleReview) => review.status === 'Local placeholder' || review.status === 'Partial local behavior';
+    const pending = applyReviews(rows, reviews).filter(row => row.local ? pendingLocal(row.review) : row.candidate);
+    const compared = new Set(rows.map(({library, nid}) => `${library}/${nid}`));
+    for (const [key, {library, nid, review}] of reviews) {
+        if (compared.has(key) || !pendingLocal(review)) continue;
+        const local = lookup(library, nid);
+        if (local) pending.push({library, nid, review, local, ppsspp: null, jpcsp: null, candidate: false});
+    }
+    return pending.sort(byLibraryAndNid);
 }

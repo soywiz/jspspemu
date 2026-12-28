@@ -66,14 +66,24 @@ describe('HLE reference import tables', () => {
             '@HLEUnimplemented @HLEFunction(nid = 0x14) public int partial() {}',
             '@HLEUnimplemented @HLEFunction(nid = 0x15) public int unused() {}',
         ].join('\n'));
-        const rows = compareHle([], source, (_, nid) => nid === 0x13 || nid === 0x15 ? undefined : 'handler');
+        const lookup = (library: string, nid: number) => {
+            if (library === 'driver') return nid === 0x14 || nid === 0x17 ? 'driverHandler' : undefined;
+            return nid === 0x13 || nid === 0x15 ? undefined : 'handler';
+        };
+        const rows = compareHle([], source, lookup);
         const reviewed = pendingHle(rows, [
             'Library\tNID\tStatus\tEvidence',
             'user\t0x00000012\tLocal placeholder\tThe handler returns a fixed result.',
             'user\t0x00000014\tPartial local behavior\tThe handler processes one of two formats.',
-        ].join('\n'));
-        assert.equal(reviewed.map(row => row.nid).join(','), '18,19,20');
-        assert.equal(reviewed[0].local, 'handler');
-        assert.equal(reviewed[1].local, null);
+            'driver\t0x00000014\tPartial local behavior\tThe driver export processes one of two formats.',
+            'driver\t0x00000016\tPartial local behavior\tThis review is stale and the export is absent.',
+            'driver\t0x00000017\tVerified local behavior\tThe driver export has working behavior.',
+        ].join('\n'), lookup);
+        assert.equal(reviewed.map(row => `${row.library}/${row.nid}`).join(','), 'driver/20,user/18,user/19,user/20');
+        assert.equal(reviewed[0].local, 'driverHandler');
+        assert.equal(reviewed[0].jpcsp, null);
+        assert.equal(reviewed[0].ppsspp, null);
+        assert.equal(reviewed[1].local, 'handler');
+        assert.equal(reviewed[2].local, null);
     });
 });
