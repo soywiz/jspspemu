@@ -10,6 +10,7 @@ import {
     UInt8
 } from "../../global/struct";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
+import {PspCtrlButtons} from "../../core/controller";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
 import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanProxyCredentialSize, type WlanIpv4Settings, type WlanProfile} from "../config";
@@ -39,6 +40,11 @@ const savedataMedia = [
     ['snd0FileData', 'SND0.AT3'],
 ] as const;
 const savedataSystemFiles = new Set(['PARAM.SFO', ...savedataMedia.map(([, name]) => name)]);
+const npSigninSize = 0x40;
+const npSigninInitDelay = 200000;
+const npSigninCancelWindow = 1000000;
+const npSigninCloseDelay = 501000;
+const npAuthServiceDown = 0x80550401;
 
 const moduleLoadErrors = {
 	general: {
@@ -141,6 +147,7 @@ export class sceUtility {
     private gameInstall?: GameDataInstall;
     private netconf?: NetconfDialog;
     private screenshot?: ScreenshotDialog;
+    private npSignin?: NpSigninDialog;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
 	// Older save states stored the latest selection here.
@@ -200,7 +207,8 @@ export class sceUtility {
     }
 
     private get dialogBusy() {
-        return this.message || this.savedata || this.osk || this.gameInstall?.active || this.activeNetconf() || this.activeScreenshot();
+        return this.message || this.savedata || this.osk || this.gameInstall?.active ||
+            this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin();
     }
 
     // Validate the request headers for dialogs without a host implementation.
@@ -438,7 +446,76 @@ export class sceUtility {
 
     @nativeFunction(0x16D02AF0, 150)
     @U32 sceUtilityNpSigninInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x40]);
+        if (this.dialogBusy) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (pointer && (pointer.byteOffset & 3)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const error = this.validateDialogRequest(pointer, [npSigninSize], true);
+        if (error || !pointer) return error;
+        const {controller, threadManager} = this.context;
+        const buttonSwap = pointer.sliceFrom(8).readInt32();
+        this.dialogType = DialogType.NpSignin;
+        this.npSignin = {
+            pointer: pointer.sliceWithLength(0, npSigninSize),
+            status: DialogStepEnum.INIT,
+            transition: threadManager.clock.microseconds + npSigninInitDelay,
+            cancelButton: buttonSwap === ButtonPreference.JAP ? PspCtrlButtons.cross : PspCtrlButtons.circle,
+            previousButtons: controller.data.buttons,
+        };
+        return 0;
+    }
+
+    private activeNpSignin() {
+        const dialog = this.npSignin;
+        if (!dialog || this.context.threadManager.clock.microseconds < dialog.transition) return dialog;
+        if (dialog.status === DialogStepEnum.SHUTDOWN) {
+            this.npSignin = undefined;
+            return;
+        }
+        if (dialog.status === DialogStepEnum.INIT) {
+            dialog.status = DialogStepEnum.PROCESSING;
+            dialog.transition += npSigninCancelWindow;
+        } else if (dialog.status === DialogStepEnum.PROCESSING && dialog.outcome !== undefined) {
+            dialog.status = DialogStepEnum.SUCCESS; // The dialog finished, regardless of the sign-in result.
+        }
+        return dialog;
+    }
+
+    @nativeFunction(0x86ABDB1B, 150)
+    @U32 sceUtilityNpSigninGetStatus() {
+        if (this.dialogType !== DialogType.NpSignin) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeNpSignin()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0xF3FBC572, 150)
+    @U32 sceUtilityNpSigninUpdate(@I32 _animationSpeed: number) {
+        if (this.dialogType !== DialogType.NpSignin) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeNpSignin();
+        if (dialog?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (dialog.outcome !== undefined) return 0;
+        const {controller, threadManager} = this.context;
+        const now = threadManager.clock.microseconds;
+        const buttons = controller.data.buttons;
+        const canceled = (buttons & ~dialog.previousButtons & dialog.cancelButton) !== 0;
+        dialog.previousButtons = buttons;
+        if (canceled || now >= dialog.transition) {
+            dialog.outcome = canceled ? NpSigninOutcome.Canceled : NpSigninOutcome.Failed;
+            dialog.transition = now + npSigninCloseDelay;
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xE19C97D6, 150)
+    @U32 sceUtilityNpSigninShutdownStart() {
+        if (this.dialogType !== DialogType.NpSignin) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeNpSignin();
+        if (dialog?.status !== DialogStepEnum.SUCCESS || dialog.outcome === undefined) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        }
+        const result = dialog.outcome === NpSigninOutcome.Canceled ? 2 : npAuthServiceDown;
+        dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
+        dialog.pointer.sliceFrom(PspUtilityDialogCommon.struct.length).writeUInt32(dialog.outcome);
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + npSigninCloseDelay;
+        return 0;
     }
 
     @nativeFunction(0x28D35634, 350)
@@ -603,7 +680,6 @@ export class sceUtility {
         return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
     }
 
-    @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
     @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
     @nativeFunction(0xBDA7D894, 150) // sceUtilityHtmlViewerGetStatus
     @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
@@ -2102,7 +2178,18 @@ enum DialogStepEnum {
 	SCREENSHOT_READY = 5,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin }
+
+const enum NpSigninOutcome { Canceled = 2, Failed = 3 }
+
+interface NpSigninDialog {
+    pointer: Stream;
+    status: DialogStepEnum;
+    transition: number;
+    cancelButton: PspCtrlButtons;
+    previousButtons: PspCtrlButtons;
+    outcome?: NpSigninOutcome;
+}
 
 interface ScreenshotDialog {
     pointer: Stream;

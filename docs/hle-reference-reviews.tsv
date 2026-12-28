@@ -318,10 +318,10 @@ sceUtility	0xC4700FA3	Partial reference behavior	Jpcsp only attempts to load an 
 sceUtility	0xD17A0573	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xD852CDCE	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xDA97F1AA	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
-sceUtility	0xE19C97D6	Partial reference behavior	PPSSPP simulates sign-in success after a delay. Jpcsp marks the account signed in through guest memory. JSPspEmu can report the service unavailable through InitStart.
+sceUtility	0xE19C97D6	Partial local behavior	Writes the sign-in outcome and common result on shutdown. Physical PSP results and live authentication are unverified.
 sceUtility	0xE7B778D8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0xED0FAD38	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
-sceUtility	0xF3FBC572	Partial reference behavior	PPSSPP simulates sign-in success after a delay. Jpcsp marks the account signed in through guest memory. JSPspEmu can report the service unavailable through InitStart.
+sceUtility	0xF3FBC572	Partial local behavior	Processes the PSP cancel button and completes with an explicit service error when offline. The PSP rendering and authentication paths are unavailable.
 sceUtility	0x78A2FE0C	Different firmware library	The applet unloader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceVaudio	0x27ACC20B	Partial local behavior	The guest import reserves and drains the shared SRC channel and submits stereo PCM. The firmware buffering flag's effect on queue depth and playback timing is unverified.
 sceVaudio	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
@@ -532,9 +532,9 @@ sceUmd	0xB7BF4C31	Verified local behavior	The 6.60 status query shares the user'
 sceUmd	0xD2214D75	Verified local behavior	Returns an actual SceMediaManUser ThreadMan event flag. Direct waits, polls and cancellations use the same object as UMD waits.
 sceUmd	0xD45D1FE6	Verified local behavior	The earlier kernel status query exposes the same drive state as the 6.60 query.
 sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
-sceUtility	0x16D02AF0	Partial local behavior	The NP sign-in dialog checks header sizes and reports unavailable. No authentication dialog or account session starts.
+sceUtility	0x16D02AF0	Partial local behavior	Starts the sign-in utility with a validated 0x40-byte request and owns the shared dialog slot. Live authentication and firmware rendering are unavailable.
 sceUtility	0x7853182D	Local placeholder	The Game Sharing dialog update always rejects the inactive type. No game transfer dialog is active.
-sceUtility	0x86ABDB1B	Local placeholder	The NP sign-in status always rejects the inactive type. No authentication dialog is active.
+sceUtility	0x86ABDB1B	Partial local behavior	Returns the current sign-in dialog phase using guest time. Timings for a physical PSP are unverified.
 sceUtility	0x946963F3	Local placeholder	The Game Sharing dialog status always rejects the inactive type. No game transfer dialog is active.
 sceUtility	0xBDA7D894	Local placeholder	The HTML dialog status always rejects the inactive type. The browser applet is unavailable.
 sceUtility	0xC492F751	Partial local behavior	The Game Sharing dialog checks header sizes and reports unavailable. It never starts a game transfer.

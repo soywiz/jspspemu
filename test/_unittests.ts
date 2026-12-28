@@ -46,6 +46,7 @@ import './hle/netApctlKernelTest';
 import './hle/netAdhocctlKernelTest';
 import './hle/stdioPipeTest';
 import './hle/networkConfigDialogTest';
+import './hle/npSigninDialogTest';
 import './hle/kernelEventsTest';
 import './hle/kernelThreadTest';
 import './hle/kernelUtilsTest';
