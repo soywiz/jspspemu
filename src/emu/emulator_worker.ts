@@ -238,7 +238,7 @@ class WorkerRuntime {
                 this.sounds.delete(request.token);
                 break;
             case 'dialogDone': this.dialogs.get(request.token)?.(request.answer); break;
-            case 'battery': Object.assign(this.emulator.battery, request.info); break;
+            case 'battery': this.emulator.setBatteryInfo(request.info); break;
             case 'cameraInput':
                 this.emulator.camera.receive(request.input);
                 if (request.input.jpeg) reply({kind: 'cameraFrameReceived'});

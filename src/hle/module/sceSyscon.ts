@@ -9,14 +9,21 @@ import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceNetApctl} from './sceNetApctl';
 
 type WlanStatus = 'switch' | 'power';
-interface WlanCallback { address: number; argument: number; gp: number; }
+type BatteryCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback';
+type CallbackSlot = 'switchCallback' | 'powerCallback' | BatteryCallbackSlot;
+interface SysconCallback { address: number; argument: number; gp: number; }
 
 export class sceSyscon_driver {
     private static readonly notifyWlan = registerStateCallback('syscon.notifyWlan',
         ({driver, status, value}: {driver: sceSyscon_driver; status: WlanStatus; value: number}) => driver.interruptWlan(status, value));
+    private static readonly notifyBattery = registerStateCallback('syscon.notifyBattery',
+        ({driver, slot, value}: {driver: sceSyscon_driver; slot: BatteryCallbackSlot; value: number}) => driver.interruptCallback(slot, value));
     private static readonly restoreCallbackGp = registerStateCallback('syscon.callbackGp', (gp: number, state: CpuState) => { state.GP = gp; });
-    private switchCallback?: WlanCallback;
-    private powerCallback?: WlanCallback;
+    private switchCallback?: SysconCallback;
+    private powerCallback?: SysconCallback;
+    private lowBatteryCallback?: SysconCallback;
+    private acSupplyCallback?: SysconCallback;
+    private acSupply2Callback?: SysconCallback;
     private memoryStickPower = 1;
 
     constructor(private context: EmulatorContext) { }
@@ -60,6 +67,59 @@ export class sceSyscon_driver {
     @nativeFunction(0x3A67BD9B, 630)
     @nativeFunction(0x7672103B, 660)
     @I32 sceSysconGetMsPowerCtrl() { return this.memoryStickPower ?? 1; }
+
+    @nativeFunction(0xAD555CE5, 100)
+    @nativeFunction(0xD71FFC69, 370)
+    @nativeFunction(0x4F1FBB31, 380)
+    @nativeFunction(0xCF99ED19, 395)
+    @nativeFunction(0x00BE5698, 420)
+    @nativeFunction(0x99B1350A, 500)
+    @nativeFunction(0xBB14D9A5, 570)
+    @nativeFunction(0x17B5F203, 600)
+    @nativeFunction(0x6552B9B1, 630)
+    @nativeFunction(0x599EB8A0, 660)
+    @I32 sceSysconSetLowBatteryCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('lowBatteryCallback', address, argument, state.GP);
+    }
+
+    @nativeFunction(0xE540E532, 100)
+    @nativeFunction(0xE31CA09E, 370)
+    @nativeFunction(0xA7027F13, 380)
+    @nativeFunction(0xBC848718, 395)
+    @nativeFunction(0xFAD66DFB, 420)
+    @nativeFunction(0x7A3CF713, 500)
+    @nativeFunction(0xA4CB83DF, 570)
+    @nativeFunction(0x76986BED, 600)
+    @nativeFunction(0x6AB36FE6, 630)
+    @nativeFunction(0x657DCEF7, 660)
+    @I32 sceSysconSetAcSupplyCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('acSupplyCallback', address, argument, state.GP);
+    }
+
+    @nativeFunction(0x4AB44BFC, 380)
+    @nativeFunction(0x2488E5CA, 395)
+    @nativeFunction(0x64C0D24E, 420)
+    @nativeFunction(0xE23C4829, 500)
+    @nativeFunction(0xD5D8748E, 570)
+    @nativeFunction(0x6B8C9E3F, 600)
+    @nativeFunction(0x9C99FD01, 630)
+    @nativeFunction(0xAA1B32D4, 660)
+    @I32 sceSysconSetAcSupply2Callback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('acSupply2Callback', address, argument, state.GP);
+    }
+
+    batteryChanged(acChanged: boolean, lowChanged: boolean) {
+        const {charging, isLowBattery} = this.context.battery;
+        if (lowChanged) this.scheduleBatteryCallback('lowBatteryCallback', Number(isLowBattery));
+        if (acChanged) {
+            this.scheduleBatteryCallback('acSupplyCallback', Number(charging));
+            this.scheduleBatteryCallback('acSupply2Callback', Number(charging));
+        }
+    }
+
+    private scheduleBatteryCallback(slot: BatteryCallbackSlot, value: number) {
+        if (this[slot]) this.context.threadManager.clock.schedule(0, sceSyscon_driver.notifyBattery({driver: this, slot, value}));
+    }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)
@@ -138,7 +198,7 @@ export class sceSyscon_driver {
     @nativeFunction(0xF1D75F96, 630)
     @nativeFunction(0x50446BE5, 660)
     @I32 sceSysconSetWlanSwitchCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
-        return this.setWlanCallback('switch', address, argument, state.GP);
+        return this.setCallback('switchCallback', address, argument, state.GP);
     }
 
     @nativeFunction(0xF9193EC3, 150)
@@ -152,14 +212,12 @@ export class sceSyscon_driver {
     @nativeFunction(0x3FD3C02D, 630)
     @nativeFunction(0xD2C053E7, 660)
     @I32 sceSysconSetWlanPowerCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
-        return this.setWlanCallback('power', address, argument, state.GP);
+        return this.setCallback('powerCallback', address, argument, state.GP);
     }
 
-    private setWlanCallback(status: WlanStatus, address: number, argument: number, gp: number) {
+    private setCallback(slot: CallbackSlot, address: number, argument: number, gp: number) {
         if (address && ((address & 3) || !this.context.memory.isValidRange(address, 4))) return SceKernelErrors.ERROR_INVALID_POINTER;
-        const callback = address ? {address, argument, gp} : undefined;
-        if (status === 'switch') this.switchCallback = callback;
-        else this.powerCallback = callback;
+        this[slot] = address ? {address, argument, gp} : undefined;
         return 0;
     }
 
@@ -181,7 +239,11 @@ export class sceSyscon_driver {
     }
 
     private interruptWlan(status: WlanStatus, value: number) {
-        const callback = status === 'switch' ? this.switchCallback : this.powerCallback;
+        this.interruptCallback(status === 'switch' ? 'switchCallback' : 'powerCallback', value);
+    }
+
+    private interruptCallback(slot: CallbackSlot, value: number) {
+        const callback = this[slot];
         if (!callback) return;
         const handler = new InterruptHandler(0, PspInterrupts.PSP_GPIO_INT);
         handler.address = callback.address;

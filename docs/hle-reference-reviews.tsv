@@ -191,8 +191,13 @@ sceSyscon	0x0B51E34D	Different firmware library	These WLAN controls resolve in s
 sceSyscon	0x2D510164	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0x48448373	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0x50446BE5	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0x599EB8A0	Different firmware library	The low-battery callback resolves in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0x657DCEF7	Different firmware library	The AC supply callback resolves in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0x7EC5A957	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0xAA1B32D4	Different firmware library	The second AC supply callback resolves in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0xAD555CE5	Different firmware library	The earlier low-battery callback resolves in sceSyscon_driver. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xD2C053E7	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0xE540E532	Different firmware library	The earlier AC supply callback resolves in sceSyscon_driver. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE7E87741	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xFD5C58CB	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0x7672103B	Different firmware library	The Memory Stick power query resolves in sceSyscon_driver. Jpcsp lists it under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.

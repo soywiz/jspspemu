@@ -104,6 +104,63 @@ describe('PSP motherboard models', () => {
             }
         });
 
+        it(`delivers Syscon battery and AC changes to registered guest callbacks on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Syscon battery and AC', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const callback = 0x08830000, low = callback + 0x100, ac = low + 0x10, ac2 = ac + 0x10;
+                const gp = 0x0883f000;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                const aliases = [
+                    {output: low, nids: [0xAD555CE5, 0xD71FFC69, 0x4F1FBB31, 0xCF99ED19, 0x00BE5698,
+                        0x99B1350A, 0xBB14D9A5, 0x17B5F203, 0x6552B9B1, 0x599EB8A0]},
+                    {output: ac, nids: [0xE540E532, 0xE31CA09E, 0xA7027F13, 0xBC848718, 0xFAD66DFB,
+                        0x7A3CF713, 0xA4CB83DF, 0x76986BED, 0x6AB36FE6, 0x657DCEF7]},
+                    {output: ac2, nids: [0x4AB44BFC, 0x2488E5CA, 0x64C0D24E, 0xE23C4829,
+                        0xD5D8748E, 0x6B8C9E3F, 0x9C99FD01, 0xAA1B32D4]},
+                ];
+                state.GP = gp;
+                for (const {output, nids} of aliases) {
+                    for (const nid of nids) assert.equal(syscon(nid, callback, output), 0);
+                    assert.equal(syscon(nids[0], callback + 1, output), SceKernelErrors.ERROR_INVALID_POINTER);
+                }
+                state.GP = 0;
+                const sample = (charging: boolean, level: number) => {
+                    emulator.setBatteryInfo({charging, level, lifetime: 3600});
+                    clock.advanceMicroseconds(500);
+                    while (clock.runDue()) { }
+                };
+                sample(false, 0.1);
+                for (const [result, value] of [[low, 1], [ac, 0], [ac2, 0]]) {
+                    assert.equal(memory.lwu(result), value);
+                    assert.equal(memory.lwu(result + 4), gp);
+                    assert.equal(memory.lwu(result + 8), 1);
+                }
+                sample(false, 0.08);
+                for (const {output} of aliases) assert.equal(memory.lwu(output + 8), 1);
+                assert.equal(syscon(0xAA1B32D4, 0, 0), 0);
+                sample(true, 0.14);
+                assert.equal(memory.lwu(low), 0);
+                assert.equal(memory.lwu(low + 8), 2);
+                assert.equal(memory.lwu(ac), 1);
+                assert.equal(memory.lwu(ac + 8), 2);
+                assert.equal(memory.lwu(ac2 + 8), 1);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`applies Syscon WLAN changes to the radio and guest callbacks on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

@@ -139,11 +139,7 @@ export class EmulatorController {
         });
         emulator.audio.onStart.add(id => audio.startChannel(id));
         emulator.audio.onStop.add(id => audio.stopChannel(id));
-        Html5Battery.registerAndSetCallback(info => {
-            emulator.battery.charging = info.charging;
-            emulator.battery.level = info.level;
-            emulator.battery.lifetime = info.lifetime;
-        });
+        Html5Battery.registerAndSetCallback(info => emulator.setBatteryInfo(info));
         Microtask.execute();
     }
 

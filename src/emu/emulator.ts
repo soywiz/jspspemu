@@ -19,7 +19,7 @@ import {CameraPort} from "../core/camera";
 import {MicrophonePort} from "../core/microphone";
 import {GpsPort} from "../core/gps";
 import {type DisplayCanvas, PspDisplay} from "../core/display";
-import {Battery} from "../core/battery";
+import {Battery, type BatteryInfo} from "../core/battery";
 import {PspController} from "../core/controller";
 import {Config} from "../hle/config";
 import {registerModulesAndSyscalls} from "../hle/pspmodules";
@@ -409,6 +409,19 @@ export class Emulator {
 
     start() {
         this.startRuntime(false);
+    }
+
+    setBatteryInfo(info: BatteryInfo) {
+        const {battery} = this;
+        const acChanged = battery.charging !== info.charging;
+        const wasLow = battery.isLowBattery;
+        battery.charging = info.charging;
+        battery.level = info.level;
+        battery.lifetime = info.lifetime;
+        const lowChanged = battery.isLowBattery !== wasLow;
+        if (!(acChanged || lowChanged) || !this.threadManager?.running ||
+            !this.moduleManager.initializedModules.includes('sceSyscon_driver')) return;
+        this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
     }
 
     private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
