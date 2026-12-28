@@ -852,7 +852,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(writes.join(), 's,t,s,t,s,t');
     });
 
-    it('folds arithmetic constants with infinity and preserves the helper for extra dot lanes', async () => {
+    it('folds arithmetic constants and extra dot lanes and retries a non-finite dot', async () => {
         const words = [
             0xdc0010e4, 0xdd0000e4, // [0,y,z,w] and [x,y,z,w]
             0x64048088, // vmul.q C200, C000, C100
@@ -884,7 +884,7 @@ describe('shared worker CPU blocks', () => {
             assert.ok(blocks.execute(state, words.length));
             assert.equal(state.vfpr_i.join(), expected[i]);
         }
-        assert.equal(writes.join(), [0x24, 0x24].join());
+        assert.equal(writes.join(), [0x24].join());
     });
 
     it('folds three arithmetic prefixes, scalar broadcast, aliasing and invalid selectors', async () => {
@@ -1354,6 +1354,73 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr[11], 4);
         assert.equal(state.vfpr[15], 42);
         assert.equal(destinations.join(), '8,12,13,14,15');
+    });
+
+    it('keeps linked blocks running after a prefixed rotation with overlapping registers', async () => {
+        const words = [
+            0xf3a48080, // vrot.q C000, S000, [c, s, 0, 0]
+            0x64848088, // vdot.q S200, C000, C100
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = 0.75;
+            state.setVpfxs(0x000010e5);
+            state.setVpfxd(1 << 9);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = snapshot();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, state.RA);
+        assert.equal(snapshot(), expected);
+    });
+
+    it('folds signed source modifiers and extra constant lanes into VFPU dot products', async () => {
+        const words = [
+            0xdc0001e4, // absolute x
+            0xdd0180e4, // negate x and provide a fourth constant even in triple mode
+            0x64848008, // vdot.t S200, C000, C100
+            0xdc0080e4, // supply a fourth S constant too
+            0xdd0080e4, // supply a fourth T constant
+            0x64848009, // vdot.t S210, C000, C100
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = -4;
+            state.vfpr[32] = 2;
+            state.vfpr[4] = -3;
+            state.vfpr[68] = -2;
+            if (masked) state.setVpfxd(1 << 8);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = [false, true].map(masked => {
+            reset(masked);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const dot = state.vfpuDot.bind(state), calls: number[] = [];
+        state.vfpuDot = (...args) => { calls.push(args[0]); dot(...args); };
+        for (const masked of [false, true]) {
+            reset(masked);
+            calls.length = 0;
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+masked]);
+            assert.equal(state.vfpr[8], masked ? 1 : 12);
+            assert.equal(state.vfpr[9], 12.25);
+            assert.equal(calls.join(), masked ? '8' : '');
+        }
     });
 
     it('keeps full quad transforms in Wasm with aliased registers and a return delay slot', async () => {

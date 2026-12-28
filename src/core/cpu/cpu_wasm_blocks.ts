@@ -87,6 +87,7 @@ const vectors = {
     vrsq: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ReciprocalSqrt),
     vsqrt: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Sqrt),
     vrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.Reciprocal),
+    vrot: (s, i) => s.vfpuRotate(i.VD, i.VS, i.ONE_TWO, i.IMM5),
     vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
     vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1)))),
@@ -501,18 +502,14 @@ class BlockEmitter {
             else d = bits & 0xfff;
         }
         if ((d & 0x55) || (d && !readsLaneBits)) return;
-        const size = op.instruction.ONE_TWO;
-        // VMSCL overrides the T selectors to broadcast its scalar.
-        if (name === 'vmscl' && t > 0xff) return;
-        const masks = readsLaneBits ? [] : name === 'vmscl' ? [s] : [s, t];
-        for (const mask of masks) {
-            if (mask & 0xf0f00) return; // negate or absolute
-            for (let i = 0; i < 4; i++) {
-                const index = (mask >>> (i * 2)) & 3;
-                const literal = mask & (1 << (12 + i));
-                if (i < size) {
-                    if (literal ? index !== 0 : index >= size) return;
-                } else if (name === 'vdot' && (literal || index !== i)) return; // extra dot terms
+        if (name === 'vmscl') {
+            const size = op.instruction.ONE_TWO;
+            // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
+            if (t > 0xff || (s & 0xf0f00)) return;
+            for (let i = 0; i < size; i++) {
+                const index = (s >>> (i * 2)) & 3;
+                const literal = s & (1 << (12 + i));
+                if (literal ? index !== 0 : index >= size) return;
             }
         }
         // A linked block may inherit a destination mask. Replay the original
@@ -528,15 +525,27 @@ class BlockEmitter {
 
     private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
-        const s = this.swizzleLanes(getVectorRegs(VS, size), source);
-        const t = this.swizzleLanes(getVectorRegs(VT, size), target);
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
         const count = di.type.name === 'vhdp' ? size - 1 : size;
         const code: number[] = [];
         // Accumulate left to right in double precision, rounding only on store.
-        for (let lane = 0; lane < size; lane++) {
-            if (lane < count) code.push(...this.vectorOperand(s[lane]), ...this.vectorOperand(t[lane]), Op.F64Mul);
-            else code.push(...this.vectorOperand(t[lane]));
-            if (lane) code.push(Op.F64Add);
+        if (source === 0xe4 && target === 0xe4) {
+            for (let lane = 0; lane < size; lane++) {
+                if (lane < count) code.push(...this.vectorOperand(s[lane]), ...this.vectorOperand(t[lane]), Op.F64Mul);
+                else code.push(...this.vectorOperand(t[lane]));
+                if (lane) code.push(Op.F64Add);
+            }
+        } else {
+            // A prefix can select a register or a constant outside the
+            // written width. Even zero times a non-finite value must retry.
+            for (let lane = 0; lane < VectorSize.Quad; lane++) {
+                const a = this.vectorLaneBits(s, source, lane);
+                const b = this.vectorLaneBits(t, target, lane);
+                if (lane >= size && !a && !b) continue;
+                code.push(...this.floatFromVectorBits(a ?? constant(0), false), Op.F64PromoteF32,
+                    ...this.floatFromVectorBits(b ?? constant(0), false), Op.F64PromoteF32, Op.F64Mul);
+                if (lane) code.push(Op.F64Add);
+            }
         }
         // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
         // exponent in one unsigned comparison. Leave overlapping inputs intact
@@ -805,7 +814,7 @@ class BlockEmitter {
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
-                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': prefixesClear = true; break;
+                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': case 'vrot': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
