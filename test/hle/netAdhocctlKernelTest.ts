@@ -1,0 +1,105 @@
+import {Emulator} from '../../src/emu/emulator';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {NetManager} from '../../src/hle/manager/net';
+import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
+
+describe('PSP ad hoc control driver imports', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`delivers discovery and wake events to registered guest handlers on the ${backend}`, () => {
+            const factory = NetManager.adhocFactory;
+            let nearby: (() => void) | undefined, watches = 0, cancelled = 0;
+            NetManager.adhocFactory = () => ({
+                scan: () => () => {},
+                watch: (group, available) => {
+                    assert.equal(group, 'CARDS');
+                    nearby = () => available(false);
+                    watches++;
+                    return () => { nearby = undefined; cancelled++; };
+                },
+                join() {}, send() {}, close() {},
+            });
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {callbackManager, threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                threadManager.clock.leaveIdle();
+                const thread = threadManager.create('adhoc notifications', 0, 0x20, 0x2000);
+                const {memory, call, modules} = syscallFixture(interpreted, emulator.context, thread.state);
+                const user = (nid: number, ...args: number[]) => call('sceNetAdhocctl', nid, ...args);
+                const kernel = (nid: number, ...args: number[]) => call('sceNetAdhocctl_lib', nid, ...args);
+                const code = 0x08830000, product = code + 128, group = product + 24;
+                const userEvents = group + 16, kernelEvents = userEvents + 16, state = kernelEvents + 16;
+                // sw a0,0(a2); sw a1,4(a2); lw t0,8(a2); addiu t0,t0,1; sw t0,8(a2); jr ra; nop
+                [0xacc40000, 0xacc50004, 0x8cc80008, 0x25080001, 0xacc80008, 0x03e00008, 0]
+                    .forEach((word, index) => memory.sw(code + index * 4, word));
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                    callbackManager.executeLaterPendingWithinThread(thread);
+                };
+                const getState = () => {
+                    assert.equal(user(0x75ECD386, state), 0);
+                    return memory.lwu(state);
+                };
+                assert.equal(kernel(0xF6057CC4, group), SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED);
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4)!.writeStringz('TEST00001');
+                memory.getPointerStream(group)!.writeStringz('CARDS');
+                assert.equal(user(0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(user(0x20B317A0, code, userEvents), 0);
+                assert.equal(kernel(0xF8BABD85, code, kernelEvents), 1);
+                assert.equal(modules.getByName('sceNetAdhocctl').getByNid(0xF8BABD85), undefined);
+                assert.equal(kernel(0xF6057CC4, group), 0);
+                assert.equal(kernel(0x1A2B6D03, group), SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY);
+                advance(5000);
+                assert.equal(getState(), 4);
+                assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '5,1,1');
+                assert.equal(memory.lwu(userEvents + 8), 0);
+                assert.ok(nearby);
+                nearby!();
+                advance(5000);
+                assert.equal(getState(), 0);
+                assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '6,0,2');
+                assert.equal(memory.getPointerU32Array(userEvents, 12).join(), '6,0,1');
+
+                assert.equal(kernel(0x1A2B6D03, group), 0);
+                advance(5000);
+                assert.equal(getState(), 5);
+                assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '5,1,3');
+                nearby!();
+                advance(5000);
+                assert.equal(getState(), 0);
+                assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '7,0,4');
+                assert.equal(memory.getPointerU32Array(userEvents, 12).join(), '7,0,2');
+                assert.equal(watches, 2);
+                assert.equal(cancelled, 2);
+
+                assert.equal(kernel(0xF6057CC4, group), 0);
+                advance(5000);
+                const oldWatch = nearby!;
+                assert.equal(user(0x34401D65), 0);
+                assert.equal(nearby, undefined);
+                advance(110000);
+                assert.equal(kernel(0xF6057CC4, group), 0);
+                advance(5000);
+                oldWatch();
+                advance(5000);
+                assert.equal(getState(), 4);
+                assert.equal(kernel(0x1C679240, 1), 0);
+                assert.equal(kernel(0x1C679240, 1), SceKernelErrors.ERROR_NET_ADHOCCTL_HANDLER_NOT_FOUND);
+                assert.equal(user(0x6402490B, 0), 0);
+                assert.equal(user(0x9D689E13), 0);
+                assert.equal(watches, 4);
+                assert.equal(cancelled, 4);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+                NetManager.adhocFactory = factory;
+            }
+        });
+    }
+});

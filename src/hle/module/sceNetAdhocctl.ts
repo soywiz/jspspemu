@@ -29,7 +29,9 @@ const enum Event {
     Disconnected = 2,
     Scan = 3,
     GameMode = 4,
+    Discover = 5,
     Wake = 6,
+    WakeInterrupt = 7,
 }
 
 export class sceNetAdhocctl {
@@ -39,11 +41,13 @@ export class sceNetAdhocctl {
     private cancelPending?: () => void;
     private cancelIdleDisconnect?: () => void;
     private cancelScan?: () => void;
+    private cancelKernelWatch?: () => void;
+    private cancelKernelWake?: () => void;
     private cancelGameModeJoin?: () => void;
     private gameModeMembers?: Uint8Array[];
     readonly gameModeData: AdhocGameModeData;
     private scannedNetworks: AdhocNetwork[] = [];
-    private readonly handlers = new Map<number, {callback: number; argument: number}>();
+    private readonly handlers = new Map<number, {callback: number; argument: number; kernel?: boolean}>();
 
     constructor(private context: EmulatorContext) {
         this.gameModeData = new AdhocGameModeData(context);
@@ -54,12 +58,39 @@ export class sceNetAdhocctl {
     get connected() { return this.state === State.Connected; }
     get transitioning() { return this.cancelPending !== undefined || this.cancelGameModeJoin !== undefined; }
 
-    enterDiscovery(wakeOnLan: boolean) {
+    enterDiscovery(wakeOnLan: boolean, afterSleep?: () => void) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (this.transitioning || !this.disconnected) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         this.clearIdleDisconnect();
-        this.scheduleTransition(1000, () => { this.state = wakeOnLan ? State.WakeOnLan : State.Discover; });
+        this.scheduleTransition(1000, () => {
+            this.state = wakeOnLan ? State.WakeOnLan : State.Discover;
+            afterSleep?.();
+        });
         return 0;
+    }
+
+    enterKernelDiscovery(group: string | null, wakeOnLan: boolean) {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        const name = group ?? '';
+        if (!/^[a-zA-Z0-9]{0,8}$/.test(name)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
+        const sleeping = wakeOnLan ? State.WakeOnLan : State.Discover;
+        return this.enterDiscovery(wakeOnLan, () => {
+            this.notify(Event.Discover, 1, true);
+            let watching = true;
+            const stop = this.context.netManager.watchAdhocDiscovery(name, () => {
+                if (!watching || this.state !== sleeping || this.cancelKernelWake) return;
+                this.cancelKernelWake = this.context.threadManager.clock.schedule(1000, () => {
+                    if (this.state !== sleeping) return;
+                    this.clearKernelDiscovery();
+                    this.state = State.Disconnected;
+                    this.notify(wakeOnLan ? Event.WakeInterrupt : Event.Wake);
+                });
+            });
+            this.cancelKernelWatch = () => {
+                watching = false;
+                stop?.();
+            };
+        });
     }
 
     wakeDiscovery() {
@@ -107,6 +138,7 @@ export class sceNetAdhocctl {
 
     private clearSession() {
         this.cancelTransition();
+        this.clearKernelDiscovery();
         this.clearGameMode();
         this.clearIdleDisconnect();
         this.cancelScan?.();
@@ -345,6 +377,7 @@ export class sceNetAdhocctl {
     }
 
     private disconnect(delay: number) {
+        this.clearKernelDiscovery();
         const finish = () => {
             this.clearGameMode();
             this.context.netManager.leaveAdhocGroup();
@@ -365,12 +398,16 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0x20B317A0, 150)
     @I32 sceNetAdhocctlAddHandler(@U32 callback: number, @U32 argument: number) {
+        return this.addHandler(callback, argument, false);
+    }
+
+    addHandler(callback: number, argument: number, kernel: boolean) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!this.context.memory.isValidAddress(callback)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         if (this.handlers.size >= 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_TOO_MANY_HANDLERS;
         let id = 0;
         while (this.handlers.has(id)) id++;
-        this.handlers.set(id, {callback, argument});
+        this.handlers.set(id, {callback, argument, kernel});
         this.context.threadManager.clock.advanceMicroseconds(33);
         return id;
     }
@@ -549,6 +586,12 @@ export class sceNetAdhocctl {
         this.cancelIdleDisconnect = undefined;
     }
 
+    private clearKernelDiscovery() {
+        this.cancelKernelWatch?.();
+        this.cancelKernelWake?.();
+        this.cancelKernelWatch = this.cancelKernelWake = undefined;
+    }
+
     private notifyLater(event: Event, microseconds: number, error = 0) {
         const session = this.product;
         this.context.threadManager.clock.schedule(microseconds, () => {
@@ -556,9 +599,37 @@ export class sceNetAdhocctl {
         });
     }
 
-    private notify(event: Event, error = 0) {
-        for (const {callback, argument} of this.handlers.values()) {
-            this.context.callbackManager.executeLater(callback, [event, error, argument]);
+    private notify(event: Event, error = 0, kernelOnly = false) {
+        for (const {callback, argument, kernel} of this.handlers.values()) {
+            if (!kernelOnly || kernel) this.context.callbackManager.executeLater(callback, [event, error, argument]);
         }
+    }
+}
+
+export class sceNetAdhocctl_lib {
+    constructor(private readonly context: EmulatorContext) { }
+
+    private get control() {
+        return this.context.moduleManager.getByName('sceNetAdhocctl').getInstance(sceNetAdhocctl)!;
+    }
+
+    @nativeFunction(0xF8BABD85, 150)
+    @I32 sceNetAdhocctl_lib_AddHandler(@U32 callback: number, @U32 argument: number) {
+        return this.control.addHandler(callback, argument, true);
+    }
+
+    @nativeFunction(0x1C679240, 150)
+    @I32 sceNetAdhocctl_lib_DelHandler(@I32 handler: number) {
+        return this.control.sceNetAdhocctlDelHandler(handler);
+    }
+
+    @nativeFunction(0xF6057CC4, 150)
+    @I32 sceNetAdhocctl_lib_DiscoverSleep(@STRING group: string | null) {
+        return this.control.enterKernelDiscovery(group, false);
+    }
+
+    @nativeFunction(0x1A2B6D03, 150)
+    @I32 sceNetAdhocctl_lib_WolSleep(@STRING group: string | null) {
+        return this.control.enterKernelDiscovery(group, true);
     }
 }
