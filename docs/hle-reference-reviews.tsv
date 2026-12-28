@@ -425,7 +425,7 @@ InitForKernel	0x7233B5BC	Partial local behavior	The fixed game application type 
 sceDisplay	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
 sceDisplay_driver	0x996881D2	Verified local behavior	The constant is the type-1 display panel signature used by the virtual display and pinned PPSSPP implementation.
 sceImpose	0x9BA61B49	Partial local behavior	The game path reports no HOME presses, as in PPSSPP. The POPS path needs a running POPS guest and its HOME input route.
-sceMpeg	0x13407F13	Reference no-op	Both references leave the caller-owned ring buffer alone. The PSP movie tests release decoder state with sceMpegDelete and sceMpegFinish.
+sceMpeg	0x13407F13	Firmware no-op	The PSP ringbuffer/destruct capture returns zero for normal, repeated, null, and invalid arguments. It confirms the caller-owned buffer fields remain unchanged.
 sceReg	0x0D69BF40	Local placeholder	The category flush returns success for every handle. Jpcsp at least validates the handle. Neither pinned reference defines category persistence.
 sceUmdUser	0x20628E6F	Partial local behavior	The virtual drive reports its healthy default status. It has no latched UMD fault state or associated error callback.
 sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.

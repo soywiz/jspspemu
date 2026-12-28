@@ -248,7 +248,7 @@ describe('MPEG ring buffer', () => {
             }
         });
 
-        it(`copies wrapped MPEG private data across separate ring puts on the ${backend}`, () => {
+        it(`copies wrapped MPEG private data across ring puts and snapshot restore on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
@@ -293,11 +293,28 @@ describe('MPEG ring buffer', () => {
 
                 assert.equal(read(), SceKernelErrors.ERROR_MPEG_NO_DATA);
                 assert.ok(stream >= work && stream < work + sceMpeg.MPEG_MEMSIZE);
+                const flush = () => mpeg(0x500F0429, handle, stream);
+                assert.equal(flush(), 0);
                 put(0, [...packet(Uint8Array.of(0xff, 0xff)), ...packet(frame.subarray(0, 2), 17)]);
                 assert.equal(read(), 0);
                 assert.equal(memory.lwu(au + 4), 17);
                 assert.equal(memory.lwu(au + 20), 2);
                 assert.equal(memory.lwu(stream + 44), 2);
+
+                const {context} = emulator;
+                const module = context.moduleManager.getByName('sceMpeg').getInstance(sceMpeg)!;
+                const root = {mpeg: module, memory, avcContexts: context.avcContexts};
+                const bindings = new StateBindings(root, {context, invalidateAll: memory.invalidateDataAll,
+                    invalidateRange: memory.invalidateDataRange});
+                threadManager.clock.leaveIdle();
+                const snapshot = encodeState(root, bindings, 'mpeg-private', 0, false);
+                assert.equal(flush(), 0);
+                memory.sw(au + 4, 0);
+                assert.equal(memory.lwu(stream + 44), 0);
+                decodeState(snapshot, bindings, 'mpeg-private').restore();
+                assert.equal(memory.lwu(au + 4), 17);
+                assert.equal(memory.lwu(stream + 44), 2);
+
                 put(1, packet(frame.subarray(2, 41)));
                 assert.equal(read(), 0);
                 assert.equal(memory.lwu(au + 4), 17);
@@ -314,7 +331,7 @@ describe('MPEG ring buffer', () => {
                 put(1, packet(frame.subarray(0, 2), 25));
                 assert.equal(read(), 0);
                 assert.equal(memory.lwu(stream + 44), 2);
-                assert.equal(mpeg(0x500F0429, handle, stream), 0);
+                assert.equal(flush(), 0);
                 assert.equal(memory.lwu(stream + 44), 0);
                 assert.equal(memory.lwu(stream + 56), 0);
                 put(0, packet(frame, 31));
