@@ -6,6 +6,7 @@ export const xbrzShader = /* wgsl */ `
 override artwork: bool = false;
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var result: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> region: vec4u;
 
 fn pixel(at: vec2i) -> vec4f {
     return textureLoad(source, clamp(at, vec2i(0), vec2i(textureDimensions(source)) - 1), 0);
@@ -47,15 +48,11 @@ fn store(at: vec2i, c: vec4f, center: vec4f) {
     textureStore(result, at, vec4f(rgb, c.a));
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-    let size = textureDimensions(source);
-    if (any(id.xy >= size)) { return; }
-    let at = vec2i(id.xy);
+fn reconstruct(at: vec2i, out: vec2i, size: vec2u) {
     let factor = i32(textureDimensions(result).x / size.x);
     let center = pixel(at);
     // Keep an unmodified native band for minification and sprite atlas edges.
-    if (!artwork) { textureStore(result, at + vec2i(0, i32(size.y)*factor), center); }
+    if (!artwork) { textureStore(result, out + vec2i(0, i32(size.y)*factor), center); }
     let axes = array(vec2i(1,0), vec2i(0,-1), vec2i(-1,0), vec2i(0,1));
     var kind: array<i32,4>;
     for (var k = 0; k < 4; k++) {
@@ -103,10 +100,24 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (factor == 2) {
         for (var n = 0; n < 4; n++) {
             let j = 2*(n&1) + 8*(n>>1);
-            store(at*2 + vec2i(n&1,n>>1), (block[j]+block[j+1]+block[j+4]+block[j+5])*0.25, center);
+            store(out*2 + vec2i(n&1,n>>1), (block[j]+block[j+1]+block[j+4]+block[j+5])*0.25, center);
         }
     } else {
-        for (var j = 0; j < 16; j++) { store(at*4 + vec2i(j&3,j>>2), block[j], center); }
+        for (var j = 0; j < 16; j++) { store(out*4 + vec2i(j&3,j>>2), block[j], center); }
     }
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+    let size = textureDimensions(source);
+    if (any(id.xy >= size)) { return; }
+    reconstruct(vec2i(id.xy), vec2i(id.xy), size);
+}
+
+@compute @workgroup_size(8, 8)
+fn bounded(@builtin(global_invocation_id) id: vec3u) {
+    if (any(id.xy >= region.zw)) { return; }
+    // Keep source coordinates absolute so gradient taps can cross the region.
+    reconstruct(vec2i(region.xy + id.xy), vec2i(id.xy), region.zw);
 }
 `;

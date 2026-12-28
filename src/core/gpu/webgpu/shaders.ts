@@ -627,6 +627,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
             let factor = abs(reconstruction);
             if (factor == 0.0) { return sampleBicubic(coord, bounds); }
             let size = p.mipRects[0].zw;
+            var origin = vec2i(0);
             if (has(Through)) {
                 // Fall back to the bounded kernel where either reconstruction
                 // would sample across internal sprite atlas edges.
@@ -637,8 +638,12 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
                 if (any(coord < vec2f(lo)+radius) || any(coord > vec2f(hi)-radius)) {
                     return sampleBicubic(coord, bounds);
                 }
+                // The native band shares the reconstructed region's origin.
+                // Recover the logical-to-physical offset in scaled texels.
+                let nativeY = i32(textureDimensions(image).y) / (i32(factor) + 1) * i32(factor);
+                origin = (p.mipRects[0].xy - vec2i(0,nativeY)) * i32(factor);
             }
-            return sampleRect(coord * factor, vec4i(0,0,size * i32(factor)), p.filterMode.y != 0);
+            return sampleRect(coord * factor, vec4i(origin,size * i32(factor)), p.filterMode.y != 0);
         }
         return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }

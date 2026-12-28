@@ -8,13 +8,13 @@ import {isProjectedStripReduction, type VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
 import {GpuOpCodes as Op} from '../gpu_opcodes';
 import {TextureHandler} from './texture';
-import type {TextureScaling} from './texture_scaler';
+import type {ReconstructionRegion, TextureScaling} from './texture_scaler';
 import {Signal0} from "../../../global/utils";
 import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
     isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
-import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../gpu_sprite";
+import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
@@ -29,6 +29,41 @@ import {joinUvStrips} from './strips';
 import {LazyFramebufferReadback} from './readback';
 
 const rasterPixelLimit = drawWidth * drawHeight * 2;
+
+function spriteReconstructionRegion(input: Uint8Array, format: VertexInfo, planes: Int32Array,
+                                    texture: TextureState): ReconstructionRegion | undefined {
+    if (format.texture !== NumericEnum.Short || texture.wrapU !== WrapMode.Clamp || texture.wrapV !== WrapMode.Clamp) return;
+    const {sampledWidth: width, sampledHeight: height} = texture.mipmap;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    const planeWordsPerSprite = 4 * (spriteTexturePlaneStride / Int32Array.BYTES_PER_ELEMENT);
+    let x = width, y = height, endX = 0, endY = 0;
+    // Match the aligned sprite bounds in the vertex shader. With a valid
+    // interpolation plane the fragment shader clamps every sample to the sprite.
+    for (let first = 0, plane = 0; first < input.length; first += 4 * format.size, plane += planeWordsPerSprite) {
+        const second = first + format.size;
+        const a = first + format.positionOffset, b = second + format.positionOffset;
+        const ax = readVertexComponent(view, a, format.position);
+        const ay = readVertexComponent(view, a + format.positionSize, format.position);
+        const bx = readVertexComponent(view, b, format.position);
+        const by = readVertexComponent(view, b + format.positionSize, format.position);
+        if (!planes[plane + 4] || !(ax < bx && ay < by) || !Number.isInteger(ax) || !Number.isInteger(ay) ||
+            !Number.isInteger(bx) || !Number.isInteger(by)) return;
+        const ta = first + format.textureOffset, tb = second + format.textureOffset;
+        const u0 = view.getUint16(ta, true), u1 = view.getUint16(tb, true);
+        const v0 = view.getUint16(ta + 2, true), v1 = view.getUint16(tb + 2, true);
+        if (u0 === u1 || v0 === v1) return;
+        x = Math.min(x, u0, u1);
+        y = Math.min(y, v0, v1);
+        endX = Math.max(endX, u0, u1);
+        endY = Math.max(endY, v0, v1);
+    }
+    if (endX > width || endY > height || x >= endX || y >= endY) return;
+    x = Math.max(0, x - 2);
+    y = Math.max(0, y - 2);
+    endX = Math.min(width, endX + 2);
+    endY = Math.min(height, endY + 2);
+    if ((endX - x) * (endY - y) * 4 < width * height * 3) return {x, y, endX, endY};
+}
 
 interface RasterizedPrimitiveBatch {
     pixels: Uint8Array;
@@ -1342,9 +1377,11 @@ export class WebGpuPspDrawDriver {
                 displayCopy = this.frame.displayCopyView(spriteMip.address, resident);
             }
         }
+        const reconstructionRegion = factor && reconstruction === 'xbrz' && planes && (effects & Effect.ScaledSprite)
+            ? spriteReconstructionRegion(input, vs, planes, texture) : undefined;
         const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped && !displayCopy, data, batch,
             displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1,
-            reconstruction) : undefined;
+            reconstruction, reconstructionRegion) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
         // Scaled triangles use WebGPU coverage and share a draw when their

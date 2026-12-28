@@ -2765,6 +2765,68 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('matches full xBRZ for clamped sprite regions as cached atlas coverage expands', async () => {
+        const {state, memory} = atlas();
+        const address = Memory.MAIN_OFFSET + 0x100;
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TWRAP] = 0x101;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sw(address + (y * 16 + x) * 4, ((x + y) % 4) < 2 ? 0xffc0c0c0 : 0x000030ff);
+        }
+        const sprite = (u: number, v: number) => {
+            const buffer = new OptimizedDrawBuffer(memory);
+            const vertices = Uint16Array.of(u, v, 4, 4, 0, u + 6, v + 6, 12, 12, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+            return OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        };
+        const draws = [sprite(0, 0), sprite(10, 10), sprite(0, 0)];
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.textureScaling = 'xbrz';
+            const scaler = driver['textures'].scaler;
+            const scaleTexture = scaler.scale.bind(scaler);
+            for (const factor of [2, 4]) {
+                driver.setFramebufferSize(480 * factor, 272 * factor);
+                const render = async (bounded: boolean) => {
+                    const regions = [];
+                    const images: GPUTexture[] = [];
+                    scaler.scale = (source, view, scale, frame, mode, region) => {
+                        regions.push(region);
+                        const scaled = scaleTexture(source, view, scale, frame, mode, bounded ? region : undefined);
+                        if (scaled) images.push(scaled.image);
+                        return scaled;
+                    };
+                    const result: number[][] = [];
+                    for (const draw of draws) {
+                        await driver.drawBatchesTransfer(draw);
+                        const pixel = await pixels(driver);
+                        result.push(Array.from({length: (8 * factor) ** 2}, (_, i) =>
+                            pixel(4 * factor + i % (8 * factor), 4 * factor + Math.floor(i / (8 * factor)))));
+                    }
+                    assert.equal(JSON.stringify(regions), JSON.stringify([
+                        {x: 0, y: 0, endX: 8, endY: 8}, {x: 8, y: 8, endX: 16, endY: 16}, {x: 0, y: 0, endX: 8, endY: 8},
+                    ]));
+                    if (bounded) {
+                        assert.equal(images[0].width, 8 * factor);
+                        assert.equal(images[0].height, 8 * (factor + 1));
+                        assert.equal(images[1].width, 16 * factor);
+                        assert.equal(images[2], images[1]);
+                    } else {
+                        assert.equal(images[0].width, 16 * factor);
+                    }
+                    return result;
+                };
+                const bounded = await render(true);
+                const full = await render(false);
+                assert.ok(new Set(full[0]).size > 2);
+                assert.equal(JSON.stringify(bounded), JSON.stringify(full));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('reconstructs Anime4K textures above native resolution and replaces cached xBRZ images', async () => {
         const {state, memory, buffer} = atlas();
         const address = Memory.MAIN_OFFSET + 0x100;

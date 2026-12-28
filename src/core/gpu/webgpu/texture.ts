@@ -6,7 +6,7 @@ import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {OptimizedBatchTransfer} from "../gpu_vertex";
 import {decodeDxt, dxtBlockSize} from "../gpu_dxt";
 import {DrawParameters} from "./parameters";
-import {TextureScaler, type TextureReconstruction} from './texture_scaler';
+import {TextureScaler, type ReconstructionRegion, type TextureReconstruction} from './texture_scaler';
 
 const textureVersionBudget = 24 * 1024 * 1024;
 
@@ -140,7 +140,7 @@ export class TextureHandler {
     private readonly texturesByAddress = new Map<number, {current: Texture; keepVersions: boolean}>();
     private readonly versions = new Map<string, {texture: Texture; bytes: number}>();
     private versionBytes = 0;
-    private readonly retired: GPUTexture[] = [];
+    private readonly retired: (GPUTexture | GPUBuffer)[] = [];
     readonly scaler = new TextureScaler(this.device, this.retired);
     private decodePixels = new Uint32Array(0);
     private frame = 0;
@@ -166,7 +166,7 @@ export class TextureHandler {
     }
 
     endFrame() {
-        for (const texture of this.retired) texture.destroy();
+        for (const resource of this.retired) resource.destroy();
         this.retired.length = 0;
     }
 
@@ -182,7 +182,8 @@ export class TextureHandler {
     }
 
     bindTexture(params: DrawParameters, state: GpuState, enableBilinear: boolean, buffer: ArrayBuffer, batch: OptimizedBatchTransfer,
-                resident?: GPUTextureView, factor = 0, residentScale = 1, reconstruction: TextureReconstruction = 'xbrz') {
+                resident?: GPUTextureView, factor = 0, residentScale = 1, reconstruction: TextureReconstruction = 'xbrz',
+                region?: ReconstructionRegion) {
         const textureState = state.texture;
         const mipmap = textureState.mipmap;
 
@@ -193,8 +194,12 @@ export class TextureHandler {
         const texture = resident ? undefined : this.cachedTexture(textureState, buffer, batch);
         params.int('filterMode', Number(enableBilinear && (textureState.filterMinification & 1) !== 0),
             Number(enableBilinear && (textureState.filterMagnification & 1) !== 0), textureState.wrapU, textureState.wrapV);
-        const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame, reconstruction) : undefined;
-        if (scaled) params.int('mipRects', 0, mipmap.sampledHeight * factor, mipmap.sampledWidth, mipmap.sampledHeight);
+        const scaled = factor && texture?.resource ? this.scaler.scale(texture.resource, texture.view, factor, this.frame, reconstruction, region) : undefined;
+        if (scaled) {
+            const origin = scaled.region;
+            const nativeY = scaled.image.height / (factor + 1) * factor;
+            params.int('mipRects', -(origin?.x ?? 0), nativeY - (origin?.y ?? 0), mipmap.sampledWidth, mipmap.sampledHeight);
+        }
         else if (texture) params.setMipRects(texture.mipRects);
         else params.int('mipRects', 0, 0, mipmap.sampledWidth * residentScale, mipmap.sampledHeight * residentScale);
         // Generated UVs are normalized to TSIZE. Direct and through UVs already
@@ -210,7 +215,7 @@ export class TextureHandler {
             params.float('mipScales', width * residentScale, mip.textureHeight * residentScale,
                 textureState.slopeLevel, scaled ? factor * (reconstruction === 'anime4k' ? -1 : 1) : 0, level);
         }
-        return scaled ?? resident ?? texture!.view;
+        return scaled?.view ?? resident ?? texture!.view;
     }
 
     private cachedTexture(textureState: TextureState, buffer: ArrayBuffer, batch: OptimizedBatchTransfer) {
