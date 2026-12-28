@@ -95,6 +95,7 @@ export class sceNetApctl {
     @nativeFunction(0xCFB957C6, 150)
     @I32 sceNetApctlConnect(@I32 profile: number, @THREAD thread?: Thread) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return Errors.ERROR_NET_APCTL_WLAN_SWITCH_OFF;
         if (profile < 0) return Errors.ERROR_NETPARAM_BAD_CONFIG_ID;
         const config = this.context.config;
         const ssid = config.wlanProfiles[profile];
@@ -231,6 +232,7 @@ export class sceNetApctl {
     @nativeFunction(0xE9B2E5E6, 150)
     @I32 sceNetApctlScanUser() {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return Errors.ERROR_NET_APCTL_WLAN_SWITCH_OFF;
         if (this.scanningBySsid && !this.scanQueued) {
             this.scanQueued = true;
             return 0;
@@ -263,6 +265,7 @@ export class sceNetApctl {
     @nativeFunction(0xA3E77E13, 150)
     @I32 sceNetApctlScanSSID2(@STRING ssid: string | null) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return Errors.ERROR_NET_APCTL_WLAN_SWITCH_OFF;
         if (ssid !== null && new TextEncoder().encode(ssid).length > 32) return Errors.ERROR_NET_APCTL_INVALID_SSID;
         if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
         this.scanningBySsid = true;
@@ -282,6 +285,17 @@ export class sceNetApctl {
     private findAccessPoints(ssid: string | null) {
         return this.context.config.wlanAccessPoints.filter(entry => ssid === null || entry.ssid === ssid)
             .sort((a, b) => b.strength - a.strength).slice(0, accessPointLimit);
+    }
+
+    onWlanUnavailable() {
+        const active = this.cancelOperation !== undefined || this.state !== State.Disconnected;
+        this.cancelOperation?.();
+        this.cancelOperation = undefined;
+        this.scanQueued = this.scanningBySsid = false;
+        this.scanResults = this.ssidResults = [];
+        this.connected = undefined;
+        this.context.netManager.leaveInfrastructure();
+        if (active) this.notify(State.Disconnected, Event.Error, Errors.ERROR_NET_APCTL_WLAN_SWITCH_OFF);
     }
 
     @nativeFunction(0x6BDDCB8C, 150)

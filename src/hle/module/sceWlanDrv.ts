@@ -7,11 +7,11 @@ export class sceWlanDrv {
 
 	@nativeFunction(0xD7763699, 150)
 	@BOOL sceWlanGetSwitchState() {
-		return true;
+		return this.context.netManager.wlanSwitch !== 0;
 	}
 
 	@nativeFunction(0x93440B11, 150)
-	@BOOL sceWlanDevIsPowerOn() { return this.sceWlanGetSwitchState(); }
+	@BOOL sceWlanDevIsPowerOn() { return this.context.netManager.wlanAvailable; }
 
 	@nativeFunction(0x0C622081, 150)
 	@I32 sceWlanGetEtherAddr(@U32 address: number) {

@@ -1,5 +1,7 @@
 import {create, Memory} from '../../src/core/memory';
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {EmulatorContext} from '../../src/emu/context';
+import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
@@ -43,6 +45,83 @@ describe('PSP motherboard models', () => {
                 assert.equal(call('sceSyscon_driver', 0x7EC5A957, 0), SceKernelErrors.ERROR_INVALID_POINTER);
                 assert.equal(call('sceSyscon_driver', 0xE7E87741, destination + 1), SceKernelErrors.ERROR_INVALID_POINTER);
                 assert.equal(modules.findByName('sceSyscon')?.getByNid(0x7EC5A957), undefined);
+            }
+        });
+
+        it(`applies Syscon WLAN changes to the radio and guest callbacks on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {config, netManager, threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const runTimers = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const thread = threadManager.create('Syscon WLAN', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const apctl = (nid: number, ...args: number[]) => call('sceNetApctl', nid, ...args);
+                const callback = 0x08830000, switchOut = callback + 0x100, powerOut = switchOut + 16, product = powerOut + 16;
+                const gp = 0x0883f000;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                thread.state.GP = gp;
+                assert.equal(syscon(0x50446BE5, callback, switchOut), 0);
+                assert.equal(syscon(0xD2C053E7, callback, powerOut), 0);
+                thread.state.GP = 0;
+                assert.equal(syscon(0x2D510164), 1);
+                assert.equal(call('sceWlanDrv', 0xD7763699), 1);
+                assert.equal(call('sceWlanDrv', 0x93440B11), 1);
+
+                config.wlanAccessPoints = [{ssid: 'Syscon test', bssid: Uint8Array.of(2, 1, 2, 3, 4, 5), channel: 6, strength: 90, security: 0}];
+                config.wlanProfiles[1] = 'Syscon test';
+                assert.equal(apctl(0xE2F91F9B, 0x1600, 0x30), 0);
+                assert.equal(apctl(0xCFB957C6, 1), 0);
+                runTimers(400000);
+                assert.equal(netManager.infrastructureActive, true);
+                assert.equal(syscon(0x0B51E34D, 0), 0xffffffff);
+                runTimers(1000);
+                assert.equal(syscon(0x2D510164), 0);
+                assert.equal(syscon(0xBDA16E46), 0);
+                assert.equal(call('sceWlanDrv', 0xD7763699), 0);
+                assert.equal(memory.lwu(switchOut), 0);
+                assert.equal(memory.lwu(switchOut + 4), gp);
+                assert.equal(memory.lwu(switchOut + 8), 1);
+                assert.equal(netManager.infrastructureActive, false);
+                assert.equal(apctl(0xE9B2E5E6), SceKernelErrors.ERROR_NET_APCTL_WLAN_SWITCH_OFF);
+                assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1600, 0x30, product), 0);
+                assert.equal(call('sceNetAdhocctl', 0x08FFF7A0), 0xffffffff);
+                assert.equal(syscon(0x0B51E34D, 0), 0);
+                runTimers(1000);
+                assert.equal(memory.lwu(switchOut + 8), 1);
+
+                assert.equal(syscon(0x0B51E34D, 0xff), 0);
+                assert.equal(syscon(0x2D510164), 1);
+                runTimers(1000);
+                assert.equal(memory.lwu(switchOut), 1);
+                assert.equal(memory.lwu(switchOut + 8), 2);
+                assert.equal(syscon(0x48448373, 0), 0);
+                runTimers(1000);
+                assert.equal(call('sceWlanDrv', 0x93440B11), 0);
+                assert.equal(syscon(0x7216917F), 0);
+                assert.equal(syscon(0xB5B06B81), 0);
+                assert.equal(memory.lwu(powerOut + 4), gp);
+                assert.equal(memory.lwu(powerOut + 8), 1);
+                assert.equal(syscon(0xF9193EC3, 0, 0), 0);
+                assert.equal(syscon(0x741110C5, 1), 0);
+                runTimers(1000);
+                assert.equal(syscon(0x7216917F), 1);
+                assert.equal(syscon(0x7016161C), 1);
+                assert.equal(memory.lwu(powerOut + 8), 1);
+                assert.equal(apctl(0xE9B2E5E6), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
             }
         });
 

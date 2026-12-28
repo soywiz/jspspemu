@@ -156,7 +156,12 @@ sceSuspendForKernel	0xEADB1BD7	Power lock and idle semantics unmodeled	User-libr
 sceSuspendForUser	0x090CCB3F	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSuspendForUser	0x3AEE7261	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSuspendForUser	0xEADB1BD7	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
+sceSyscon	0x0B51E34D	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0x2D510164	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0x48448373	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0x50446BE5	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0x7EC5A957	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0xD2C053E7	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE7E87741	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xFD5C58CB	Different firmware library	All three revisions resolve in sceSyscon_driver. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSysreg	0xE2A5D1EE	Different firmware library	The Tachyon revision resolves in sceSysreg_driver. PPSSPP maps the actual driver import into its private SystemCtrlHardware module.

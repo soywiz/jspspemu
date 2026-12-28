@@ -1,11 +1,23 @@
 import type {CpuState} from '../../core/cpu/cpu_core';
+import {InterruptHandler, PspInterrupts} from '../../core/interrupt';
 import {pspModelForMemory} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
+import {registerStateCallback} from '../../global/state_callback';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {CPUSTATE, I32, nativeFunction, PTR, U32} from '../utils';
+import {sceNetApctl} from './sceNetApctl';
+
+type WlanStatus = 'switch' | 'power';
+interface WlanCallback { address: number; argument: number; gp: number; }
 
 export class sceSyscon_driver {
+    private static readonly notifyWlan = registerStateCallback('syscon.notifyWlan',
+        ({driver, status, value}: {driver: sceSyscon_driver; status: WlanStatus; value: number}) => driver.interruptWlan(status, value));
+    private static readonly restoreCallbackGp = registerStateCallback('syscon.callbackGp', (gp: number, state: CpuState) => { state.GP = gp; });
+    private switchCallback?: WlanCallback;
+    private powerCallback?: WlanCallback;
+
     constructor(private context: EmulatorContext) { }
 
     @nativeFunction(0xFD5C58CB, 150)
@@ -19,6 +31,137 @@ export class sceSyscon_driver {
     @nativeFunction(0xE7E87741, 150)
     @I32 sceSysconGetPommelVersion(@PTR output: Stream | null) {
         return this.writeRevision(output, pspModelForMemory(this.context.memory).pommel);
+    }
+
+    @nativeFunction(0xBDA16E46, 150)
+    @nativeFunction(0x0D87AA65, 370)
+    @nativeFunction(0x072F7F9C, 380)
+    @nativeFunction(0xBDC8DF8E, 395)
+    @nativeFunction(0x893F44B1, 420)
+    @nativeFunction(0x9EB91538, 500)
+    @nativeFunction(0x939A6AAD, 570)
+    @nativeFunction(0x801A15E4, 600)
+    @nativeFunction(0xF3186284, 630)
+    @nativeFunction(0x2D510164, 660)
+    @I32 sceSysconGetWlanSwitch() { return this.context.netManager.wlanSwitch; }
+
+    @nativeFunction(0x0B51E34D, 600)
+    @I32 sceSysconSetWlanSwitch(@I32 value: number) {
+        const {netManager} = this.context;
+        const previous = netManager.wlanSwitchOverride ?? -1;
+        const {wlanSwitch, wlanAvailable} = netManager;
+        netManager.wlanSwitchOverride = (value << 24) >> 24;
+        this.updateRadio(wlanAvailable);
+        if (wlanSwitch !== netManager.wlanSwitch) this.notifyWlan('switch', netManager.wlanSwitch);
+        return previous;
+    }
+
+    @nativeFunction(0xF0ED3255, 150)
+    @nativeFunction(0x765F7E9B, 370)
+    @nativeFunction(0xCD8BB16F, 380)
+    @nativeFunction(0x12DE9052, 395)
+    @nativeFunction(0xB6795F04, 420)
+    @nativeFunction(0x1E68A8D8, 500)
+    @nativeFunction(0x9DC9BF55, 570)
+    @nativeFunction(0xB757C11D, 600)
+    @nativeFunction(0x741110C5, 630)
+    @nativeFunction(0x48448373, 660)
+    @I32 sceSysconCtrlWlanPower(@I32 value: number) {
+        const {netManager} = this.context;
+        const {wlanAvailable} = netManager;
+        const power = ((value << 24) >> 24) !== 0;
+        const changed = (netManager.wlanPower !== false) !== power;
+        netManager.wlanPower = power;
+        this.updateRadio(wlanAvailable);
+        if (changed) this.notifyWlan('power', Number(power));
+        return 0;
+    }
+
+    @nativeFunction(0x7016161C, 150)
+    @nativeFunction(0x80B88F0C, 370)
+    @nativeFunction(0x64DD8ABB, 380)
+    @nativeFunction(0x18CAFA4C, 395)
+    @nativeFunction(0x536563D4, 420)
+    @nativeFunction(0xBEDA2264, 500)
+    @nativeFunction(0x54312C75, 570)
+    @nativeFunction(0xA2840D70, 600)
+    @nativeFunction(0xE42768B0, 630)
+    @nativeFunction(0x7216917F, 660)
+    @nativeFunction(0xEC37C549, 150)
+    @nativeFunction(0x9BC95744, 370)
+    @nativeFunction(0x1D384B31, 380)
+    @nativeFunction(0x363EF26A, 395)
+    @nativeFunction(0x11B36192, 420)
+    @nativeFunction(0x42E443D6, 500)
+    @nativeFunction(0x774183BA, 570)
+    @nativeFunction(0xBB56F7CD, 600)
+    @nativeFunction(0xB0151DFD, 630)
+    @nativeFunction(0xB5B06B81, 660)
+    @I32 sceSysconGetWlanPowerStatus() { return Number(this.context.netManager.wlanPower !== false); }
+
+    @nativeFunction(0x53072985, 150)
+    @nativeFunction(0x483D6DBC, 370)
+    @nativeFunction(0x74E32754, 380)
+    @nativeFunction(0x5CF32EC9, 395)
+    @nativeFunction(0xCE22E797, 420)
+    @nativeFunction(0x07658618, 500)
+    @nativeFunction(0x16EB7C7F, 570)
+    @nativeFunction(0xFDEA1FB6, 600)
+    @nativeFunction(0xF1D75F96, 630)
+    @nativeFunction(0x50446BE5, 660)
+    @I32 sceSysconSetWlanSwitchCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setWlanCallback('switch', address, argument, state.GP);
+    }
+
+    @nativeFunction(0xF9193EC3, 150)
+    @nativeFunction(0x303B9A4F, 370)
+    @nativeFunction(0x9F3D1E76, 380)
+    @nativeFunction(0x10FAC159, 395)
+    @nativeFunction(0xCFF4A714, 420)
+    @nativeFunction(0x6F2E9B31, 500)
+    @nativeFunction(0x819AF4F1, 570)
+    @nativeFunction(0xE5087D50, 600)
+    @nativeFunction(0x3FD3C02D, 630)
+    @nativeFunction(0xD2C053E7, 660)
+    @I32 sceSysconSetWlanPowerCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setWlanCallback('power', address, argument, state.GP);
+    }
+
+    private setWlanCallback(status: WlanStatus, address: number, argument: number, gp: number) {
+        if (address && ((address & 3) || !this.context.memory.isValidRange(address, 4))) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const callback = address ? {address, argument, gp} : undefined;
+        if (status === 'switch') this.switchCallback = callback;
+        else this.powerCallback = callback;
+        return 0;
+    }
+
+    private updateRadio(wasAvailable: boolean) {
+        const {adhocControl, moduleManager, netManager} = this.context;
+        if (!wasAvailable || netManager.wlanAvailable) return;
+        if (adhocControl) adhocControl.onWlanUnavailable();
+        else netManager.leaveAdhocGroup();
+        const apctl = moduleManager.initializedModules.includes('sceNetApctl') ?
+            moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl) : undefined;
+        if (apctl) apctl.onWlanUnavailable();
+        else netManager.leaveInfrastructure();
+    }
+
+    private notifyWlan(status: WlanStatus, value: number) {
+        if (status === 'switch' ? this.switchCallback : this.powerCallback) {
+            this.context.threadManager.clock.schedule(0, sceSyscon_driver.notifyWlan({driver: this, status, value}));
+        }
+    }
+
+    private interruptWlan(status: WlanStatus, value: number) {
+        const callback = status === 'switch' ? this.switchCallback : this.powerCallback;
+        if (!callback) return;
+        const handler = new InterruptHandler(0, PspInterrupts.PSP_GPIO_INT);
+        handler.address = callback.address;
+        handler.argument = callback.argument;
+        handler.firstArgument = value;
+        handler.prepare = sceSyscon_driver.restoreCallbackGp(callback.gp);
+        handler.enabled = true;
+        this.context.interruptManager.enqueue(handler);
     }
 
     private writeRevision(output: Stream | null, revision: number) {

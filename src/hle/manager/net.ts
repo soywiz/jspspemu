@@ -48,7 +48,7 @@ export class NetManager {
 	private creating = false;
 
 	private transport() {
-		if (!NetManager.adhocFactory) return;
+		if (!this.wlanAvailable || !NetManager.adhocFactory) return;
 		let transport = transports.get(this);
 		if (!transport) {
 			transport = NetManager.adhocFactory({
@@ -66,6 +66,10 @@ export class NetManager {
 	}
 
 	inet?: sceNetInet;
+	wlanSwitchOverride = -1;
+	wlanPower = true;
+	get wlanSwitch() { return this.wlanSwitchOverride >= 0 ? this.wlanSwitchOverride : 1; }
+	get wlanAvailable() { return !!this.wlanSwitch && this.wlanPower !== false; }
 	infrastructureActive = false;
 	lan?: InetLan;
 	adhocGroup?: string;
@@ -210,7 +214,7 @@ export class NetManager {
 	}
 
 	connectOnce() {
-		if (this.adhocGroup === undefined || this.cancelDiscovery || this.relayPaused || this.ws || this.reconnectTimer !== undefined) return;
+		if (!this.wlanAvailable || this.adhocGroup === undefined || this.cancelDiscovery || this.relayPaused || this.ws || this.reconnectTimer !== undefined) return;
 		const transport = this.transport();
 		if (transport && this.adhocNetwork) return transport.join(this.adhocNetwork, this.creating, this.joinByName);
 		const params = new URLSearchParams({
@@ -271,7 +275,7 @@ export class NetManager {
 	}
 
 	private openRelay(params: URLSearchParams) {
-		if (typeof location === 'undefined' || !location.host || typeof WebSocket === 'undefined') return;
+		if (!this.wlanAvailable || typeof location === 'undefined' || !location.host || typeof WebSocket === 'undefined') return;
 		const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 		return new WebSocket(`${protocol}//${location.host}/adhoc?${params}`, 'adhoc');
 	}
@@ -311,6 +315,7 @@ export class NetManager {
 	}
 
 	send(port: number, type: string, toMac: Uint8Array, data: Uint8Array, sourcePort?: number) {
+		if (!this.wlanAvailable) return;
 		this.connectOnce();
 		const transport = transports.get(this);
 		if (transport && !this.relayPaused && !this.cancelDiscovery && this.adhocGroup !== undefined) {

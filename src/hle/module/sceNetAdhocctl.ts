@@ -60,6 +60,7 @@ export class sceNetAdhocctl {
 
     enterDiscovery(wakeOnLan: boolean, afterSleep?: () => void) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return -1;
         if (this.transitioning || !this.disconnected) return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         this.clearIdleDisconnect();
         this.scheduleTransition(1000, () => {
@@ -334,6 +335,20 @@ export class sceNetAdhocctl {
         this.gameModeData.stop();
     }
 
+    onWlanUnavailable() {
+        const active = this.transitioning || !this.disconnected;
+        this.cancelTransition();
+        this.clearIdleDisconnect();
+        this.clearKernelDiscovery();
+        this.cancelScan?.();
+        this.cancelScan = undefined;
+        this.scannedNetworks = [];
+        this.clearGameMode();
+        this.context.netManager.leaveAdhocGroup();
+        this.state = State.Disconnected;
+        if (active) this.notify(Event.Error, SceKernelErrors.ERROR_NET_ADHOCCTL_WLAN_SWITCH_OFF);
+    }
+
     @nativeFunction(0x08FFF7A0, 150)
     @I32 sceNetAdhocctlScan() {
         const error = this.requestError();
@@ -559,6 +574,7 @@ export class sceNetAdhocctl {
 
     private requestError() {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return -1;
         if (this.transitioning || this.state === State.Discover || this.state === State.WakeOnLan) {
             return SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY;
         }
