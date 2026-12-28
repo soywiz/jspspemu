@@ -63,6 +63,34 @@ export class sceWlanDrv_driver {
 		return this.gameMode?.getMemberId(mac.readBytes(6)) ?? -1;
 	}
 
+	@nativeFunction(0xB4D7CB74, 100)
+	@nativeFunction(0x12CAE6BA, 370)
+	@nativeFunction(0x9745FA20, 380)
+	@nativeFunction(0x0D09CD08, 395)
+	@nativeFunction(0x88052050, 420)
+	@nativeFunction(0xE67AD7A2, 500)
+	@nativeFunction(0xF7718A36, 570)
+	@nativeFunction(0x366CCF1D, 600)
+	@nativeFunction(0x233AE2A1, 630)
+	@nativeFunction(0xEEC2F8AB, 660)
+	@I32 sceWlanGPSend(@I32 _unused: number, @PTR buffer: Stream | null, @I32 length: number) {
+		return this.gameMode?.sendDriverFrame(buffer, length) ?? SceKernelErrors.ERROR_WLAN_NOT_IN_GAMEMODE;
+	}
+
+	@nativeFunction(0xA447103A, 100)
+	@nativeFunction(0xEA4F9C43, 370)
+	@nativeFunction(0xDF8D1B04, 380)
+	@nativeFunction(0xF97574AD, 395)
+	@nativeFunction(0xB73CEA40, 420)
+	@nativeFunction(0xCB89954F, 500)
+	@nativeFunction(0xBD4CFF28, 570)
+	@nativeFunction(0x45F6A2B1, 600)
+	@nativeFunction(0xCE05454D, 630)
+	@nativeFunction(0x04DBA413, 660)
+	@I32 sceWlanGPRecv(@I32 id: number, @PTR buffer: Stream | null, @I32 length: number, @PTR info: Stream | null) {
+		return this.gameMode?.receiveDriverFrame(id, buffer, length, info) ?? SceKernelErrors.ERROR_WLAN_NOT_IN_GAMEMODE;
+	}
+
 	@nativeFunction(0xEB3235B5, 200)
 	@nativeFunction(0x98319D9B, 370)
 	@nativeFunction(0x1D3B8C36, 380)

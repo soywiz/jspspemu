@@ -1,6 +1,6 @@
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
-import {NetManager} from '../../src/hle/manager/net';
+import {NetManager, type AdhocEndpoint} from '../../src/hle/manager/net';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -44,6 +44,81 @@ describe('PSP ad hoc control driver imports', () => {
                 assert.equal(memory.lwu(info + 4), 700);
             } finally {
                 emulator.stop();
+            }
+        });
+
+        it(`exchanges WLAN driver Game Mode packets between two guest consoles on the ${backend}`, () => {
+            const factory = NetManager.adhocFactory;
+            const endpoints = new Set<AdhocEndpoint>();
+            NetManager.adhocFactory = endpoint => {
+                endpoints.add(endpoint);
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {},
+                    send(packet) {
+                        for (const peer of endpoints) {
+                            if (peer !== endpoint) peer.packet({...packet, payload: packet.payload.slice()});
+                        }
+                    },
+                    close() { endpoints.delete(endpoint); },
+                };
+            };
+            const consoles = [new Emulator(), new Emulator()];
+            const resume: (() => void)[] = [];
+            try {
+                const [host, client] = consoles.map(emulator => {
+                    emulator.interpreted = interpreted;
+                    emulator.start();
+                    const {netManager, threadManager} = emulator.context;
+                    resume.push(threadManager.pauseForSnapshot());
+                    threadManager.clock.leaveIdle();
+                    const thread = threadManager.create('WLAN Game Mode', 0, 0x20, 0x2000);
+                    const {memory, call, modules} = syscallFixture(interpreted, emulator.context, thread.state);
+                    modules.getByName('sceNetAdhocctl');
+                    return {clock: threadManager.clock, netManager, memory, call, game: emulator.context.adhocControl!.gameModeData};
+                });
+                const data = 0x08830000, received = data + 0x100, info = data + 0x200;
+                const driver = 'sceWlanDrv_driver', library = 'sceWlanDrv_lib';
+                const send = 0xEEC2F8AB, receive = 0x04DBA413;
+                const unavailable = 0x80410D14;
+                assert.equal(host.call(driver, send, 0, data, 4), unavailable);
+                assert.equal(client.call(driver, receive, 0, received, 8, info), unavailable);
+                const roster = [host.netManager.mac, client.netManager.mac];
+                const group = {group: 'WLAN', bssid: roster[0], channel: 1, mode: 1};
+                for (const peer of [host, client]) {
+                    peer.netManager.joinAdhocGroup(group.group, group, false);
+                    peer.game.start(roster);
+                }
+                client.memory.sw(info, 16);
+                client.memory.memset(received, 0xa5, 9);
+                assert.equal(client.call(driver, receive, 0, received, 8, info), 0);
+                assert.equal(client.memory.lwu(info + 4), 0);
+                assert.equal(client.memory.lwu(received), 0);
+                assert.equal(client.memory.lbu(received + 8), 0xa5);
+                assert.equal(client.call(driver, receive, 2, received, 8, info), SceKernelErrors.ERROR_WLAN_BAD_PARAMS);
+                assert.equal(host.call(driver, send, 0, data, 257), SceKernelErrors.ERROR_WLAN_BAD_PARAMS);
+
+                host.memory.sw(data, 0x76543210);
+                assert.equal(host.call(driver, send, 0, data, 4), 0);
+                // One slot samples the outgoing image and the next delivers it to the other console.
+                client.clock.advanceMicroseconds(42000);
+                for (let slot = 0; slot < 2; slot++) {
+                    host.clock.advanceMicroseconds(13300);
+                    while (host.clock.runDue()) { }
+                }
+                assert.equal(client.call(library, 0xA447103A, 0, received, 8, info), 0);
+                assert.equal(client.memory.lwu(received), 0x76543210);
+                assert.equal(client.memory.lwu(received + 4), 0);
+                assert.equal(client.memory.lbu(received + 8), 0xa5);
+                assert.equal(client.memory.lwu(info), 16);
+                assert.equal(client.memory.lwu(info + 4), 1);
+                assert.ok(client.memory.lwu(info + 8) >= 42000);
+                assert.equal(client.call(driver, receive, 0, received, 4, 0), 0);
+                client.game.stop();
+                assert.equal(client.call(driver, receive, 0, received, 8, info), unavailable);
+            } finally {
+                consoles.forEach(emulator => emulator.stop());
+                resume.forEach(restore => restore());
+                NetManager.adhocFactory = factory;
             }
         });
 

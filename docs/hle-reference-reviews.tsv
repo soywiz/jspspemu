@@ -291,15 +291,19 @@ sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations retur
 sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
 sceVideocodec	0x745A7B7A	Reference placeholder	The pinned HLE implementations do not configure the caller-supplied memory fields.
 sceVideocodec	0x893B32B1	Reference placeholder	PPSSPP documents the mode-1 Media Engine operation but leaves it unimplemented. Jpcsp returns success without applying a mode.
+sceWlan	0x04DBA413	Different firmware library	The 6.60 Game Mode receive export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0x2519EAA7	Reference placeholder	Firmware exports the drop decision in sceWlanDrv_driver. Jpcsp always returns false regardless of the configured rate.
 sceWlan	0x325F7172	Different firmware library	The drop-rate setter resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x5E7C8D94	Different firmware library	The Game Mode query resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
 sceWlan	0x5ED4049A	Different firmware library	The original Game Mode peer lookup resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
 sceWlan	0x93440B11	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
+sceWlan	0xA447103A	Different firmware library	The original Game Mode receive export resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
+sceWlan	0xB4D7CB74	Different firmware library	The original Game Mode send export resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
 sceWlan	0xB6A9700D	Different firmware library	The drop-rate getter resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0xD7763699	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0xED79DCD4	Different firmware library	The 6.60 Game Mode peer lookup resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
+sceWlan	0xEEC2F8AB	Different firmware library	The 6.60 Game Mode send export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 SysMemForKernel	0xC2460DD5	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SysMemForKernel	0xF91FE6AA	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SystemCtrlForKernel	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.

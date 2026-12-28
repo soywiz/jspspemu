@@ -5,6 +5,7 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 
 export const ADHOC_GAME_MODE_PORT = 0x8000;
 const gameModeUpdateInterval = 13300;
+const driverImageSize = 256;
 const broadcast = new Uint8Array(6);
 
 interface Replica {
@@ -13,8 +14,15 @@ interface Replica {
     timestamp: number;
 }
 
+interface RadioImage {
+    snapshot: Uint8Array;
+    pending?: Uint8Array;
+}
+
 export class AdhocGameModeData {
-    private master?: {buffer: Stream, snapshot: Uint8Array, pending?: Uint8Array};
+    private master?: RadioImage & {buffer: Stream};
+    private driverImage?: RadioImage;
+    private driverFrames?: {data: Uint8Array, timestamp: number}[];
     private readonly replicas = new Map<number, Replica>();
     private memberIds = new Map<string, number>();
     private listener?: Cancelable;
@@ -32,17 +40,24 @@ export class AdhocGameModeData {
         this.listener = this.context.netManager.onmessage(ADHOC_GAME_MODE_PORT).add(packet => {
             if (packet.type !== 'GameModeData') return;
             const member = this.getMemberId(packet.mac);
-            const replica = member === undefined ? undefined : this.replicas.get(member);
+            if (member === undefined) return;
+            const timestamp = Math.floor(this.context.threadManager.clock.eventMicroseconds);
+            this.recordDriverFrame(member, packet.payload, timestamp);
+            const replica = this.replicas.get(member);
             if (!replica) return;
             replica.latest = packet.payload;
-            replica.timestamp = Math.floor(this.context.threadManager.clock.eventMicroseconds);
+            replica.timestamp = timestamp;
         });
     }
 
     stop() {
         this.listener?.cancel();
         this.listener = undefined;
+        this.driverImage = undefined;
+        this.driverFrames = undefined;
         this.deleteMaster();
+        this.cancelSend?.();
+        this.cancelSend = undefined;
         this.replicas.clear();
         this.memberIds.clear();
     }
@@ -52,8 +67,9 @@ export class AdhocGameModeData {
         if (!size) return Errors.ERROR_NET_ADHOC_INVALID_DATA_LENGTH;
         if (!buffer || size < 0 || buffer.available < size) return Errors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         if (this.master) return Errors.ERROR_NET_ADHOC_GAME_MODE_ALREADY_CREATED;
+        this.driverImage = undefined;
         this.master = {buffer, snapshot: buffer.slice().readBytes(size).slice()};
-        this.scheduleSend();
+        if (!this.cancelSend) this.scheduleSend();
         return 0;
     }
 
@@ -82,7 +98,7 @@ export class AdhocGameModeData {
     private scheduleSend() {
         this.cancelSend = this.context.threadManager.clock.schedule(gameModeUpdateInterval, () => {
             this.cancelSend = undefined;
-            const master = this.master;
+            const master = this.master ?? this.driverImage;
             if (!master) return;
             // The packet sampled for this radio slot goes out on the next slot.
             // Each peer's echo therefore crosses a queue in both directions.
@@ -94,6 +110,45 @@ export class AdhocGameModeData {
             }
             this.scheduleSend();
         });
+    }
+
+    sendDriverFrame(buffer: Stream | null, length: number) {
+        if (!this.active) return Errors.ERROR_WLAN_NOT_IN_GAMEMODE;
+        const capacity = Math.min(this.master?.snapshot.length ?? driverImageSize, driverImageSize);
+        if (length < 0 || length > capacity || length > (buffer?.available ?? 0)) return Errors.ERROR_WLAN_BAD_PARAMS;
+        const local = this.getMemberId(this.context.netManager.mac);
+        if (local === undefined) return -1;
+
+        const image = this.master ?? (this.driverImage ??= {snapshot: new Uint8Array(driverImageSize)});
+        if (length) image.snapshot.set(buffer!.readBytes(length));
+        this.recordDriverFrame(local, image.snapshot, Math.floor(this.context.threadManager.clock.eventMicroseconds));
+        if (!this.cancelSend) this.scheduleSend();
+        return 0;
+    }
+
+    private recordDriverFrame(id: number, data: Uint8Array, timestamp: number) {
+        const frames = this.driverFrames ??= [];
+        const frame = frames[id] ??= {data: new Uint8Array(driverImageSize), timestamp: 0};
+        frame.data.set(data.subarray(0, driverImageSize));
+        frame.timestamp = timestamp;
+    }
+
+    receiveDriverFrame(id: number, buffer: Stream | null, length: number, information: Stream | null) {
+        if (!this.active) return Errors.ERROR_WLAN_NOT_IN_GAMEMODE;
+        if (id < 0 || id >= this.memberIds.size || length < 0 || length > driverImageSize || length > (buffer?.available ?? 0)) {
+            return Errors.ERROR_WLAN_BAD_PARAMS;
+        }
+        const frame = this.driverFrames?.[id];
+        if (length) buffer!.writeBytes(frame ? frame.data.subarray(0, length) : new Uint8Array(length));
+        if (information && information.available >= 4) {
+            const size = Math.min(information.available, information.readUInt32());
+            if (size >= 8) information.writeUInt32(Number(frame !== undefined));
+            if (size >= 16) {
+                const timestamp = frame?.timestamp ?? 0;
+                information.writeUInt32(timestamp).writeUInt32(Math.floor(timestamp / 0x100000000));
+            }
+        }
+        return 0;
     }
 
     createReplica(mac: Stream | null, buffer: Stream | null, size: number) {
