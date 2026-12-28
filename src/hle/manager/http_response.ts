@@ -16,6 +16,7 @@ export interface HttpResponse {
     headers: Uint8Array;
     contentLength?: number;
     location?: string;
+    setCookies?: string[];
     persistent: boolean;
     mode: 'complete' | 'fixed' | 'close' | 'chunked';
     remaining: number;
@@ -100,7 +101,7 @@ export async function readHttpResponse(input: HttpInput, head: boolean, receive:
         const persistent = mode !== 'close' && !connection.includes('close') &&
             (statusParts?.[1] === '1' || connection.includes('keep-alive'));
         return {
-            status, headers: raw, contentLength, location: fields.get('location')?.[0], mode, persistent,
+            status, headers: raw, contentLength, location: fields.get('location')?.[0], setCookies: fields.get('set-cookie'), mode, persistent,
             remaining: contentLength ?? 0, chunkEndPending: false,
         };
     }

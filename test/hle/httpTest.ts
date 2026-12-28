@@ -46,6 +46,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
                 const template = http(0x9B1F1F36, 0, 1, 0);
                 const connection = http(0xCDF8ECB9, template, url, 0);
+                assert.equal(http(0x0DAFA58F, connection), 0);
                 const createRequest = (target: string, method = 0, length = 0, parent = connection) => {
                     memory.getPointerStream(path, 256)!.writeStringz(target);
                     const id = http(0x47347B50, parent, method, path, 0, length, 0);
@@ -76,7 +77,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 const request = await receive(peer);
                 assert.ok(request.startsWith('GET /hello?q=1 HTTP/1.1\r\n'));
                 assert.ok(request.toLowerCase().includes('\r\nhost: 127.0.0.1:8080\r\n'));
-                const headers = 'HTTP/1.1 200 OK\r\nContent-Length: 6\r\nX-PSP: ready\r\n\r\n';
+                const headers = 'HTTP/1.1 200 OK\r\nContent-Length: 6\r\nX-PSP: ready\r\nSet-Cookie: saved=state\r\n\r\n';
                 reply(peer, headers.slice(0, -2));
                 await waitAsync(0);
                 assert.ok(client.waitingPromise, 'A partial header must keep SendRequest waiting');
@@ -104,6 +105,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(memory.getPointerStream(output, 4)!.readString(4), 'llo!');
                 assert.equal(http(0xEDEEB999, get, output, 6), 0);
 
+                context.http!.stop();
                 decodeState(checkpoint, bindings, 'http').restore();
                 assert.equal(http(0xDB266CCF, get, output, output + 4), 0);
                 assert.equal(memory.lwu(output), headerAddress);
@@ -119,10 +121,14 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(http(0x0809C831, connection), 0);
                 http(0xBB70706F, redirected, 0, 0);
                 const source = await accept();
-                assert.ok((await receive(source)).startsWith('GET /redirect HTTP/1.1\r\n'));
-                reply(source, 'HTTP/1.1 302 Found\r\nLocation: /chunked\r\nContent-Length: 0\r\n\r\n');
+                const redirectRequest = await receive(source);
+                assert.ok(redirectRequest.startsWith('GET /redirect HTTP/1.1\r\n'));
+                assert.ok(redirectRequest.includes('\r\nCookie: saved=state\r\n'));
+                reply(source, 'HTTP/1.1 302 Found\r\nLocation: /chunked\r\nContent-Length: 0\r\nSet-Cookie: follow=only; Path=/chunked\r\n\r\n');
                 const target = await accept();
-                assert.ok((await receive(target)).startsWith('GET /chunked HTTP/1.1\r\n'));
+                const redirectTarget = await receive(target);
+                assert.ok(redirectTarget.startsWith('GET /chunked HTTP/1.1\r\n'));
+                assert.ok(redirectTarget.includes('\r\nCookie: follow=only; saved=state\r\n'));
                 reply(target, 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nAB\r\n3;opt=x\r\nCDE\r\n0\r\nX-Trailer: ok\r\n\r\n');
                 assert.equal(await settle(client), 0);
                 assert.equal(http(0x0282A3BD, redirected, output), Errors.ERROR_HTTP_NO_CONTENT_LENGTH);

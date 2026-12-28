@@ -1,8 +1,10 @@
+import type {SerializedCookieJar} from 'tough-cookie';
 import {EmulatorContext} from "../../emu/context";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import {httpCookieHeader, receiveHttpCookies} from "../manager/http_cookies";
 import {httpFieldName, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
@@ -40,6 +42,7 @@ interface HttpSettings {
     connectTimeout?: number;
     sendTimeout?: number;
     recvTimeout?: number;
+    cookies?: boolean;
     proxy?: HttpProxy;
 }
 
@@ -94,6 +97,7 @@ interface HttpMessage {
     payload?: Uint8Array;
     keepAlive: boolean;
     includePrivateHeaders: boolean;
+    cookieHeader?: string;
     proxy?: HttpProxy;
 }
 
@@ -102,6 +106,7 @@ const operations = new WeakMap<HttpRequest, HttpOperation>();
 
 export class sceHttp {
     private initialized = false;
+    private cookieJar?: SerializedCookieJar;
     private readonly objects = new Map<number, HttpObject>();
     private idleSockets?: Map<number, {origin: string; proxy?: HttpProxy; client: InetTcpClient}>;
 
@@ -126,6 +131,7 @@ export class sceHttp {
         }
         for (const connectionId of this.idleSockets?.keys() ?? []) this.closeIdleSocket(connectionId);
         this.objects.clear();
+        this.cookieJar = undefined;
         this.initialized = false;
     }
 
@@ -221,6 +227,21 @@ export class sceHttp {
         object.redirect = enabled;
         return 0;
     }
+
+    @nativeFunction(0x0DAFA58F, 150)
+    @I32 sceHttpEnableCookie(@I32 id: number) { return this.setCookies(id, true); }
+
+    @nativeFunction(0x0B12ABFB, 150)
+    @I32 sceHttpDisableCookie(@I32 id: number) { return this.setCookies(id, false); }
+
+    private setCookies(id: number, enabled: boolean) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        object.cookies = enabled;
+        return 0;
+    }
+
+    private cookieTime() { return new Date(this.context.rtc.getCurrentUnixMicroseconds() / 1000); }
 
     @nativeFunction(0x78A0D3EC, 150)
     @I32 sceHttpEnableKeepAlive(@I32 id: number) { return this.setKeepAlive(id, true); }
@@ -515,7 +536,8 @@ export class sceHttp {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
             const proxy = manualProxy(connection);
             const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
-            const message = {url, method, payload, keepAlive, includePrivateHeaders, proxy};
+            const cookieHeader = connection.cookies ? httpCookieHeader(this.cookieJar, url, this.cookieTime()) : undefined;
+            const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
             const idle = this.takeIdleSocket(request.connectionId);
             let client: InetTcpClient | undefined;
             if (idle) {
@@ -534,6 +556,9 @@ export class sceHttp {
             }
             const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
+            if (connection.cookies && response.setCookies?.length) {
+                this.cookieJar = receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
+            }
             if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
                 request.input = input;
                 request.response = response;
@@ -700,7 +725,7 @@ function manualProxy(settings: HttpSettings) {
     return proxy?.enabled && proxy.mode === 1 ? proxy : undefined;
 }
 
-function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, proxy}: HttpMessage) {
+function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage) {
     const version = request.version === 0 ? '1.0' : '1.1';
     const connection = keepAlive ? 'keep-alive' : 'close';
     const target = `${proxy ? url.origin : ''}${url.pathname}${url.search}`;
@@ -710,6 +735,7 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
         if (!proxy && name === 'proxy-authorization') continue;
         for (const value of values) header += `${name}: ${value}\r\n`;
     }
+    if (cookieHeader && (!includePrivateHeaders || !request.headers.has('cookie'))) header += `Cookie: ${cookieHeader}\r\n`;
     const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';

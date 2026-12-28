@@ -67,8 +67,8 @@ sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback r
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
 sceHprm_driver	0xDC895B2B	Reference placeholder	Both pinned handlers change no remote controller state.
 sceHttp	0x0809C831	Verified local behavior	The guest option enables bounded HTTP redirects on a template or connection. The guest regression follows a real Location response over the virtual TCP stack.
-sceHttp	0x0B12ABFB	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
-sceHttp	0x0DAFA58F	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
+sceHttp	0x0B12ABFB	Verified local behavior	Disables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests confirm that re-enabling preserves the earlier session cookies.
+sceHttp	0x0DAFA58F	Verified local behavior	Enables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests verify domain and path scope, expiration on the PSP clock, redirects, and save-state restoration.
 sceHttp	0x1A0EBB69	Verified local behavior	The guest option stops redirect following and exposes the original status and response headers.
 sceHttp	0x267618F4	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
 sceHttp	0x2A6C3296	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.

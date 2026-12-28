@@ -35,6 +35,7 @@
     "jpeg-js": "0.4.4",
     "lzma-wasm": "1.0.7",
     "nostr-tools": "2.27.0",
+    "tough-cookie": "6.1.1",
     "typescript": "7.0.2",
     "ws": "8.23.2"
   },
