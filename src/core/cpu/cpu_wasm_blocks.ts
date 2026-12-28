@@ -3,7 +3,7 @@ import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../me
 import {type CpuState, type FunctionInfo, VCondition, VFPU_CTRL} from './cpu_core';
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
-import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
+import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation} from './cpu_vfpu';
 import {reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
@@ -59,6 +59,10 @@ function float64Constant(value: number) {
 }
 const scalarMinNormal = float64Constant(2 ** -126);
 const scalarMaxFinite = float64Constant((2 - 2 ** -23) * 2 ** 127);
+const vectorWeightConstants = Array.from({length: 16}, (_, bits) => {
+    const magnitude = vfpuPrefixConstant(bits & 3, (bits >>> 2) & 1);
+    return float64Constant(Math.fround(bits & 8 ? -magnitude : magnitude));
+});
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
@@ -1135,8 +1139,9 @@ class BlockEmitter {
         const minMax = name === 'vmin' || name === 'vmax';
         const setCompare = vectorSetComparisons.has(name);
         const compare = name === 'vcmp';
+        const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', toFloat = name === 'vi2f';
-        const readsLaneBits = sign || arithmetic || minMax || setCompare || move || toFloat;
+        const readsLaneBits = sign || arithmetic || minMax || setCompare || sum || move || toFloat;
         if (!readsLaneBits && !compare && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1145,7 +1150,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if (!compare && ((!arithmetic && !setCompare && (d & 0x55)) || (d && !readsLaneBits))) return;
+        if (!compare && ((!arithmetic && !setCompare && !sum && (d & 0x55)) || (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1162,7 +1167,7 @@ class BlockEmitter {
         const consumerFallback = compare ? transfer(Transfer.Compare, op.PC, constant(op.instruction.IDATA)) : call(op);
         const fallback = [...prefixes.flatMap(call), ...consumerFallback];
         const fast = compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
-            setCompare ? this.vectorSetCompare(op, s, t, d) :
+            setCompare ? this.vectorSetCompare(op, s, t, d) : sum ? this.vectorSum(op, fallback, s, t, d) :
             move ? this.vectorMove(op, s, d) : toFloat ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
@@ -1193,12 +1198,46 @@ class BlockEmitter {
                 if (lane) code.push(Op.F64Add);
             }
         }
+        return this.writeNormalDot(code, VD, fallback);
+    }
+
+    private vectorSum(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        if (destination & 0x100) return [];
+        const average = di.type.name === 'vavg';
+        // The hardware forces T to constants. VFAD keeps its absolute bits,
+        // whereas VAVG uses them to select the scale for the vector width.
+        const weights = average ? (target & ~0xfff) | vfpuAverageWeights[size] : (target & ~0xff) | 0xf055;
+        const input = getVectorRegs(VS, size);
+        const code: number[] = [];
+        for (let lane = 0; lane < VectorSize.Quad; lane++) {
+            const bits = this.vectorLaneBits(input, source, lane);
+            if (!bits) continue;
+            const sum = code.length > 0;
+            const swizzle = (weights >>> (lane * 2)) & 3;
+            const extended = (weights >>> (8 + lane)) & 1;
+            const negate = (weights >>> (16 + lane)) & 1;
+            const weight = swizzle | (extended << 2) | (negate << 3);
+            code.push(...this.floatFromVectorBits(bits, false), Op.F64PromoteF32);
+            if (weight === 9) code.push(Op.F64Neg);
+            else if (weight !== 1) code.push(...vectorWeightConstants[weight], Op.F64Mul);
+            if (sum) code.push(Op.F64Add);
+        }
+        if (!code.length) return this.write(vfpuBase + VD, constant(0));
+        return this.writeNormalDot(code, VD, fallback, destination & 3);
+    }
+
+    private writeNormalDot(code: number[], destination: number, fallback: number[], saturation = 0) {
         // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
         // exponent in one unsigned comparison. Leave overlapping inputs intact
         // until we know the PSP cancellation and exception helper isn't needed.
         const result = this.firstFloatLocal;
+        const value = [...get(result), Op.F32DemoteF64];
+        const store = saturation ? this.write(vfpuBase + destination,
+            [...value, Op.I32ReinterpretF32, ...this.saturateVectorLane(saturation)]) :
+            this.write(vfpuBase + destination, value, Op.F32Store);
         code.push(Op.LocalTee, result, ...normalDotResult,
-            Op.If, voidType, ...this.write(vfpuBase + VD, [...get(result), Op.F32DemoteF64], Op.F32Store),
+            Op.If, voidType, ...store,
             Op.Else, ...fallback, Op.End);
         return code;
     }
@@ -1452,6 +1491,7 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                case 'vfad': case 'vavg': fast = this.vectorSum(di, fallback); break;
                 case 'vcrsp.t': case 'vqmul': {
                     if (op === 'vqmul' && di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
                     fast = op === 'vcrsp.t' ? this.vectorCross(di, fallback) : this.vectorQuaternion(di, fallback);
@@ -1702,7 +1742,7 @@ class BlockEmitter {
                 case 'vslt': case 'vsge': case 'vscmp':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
-                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
+                case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
                 case 'vrot': case 'vrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
                 case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
                 case 'vexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;

@@ -20,7 +20,7 @@ import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
     vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
-    VfpuPrecision, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
+    VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -2063,8 +2063,6 @@ export class CpuState extends Instruction {
     int_vtfm3() { this.interpretVfpuTransform(VectorSize.Triple); }
     int_vtfm4() { this.interpretVfpuTransform(VectorSize.Quad); }
 
-    private static readonly averageWeights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa];
-
     vfpuSum(destination: number, source: number, size: VectorSize, average: boolean) {
         if (!average && this.fastVfpuWithoutPrefixes) {
             const regs = getVectorRegs(source, size), floats = this.vfpr;
@@ -2081,7 +2079,7 @@ export class CpuState extends Instruction {
         this.readVfpuScratch(values, source, size, this.vpfxs);
         // The T prefix uses one, one half, one third or one quarter as a weight per lane.
         this.readVfpuScratch(factors, source, size, this.vpfxt,
-            average ? 0xfff : 0xff, average ? CpuState.averageWeights[size] : 0xf055);
+            average ? 0xfff : 0xff, average ? vfpuAverageWeights[size] : 0xf055);
         this.vfpuWriteImmediate(destination, this.config.vfpuDotProduct(values, factors));
     }
 

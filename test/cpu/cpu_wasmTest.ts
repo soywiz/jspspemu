@@ -2104,6 +2104,56 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('lowers VFAD and VAVG reductions with known prefixes into Wasm', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const samples = [
+            {code: [0xd0468080], bits: [0x40000000, 0x3f800000, 0xbf800000, 0xbf000000], expected: 0x3fc00000},
+            {code: [0xd0478000], bits: [0x3f800000, 0x40800000, 0x40e00000, 0], expected: 0x40800000},
+            // Read W, Z, Y, X, use weight one third for lane X, and negate the last weight.
+            {code: [0xdc00001b, 0xdd080100, 0xd0468080], bits: [0x3f800000, 0x40000000, 0x40400000, 0x40800000],
+                expected: 0x40aaaaab},
+            // The padded fourth lane can take a constant even for a triple.
+            {code: [0xdc0080a4, 0xdd040100, 0xd0478000], bits: [0x3f800000, 0x40000000, 0x40800000, 0],
+                expected: 0x3eaaaaab},
+            {code: [0xde000001, 0xd0468080], bits: [0x3f800000, 0x40000000, 0x40800000, 0], expected: 0x3f800000},
+            {code: [0xde000100, 0xd0468080], bits: [0x40000000, 0x40000000, 0, 0], expected: 0x40000000},
+            {code: [0xd0468080], bits: [0x7f800123, 0xff800000, 0, 0], expected: 0x7f800001, helper: true},
+            {code: [0xd0478080], bits: [0x3f800000, 0xbf800000, 0x80000007, 0], expected: 0, helper: true},
+            {code: [0xd0468080], bits: [0x3f800000, 0x40000000, 0x3f800000, 0x40000000], expected: 0xc0c00000,
+                helper: true, inherited: true},
+        ];
+        const blocks = state.icache.prepareWasmBlocks()!;
+        samples.forEach(({code}, i) => {
+            const pc = entry + i * 32;
+            [...code, 0x03e00008, 0].forEach((word, j) => memory.sw(pc + j * 4, word));
+            state.icache.prepareWasmRegion(pc, blocks);
+        });
+        await blocks.flush();
+        const sum = state.vfpuSum.bind(state);
+        let hostCalls = 0;
+        state.vfpuSum = (...args) => { hostCalls++; sum(...args); };
+        samples.forEach(({code, bits, expected, helper, inherited}, i) => {
+            const reset = () => {
+                state.setPC(entry + i * 32);
+                state.eatPrefixes();
+                bits.forEach((value, lane) => state.vfpr_i[lane * 32] = value);
+                if (inherited) state.setVpfxt(0xf0000);
+            };
+            const result = () => [state.PC, +state.hasVfpuPrefix, ...state.vfpr_i, ...state.vfprc].join();
+            reset();
+            for (let j = 0; j < code.length + 2; j++) interpretCpuInstruction(state);
+            assert.equal(state.vfpr_i[0] >>> 0, expected >>> 0, `interpreter case ${i}`);
+            const compared = result();
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, code.length + 2));
+            assert.equal(result(), compared, `Wasm case ${i}`);
+            assert.equal(hostCalls, +!!helper, `helper calls in case ${i}`);
+        });
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('links packed vertex conversions across in-place expansion and masked writes', async () => {
         const words = [
             0xd0390000, // vc2i.s C000, S000
