@@ -113,7 +113,7 @@ sceIdStorage	0x6FE062D1	Different firmware library	Firmware exports this NID in 
 sceIdStorage	0xEB00C509	Different firmware library	Firmware exports this NID in sceIdStorage_driver. Jpcsp lists it under the sceIdStorage Java class. See https://github.com/uofw/uofw/blob/master/src/kd/idstorage/exports.exp.
 sceJpeg	0x0425B986	Reference placeholder	PPSSPP logs the decompression entry as unimplemented. Jpcsp marks it unimplemented.
 sceJpeg	0x9B36444C	Reference placeholder	PPSSPP logs the unknown operation as unimplemented. Jpcsp marks it unimplemented.
-sceJpeg	0xA06A75C4	Reference placeholder	The references do not apply the color options or convert a frame from this import.
+sceJpeg	0xA06A75C4	Partial local behavior	Converts planar YCbCr to each display pixel format using the full-range or SDTV matrix selected by the guest. Exact hardware DMA behavior, old SDK format encoding and timing remain unverified.
 sceMeCore	0x635397BB	Different firmware library	The verified SAS command path resolves in sceMeCore_driver and its 6.60 sceMeWrapper_driver reexport. Jpcsp lists it under its Java class name.
 sceMeCore	0xFA398D71	Different firmware library	The verified SAS command path resolves in sceMeCore_driver and its 6.60 sceMeWrapper_driver reexport. Jpcsp lists it under its Java class name.
 sceMeCore_driver	0x051C1601	Partial local behavior	Validates the boot mode, resets and starts the emulated Media Engine, and applies the model-specific AAC gate. Guest tests decode AAC after boot. Selection of physical PSP firmware images and boot timing remain unverified.

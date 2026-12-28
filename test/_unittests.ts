@@ -22,6 +22,7 @@ import './hle/aacStreamTest';
 import './hle/atracTest';
 import './hle/audioInputTest';
 import './hle/audioFrequencyTest';
+import './hle/jpegColorOptionsTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/kernelDmaTest';

@@ -1,9 +1,20 @@
 import {decode} from 'jpeg-js';
+import {DataCacheOperation} from '../../core/cpu_data_cache';
+import {writeVideoPixels} from '../../core/openh264';
+import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
 import {SceKernelErrors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, THREAD, U32} from '../utils';
+
+interface JpegCscOptions {
+    motionJpeg?: boolean;
+    interpolate?: boolean;
+    format?: PixelFormat;
+    studioRange?: boolean;
+    colorOptionImport?: boolean;
+}
 
 export class sceJpeg {
     private initialized = false;
@@ -186,47 +197,74 @@ export class sceJpeg {
         const width = dimensions >>> 16, height = dimensions & 0xffff;
         const xShift = ((format >>> 8) & 3) - 1, yShift = (format & 3) - 1;
         const interpolate = format === 0x20202 && !!(colorInfo & 0x100000);
-        return this.convertYCbCr(thread, output, input, width, height, Math.max(0, stride), xShift, yShift, false, interpolate);
+        return this.convertYCbCr(thread, output, input, width, height, Math.max(0, stride), xShift, yShift, {interpolate});
     }
 
     @nativeFunction(0x04B5AE02, 271)
     @I32 sceJpegMJpegCsc(@U32 output: number, @U32 input: number, @U32 dimensions: number, @I32 stride: number, @THREAD thread: Thread) {
         if (!this.initialized) return SceKernelErrors.ERROR_NOT_INITIALIZED;
+        return this.convertMotionJpeg(thread, output, input, dimensions, stride);
+    }
+
+    @nativeFunction(0xA06A75C4, 271)
+    @I32 sceJpegMJpegCscWithColorOption(@U32 output: number, @U32 input: number, @U32 dimensions: number, @U32 stride: number,
+        @U32 colorOption: number, @THREAD thread: Thread) {
+        return this.convertMotionJpeg(thread, output, input, dimensions, stride, colorOption);
+    }
+
+    private convertMotionJpeg(thread: Thread, output: number, input: number, dimensions: number, stride: number, colorOption?: number) {
         const width = (dimensions >>> 16) & 0xfff, height = dimensions & 0xfff;
         if (width > 720 || height > 480 || stride > 1024) return SceKernelErrors.ERROR_JPEG_INVALID_SIZE;
+        const format = (colorOption ?? PixelFormat.RGBA_8888) & 15;
+        if (format > PixelFormat.RGBA_8888 || (colorOption ?? 0) > 0x1f) return SceKernelErrors.ERROR_JPEG_INVALID_COLOR_FORMAT;
+        if (colorOption !== undefined && (output | input) < 0 && !thread.isKernelMode) return SceKernelErrors.ERROR_PRIV_REQUIRED;
         const bufferWidth = stride < 0 ? Math.max(0, 901 + stride) : stride;
         const paddedWidth = (width & 0x70) === 0x70 ? width + 16 : width;
-        return this.convertYCbCr(thread, output, input, paddedWidth, height, bufferWidth, 1, 1, true);
+        return this.convertYCbCr(thread, output, input, paddedWidth, height, bufferWidth, 1, 1, {
+            motionJpeg: true, format, studioRange: !!((colorOption ?? 0) & 0x10), colorOptionImport: colorOption !== undefined,
+        });
     }
 
     private convertYCbCr(thread: Thread, output: number, input: number, width: number, height: number,
-                         stride: number, xShift: number, yShift: number, motionJpeg: boolean, interpolate = false) {
+                         stride: number, xShift: number, yShift: number, options: JpegCscOptions) {
+        const {motionJpeg, interpolate, format = PixelFormat.RGBA_8888, studioRange, colorOptionImport} = options;
         const rows = Math.max(1, height);
         const lumaSize = width * rows;
         const chromaWidth = width >>> xShift;
         const chromaSize = Math.floor(lumaSize / (1 << (xShift + yShift)));
         const inputSize = lumaSize + chromaSize * 2;
-        const rowStride = stride * 4;
+        const bytesPerPixel = PixelConverter.getSizeInBytes(format, 1);
+        const rowStride = stride * bytesPerPixel;
         // The filtered Media Engine path stages the horizontally expanded Cr line 1 KiB past the output row.
         const scratchOffset = 0x400;
         const scratchBytes = (width + 1) & ~1;
-        const outputSize = (rows - 1) * rowStride + Math.max(width * 4, interpolate ? scratchOffset + scratchBytes : 0);
+        const outputSize = (rows - 1) * rowStride + Math.max(width * bytesPerPixel, interpolate ? scratchOffset + scratchBytes : 0);
         const memory = this.context.memory;
         if (!memory.isValidAddress(output) || outputSize > memory.availableAfterAddress(output)) {
             return motionJpeg ? SceKernelErrors.ERROR_INVALID_POINTER : SceKernelErrors.ERROR_JPEG_INVALID_VALUE;
         }
         const validInput = memory.isValidAddress(input) && inputSize <= memory.availableAfterAddress(input);
         if (!motionJpeg && (!width || !validInput)) return SceKernelErrors.ERROR_JPEG_INVALID_VALUE;
+        if (colorOptionImport && !validInput) return SceKernelErrors.ERROR_INVALID_POINTER;
 
         const pixels = validInput ? memory.readBytes(input, inputSize) : undefined;
         const row = new Uint8Array(width * 4);
+        const packed = format === PixelFormat.RGBA_8888 ? undefined : new Uint8Array(width * bytesPerPixel);
+        const frame = {width, height: 1, rgba: row};
         const scratch = interpolate ? new Uint8Array(scratchBytes) : undefined;
         const clampChannel = (value: number) => Math.max(0, Math.min(255, Math.round(value)));
-        const minDifference = motionJpeg ? -127 : -128;
-        const redFactor = motionJpeg ? 179 / 128 : 1.402;
-        const blueFactor = motionJpeg ? 227 / 128 : 1.772;
-        const greenCbFactor = motionJpeg ? 44 / 128 : 0.344136;
-        const greenCrFactor = motionJpeg ? 91 / 128 : 0.714136;
+        const minDifference = motionJpeg && !studioRange ? -127 : -128;
+        const redFactor = studioRange ? 204 / 128 : motionJpeg ? 179 / 128 : 1.402;
+        const blueFactor = studioRange ? 258 / 128 : motionJpeg ? 227 / 128 : 1.772;
+        const greenCbFactor = studioRange ? 50 / 128 : motionJpeg ? 44 / 128 : 0.344136;
+        const greenCrFactor = studioRange ? 104 / 128 : motionJpeg ? 91 / 128 : 0.714136;
+        const lumaOffset = studioRange ? 16 : 0;
+        const lumaScale = studioRange ? 149 / 128 : 1;
+        const destinationSize = height * rowStride;
+        if (colorOptionImport && destinationSize && !((output | destinationSize) & 63)) {
+            memory.maintainDataCache(DataCacheOperation.Invalidate, output, destinationSize);
+            memory.invalidateDataRange.dispatch(output, output + destinationSize);
+        }
         const neutral = pixels ? 128 : 0;
         const sample = (offset: number, x: number, y: number) => {
             const column = x >>> xShift, line = y >>> yShift;
@@ -240,9 +278,9 @@ export class sceJpeg {
             return (9 * value + 3 * horizontal + 3 * vertical + diagonal + 7) >> 4;
         };
         for (let y = 0; y < rows; y++) {
-            const rowOffset = motionJpeg ? (y * stride & ~1) * 4 : y * rowStride;
+            const rowOffset = motionJpeg ? (y * stride & ~1) * bytesPerPixel : y * rowStride;
             for (let x = 0; x < width; x++) {
-                const luma = pixels?.[y * width + x] ?? 0;
+                const luma = ((pixels?.[y * width + x] ?? 0) - lumaOffset) * lumaScale;
                 const blueDifference = Math.max(minDifference, sample(lumaSize, x, y) - 128);
                 const red = sample(lumaSize + chromaSize, x, y);
                 if (scratch) scratch[x] = red;
@@ -255,7 +293,8 @@ export class sceJpeg {
                 if (scratch.length > width) scratch[width] = scratch[width - 1];
                 memory.writeUint8Array(output + rowOffset + scratchOffset, scratch);
             }
-            memory.writeUint8Array(output + rowOffset, row);
+            if (packed) writeVideoPixels(packed, frame, width, format);
+            memory.writeUint8Array(output + rowOffset, packed ?? row);
         }
         this.converted = true;
         if (motionJpeg) {
