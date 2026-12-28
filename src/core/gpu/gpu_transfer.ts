@@ -516,6 +516,25 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
         }
     }
 
+    if (source.vram && !destination.vram && height > 1 &&
+        source.rowBytes > widthBytes && destination.rowBytes === widthBytes) {
+        const {start: src, rowBytes: srcPitch} = source, {start: dst} = destination;
+        const span = (height - 1) * srcPitch + widthBytes;
+        if (src + span <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE &&
+            dst >= Memory.MAIN_OFFSET && dst + bytes <= Memory.MAIN_OFFSET + memory.mainRamSize) {
+            // Resolve the pitched source once. Only the copied columns can
+            // need a readback, and all destination rows form one RAM range.
+            const pixels = memory.readDisplay(src, span, srcPitch, widthBytes);
+            const output = memory.getPointerU8Array(dst, bytes);
+            for (let row = 0; row < height; row++) {
+                const offset = row * srcPitch;
+                output.set(pixels.subarray(offset, offset + widthBytes), row * widthBytes);
+            }
+            memory.invalidateDataRange.dispatch(dst, dst + bytes);
+            return bytes;
+        }
+    }
+
     for (let y = 0; y < height; y++) {
         const src = rowAddress(source, y);
         const dst = rowAddress(destination, y);

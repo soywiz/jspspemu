@@ -4368,6 +4368,47 @@ describe('gpu', () => {
         }
     });
 
+    it('resolves a pitched TRXKICK into packed RAM without reading padding', () => {
+        const memory = createMemory(0x1000);
+        const ram = Memory.MAIN_OFFSET, vram = Memory.DEFAULT_FRAME_ADDRESS;
+        const pitch = 64, width = 16, height = 3;
+        const ge = new GpuState().data;
+        ge[GpuOpCodes.TRXSBW] = 0x40020;
+        ge[GpuOpCodes.TRXDBW] = 0x80008;
+        ge[GpuOpCodes.TRXDBP] = width;
+        ge[GpuOpCodes.TRXSIZE] = ((height - 1) << 10) | (width / 2 - 1);
+        memory.memset(ram, 0x7f, (height + 2) * width);
+
+        const span = (height - 1) * pitch + width;
+        memory.deferVramWrite(vram, span, pitch, destination => {
+            for (let row = 0; row < height; row++) {
+                destination!.fill(row + 1, row * pitch, row * pitch + width);
+            }
+        }, vram, {writtenRowBytes: width});
+        let paddingReads = 0;
+        memory.deferVramWrite(vram + width, width, width, destination => {
+            if (destination) {
+                paddingReads++;
+                destination.fill(0x8c);
+            }
+        });
+        const reads: number[][] = [], invalidations: number[][] = [];
+        memory.setVramAccessHandler((start, length, writing, rows) => {
+            if (!writing) reads.push([start, length, rows?.pitch ?? 0, rows?.visible ?? 0]);
+        });
+        memory.invalidateDataRange.add((start, end) => invalidations.push([start, end]));
+
+        assert.equal(copyGeTransfer(memory, ge, 0), width * height);
+        for (let row = 0; row < height; row++) assert.equal(memory.lbu(ram + (row + 1) * width), row + 1);
+        assert.equal(memory.lbu(ram + width - 1), 0x7f);
+        assert.equal(memory.lbu(ram + (height + 1) * width), 0x7f);
+        assert.equal(paddingReads, 0);
+        assert.equal(JSON.stringify(reads), JSON.stringify([[vram, span, pitch, width]]));
+        assert.equal(JSON.stringify(invalidations), JSON.stringify([[ram + width, ram + (height + 1) * width]]));
+        assert.equal(memory.lbu(vram + width), 0x8c);
+        assert.equal(paddingReads, 1);
+    });
+
     it('keeps a strided VRAM round trip independent of later framebuffer draws', () => {
         const memory = createMemory(0x1000), base = Memory.DEFAULT_FRAME_ADDRESS;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
