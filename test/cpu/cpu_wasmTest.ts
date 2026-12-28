@@ -988,7 +988,7 @@ describe('shared worker CPU blocks', () => {
             0x64048080, // vmul.q C000 with |x| negated and y masked
             0xdd0010e4, 0x6522800b, // vscl.t C230 with S021 and a constant in the first lane
             0xdc0000ff, 0x6084800c, // vsub.t C300 with invalid S selectors
-            0xde000001, 0x6004808d, // vadd.q C310 with D saturation, handled by the fallback
+            0xde000001, 0x6004808d, // vadd.q C310 with D saturation
             0x03e00008, 0,
         ];
         const {state} = setup(words);
@@ -1027,8 +1027,50 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr[43], 28);
             assert.equal(state.vfpr[12], 0);
             assert.equal(state.vfpr[13], 0);
-            assert.equal(calls.join(), masked ? '8,13' : '13');
+            assert.equal(calls.join(), masked ? '8' : '');
         }
+    });
+
+    it('saturates a prefixed vector scale in Wasm after VRSQ consumes inherited prefixes', async () => {
+        const words = [
+            0xd0110000, // vrsq.s S000, S000
+            0xde000837, // clamp x/z to [-1, 1] and y to [0, 1], mask w
+            0x650c8d8c, // vscl.q C300, C310, S300 overwrites its own scale
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (input: number[]) => {
+            state.setPC(entry);
+            state.vfpr.fill(9);
+            state.vfpr[12] = 1;
+            [13, 45, 77, 109].forEach((reg, lane) => state.vfpr_i[reg] = input[lane]);
+            state.setVpfxs(0xe4);
+            state.setVpfxd(1 << 8);
+        };
+        const cases = [
+            {input: [0x40000000, 0xc0000000, 0x80000000, 0x3f000000], result: [1, 0, -0, 9]},
+            {input: [0xff800000, 0x7f800000, 0xffc00001, 0], result: [-1, 1, NaN, 9]},
+            {input: [0x80000000, 0x80000000, 0x3e800000, 0x40800000], result: [-0, 0, 0.25, 9]},
+        ];
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const expected = cases.map(({input}) => {
+            reset(input);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const scale = state.vfpuMultiply.bind(state);
+        let scales = 0;
+        state.vfpuMultiply = (...args) => { scales++; scale(...args); };
+        for (const [index, {input, result}] of cases.entries()) {
+            reset(input);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[index]);
+            [12, 44, 76, 108].forEach((reg, lane) => assert.ok(Object.is(state.vfpr[reg], result[lane])));
+            assert.equal(state.hasVfpuPrefix, false);
+        }
+        assert.equal(scales, 0);
     });
 
     it('inlines scaled vector conversions with PSP NaNs, rounding, saturation and overlapping lanes', async () => {

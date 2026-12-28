@@ -447,6 +447,20 @@ class BlockEmitter {
         return this.write(vfpuBase + VD, bytes);
     }
 
+    private saturateVectorLane(mode: number) {
+        if (mode !== 1 && mode !== 3) return [];
+        const upper = constant(0x3f800000);
+        const lower = constant(mode === 1 ? 0 : 0xbf800000);
+        // Select among the raw result and bounds. Ordered comparisons leave
+        // NaN bits alone, and only [0, 1] saturation replaces negative zero.
+        return [
+            Op.LocalTee, 2, ...upper, ...get(2), Op.F32ReinterpretI32,
+            ...upper, Op.F32ReinterpretI32, Op.F32Gt, Op.Eqz, Op.Select,
+            ...lower, ...get(2), Op.F32ReinterpretI32,
+            ...lower, Op.F32ReinterpretI32, mode === 1 ? Op.F32Le : Op.F32Lt, Op.Eqz, Op.Select,
+        ];
+    }
+
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
@@ -468,7 +482,8 @@ class BlockEmitter {
             else {
                 const nanSign = op === Op.F64Mul ? [...a, ...b, Op.Xor, ...signBit, Op.And, Op.Or] : [];
                 code.push(...this.floatFromVectorBits(a, true), Op.F64PromoteF32,
-                    ...this.floatFromVectorBits(b, true), Op.F64PromoteF32, op, ...this.arithmeticBits(nanSign));
+                    ...this.floatFromVectorBits(b, true), Op.F64PromoteF32, op, ...this.arithmeticBits(nanSign),
+                    ...this.saturateVectorLane((destination >>> (lane * 2)) & 3));
             }
         }
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
@@ -543,7 +558,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if ((d & 0x55) || (d && !readsLaneBits)) return;
+        if ((!arithmetic && (d & 0x55)) || (d && !readsLaneBits)) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -883,7 +898,8 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
-                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul': case 'vrot': prefixesClear = true; break;
+                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
+                case 'vrot': case 'vrsq': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
