@@ -3,6 +3,7 @@ import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {NetManager} from '../../src/hle/manager/net';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -149,6 +150,46 @@ describe('PSP motherboard models', () => {
                 assert.equal(memory.getPointerU8Array(driverIdentity, 16).join(), memory.getPointerU8Array(identity, 16).join());
                 assert.equal(modules.getByName('sceOpenPSID').getByNid(0x19D579F0), undefined);
                 assert.ok(modules.getByName('sceOpenPSID_driver').getByNid(0xC69BEBCE) === modules.getByName('sceOpenPSID').getByNid(0xC69BEBCE));
+            }
+        });
+
+        it(`reads retail ID storage device records through kernel imports on the ${backend}`, () => {
+            for (const [ramSize, wlanRevision] of [[Memory.STANDARD_RAM_SIZE, 2], [Memory.STANDARD_RAM_SIZE * 2, 0x1002]]) {
+                const context = new EmulatorContext();
+                context.memory = create(ramSize);
+                context.netManager = new NetManager();
+                context.netManager.mac = Uint8Array.of(0x02, 0x10, 0x20, 0x30, 0x40, 0x50);
+                const {call, memory, modules} = syscallFixture(interpreted, context);
+                const id = (nid: number, ...args: number[]) => call('sceIdStorage_driver', nid, ...args);
+                const output = 0x08830000, wlan = output + 0x400;
+                assert.equal(id(0xEB830733), 512);
+                assert.equal(call('sceWlanDrv', 0x0C622081, wlan), 0);
+                memory.memset(output - 1, 0x5a, 514);
+                assert.equal(id(0xEB00C509, 0x44, output), 0);
+                assert.equal(memory.readBytes(output, 6).join(), memory.readBytes(wlan, 6).join());
+                assert.ok(memory.readBytes(output + 6, 506).every(byte => byte === 0));
+                assert.equal(memory.lbu(output - 1), 0x5a);
+                assert.equal(memory.lbu(output + 512), 0x5a);
+                assert.equal(id(0x6FE062D1, 0x98760044, 2, output, 3), 0);
+                assert.equal(memory.readBytes(output, 3).join(), '32,48,64');
+                assert.equal(id(0x6FE062D1, 0x44, 511, output, 2), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(id(0x6FE062D1, 0x44, 16, output, 0xfffffff0), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(id(0xEB00C509, 0xffff, output), SceKernelErrors.ERROR_INVALID_ID);
+                assert.equal(id(0xEB00C509, 0x43, output), SceKernelErrors.ERROR_NOT_FOUND);
+                assert.equal(id(0xEB00C509, 0x44, 0x00013ff0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(memory.readBytes(output, 3).join(), '32,48,64');
+
+                assert.equal(id(0xEB00C509, 0x45, output), 0);
+                assert.equal(memory.lhu(output), wlanRevision);
+                assert.equal(memory.lbu(output + 2), 1);
+                assert.equal(id(0xEB00C509, 0x41, output), 0);
+                assert.equal(memory.lwu(output), 0x054c);
+                assert.equal(memory.lhu(output + 4), 0x030a);
+                assert.equal(memory.lhu(output + 6), 0x53);
+                assert.equal(memory.lwu(output + 68), 5);
+                assert.equal(memory.lwu(output + 72), 0x1c8);
+                assert.equal(memory.lwu(output + 344), 0x1cc);
+                assert.equal(modules.findByName('sceIdStorage')?.getByNid(0x6FE062D1), undefined);
             }
         });
     }

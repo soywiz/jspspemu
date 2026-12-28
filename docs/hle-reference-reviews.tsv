@@ -69,6 +69,8 @@ sceImpose_driver	0xB497314D	Reference placeholder	References clear the 64-bit ou
 sceImpose_driver	0xBB12F974	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0xC10C3D39	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0xC860DB52	Reference placeholder	PPSSPP SetStatus returns success without setting status.
+sceIdStorage	0x6FE062D1	Different firmware library	Firmware exports this NID in sceIdStorage_driver. Jpcsp lists it under the sceIdStorage Java class. See https://github.com/uofw/uofw/blob/master/src/kd/idstorage/exports.exp.
+sceIdStorage	0xEB00C509	Different firmware library	Firmware exports this NID in sceIdStorage_driver. Jpcsp lists it under the sceIdStorage Java class. See https://github.com/uofw/uofw/blob/master/src/kd/idstorage/exports.exp.
 sceJpeg	0x0425B986	Reference placeholder	PPSSPP logs the decompression entry as unimplemented. Jpcsp marks it unimplemented.
 sceJpeg	0x9B36444C	Reference placeholder	PPSSPP logs the unknown operation as unimplemented. Jpcsp marks it unimplemented.
 sceJpeg	0xA06A75C4	Reference placeholder	The references do not apply the color options or convert a frame from this import.

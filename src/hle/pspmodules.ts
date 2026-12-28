@@ -28,6 +28,7 @@ import * as sceParseUri from './module/sceParseUri';
 import * as sceImpose from './module/sceImpose';
 import * as sceJpeg from './module/sceJpeg';
 import * as sceSyscon from './module/sceSyscon';
+import * as sceIdStorage from './module/sceIdStorage';
 import * as sceSysEventForKernel from './module/sceSysEventForKernel';
 import * as sceUsbCam from './module/sceUsbCam';
 import * as sceUsbGps from './module/sceUsbGps';
@@ -146,6 +147,7 @@ function registerModules(manager: ModuleManager) {
     manager.registerAlias('sceImpose_driver', 'sceImpose');
 	manager.registerModule(sceJpeg);
     manager.registerModule(sceSyscon);
+    manager.registerModule(sceIdStorage);
     manager.registerModule(sceSysEventForKernel);
     manager.registerModule(sceUsbCam);
     manager.registerModule(sceUsbGps);
