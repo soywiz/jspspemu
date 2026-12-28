@@ -2,8 +2,9 @@ import {Memory} from '../../core/memory';
 import {mediaCodecMemoryEnd, mediaCodecMemoryStart} from '../../core/media_engine';
 import {Mp3Decoder, mp3Available, prepareMp3, readMp3Frame} from '../../core/mp3';
 import type {EmulatorContext} from '../../emu/context';
+import {registerStateCallback} from '../../global/state_callback';
 import {Stream} from '../../global/stream';
-import {AcceptCallbacks, Compensate, WaitingThreadInfo} from '../../global/utils';
+import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {AacDecodeError, AacFrameDecoder, AAC_FRAME_LENGTH} from '../../me/aac/AacFrameDecoder';
 import {Atrac3Decoder, Atrac3Mode} from '../../me/atrac3/Atrac3Decoder';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
@@ -44,6 +45,11 @@ const atrac3Layouts: readonly [Atrac3Mode, number][] = [
 ];
 
 export class sceAudiocodec {
+    private static readonly driverStatus = registerStateCallback('audiocodec.driverStatus', (codecError: number, status: number) => {
+        if (status === codecUnsupported || status === SceKernelErrors.ERROR_BAD_ARGUMENT) return -1;
+        if (status === invalidData) return codecError >= 0x100 ? -4 : -3;
+        return status;
+    });
     private readonly edram = new MemoryPartition('Media Engine codec memory', mediaCodecMemoryStart, mediaCodecMemoryEnd, false);
     private readonly allocations = new Map<number, MemoryPartition>();
     private readonly decoders = new Map<number, CodecState>();
@@ -439,5 +445,43 @@ export class sceAudiocodec {
     private wait(thread: Thread, microseconds: number, result: number) {
         return thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled ? result :
             thread.delay(microseconds, AcceptCallbacks.NO, result);
+    }
+
+    runDriver(address: number, operation: () => number | WaitingThreadInfo<number>, decode = false) {
+        if (!this.validRange(address, contextSize)) return invalidPointer;
+        const memory = this.context.memory;
+        if (memory.readUInt32(address) !== codecMagic) return -2;
+        if (decode) {
+            if (!memory.readUInt32(address + 0x0c)) return invalidPointer;
+            memory.writeInt32(address + 0x08, 0);
+            memory.writeInt32(address + 0x24, 0);
+        }
+        const result = operation();
+        const driverStatus = sceAudiocodec.driverStatus(memory.readInt32(address + 0x08));
+        if (typeof result === 'number') return driverStatus(result);
+        const {promise} = result;
+        result.promise = promise instanceof PromiseFast ? promise.thenFast(driverStatus) : promise.then(driverStatus);
+        return result;
+    }
+}
+
+export class sceMeAudio_driver {
+    constructor(private readonly context: EmulatorContext) { }
+
+    private get codec() { return this.context.moduleManager.getByName('sceAudiocodec').getInstance(sceAudiocodec)!; }
+
+    @nativeFunction(0x81956A0B, 150)
+    @I32 sceMeAudio_driver_81956A0B(@I32 codec: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.runDriver(address, () => this.codec.sceAudiocodecCheckNeedMem(address, codec, thread));
+    }
+
+    @nativeFunction(0x6AD33F60, 150)
+    @I32 sceMeAudio_driver_6AD33F60(@I32 codec: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.runDriver(address, () => this.codec.sceAudiocodecInit(address, codec, thread));
+    }
+
+    @nativeFunction(0x9A9E21EE, 150)
+    @I32 sceMeAudio_driver_9A9E21EE(@I32 codec: number, @U32 address: number, @THREAD thread: Thread) {
+        return this.codec.runDriver(address, () => this.codec.sceAudiocodecDecode(address, codec, thread), true);
     }
 }

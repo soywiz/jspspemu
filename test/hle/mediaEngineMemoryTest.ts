@@ -1,5 +1,8 @@
 import type {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
+import {downloadFileAsync} from '../../src/global/async';
+import {Microtask} from '../../src/global/utils';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -39,6 +42,84 @@ describe('PSP Media Engine memory', () => {
             emulator.stop();
         }
     });
+});
+
+describe('PSP Media Engine audio decoder', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`allocates decoder memory and decodes AAC through the driver imports on the ${backend}`, async () => {
+            const aac = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/audio/audiocodec/aac_64k.aac'));
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                const {threadManager} = emulator.context;
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Media Engine audio', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const run = (library: string, nid: number, ...args: number[]) => {
+                    call(library, nid, ...args);
+                    clock.advanceMicroseconds(4000);
+                    while (clock.runDue()) { }
+                    Microtask.execute();
+                    return state.V0 >>> 0;
+                };
+                const work = 0x08830000, input = 0x08900000, output = 0x08831000, codec = 0x1003;
+                const driver = (nid: number) => run('sceMeAudio_driver', nid, codec, work);
+                const check = 0x81956A0B, init = 0x6AD33F60, decode = 0x9A9E21EE;
+                assert.equal(driver(decode), (-2) >>> 0);
+                assert.equal(driver(check), (-2) >>> 0);
+                memory.sw(work, 0x05100601);
+                memory.sw(work + 0x28, 44100);
+                assert.equal(driver(decode), SceKernelErrors.ERROR_INVALID_POINTER >>> 0);
+                assert.equal(driver(check), 0);
+                assert.equal(memory.lwu(work + 0x10), 0x658c);
+                assert.equal(memory.lwu(work + 0x0c), 0);
+                assert.equal(memory.lwu(work + 0x68), 0);
+                assert.equal(run('sceAudiocodec', 0x3A20A200, work, codec), 0);
+                const edram = memory.lwu(work + 0x0c), block = memory.lwu(work + 0x68);
+                assert.ok(block && edram === ((block + 63) & ~63));
+                assert.equal(driver(check), 0);
+                assert.equal(memory.lwu(work + 0x68), block);
+                assert.equal(driver(decode), (-3) >>> 0);
+                assert.equal(driver(init), 0);
+
+                memory.writeUint8Array(input, aac.subarray(0, 0x2000));
+                memory.sw(work + 0x20, output);
+                memory.memset(output - 1, 0xA5, 4098);
+                memory.sw(work + 0x18, input);
+                assert.equal(driver(decode), (-4) >>> 0);
+                assert.equal(memory.lwu(work + 0x24), 0);
+                let offset = 0;
+                for (let frame = 0; frame < 3; frame++) {
+                    // This interface takes raw AAC access units, as provided by the MP4 container.
+                    const header = (aac[offset + 1] & 1) ? 7 : 9;
+                    const packet = ((aac[offset + 3] & 3) << 11) | (aac[offset + 4] << 3) | (aac[offset + 5] >> 5);
+                    memory.sw(work + 0x18, input + offset + header);
+                    assert.equal(driver(decode), 0);
+                    assert.equal(memory.lwu(work + 0x1c), packet - header);
+                    assert.equal(memory.lwu(work + 0x24), frame < 2 ? 0 : 4096);
+                    offset += packet;
+                }
+                const pcm = memory.getPointerU8Array(output, 4096);
+                assert.ok(pcm.some(byte => byte !== 0xA5) && pcm.some(byte => byte !== 0));
+                assert.equal(memory.lbu(output - 1), 0xA5);
+                assert.equal(memory.lbu(output + 4096), 0xA5);
+                assert.equal(run('sceAudiocodec', 0x29681260, work), 0);
+                assert.equal(memory.lwu(work + 0x0c), 0);
+                assert.equal(memory.lwu(work + 0x68), 0);
+                assert.equal(driver(decode), SceKernelErrors.ERROR_INVALID_POINTER >>> 0);
+                assert.equal(run('sceAudiocodec', 0x3A20A200, work, codec), 0);
+                assert.equal(memory.lwu(work + 0x68), block);
+                assert.equal(driver(decode), (-3) >>> 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
 });
 
 describe('PSP Media Engine power', () => {
