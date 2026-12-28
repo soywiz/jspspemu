@@ -243,19 +243,7 @@ export class scePower {
 
     pressPowerSwitch() {
         if (this.phase === 'sleeping') {
-            this.phase = 'resuming';
-            this.resumeCount = (this.resumeCount ?? 0) + 1;
-            this.context.powerDevice?.resume();
-            this.switchRelease?.();
-            this.switchRelease = undefined;
-            if (this.context.powerSwitchPressed) this.notifySwitch(false);
-            this.powerFlags = PowerFlagsSet.Resuming;
-            const locks = this.powerLocks ??= {user: 0, kernel: 0};
-            this.lockWaiters?.cleanup();
-            locks.user += this.lockWaiters?.entries.length ?? 0;
-            this.lockWaiters?.finishAll(0, 0x7f);
-            this.notifyPowerChange();
-            this.context.threadManager.clock.schedule(RESUME_SETTLE_US, scePower.finishResume(this));
+            this.resumeFromSuspend();
             return;
         }
         if (this.phase || ((this.powerFlags ?? 0) & PowerFlagsSet.PowerSwitch)) return;
@@ -263,6 +251,23 @@ export class scePower {
         this.notifySwitch(true);
         this.notifyPowerChange();
         this.switchRelease = this.context.threadManager.clock.schedule(POWER_SWITCH_PRESS_US, scePower.releaseSwitch(this));
+    }
+
+    resumeFromSuspend() {
+        if (this.phase !== 'sleeping') return;
+        this.phase = 'resuming';
+        this.resumeCount = (this.resumeCount ?? 0) + 1;
+        this.context.powerDevice?.resume();
+        this.switchRelease?.();
+        this.switchRelease = undefined;
+        if (this.context.powerSwitchPressed) this.notifySwitch(false);
+        this.powerFlags = PowerFlagsSet.Resuming;
+        const locks = this.powerLocks ??= {user: 0, kernel: 0};
+        this.lockWaiters?.cleanup();
+        locks.user += this.lockWaiters?.entries.length ?? 0;
+        this.lockWaiters?.finishAll(0, 0x7f);
+        this.notifyPowerChange();
+        this.context.threadManager.clock.schedule(RESUME_SETTLE_US, scePower.finishResume(this));
     }
 
     private releaseSwitch() {

@@ -26,6 +26,7 @@ export class sceRtc {
     private static readonly updateAlarm = registerStateCallback('rtc.updateAlarm', (rtc: sceRtc) => rtc.refreshAlarmObserver(true));
     private alarmTick?: Integer64;
     private alarmObserver?: (value: number) => void;
+    private alarmCallbackId?: number;
     private cancelAlarmUpdate?: () => void;
     private alarmReported = false;
     constructor(private context: EmulatorContext) { }
@@ -38,19 +39,28 @@ export class sceRtc {
     private refreshAlarmObserver(notify: boolean) {
         this.cancelAlarmUpdate?.();
         this.cancelAlarmUpdate = undefined;
-        if (!this.alarmObserver) return;
+        if (!this.alarmObserver && !this.alarmCallbackId) return;
         const alarmed = this.sceRtcIsAlarmed() === 1;
         const changed = alarmed !== (this.alarmReported ?? false);
         this.alarmReported = alarmed;
-        if (notify && changed) this.alarmObserver(Number(alarmed));
-        if (alarmed || !this.alarmTick) return;
-
-        const remaining = this.alarmTick.sub(this.currentTick());
-        const microseconds = (remaining.high >>> 0) * 0x100000000 + remaining.lowUnsigned;
+        if (notify && changed) {
+            this.alarmObserver?.(Number(alarmed));
+            if (this.alarmCallbackId) this.context.callbackManager.notify(this.alarmCallbackId, Number(alarmed));
+        }
+        const remaining = this.alarmMicrosecondsRemaining();
+        if (remaining === undefined) return;
         // Bound each scheduled interval so very distant unsigned ticks retain clock precision.
-        const interval = Math.min(microseconds, 86400000000);
+        const interval = Math.min(remaining, 86400000000);
         this.cancelAlarmUpdate = this.context.threadManager.clock.schedule(interval, sceRtc.updateAlarm(this));
     }
+
+    alarmMicrosecondsRemaining() {
+        if (!this.alarmTick || this.sceRtcIsAlarmed()) return;
+        const remaining = this.alarmTick.sub(this.currentTick());
+        return (remaining.high >>> 0) * 0x100000000 + remaining.lowUnsigned;
+    }
+
+    updateAlarmAfterWake() { this.refreshAlarmObserver(true); }
 
     private tickPointer(address: number) {
         const memory = this.context.memory;
@@ -239,6 +249,26 @@ export class sceRtc {
         if (!tick) return 0;
         const now = this.currentTick();
         return Number(now.high === tick.high ? now.lowUnsigned >= tick.lowUnsigned : (now.high >>> 0) > (tick.high >>> 0));
+    }
+
+    @nativeFunction(0xFB3B18CD, 271)
+    @nativeFunction(0x530A903E, 660)
+    @I32 sceRtcRegisterCallback(@I32 callback: number) {
+        const manager = this.context.callbackManager;
+        if (!manager.get(callback)) return SceKernelErrors.ERROR_INVALID_ID;
+        if (this.alarmCallbackId && manager.get(this.alarmCallbackId)) return SceKernelErrors.ERROR_ALREADY;
+        this.alarmCallbackId = callback;
+        this.refreshAlarmObserver(false);
+        return 0;
+    }
+
+    @nativeFunction(0x6A676D2D, 271)
+    @nativeFunction(0x7D8E37E1, 660)
+    @I32 sceRtcUnregisterCallback(@I32 callback: number) {
+        if (this.alarmCallbackId !== callback) return SceKernelErrors.ERROR_NOT_FOUND;
+        this.alarmCallbackId = undefined;
+        this.refreshAlarmObserver(false);
+        return 0;
     }
 
 	@nativeFunction(0x3F7AD767, 150)

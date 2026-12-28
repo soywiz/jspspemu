@@ -1,6 +1,7 @@
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
+import {Integer64} from '../../src/global/int64';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
@@ -149,6 +150,57 @@ describe('PSP power idle timers', () => {
                 assert.equal(power(0x7FA406DD), 0);
                 assert.equal(call('sceSyscon_driver', 0x47C04A04), 0);
                 assert.equal(emulator.isPowerSuspended, false);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
+        it(`wakes a suspended PSP at a guest RTC alarm on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('RTC alarm callback', 0, 0x20, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, context, owner.state);
+                const code = 0x08830000, record = code + 32, name = record + 32, tick = name + 32;
+                [0xacc40000, 0xacc50004, 0x00001021, 0x03e00008, 0].forEach((word, index) => memory.sw(code + index * 4, word));
+                memory.getPointerStream(name, 16)!.writeStringz('rtc alarm');
+                const callback = call('ThreadManForUser', 0xE81CAF8F, name, code, record);
+                assert.equal(call('sceRtc', 0xFB3B18CD, 0x1337), SceKernelErrors.ERROR_INVALID_ID);
+                assert.equal(call('sceRtc', 0xFB3B18CD, callback), 0);
+                assert.equal(call('sceRtc_driver', 0x530A903E, callback), SceKernelErrors.ERROR_ALREADY);
+                assert.equal(call('sceRtc', 0x3F7AD767, tick), 0);
+                const currentTick = memory.getPointerStream(tick, 8)!.readInt64();
+                memory.getPointerStream(tick, 8)!.writeUInt64(currentTick.add(Integer64.fromNumber(100_000)));
+                assert.equal(call('sceRtc', 0x7D1FBED3, tick), 0);
+                assert.equal(call('sceRtc', 0x81FCDA34), 0);
+                assert.equal(call('scePower', 0xAC32C9CC), 0);
+                const {clock} = threadManager;
+                for (let step = 0; step < 2; step++) {
+                    clock.advanceMicroseconds(20_000);
+                    while (clock.runDue()) { }
+                }
+                assert.equal(emulator.isPowerSuspended, true);
+                const suspendedAt = clock.microseconds;
+                for (let step = 0; step < 50 && emulator.isPowerSuspended; step++) {
+                    await new Promise(resolve => setTimeout(resolve, 10));
+                }
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(clock.microseconds, suspendedAt);
+                assert.equal(call('sceRtc', 0x81FCDA34), 1);
+                assert.equal(call('scePower', 0x0074EF9B), 1);
+                assert.equal(call('ThreadManForUser', 0x349D6D6C), 1);
+                for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);
+                assert.equal(memory.lwu(record), 1);
+                assert.equal(memory.lwu(record + 4), 1);
+                assert.equal(call('sceRtc_driver', 0x7D8E37E1, callback), 0);
+                assert.equal(call('sceRtc', 0x6A676D2D, callback), SceKernelErrors.ERROR_NOT_FOUND);
+                assert.equal(call('sceRtc', 0x7D1FBED3, 0), 0);
+                assert.equal(call('ThreadManForUser', 0x349D6D6C), 0);
             } finally {
                 emulator.stop();
                 resumeScheduler();

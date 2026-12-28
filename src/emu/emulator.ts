@@ -55,6 +55,7 @@ import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
 import {scePower} from '../hle/module/scePower';
+import {sceRtc} from '../hle/module/sceRtc';
 import {sceSuspendForKernel} from '../hle/module/sceSuspendForKernel';
 import {sceReg} from '../hle/module/sceReg';
 import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
@@ -163,7 +164,10 @@ export class Emulator {
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
-    private powerSleep?: {startedAt: number; waitingForVblankEnd: boolean; resumeDispatch: () => void};
+    private powerSleep?: {
+        startedAt: number; rtcStartedAt: number; waitingForVblankEnd: boolean;
+        resumeDispatch: () => void; alarmTimer?: ReturnType<typeof setTimeout>;
+    };
     captureDisplayFrame?: () => DisplayFrameState | undefined;
     restoreDisplayFrame?: (frame: DisplayFrameState | undefined) => void | Promise<void>;
     prepareDisplaySave?: () => Promise<boolean>;
@@ -389,6 +393,7 @@ export class Emulator {
     stop() {
         const sleep = this.powerSleep;
         this.powerSleep = undefined;
+        if (sleep?.alarmTimer !== undefined) clearTimeout(sleep.alarmTimer);
         this.camera.close();
         this.microphone.close();
         this.gps.close();
@@ -439,27 +444,50 @@ export class Emulator {
         this.dispatchPowerHandlers(true);
         this.powerSleep = {
             startedAt: performance.now(),
+            rtcStartedAt: Date.now(),
             waitingForVblankEnd: this.display.pauseHostTimers(),
             resumeDispatch: this.threadManager.pauseForSnapshot(),
         };
         this.controller.pauseHostSampling();
         for (const channel of this.audio.playingChannels.elements) this.audio.onStop.dispatch(channel.id);
         this.threadManager.clock.setPowerSuspended(true);
+        this.armSuspendAlarm();
         return true;
+    }
+
+    private get rtcAlarmModule() {
+        if (this.moduleManager.initializedModules.includes('sceRtc')) {
+            return this.moduleManager.getByName('sceRtc').getInstance(sceRtc);
+        }
+    }
+
+    private armSuspendAlarm() {
+        const sleep = this.powerSleep!;
+        const delay = this.rtcAlarmModule?.alarmMicrosecondsRemaining();
+        if (delay === undefined) return;
+        const check = () => {
+            if (sleep !== this.powerSleep) return;
+            const remaining = delay - (Date.now() - sleep.rtcStartedAt) * 1000;
+            if (remaining > 0) sleep.alarmTimer = setTimeout(check, Math.min(86_400_000, Math.ceil(remaining / 1000)));
+            else this.moduleManager.getByName('scePower').getInstance(scePower)!.resumeFromSuspend();
+        };
+        sleep.alarmTimer = setTimeout(check, Math.min(86_400_000, Math.ceil(delay / 1000)));
     }
 
     private leavePowerSuspend() {
         const sleep = this.powerSleep;
         if (!sleep) return;
         this.powerSleep = undefined;
+        if (sleep.alarmTimer !== undefined) clearTimeout(sleep.alarmTimer);
         const elapsed = performance.now() - sleep.startedAt;
-        this.rtc.advanceDuringSuspend(Math.floor(elapsed * 1000));
+        this.rtc.advanceDuringSuspend(Math.max(0, Date.now() - sleep.rtcStartedAt) * 1000);
         this.threadManager.clock.setPowerSuspended(false);
         this.dispatchPowerHandlers(false);
         this.memoryManager.volatileMemory.restoreEdramAfterSuspend(this.memory);
         this.display.resumeHostTimers(sleep.waitingForVblankEnd, elapsed);
         this.controller.resumeHostSampling(elapsed);
         for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
+        this.rtcAlarmModule?.updateAlarmAfterWake();
         sleep.resumeDispatch();
     }
 
