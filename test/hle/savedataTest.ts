@@ -345,6 +345,36 @@ describe('savedata writes', () => {
         assert.equal(read.sliceFrom(0x34).readUInt32(), 0x3fd);
     });
 
+    it('rejects a short savedata payload buffer and permits a retry with room for the full file', async () => {
+        const {context, request, run} = savedataFixture('savedata-payload-capacity');
+        const address = 0x10000;
+        const payload = [0x11223344, 0x55667788, 0x10203040, 0x50607080];
+        for (const [saveMode, slot] of [[3, 'SECURE'], [14, 'PLAIN']] as const) {
+            payload.forEach((word, i) => context.memory.sw(address + i * 4, word));
+            const save = request(saveMode, slot);
+            save.sliceFrom(0x7c).writeUInt32(16);
+            assert.equal(await run(save), 0);
+
+            for (const mode of [0, 2, 15]) { // AUTOLOAD, LOAD, READSECURE
+                context.memory.sw(address, 0x23456789);
+                context.memory.sw(address + 4, 0x12345678);
+                const short = request(mode, slot);
+                short.sliceFrom(0x78).writeUInt32(4);
+                assert.equal(await run(short), mode === 15 ? SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN :
+                    SceKernelErrors.ERROR_SAVEDATA_LOAD_DATA_BROKEN);
+                assert.equal(short.sliceFrom(0x7c).readUInt32(), 0);
+                assert.equal(context.memory.lw(address), 0x23456789);
+                assert.equal(context.memory.lw(address + 4), 0x12345678);
+
+                const retry = request(mode, slot);
+                retry.sliceFrom(0x78).writeUInt32(16);
+                assert.equal(await run(retry), 0);
+                assert.equal(retry.sliceFrom(0x7c).readUInt32(), 16);
+                assert.equal(payload.map((_, i) => context.memory.lw(address + i * 4)).join(), payload.join());
+            }
+        }
+    });
+
     it('preserves legacy SFO text bytes alongside UTF-8 titles when saving and updating metadata', async () => {
         const {storage, request, run} = savedataFixture('savedata-text');
         const save = request(1, 'ABC');

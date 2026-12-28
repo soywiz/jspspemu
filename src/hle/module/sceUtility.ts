@@ -1292,12 +1292,16 @@ export class sceUtility {
                 if (!plaintext) return broken;
                 data = plaintext;
             }
-            const size = Math.min(data.length, params.dataBufSize);
+            const size = data.length;
+            if (size > params.dataBufSize) {
+                params.dataSize = 0;
+                return broken;
+            }
             if (size > 0) {
                 if (!memory.isValidAddress(params.dataBufPointer) || memory.availableAfterAddress(params.dataBufPointer) < size) {
                     return SceKernelErrors.ERROR_SAVEDATA_LOAD_BAD_PARAMS;
                 }
-                memory.writeBytes(params.dataBufPointer, data.slice(0, size).buffer as ArrayBuffer);
+                memory.writeBytes(params.dataBufPointer, data.slice().buffer as ArrayBuffer);
             }
             params.dataSize = size;
             const mainFileName = fileName.toUpperCase();
