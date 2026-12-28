@@ -40,6 +40,7 @@ import * as sceMpeg from './module/sceMpeg';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
 import * as sceNand from './module/sceNand';
+import {sceFpu} from './module/sceFpu';
 import * as sceNet from './module/sceNet';
 import * as sceNetLibc from './module/sceNetLibc';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
@@ -149,6 +150,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceLibFont);
 	manager.registerAlias('sceLibFttt', 'sceLibFont');
 	manager.registerAlias('sceFont', 'sceLibFont');
+	manager.registerClass(sceFpu);
 	manager.registerModule(sceMd5);
 	manager.registerModule(sceMp3);
 	manager.registerModule(sceMpeg);

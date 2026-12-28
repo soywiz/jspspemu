@@ -77,3 +77,25 @@ describe('PSP kernel utility exports', () => {
         });
     }
 });
+
+describe('PSP FPU helper exports', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`uses floating-point argument registers and the caller's FPU controls on the ${backend}`, () => {
+            const {state, call} = syscallFixture(interpreted);
+            const fpu = (nid: number, ...args: number[]) => call('sceFpu', nid, ...args);
+            for (const [value, expected] of [[1.5, 2], [-1.5, -1], [1.49, 1], [-1.51, -2], [Infinity, 0x7fffffff],
+                [-Infinity, -0x80000000], [NaN, 0]]) {
+                state.fpr[12] = value;
+                assert.equal(fpu(0x3AF6984A, 0x42c80000) | 0, expected);
+            }
+            state.fcr31 = 0x01800903;
+            assert.equal(fpu(0x6CF7A73F), 0x01800003);
+            assert.equal(fpu(0xB9EEFCEA, 0x0081fffd), 0x01800003);
+            assert.equal(fpu(0x6CF7A73F), 0x00800001);
+            assert.equal(state.fcr31, 0x00800901);
+            assert.equal(fpu(0xB9EEFCEA, 0), 0x00800001);
+            assert.equal(state.fcr31, 0x900);
+        });
+    }
+});
