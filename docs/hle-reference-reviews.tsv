@@ -105,9 +105,13 @@ sceNand	0xC1376222	Different firmware library	All three geometry exports resolve
 sceNand	0xCE9843E6	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
 sceNetAdhocctl_lib	0x1572422C	Reference placeholder	PPSSPP logs that suspend is unimplemented and changes no state.
 sceNetApctl	0x0C7FFA5C	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
+sceNetApctl	0x4C19731F	Different firmware library	The PSP catalog places the connection information query in sceNetApctl_lib2, where it is implemented.
+sceNetApctl	0x69745F0A	Reference placeholder	Both references return success without an operation on the handler ID. The PSP catalog lists it under sceNetApctl_lib2.
+sceNetApctl	0x756E6F10	Emulator internal helper	PPSSPP uses __NetApctlCallbacks as a synthetic callback sentinel.
 sceNetApctl	0x7CFAB990	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
 sceNetApctl	0x96BEB231	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
 sceNetApctl	0xB3CF6849	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
+sceNetApctl	0xC20A144C	Partial reference behavior	Both references ignore the PS3 MAC argument and call regular Connect. The firmware export belongs to sceNetApctl_lib2.
 sceNetApctl	0xE11BAFAB	Different firmware library	The driver exports resolve in sceNetApctl_lib. The offline PSP fixture rejects the game-library scan imports.
 sceNetIfhandle	0x15CFE3C0	Different firmware library	Jpcsp reports its Java class name. Allocation resolves in sceNetIfhandle_lib and sceNetIfhandle_driver, and packet dequeue resolves in sceNetIfhandle_driver. See the network interface journal and PSP export database.
 sceNetIfhandle	0x76BAD213	Different firmware library	Jpcsp reports its Java class name. Allocation resolves in sceNetIfhandle_lib and sceNetIfhandle_driver, and packet dequeue resolves in sceNetIfhandle_driver. See the network interface journal and PSP export database.

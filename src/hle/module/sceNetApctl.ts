@@ -194,6 +194,11 @@ export class sceNetApctl {
         return this.addHandler(address, argument, internalHandlerLimit);
     }
 
+    @nativeFunction(0xA7BB73DF, 200)
+    @I32 sceNetApctlAddInternal03Handler(@U32 address: number, @U32 argument: number) {
+        return this.addInternalHandler(address, argument);
+    }
+
     private addHandler(address: number, argument: number, limit: number) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         if (this.handlers.size >= limit || !this.context.memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
@@ -210,6 +215,11 @@ export class sceNetApctl {
 
     deleteInternalHandler(id: number) {
         return this.deleteHandler(id, internalHandlerLimit);
+    }
+
+    @nativeFunction(0x6F5D2981, 200)
+    @I32 sceNetApctlDelInternal03Handler(@I32 id: number) {
+        return this.deleteInternalHandler(id);
     }
 
     private deleteHandler(id: number, limit: number) {
@@ -405,5 +415,15 @@ export class sceNetApctl_lib {
     @nativeFunction(0x96BEB231, 150)
     @I32 sceNetApctlGetBSSDescEntry(@I32 id: number, @I32 code: number, @PTR output: Stream | null) {
         return this.apctl.sceNetApctlGetBSSDescEntryUser(id, code, output);
+    }
+}
+
+export class sceNetApctl_lib2 {
+    constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x4C19731F, 600)
+    @I32 sceNetApctl_lib2_4C19731F(@I32 code: number, @PTR output: Stream | null) {
+        const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!;
+        return apctl.sceNetApctlGetInfo(code, output);
     }
 }

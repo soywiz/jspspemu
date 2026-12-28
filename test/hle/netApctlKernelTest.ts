@@ -18,22 +18,27 @@ describe('PSP access point control driver imports', () => {
                 clock.leaveIdle();
                 const bssid = new Uint8Array([0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
                 config.wlanAccessPoints = [{ssid: 'Local test access point', bssid, channel: 6, strength: 90, security: 0}];
+                config.wlanProfiles[1] = 'Local test access point';
                 const {memory, modules, call} = syscallFixture(interpreted, emulator.context);
                 const user = (nid: number, ...args: number[]) => call('sceNetApctl', nid, ...args);
                 const kernel = (nid: number, ...args: number[]) => call('sceNetApctl_lib', nid, ...args);
+                const library2 = (nid: number, ...args: number[]) => call('sceNetApctl_lib2', nid, ...args);
                 const code = 0x08830000, out = code + 0x100, size = out + 16, results = size + 8, descriptor = results + 16;
-                for (const nid of [0x0C7FFA5C, 0x7CFAB990, 0x96BEB231, 0xB3CF6849, 0xE11BAFAB]) {
+                for (const nid of [0x0C7FFA5C, 0x4C19731F, 0x7CFAB990, 0x96BEB231, 0xB3CF6849, 0xE11BAFAB]) {
                     assert.equal(modules.getByName('sceNetApctl').getByNid(nid), undefined);
                 }
                 for (const callback of [code, code + 8]) memory.sw(callback, 0x03e00008);
                 // sw a2,0(t0); lw t1,4(t0); addiu t1,t1,1; sw t1,4(t0); jr ra; nop
                 [0xad060000, 0x8d090004, 0x25290001, 0xad090004, 0x03e00008, 0].forEach((word, i) => memory.sw(code + 16 + i * 4, word));
                 assert.equal(kernel(0xB3CF6849), SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED);
+                assert.equal(library2(0x4C19731F, 1, descriptor), SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED);
                 assert.equal(user(0xE2F91F9B, 0x1600, 0x30), 0);
                 assert.equal(user(0x8ABADD51, code, 0), 0);
                 assert.equal(user(0x8ABADD51, code + 8, 0), 1);
                 const handler = kernel(0x7CFAB990, code + 16, out);
                 assert.equal(handler, 2);
+                const internal03 = user(0xA7BB73DF, code + 16, out + 8);
+                assert.equal(internal03, 3);
                 assert.equal(user(0x8ABADD51, code + 24, 0), SceKernelErrors.ERROR_NET_APCTL_TOO_MANY_HANDLERS);
                 assert.equal(kernel(0xB3CF6849), 0);
                 clock.advanceMicroseconds(1200);
@@ -54,8 +59,21 @@ describe('PSP access point control driver imports', () => {
                 Microtask.execute();
                 assert.equal(memory.lw(out), 2);
                 assert.equal(memory.lw(out + 4), 2);
+                assert.equal(memory.lw(out + 8), 2);
+                assert.equal(memory.lw(out + 12), 2);
+                assert.equal(user(0x5963991B, internal03), SceKernelErrors.ERROR_NET_APCTL_INVALID_INDEX);
+                assert.equal(user(0x6F5D2981, internal03), 0);
+                assert.equal(user(0x6F5D2981, internal03), SceKernelErrors.ERROR_NET_APCTL_NO_ENTRY);
                 assert.equal(kernel(0xE11BAFAB, handler), 0);
                 assert.equal(kernel(0xE11BAFAB, handler), SceKernelErrors.ERROR_NET_APCTL_NO_ENTRY);
+                assert.equal(user(0xCFB957C6, 1), 0);
+                clock.advanceMicroseconds(400000);
+                while (clock.runDue()) { }
+                memory.memset(descriptor, 0, 6);
+                assert.equal(library2(0x4C19731F, 1, descriptor), 0);
+                assert.ok(memory.readBytes(descriptor, 6).every((byte, i) => byte === bssid[i]));
+                assert.equal(library2(0x4C19731F, 0x100, descriptor), SceKernelErrors.ERROR_NET_APCTL_INVALID_CODE);
+                assert.equal(memory.lw(out + 12), 2);
                 assert.equal(user(0xB3EDD0EC), 0);
             } finally {
                 emulator.stop();
