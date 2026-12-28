@@ -405,6 +405,48 @@ class BlockEmitter {
         return code;
     }
 
+    private unpackBytes(di: DecodedInstruction) {
+        const {VD, VS} = di.instruction;
+        const signed = di.type.name === 'vc2i';
+        const word = this.read(vfpuBase + VS);
+        // Keep the original word for in-place expansion and for a later
+        // unpack that selects an invalid source lane.
+        const code = this.write(sourceLatch, [...word, Op.LocalTee, 2]);
+        const to = getVectorRegs(VD, VectorSize.Quad);
+        for (let lane = 0; lane < VectorSize.Quad; lane++) {
+            const bits = get(2);
+            if (signed) {
+                if (lane < 3) bits.push(...constant(24 - 8 * lane), Op.Shl);
+                if (lane) bits.push(...constant(0xff000000), Op.And);
+            } else {
+                if (lane) bits.push(...constant(8 * lane), Op.ShrU);
+                bits.push(...constant(0xff), Op.And, ...constant(0x01010101), Op.Mul, ...constant(1), Op.ShrU);
+            }
+            code.push(...this.write(vfpuBase + to[lane], bits));
+        }
+        return code;
+    }
+
+    private packBytes(di: DecodedInstruction) {
+        const {VD, VS} = di.instruction;
+        const signed = di.type.name === 'vi2c';
+        const from = getVectorRegs(VS, VectorSize.Quad);
+        const bytes: number[] = [];
+        for (let lane = 0; lane < VectorSize.Quad; lane++) {
+            bytes.push(...this.read(vfpuBase + from[lane]));
+            if (signed) {
+                bytes.push(...constant(0xff000000), Op.And);
+                if (lane < 3) bytes.push(...constant(24 - 8 * lane), Op.ShrU);
+            } else {
+                bytes.push(Op.LocalTee, 2, ...constant(0), ...get(2), ...constant(0), Op.GeS, Op.Select,
+                    ...constant(23), Op.ShrU);
+                if (lane) bytes.push(...constant(8 * lane), Op.Shl);
+            }
+            if (lane) bytes.push(Op.Or);
+        }
+        return this.write(vfpuBase + VD, bytes);
+    }
+
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
@@ -667,6 +709,14 @@ class BlockEmitter {
                     if (di.instruction.ONE_TWO > VectorSize.Pair) return fallback;
                     fast = this.unpackSignedShorts(di);
                     break;
+                case 'vc2i': case 'vuc2i':
+                    if (di.instruction.ONE_TWO !== VectorSize.Single) return fallback;
+                    fast = this.unpackBytes(di);
+                    break;
+                case 'vi2c': case 'vi2uc':
+                    if (di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
+                    fast = this.packBytes(di);
+                    break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
                 default: return fallback;
             }
@@ -814,6 +864,7 @@ class BlockEmitter {
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
+                case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': case 'vrot': prefixesClear = true; break;
             }
             body.push(...bytes);

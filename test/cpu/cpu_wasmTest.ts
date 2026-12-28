@@ -709,6 +709,52 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('inlines packed byte conversions and keeps the source available to an invalid swizzle', async () => {
+        const words = [
+            0xd0390000, // vc2i.s C000, S000
+            0xd03d8080, // vi2c.q S000, C000
+            0xdc0000e5, // vpfxs selects y from the following scalar
+            0xd039040c, // vc2i.s C300, S100
+            0xd0380408, // vuc2i.s C200, S100
+            0x03e00008, // jr ra
+            0xd03c8888, // vi2uc.q S200, C200
+        ];
+        const {state} = setup(words);
+        const reset = (inheritedPrefix: boolean) => {
+            state.setPC(entry);
+            state.vfpr_i.fill(0);
+            state.vfpr_i[0] = 0xff7f0180;
+            state.vfpr_i[4] = 0x00ff807f;
+            state.vfpuSourceLatch.set([0x807f0102, 1, 2, 3]);
+            state.eatPrefixes();
+            if (inheritedPrefix) state.setVpfxs(0xe5);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfpuSourceLatch, state.hasVfpuPrefix].join();
+        for (const inheritedPrefix of [false, true]) {
+            reset(inheritedPrefix);
+            state.getFunction(entry).execute(state);
+            const expected = snapshot();
+            const source = inheritedPrefix ? 0x807f0102 : 0xff7f0180;
+            assert.equal(state.vfpr_i[0] >>> 0, source);
+            assert.equal(state.vfpr_i[8] >>> 0, 0x00ff807f);
+            assert.equal(state.vfpr_i[12] >>> 0, (source << 24) >>> 0);
+            const blocks = state.icache.blocks!;
+            await blocks.flush();
+            reset(inheritedPrefix);
+            const calls: VfpuPackOperation[] = [];
+            const convert = state.vfpuPackedConvert.bind(state);
+            Object_definePropertyTemporarilly(state, 'vfpuPackedConvert', {
+                configurable: true, value: (...args: Parameters<typeof convert>) => {
+                    calls.push(args[3]);
+                    convert(...args);
+                },
+            }, () => assert.ok(blocks.execute(state, words.length)));
+            assert.equal(snapshot(), expected);
+            const helper = VfpuPackOperation.SignedByteToInt;
+            assert.equal(calls.join(), inheritedPrefix ? [helper, helper].join() : String(helper));
+        }
+    });
+
     it('links prefixed vertex conversion, constants and an overlapping quaternion product', async () => {
         const words = [
             0xdc00001b, // vpfxs [w, z, y, x]
