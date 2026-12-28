@@ -15,6 +15,9 @@ Creation remains partial in the audit. Room discovery, credential use and remote
 - The guest regression originally failed at the missing create export in both JavaScript engines. It now covers the seven IDs, pool exhaustion before the ID limit, the output word's unchanged upper half, validation failures, reuse and termination. A portable-state test restores a live allocation and its peak while reusing a freed context ID.
 - A MIPS ELF resolved the Matching2 imports through the normal headless loader and verified the context and pool limits, allocation and destruction on JavaScript JIT, interpreter and Wasm.
 - The production build, 1,174 unit tests and 12 serving tests passed. Four PSP captures covering NP ticket parsing, APCTL initialization, ad hoc matching and HTTP IDs passed on each of the three engines. Those captures exercise neighboring PSP libraries. The Matching2 behavior itself was checked by the new guest regression and ELF.
+- After incorporating the concurrent Wasm VFPU change at `f2a86aeb`, the published `33e8f14b` passed the production build, 1,176 unit tests and 12 serving tests. The ELF and the four PSP captures passed again on each engine.
+- A save from an isolated archive of `8e269386` contained an initialized Matching2 pool from before contexts existed. Restoring it over a running instance with a live context cleared that context and restored the old pool's exact capacity. The guest then allocated ID 1 from the restored pool.
+- The six full JIT shards on the initial Matching2 build passed 810 of 811 cases. `threads/scheduling/callcosts` reproduced the earlier lower-priority CPU share mismatch during the second mono ATRAC decode. The same fixture passed on an isolated rerun from the published build. [Earlier timing comparison](2026-12-28-hle-np-profile-lifecycle.md)
 - The pinned audit reports 411 pending pairs with 366 unregistered entries, eight local placeholders and 37 partial implementations.
 
 ## Execution metadata
