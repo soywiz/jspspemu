@@ -54,6 +54,7 @@ import './hle/fontTest';
 import './hle/libraryAliasTest';
 import './hle/memorymanagerTest';
 import './hle/mediaEngineMemoryTest';
+import './hle/sasWaveTest';
 import './hle/mpegTest';
 import './hle/mpegStreamsTest';
 import './hle/mp4SampleTest';

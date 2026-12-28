@@ -212,8 +212,8 @@ scePower	0xAC32C9CC	Transition semantics unverified	Both references omit working
 scePower	0xCA3D34C1	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
 scePower	0xD6D016EF	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
 scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
-sceSasCore	0xA232CBE6	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no triangle waveform.
-sceSasCore	0xD5EBBBCD	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no steep waveform.
+sceSasCore	0xA232CBE6	Partial local behavior	The guest mixer produces a triangular voice at the SDK-documented frequency in hertz. The third argument uses a peak-position approximation. Physical wave shape, amplitude and phase remain unverified.
+sceSasCore	0xD5EBBBCD	Partial local behavior	The guest mixer produces a pulse voice using the SDK's duty percentage and frequency in hertz. Both engines test samples, ADSR, volume and phase. A sample-exact physical capture is unavailable.
 scePsmfPlayer	0x05B193B7	Emulator internal helper	The PPSSPP table identifies this as its private player-finish function.
 sceSuspendForKernel	0x090CCB3F	Verified local behavior	The kernel re-export resets selected registered idle timers and delivers the guest reset callback on VBlank. The PSP power capture preserves user-library return values.
 sceSuspendForKernel	0x3AEE7261	Partial local behavior	Kernel unlock returns the remaining kernel count independently of user locks. Deferred power transitions remain unavailable.

@@ -4,6 +4,7 @@ import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
 import {Sample} from "../../core/audio";
+import {Memory} from "../../core/memory";
 import {SasNoise} from "../../core/sas_noise";
 import {SasReverb} from "../../core/sas_reverb";
 import {VagSoundSource} from "../../format/vag";
@@ -15,6 +16,7 @@ import {registerStateTypes} from "../../global/state_callback";
 const PSP_SAS_VOL_MAX = 0x1000;
 const PSP_SAS_PITCH_BASE = 0x1000;
 const PSP_SAS_PITCH_MAX = 0x4000;
+const PSP_SAS_SAMPLE_RATE = 44100;
 const PSP_SAS_VOICES_MAX = 32;
 const PSP_SAS_ENVELOPE_HEIGHT_MAX = 0x40000000;
 const SAS_VOICE_SETTINGS_OFFSET = 20 + 24;
@@ -23,6 +25,7 @@ const SAS_ENVELOPE_SETTINGS_SIZE = 24;
 
 export class sceSasCore {
 	private core = new SasCore();
+	private coreAddress?: number;
 
 	constructor(private context: EmulatorContext) {
 	}
@@ -33,9 +36,10 @@ export class sceSasCore {
 		if (maxVoices < 1 || maxVoices > PSP_SAS_VOICES_MAX) return SceKernelErrors.ERROR_SAS_INVALID_MAX_VOICES;
 		if (!this.validGrain(grainSamples)) return SceKernelErrors.ERROR_SAS_INVALID_GRAIN;
 		if (!this.validOutputMode(outputMode)) return SceKernelErrors.ERROR_SAS_INVALID_OUTPUT_MODE;
-		if (sampleRate !== 44100) return SceKernelErrors.ERROR_SAS_INVALID_SAMPLE_RATE;
+		if (sampleRate !== PSP_SAS_SAMPLE_RATE) return SceKernelErrors.ERROR_SAS_INVALID_SAMPLE_RATE;
 
 		this.core = new SasCore();
+		this.coreAddress = sasCorePointer & Memory.MASK;
 		this.core.grainSamples = grainSamples;
 		this.core.outputMode = outputMode;
 		for (const voice of this.core.voices) this.writeEnvelopeSettings(sasCorePointer, voice);
@@ -297,6 +301,30 @@ export class sceSasCore {
 		return 0;
 	}
 
+	@nativeFunction(0xA232CBE6, 150, {disableInsideInterrupt: true})
+	@U32 __sceSasSetTrianglarWave(@U32 core: number, @I32 voice: number, @I32 shape: number) {
+		return this.setWave(core, voice, shape, WaveShape.Triangle);
+	}
+
+	@nativeFunction(0xD5EBBBCD, 150, {disableInsideInterrupt: true})
+	@U32 __sceSasSetSteepWave(@U32 core: number, @I32 voice: number, @I32 duty: number) {
+		return this.setWave(core, voice, duty, WaveShape.Pulse);
+	}
+
+	private setWave(core: number, voiceId: number, duty: number, shape: WaveShape) {
+		if ((core & 63) || !this.context.memory.isValidAddress(core)) return SceKernelErrors.ERROR_SAS_INVALID_ADDRESS;
+		if (!this.core.grainSamples || (this.coreAddress !== undefined && this.coreAddress !== (core & Memory.MASK))) {
+			return SceKernelErrors.ERROR_SAS_NOT_INIT;
+		}
+		const voice = this.core.voices[voiceId];
+		if (!voice) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
+		if (voice.source instanceof SasAtrac3Source) return SceKernelErrors.ERROR_SAS_ATRAC3_ALREADY_SET;
+		if (duty < 0 || duty > 100) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
+		if (voice.source instanceof SasWave && voice.source.shape === shape) voice.source.duty = duty;
+		else voice.setSource(new SasWave(shape, duty));
+		return 0;
+	}
+
 	@nativeFunction(0x440CA7D8, 150)
     @U32 __sceSasSetVolume(@I32 sasCorePointer: number, @I32 voiceId: number, @I32 leftVolume: number, @I32 rightVolume: number, @I32 effectLeftVol: number, @I32 effectRightVol: number) {
 		if (!this.hasSasCoreVoice(sasCorePointer, voiceId)) return SceKernelErrors.ERROR_SAS_INVALID_VOICE;
@@ -409,7 +437,7 @@ class SasCore {
 		let perSample = 0.49;
 		for (const voice of this.voices) {
 			if (!voice.playing || voice.paused) continue;
-			if (voice.source instanceof SasNoise) {
+			if (voice.source instanceof SasNoise || voice.source instanceof SasWave) {
 				perSample += 0.41;
 				continue;
 			}
@@ -485,7 +513,7 @@ class Voice {
 	effectLeftVolume = PSP_SAS_VOL_MAX;
 	effectRightVolume = PSP_SAS_VOL_MAX;
 	pitch = PSP_SAS_PITCH_BASE;
-	source: SoundSource | null = null;
+	source: SoundSource | SasWave | null = null;
 	private keyOnDelay = 0;
 	private sampleFraction = 0;
 	private currentSample?: number;
@@ -508,7 +536,7 @@ class Voice {
 		this.envelope.keyOff();
 	}
 
-	setSource(source: SoundSource | null) {
+	setSource(source: SoundSource | SasWave | null) {
 		this.source = source;
 		this.resetSource();
 	}
@@ -520,34 +548,47 @@ class Voice {
 		this.sampleFraction = 0;
 	}
 
-	private readSample() {
-		if (this.source?.hasMore) return this.source.getNextSample().left;
+	private readSample(source: SoundSource | null) {
+		if (source?.hasMore) return source.getNextSample().left;
 	}
 
-	renderSample(pitch: number) {
-		if (this.keyOnDelay > 0) {
-			this.keyOnDelay--;
-			// The VAG path adds one silent sample while the envelope already advances.
-			if (this.keyOnDelay === 0 && this.source instanceof VagSoundSource) this.envelope.step();
-			return 0;
-		}
+	private resample(source: SoundSource | null, pitch: number) {
 		if (!this.sourceReady) {
-			this.currentSample = this.readSample();
-			this.nextSample = this.readSample();
+			this.currentSample = this.readSample(source);
+			this.nextSample = this.readSample(source);
 			this.sourceReady = true;
 		}
 		const value = this.currentSample ?? 0;
 		const next = this.nextSample ?? 0;
 		const sample = value - (((value - next) * this.sampleFraction) >> 12);
-		const height = (Math.max(0, this.envelope.height) + 0x4000) >> 15;
-		this.envelope.step();
 		this.sampleFraction += pitch;
 		while (this.sampleFraction >= PSP_SAS_PITCH_BASE) {
 			this.sampleFraction -= PSP_SAS_PITCH_BASE;
 			this.currentSample = this.nextSample;
-			this.nextSample = this.readSample();
+			this.nextSample = this.readSample(source);
 		}
-		if (this.envelope.ended || (this.source && this.currentSample === undefined)) {
+		return sample;
+	}
+
+	renderSample(pitch: number) {
+		const source = this.source;
+		if (this.keyOnDelay > 0) {
+			this.keyOnDelay--;
+			// The VAG path adds one silent sample while the envelope already advances.
+			if (this.keyOnDelay === 0 && source instanceof VagSoundSource) this.envelope.step();
+			return 0;
+		}
+		const height = (Math.max(0, this.envelope.height) + 0x4000) >> 15;
+		this.envelope.step();
+		// Oscillator pitch is in Hz. Sampled voices still use the fixed-point resampler.
+		let sample: number, sourceEnded = false;
+		if (source instanceof SasWave) {
+			sample = source.next(pitch);
+		} else {
+			sample = this.resample(source, pitch);
+			sourceEnded = source !== null && this.currentSample === undefined;
+		}
+		if (this.envelope.ended || sourceEnded) {
 			this.playing = this.on = false;
 			this.envelope.end();
 		}
@@ -555,6 +596,25 @@ class Voice {
 	}
 }
 
+const enum WaveShape { Pulse, Triangle }
+
+class SasWave {
+	private phase = 0;
+
+	constructor(readonly shape: WaveShape, public duty: number) { }
+
+	reset() { this.phase = 0; }
+
+	next(frequency: number) {
+		const phase = this.phase;
+		this.phase = (phase + frequency) % PSP_SAS_SAMPLE_RATE;
+		const peak = PSP_SAS_SAMPLE_RATE * this.duty / 100;
+		if (this.shape === WaveShape.Pulse) return phase < peak ? 32767 : -32768;
+		// The SDK does not fully specify the triangle argument. Use it as the peak position.
+		const level = phase < peak ? phase / peak : (PSP_SAS_SAMPLE_RATE - phase) / (PSP_SAS_SAMPLE_RATE - peak);
+		return Math.round(level * 65535 - 32768);
+	}
+}
 
 class PcmSoundSource implements SoundSource {
 	private sample = new Sample(0, 0);
@@ -662,4 +722,4 @@ enum WaveformEffectType { OFF = -1, ROOM = 0, UNK1 = 1, UNK2 = 2, UNK3 = 3, HALL
 enum AdsrCurveMode { LINEAR_INCREASE = 0, LINEAR_DECREASE = 1, LINEAR_BENT = 2, EXPONENT_REV = 3, EXPONENT = 4, DIRECT = 5 }
 enum EnvelopePhase { Attack, Decay, Sustain, Release, Off }
 
-registerStateTypes('hle.sas', {SasCore, Voice, PcmSoundSource, Envelope});
+registerStateTypes('hle.sas', {SasCore, Voice, SasWave, PcmSoundSource, Envelope});
