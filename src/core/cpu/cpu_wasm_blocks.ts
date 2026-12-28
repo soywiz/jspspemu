@@ -128,6 +128,9 @@ const vectors = {
     vcst: (s, i) => s.vfpuConstant(i.VD, i.ONE_TWO, i.IMM5),
     vabs: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, false),
     vneg: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, true),
+    vsat0: (s, i) => s.vfpuSaturate(i.VD, i.VS, i.ONE_TWO, false),
+    vsat1: (s, i) => s.vfpuSaturate(i.VD, i.VS, i.ONE_TWO, true),
+    vocp: (s, i) => s.vfpuComplement(i.VD, i.VS, i.ONE_TWO),
     vadd: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, false),
     vsub: (s, i) => s.vfpuAddSubtract(i.VD, i.VS, i.VT, i.ONE_TWO, true),
     vmul: (s, i) => s.vfpuMultiply(i.VD, i.VS, i.VT, i.ONE_TWO, false),
@@ -159,6 +162,7 @@ const vectors = {
     vmidt: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0),
     vmzero: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0, 0),
     vmone: (s, i) => s.initVfpuMatrix(i.VD, i.ONE_TWO, 0x3f800000, 0x3f800000),
+    vmmov: (s, i) => s.vfpuMatrixMove(i.VD, i.VS, i.ONE_TWO),
     vmscl: (s, i) => s.vfpuMatrixScale(i.VD, i.VS, i.VT, i.ONE_TWO),
     vtfm2: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Pair, i.ONE_TWO),
     vtfm3: (s, i) => s.vfpuTransformVector(i.VD, i.VS, i.VT, VectorSize.Triple, i.ONE_TWO),
@@ -506,6 +510,12 @@ class BlockEmitter {
             this.write(vfpuBase + reg, constant(cell % (size + 1) === 0 ? diagonal : offDiagonal)));
     }
 
+    private matrixMove(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const code = getMatrixRegs(VS, size).flatMap(reg => [Op.Const, 0, ...this.read(vfpuBase + reg)]);
+        return this.storeVector(code, getMatrixRegs(VD, size));
+    }
+
     private vectorFloat(reg: number, keepSign = false) {
         return this.floatFromVectorBits(this.read(vfpuBase + reg), keepSign);
     }
@@ -663,6 +673,22 @@ class BlockEmitter {
             ...lower, ...get(2), Op.F32ReinterpretI32,
             ...lower, Op.F32ReinterpretI32, mode === 1 ? Op.F32Le : Op.F32Lt, Op.Eqz, Op.Select,
         ];
+    }
+
+    private vectorSaturate(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const saturation = this.saturateVectorLane(di.type.name === 'vsat0' ? 1 : 3);
+        const code = getVectorRegs(VS, size).flatMap(reg => [Op.Const, 0, ...this.read(vfpuBase + reg), ...saturation]);
+        return this.storeVector(code, getVectorRegs(VD, size));
+    }
+
+    private vectorComplement(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const one = [...constant(0x3f800000), Op.F32ReinterpretI32, Op.F64PromoteF32];
+        const result = this.arithmeticBits();
+        const code = getVectorRegs(VS, size).flatMap(reg =>
+            [Op.Const, 0, ...one, ...this.vectorOperand(reg, true), Op.F64Sub, ...result]);
+        return this.storeVector(code, getVectorRegs(VD, size));
     }
 
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
@@ -998,7 +1024,10 @@ class BlockEmitter {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
                 case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
                 case 'vabs': case 'vneg': fast = this.vectorSign(di); break;
+                case 'vsat0': case 'vsat1': fast = this.vectorSaturate(di); break;
+                case 'vocp': fast = this.vectorComplement(di); break;
                 case 'vmidt': case 'vmzero': case 'vmone': fast = this.matrixConstant(di); break;
+                case 'vmmov': fast = this.matrixMove(di); break;
                 case 'vmscl': fast = this.matrixScale(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
@@ -1054,7 +1083,14 @@ class BlockEmitter {
                 return this.write(rt, [...this.read(rt), ...constant(~mask), Op.And,
                     ...this.read(rs), ...constant(pos), Op.Shl, ...constant(mask), Op.And, Op.Or]);
             }
-            case 'vfim': return transfer(Transfer.Immediate, di.instruction.VT, constant(vfpuHalfToFloatBits(u_imm16)));
+            case 'viim': case 'vfim': {
+                const register = di.instruction.VT;
+                const bits = constant(op === 'viim' ? MathFloat.reinterpretFloatAsInt(imm16) : vfpuHalfToFloatBits(u_imm16));
+                const fallback = transfer(Transfer.Immediate, register, bits);
+                if (prefixesClear === false) return fallback;
+                const fast = this.write(vfpuBase + register, bits);
+                return prefixesClear ? fast : [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
+            }
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': return this.vectorAccess(di);
             case 'mtv': return this.write(vfpuBase + di.instruction.VD, this.read(rt));
             case 'mfv': return this.write(rt, this.read(vfpuBase + di.instruction.VD));
@@ -1208,10 +1244,10 @@ class BlockEmitter {
             if (!bytes) break;
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
-                case 'vmov': case 'vzero': case 'vone': case 'vfim': case 'vcst':
+                case 'vmov': case 'vzero': case 'vone': case 'viim': case 'vfim': case 'vcst':
                 case 'vcmovt': case 'vcmovf':
-                case 'vabs': case 'vneg':
-                case 'vmidt': case 'vmzero': case 'vmone':
+                case 'vabs': case 'vneg': case 'vsat0': case 'vsat1': case 'vocp':
+                case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':

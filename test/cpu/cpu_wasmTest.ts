@@ -1948,6 +1948,58 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('executes VFPU immediates, matrix copies, saturation and complement in Wasm', async () => {
+        const words = [
+            0xdf0c8000, // viim.s S300, -32768
+            0xdf8cfc00, // vfim.s S300, -Inf
+            0xf38080a0, // vmmov.q M000 transposed in place
+            0xf380809c, // vmmov.q M700, M000
+            0xf380a0bc, // vmmov.q E700, E000
+            0xd0048080, // vsat0.q C000, C000
+            0xd0058080, // vsat1.q C000, C000
+            0xd0448080, // vocp.q C000, C000
+        ];
+        const {state, memory} = setup(words.flatMap(word => [word, 0x03e00008, 0]));
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (let i = 0; i < words.length; i++) state.icache.prepareWasmRegion(entry + i * 12, blocks);
+        await blocks.flush();
+
+        const input = getVectorRegs(0, VectorSize.Quad);
+        const cases = [
+            [0xc0000000, 0x40000000, 0x80000000, 0xffc00123],
+            [0x80000001, 0x3f800000, 0x7f800000, 0xff800000],
+        ];
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        for (let i = 0; i < words.length; i++) {
+            const pc = entry + i * 12;
+            assert.equal(memory.lw(pc) >>> 0, words[i]);
+            for (const prefixed of [false, true]) {
+                for (const values of cases) {
+                    const reset = () => {
+                        state.setPC(pc);
+                        state.vfpr_i.forEach((_, n) => { state.vfpr_i[n] = 0x3f000000 + n; });
+                        values.forEach((value, lane) => { state.vfpr_i[input[lane]] = value; });
+                        if (prefixed) {
+                            state.setVpfxs(0xe1);
+                            state.setVpfxt(0x000008e4);
+                            state.setVpfxd(0x101);
+                        }
+                    };
+                    reset();
+                    for (let step = 0; step < 3; step++) interpretCpuInstruction(state);
+                    const expected = snapshot();
+                    reset();
+                    assert.ok(blocks.execute(state, 3));
+                    assert.equal(state.PC, state.RA);
+                    assert.equal(snapshot(), expected);
+                    assert.equal(state.hasVfpuPrefix, false);
+                }
+            }
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('inlines VFPU constants and conditional moves using the latest comparison lanes', async () => {
         const words = [
             0xd0698084, // vcst.q C100, PI
