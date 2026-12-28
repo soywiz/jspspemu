@@ -1,4 +1,5 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
+import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
@@ -96,6 +97,85 @@ describe('PSP FPU helper exports', () => {
             assert.equal(state.fcr31, 0x00800901);
             assert.equal(fpu(0xB9EEFCEA, 0), 0x00800001);
             assert.equal(state.fcr31, 0x900);
+        });
+    }
+});
+
+describe('PSP SystemCtrl utilities', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`finds guest threads, flushes both caches and owns kernel allocations on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memoryManager, threadManager} = emulator.context;
+                const thread = threadManager.create('SystemCtrl caller', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const kernel = (nid: number, ...args: number[]) => call('SystemCtrlForKernel', nid, ...args);
+                const name = 0x08830000, code = name + 0x100;
+                memory.sw(code, 0x03e00008);
+                memory.sw(code + 4, 0);
+                memory.getPointerStream(name)!.writeStringz('SystemCtrl target');
+                const targetId = call('ThreadManForUser', 0x446D8DE6, name, code, 0x20, 0x1000, 0, 0);
+                assert.ok(targetId > 0 && targetId < 0x80000000);
+                assert.equal(kernel(0x23833651, name), targetId);
+                assert.equal(kernel(0x23833651, 0), 0xffffffff);
+                assert.equal(call('ThreadManForUser', 0x9FA03CD3, targetId), 0);
+                assert.equal(kernel(0x23833651, name), 0xffffffff);
+
+                const cached = state.getFunction(code), revision = cached.revision;
+                let flushed = 0;
+                const observer = memory.invalidateDataAll.add(() => { flushed++; });
+                try {
+                    assert.equal(kernel(0x17691875), 0);
+                    assert.equal(call('SystemCtrlForUser', 0x17691875), 0);
+                    assert.equal(cached.revision, revision + 2);
+                    assert.equal(flushed, 2);
+                } finally {
+                    observer.cancel();
+                }
+
+                const partition = memoryManager.kernelPartition;
+                const kernelFree = partition.getTotalFreeMemory(), userFree = memoryManager.userPartition.getTotalFreeMemory();
+                assert.equal(kernel(0xF9584CAD, 0), 0);
+                assert.equal(kernel(0xF9584CAD, 0xffffffff), 0);
+                const block = kernel(0xF9584CAD, 0x101);
+                assert.ok(partition.contains(block));
+                assert.equal(partition.getTotalFreeMemory(), kernelFree - 0x200);
+                assert.equal(kernel(0xA65E8BC4, block & 0x1fffffff), 0);
+                assert.equal(kernel(0xA65E8BC4, block), 0);
+                assert.equal(partition.getTotalFreeMemory(), kernelFree);
+                const userBlock = call('SysclibForUser', 0x4C0FE24C, 0x100);
+                assert.equal(memoryManager.userPartition.getTotalFreeMemory(), userFree - 0x100);
+                assert.equal(kernel(0xA65E8BC4, userBlock), 0);
+                assert.equal(memoryManager.userPartition.getTotalFreeMemory(), userFree);
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`decompresses raw LZ4 blocks and reports the input cursor on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const input = 0x08830000, output = input + 0x100;
+            const decode = (source: number, size: number) => call('SystemCtrlForKernel', 0x16100529, source, output, size) | 0;
+            const compressed = Uint8Array.of(0x45, 65, 66, 67, 68, 4, 0, 0x50, 116, 97, 105, 108, 33);
+            memory.writeUint8Array(input, compressed);
+            memory.memset(output - 1, 0xA5, 64);
+            assert.equal(decode(input, 18), compressed.length);
+            assert.equal(memory.getPointerStream(output, 18)!.readString(18), 'ABCDABCDABCDAtail!');
+            assert.equal(memory.lbu(output - 1), 0xA5);
+            assert.equal(memory.lbu(output + 18), 0xA5);
+
+            memory.writeUint8Array(input, Uint8Array.of(0xF0, 5, ...new Uint8Array(20).fill(0x52)));
+            assert.equal(decode(input, 20), 22);
+            assert.equal(memory.getPointerStream(output, 20)!.readString(20), 'R'.repeat(20));
+            assert.ok(decode(input, 19) < 0);
+            memory.writeUint8Array(input, compressed);
+            memory.writeInt8(input + 5, 0);
+            assert.ok(decode(input, 18) < 0);
+            assert.equal(memory.getPointerStream(output, 20)!.readString(20), 'R'.repeat(20));
+            assert.ok(decode(0, 18) < 0);
         });
     }
 });

@@ -78,6 +78,7 @@ import * as sceVshBridge from './module/sceVshBridge';
 import {sceMeVideo_driver, sceVideocodec} from './module/sceVideocodec';
 import * as sceWlanDrv from './module/sceWlanDrv';
 import * as StdioForUser from './module/StdioForUser';
+import * as SystemCtrlForKernel from './module/SystemCtrlForKernel';
 import * as SysclibForKernel from './module/SysclibForKernel';
 import * as SysclibForUser from './module/SysclibForUser';
 import * as SysMemUserForUser from './module/SysMemUserForUser';
@@ -214,6 +215,9 @@ function registerModules(manager: ModuleManager) {
 	manager.registerReexports('StdioForKernel', 'StdioForUser', [0xA6BAB2E9]);
 	manager.registerModule(SysclibForKernel);
 	manager.registerModule(SysclibForUser);
+	manager.registerModule(SystemCtrlForKernel);
+	manager.registerAlias('SystemCtrlForUser', 'SystemCtrlForKernel', [0x17691875]);
+	manager.registerReexports('SystemCtrlForKernel', 'SysclibForUser', [0xA65E8BC4]);
 	manager.registerModule(SysMemUserForUser);
 	manager.registerModule(SysMemForKernel);
 	manager.registerModule(UtilsForKernel);

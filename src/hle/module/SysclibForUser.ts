@@ -15,12 +15,20 @@ export class SysclibForUser {
 
     @nativeFunction(0xB19C939A, 150)
     @U32 user_memalign(@U32 alignment: number, @U32 size: number) {
-        const partition = this.context.memoryManager.userPartition;
+        return this.allocate(this.context.memoryManager.userPartition, 'user_malloc', alignment, size, true);
+    }
+
+    allocateKernel(size: number) {
+        return this.allocate(this.context.memoryManager.kernelPartition, 'oe_malloc', memoryBlockAlignment, size, false);
+    }
+
+    private allocate(partition: MemoryPartition, name: string, alignment: number, size: number, fromHigh: boolean) {
         if (!size || size > partition.size || (alignment & (alignment - 1)) !== 0) return 0;
         const reserve = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
+        const aligned = Math.max(alignment, memoryBlockAlignment);
         try {
-            const range = partition.allocateHigh(reserve, "user_malloc", Math.max(alignment, memoryBlockAlignment));
-            this.allocations.set(range.low, range);
+            const range = fromHigh ? partition.allocateHigh(reserve, name, aligned) : partition.allocateLow(reserve, name, aligned);
+            this.allocations.set(range.low & Memory.MASK, range);
             return range.low;
         } catch (error) {
             if (error instanceof OutOfMemoryError) return 0;
