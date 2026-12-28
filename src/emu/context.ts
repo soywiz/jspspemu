@@ -24,6 +24,7 @@ import type {MicrophonePort} from "../core/microphone";
 import type {GpsPort} from "../core/gps";
 import type {sceUsbGps} from "../hle/module/sceUsbGps";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
+import type {sceAac} from "../hle/module/sceAac";
 import type {sceAtrac3plus} from "../hle/module/sceAtrac3plus";
 import type {sceNetAdhocctl} from "../hle/module/sceNetAdhocctl";
 import type {MediaAvcContext} from "../hle/module/sceVideocodec";
@@ -181,6 +182,7 @@ export class EmulatorContext {
     usbCam?: sceUsbCam;
     usbGps?: sceUsbGps;
     audiocodec?: sceAudiocodec;
+    aac?: sceAac;
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;

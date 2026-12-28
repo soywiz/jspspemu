@@ -18,6 +18,7 @@ import './format/psfTest';
 import './format/savedataCryptoTest';
 import './format/zipTest';
 import './format/vagTest';
+import './hle/aacStreamTest';
 import './hle/atracTest';
 import './hle/audioInputTest';
 import './hle/audioFrequencyTest';

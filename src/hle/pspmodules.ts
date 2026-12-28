@@ -7,6 +7,7 @@ import * as Kernel_Library from './module/Kernel_Library';
 import * as LoadCoreForKernel from './module/LoadCoreForKernel';
 import * as LoadExecForUser from './module/LoadExecForUser';
 import * as ModuleMgrForUser from './module/ModuleMgrForUser';
+import * as sceAac from './module/sceAac';
 import * as sceAtrac3plus from './module/sceAtrac3plus';
 import * as sceAudio from './module/sceAudio';
 import * as sceAudiocodec from './module/sceAudiocodec';
@@ -107,6 +108,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(LoadCoreForKernel);
 	manager.registerModule(LoadExecForUser);
 	manager.registerModule(ModuleMgrForUser);
+	manager.registerModule(sceAac);
 	manager.registerModule(sceAtrac3plus);
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
