@@ -102,6 +102,7 @@ describe('shared worker CPU blocks', () => {
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
+            0x0000000f, // sync still goes through the interpreter
             0x00401817, // clo v1, v0
             0x03e00008, // jr ra
             0x24630001, // addiu v1, v1, 1
@@ -1315,6 +1316,39 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.getGPR(9) >>> 0, 0xef89abcd);
             assert.equal(state.getGPR(6) >>> 0, shift ? 0xf89abcde : 0x89abcdef);
             assert.equal(state.getGPR(4) >>> 0, 0xf7b3d591);
+        }
+    });
+
+    it('lowers leading-one counts and both byte swaps through a return delay slot', async () => {
+        const words = [
+            0x00803817, // clo r7, r4
+            0x7c0430a0, // wsbh r6, r4
+            0x00800017, // clo r0, r4
+            0x7c0400a0, // wsbh r0, r4
+            0x03e00008, // jr ra
+            0x7c0420e0, // wsbw r4, r4
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        for (const value of [0, -1, -2, 0x80000000, 0x11223344, 0x89abcdef]) {
+            const reset = () => {
+                state.setPC(entry);
+                state.setGPR(4, value);
+                state.setGPR(6, -1);
+                state.setGPR(7, -1);
+            };
+            const result = () => [0, 4, 6, 7].map(reg => state.getGPR(reg)).join();
+            reset();
+            for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+            const expected = result();
+
+            reset();
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.PC, state.RA);
+            assert.equal(result(), expected);
         }
     });
 

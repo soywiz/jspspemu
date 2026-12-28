@@ -1484,6 +1484,14 @@ class BlockEmitter {
             case 'neg.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x80000000), Op.Xor]);
             case 'abs.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x7fffffff), Op.And]);
             case 'clz': return this.write(rd, [...this.read(rs), Op.Clz]);
+            case 'clo': return this.write(rd, [...this.read(rs), ...constant(-1), Op.Xor, Op.Clz]);
+            case 'wsbh': case 'wsbw': {
+                const rightMask = op === 'wsbh' ? 0x00ff00ff : 0xff00ff00;
+                return this.write(rd, [
+                    ...this.read(rt), Op.LocalTee, 2, ...constant(8), Op.Rotr, ...constant(rightMask), Op.And,
+                    ...get(2), ...constant(24), Op.Rotr, ...constant(~rightMask), Op.And, Op.Or,
+                ]);
+            }
             case 'bitrev': return this.write(rd, [...this.read(rt), ...reverseBits]);
             case 'min': case 'max': return this.write(rd, [...this.read(rs), ...this.read(rt),
                 ...this.read(rs), ...this.read(rt), op === 'min' ? Op.LtS : Op.GtS, Op.Select]);
