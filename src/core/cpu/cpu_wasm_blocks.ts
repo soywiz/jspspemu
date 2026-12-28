@@ -24,6 +24,9 @@ const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
 const minNormalExponent = 1023 - 126;
 const biasedExponent = [Op.I64ReinterpretF64, Op.I64Const, 52, Op.I64ShrU, Op.I32WrapI64, ...constant(0x7ff), Op.And];
+const normalDotResult = [...biasedExponent, ...constant(minNormalExponent), Op.Sub,
+    ...constant(0x7ff - minNormalExponent), Op.LtU];
+const f64Zero = [Op.F64Const, 0, 0, 0, 0, 0, 0, 0, 0];
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl']);
 
@@ -182,6 +185,7 @@ class BlockEmitter {
     private readonly loads: number[][];
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
+    private floatLocals = 2;
     constructor(scratch: number, ramSize: number) {
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -511,10 +515,39 @@ class BlockEmitter {
         // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
         // exponent in one unsigned comparison. Leave overlapping inputs intact
         // until we know the PSP cancellation and exception helper isn't needed.
-        code.push(Op.LocalTee, 4, ...biasedExponent, ...constant(minNormalExponent), Op.Sub,
-            ...constant(0x7ff - minNormalExponent), Op.LtU,
+        code.push(Op.LocalTee, 4, ...normalDotResult,
             Op.If, voidType, ...this.write(vfpuBase + VD, [...get(4), Op.F32DemoteF64], Op.F32Store),
             Op.Else, ...fallback, Op.End);
+        return code;
+    }
+
+    private quadTransform(di: DecodedInstruction, fallback: number[]) {
+        const {VD, VS, VT} = di.instruction;
+        const size = VectorSize.Quad;
+        const matrix = getMatrixRegs(VS, size), input = getVectorRegs(VT, size), output = getVectorRegs(VD, size);
+        const firstInput = 4, firstResult = firstInput + size;
+        this.floatLocals = 2 * size;
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) code.push(...this.vectorOperand(input[lane]), ...put(firstInput + lane));
+        for (let row = 0; row < size; row++) {
+            for (let lane = 0; lane < size; lane++) {
+                code.push(...this.vectorOperand(matrix[row * size + lane]), ...get(firstInput + lane), Op.F64Mul);
+                if (lane) code.push(Op.F64Add);
+            }
+            code.push(...put(firstResult + row));
+        }
+        // Validate every dot before overwriting either input. The fast JS
+        // transform accepts exact zero and normalizes it to positive zero.
+        for (let row = 0; row < size; row++) {
+            const result = get(firstResult + row);
+            code.push(...result, ...normalDotResult, ...result, ...f64Zero, Op.F64Eq, Op.Or);
+            if (row) code.push(Op.And);
+        }
+        code.push(Op.If, voidType);
+        for (let row = 0; row < size; row++) {
+            code.push(...this.write(vfpuBase + output[row], [...get(firstResult + row), ...f64Zero, Op.F64Add, Op.F32DemoteF64], Op.F32Store));
+        }
+        code.push(Op.Else, ...fallback, Op.End);
         return code;
     }
 
@@ -591,6 +624,10 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                case 'vtfm4':
+                    if (di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
+                    fast = this.quadTransform(di, fallback);
+                    break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
                 default: return fallback;
             }
@@ -690,6 +727,7 @@ class BlockEmitter {
     block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
+        this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
         // Unknown on entry, including direct links. Only emit a runtime
         // guard until we see a prefix write or a guaranteed consumer.
@@ -737,7 +775,7 @@ class BlockEmitter {
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
-                case 'vdot': case 'vhdp': case 'vcmp': prefixesClear = true; break;
+                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
@@ -746,7 +784,7 @@ class BlockEmitter {
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget on a table collision or when the whole block will not fit.
         return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
-            2, 2, i32, 2, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            2, 2, i32, this.floatLocals, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
         ]};

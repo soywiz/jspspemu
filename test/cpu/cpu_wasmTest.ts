@@ -1316,6 +1316,54 @@ describe('shared worker CPU blocks', () => {
         assert.equal(destinations.join(), '8,12,13,14,15');
     });
 
+    it('keeps full quad transforms in Wasm with aliased registers and a return delay slot', async () => {
+        const words = [
+            0xf1848080, // vtfm4.q with a destination overlapping the matrix
+            0xf1848008, // vhtfm4.t with an implicit homogeneous coordinate
+            0x03e00008, // jr ra
+            0xf184a084, // vtfm4.q using the transposed matrix and overwriting its input vector
+        ];
+        const {state} = setup(words);
+        const reset = (input: string) => {
+            state.setPC(entry);
+            state.vfpr.fill(0);
+            state.vfpr[0] = 2;
+            state.vfpr[33] = -3;
+            state.vfpr[66] = 4;
+            state.vfpr[99] = -0;
+            state.vfpr[4] = 0.5;
+            state.vfpr[36] = 2;
+            state.vfpr[68] = -1;
+            state.vfpr[100] = 1;
+            state.vfpr_i[2] = 0x80000001;
+            if (input === 'masked') state.setVpfxd(1 << 8);
+            if (input === 'tiny') state.vfpr[0] = 2 ** -126;
+            if (input === 'nan') state.vfpr_i[0] = 0x7f800123;
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc].join();
+        const cases = ['normal', 'masked', 'tiny', 'nan'];
+        const expected = cases.map(input => {
+            reset(input);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const transform = state.vfpuTransformVector.bind(state);
+        const calls: number[] = [];
+        state.vfpuTransformVector = (...args) => { calls.push(args[0]); transform(...args); };
+        for (const [index, input] of cases.entries()) {
+            reset(input);
+            calls.length = 0;
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[index], input);
+            assert.equal(state.hasVfpuPrefix, false);
+            assert.ok(calls.includes(8));
+            assert.equal(calls.includes(0), input !== 'normal', input);
+            if (input === 'normal') assert.equal(calls.join(), '8');
+        }
+    });
+
     it('groups independent VHDP.Q rows while preserving scalar order, prefixes and budget', async () => {
         const rows = (vd: number, vs: number) => [0, 1, 2, 3].map(row =>
             0x66008080 | ((4 + row) << 16) | (vs << 8) | (vd + 32 * row));
