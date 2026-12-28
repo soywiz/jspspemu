@@ -37,6 +37,54 @@ describe('vfs', async () => {
 
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`waits for queued Memory Stick writes through sceIoSync on the ${backend}`, async () => {
+            const emulator = new Emulator(undefined, `io-sync-${backend}`);
+            emulator.interpreted = interpreted;
+            let commitStarted!: () => void;
+            let finishCommit!: () => void;
+            const started = new Promise<void>(resolve => { commitStarted = resolve; });
+            const commit = new Promise<void>(resolve => { finishCommit = resolve; });
+            emulator.saveMirror = {
+                list: async () => undefined,
+                read: async () => undefined,
+                replace: async added => {
+                    if (added.some(record => record.name.endsWith('/sync.bin') && record.content?.byteLength === 3)) {
+                        commitStarted();
+                        await commit;
+                    }
+                },
+            };
+            emulator.start();
+            try {
+                const {fileManager, threadManager} = emulator.context;
+                const thread = threadManager.create('Memory Stick flush', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const name = 0x08830000;
+                const device = (value: string) => memory.getPointerStream(name, 32)!.writeStringz(value);
+                const data = Uint8Array.of(17, 34, 51);
+                const writing = fileManager.writeDirectoryAsync('ms0:/PSP/SAVEDATA/SYNCTEST', [{name: 'sync.bin', data: data.buffer}]);
+                await Promise.race([writing, started]);
+                device('ms0:');
+                call('IoFileMgrForUser', 0xAB96437F, name, 0);
+                const flushing = thread.waitingPromise;
+                assert.ok(flushing, 'the guest must wait while a commit is outstanding');
+                finishCommit();
+                await writing;
+                await flushing;
+                assert.equal(thread.state.V0, 0);
+
+                device('fatms0:');
+                assert.equal(call('IoFileMgrForKernel', 0xAB96437F, name, 1), 0);
+                emulator.config.memoryStickInserted = false;
+                assert.equal(call('IoFileMgrForUser', 0xAB96437F, name, 0), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+                device('missing:');
+                assert.equal(call('IoFileMgrForUser', 0xAB96437F, name, 0), SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE);
+            } finally {
+                finishCommit();
+                emulator.stop();
+            }
+        });
+
         it(`reports real open PSP descriptors and their device types on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -141,25 +189,6 @@ describe('vfs', async () => {
             }
         });
     }
-
-    it('resolves sceIoSync by NID and returns success for device flushes', () => {
-        const context = new EmulatorContext();
-        const memory = context.memory = getMemoryInstance();
-        const modules = new ModuleManager(context);
-        modules.registerModule({IoFileMgrForUser});
-        const sync = modules.getByName('IoFileMgrForUser').getByNid(0xAB96437F);
-        assert.ok(sync);
-        const state = new CpuState(memory, new SyscallManager(context), new CpuConfig());
-        const address = 0x08810000;
-        memory.writeUint8Array(address, new TextEncoder().encode('ms0:\0'));
-        for (const flag of [0, 1]) {
-            state.setGPR(4, address);
-            state.setGPR(5, flag);
-            state.setGPR(2, -1);
-            sync.call(context, state);
-            assert.equal(state.V0, 0);
-        }
-    });
 
     it('assigns a filesystem alias and only removes that alias through sceIoUnassign', async () => {
         const emulator = new Emulator();

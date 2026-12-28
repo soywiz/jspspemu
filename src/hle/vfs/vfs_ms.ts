@@ -1,7 +1,7 @@
 ﻿import {Stream} from "../../global/stream";
 import {Struct, StructClass, StructUInt32, UInt32} from "../../global/struct";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
+import {deviceSyncCommand, FileMode, FileOpenFlags, ProxyVfs, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 import {CallbackManager} from "../manager/callback";
 import {Memory} from "../../core/memory";
 import {PromiseFast} from "../../global/utils";
@@ -115,8 +115,12 @@ export class MemoryStickVfs extends ProxyVfs {
         return this.mutate(storage => storage.renameAsync(from, directory + name));
     }
 
-	devctlAsync(command: CommandType, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
+	devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
 		switch (command) {
+            case deviceSyncCommand:
+                if (device !== 'ms0' && device !== 'fatms0') return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
+                if (!this.isAvailable()) return SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE;
+                return this.parentVfsList[0].devctlAsync(command, input, output, device);
             case CommandType.Move:
                 if (device !== 'ms0' && device !== 'fatms0') return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
                 return this.isAvailable() ? this.moveDevicePaths(input) : SceKernelErrors.ERROR_KERNEL_NO_SUCH_DEVICE;

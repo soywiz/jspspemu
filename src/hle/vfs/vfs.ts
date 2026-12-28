@@ -3,6 +3,8 @@ import {AsyncStream, Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {VfsError} from "./errors";
 
+export const deviceSyncCommand = 0x100;
+
 export interface VfsFileReplacement {
     path: string;
     data: ArrayBuffer | null;
@@ -16,6 +18,7 @@ export interface VfsDirectoryFile {
 
 export class Vfs {
 	devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string): number | PromiseFast<number> {
+		if (command === deviceSyncCommand) return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
 		console.error('VfsMustOverride devctlAsync', this);
 		throw new Error("Must override devctlAsync : " + this);
 	}

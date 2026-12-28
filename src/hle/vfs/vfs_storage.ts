@@ -1,9 +1,10 @@
 import {PromiseFast} from "../../global/utils";
+import type {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {FileNotFoundError, VfsError} from "./errors";
 import {MyStorage, indexedDbOpenAsync, type PendingSave} from "./indexeddb";
 import {fatAliasFormatter, nextFatAlias, plainFatName} from "./fat_names";
-import {FileMode, FileOpenFlags, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
+import {deviceSyncCommand, FileMode, FileOpenFlags, Vfs, VfsDirectoryFile, VfsEntry, VfsFileReplacement, VfsStat} from "./vfs";
 
 export const memoryStickDirectories = ['PSP', 'PSP/GAME', 'PSP/GAME/virtual', 'PSP/SAVEDATA', 'PSP/SAVESTATES'];
 
@@ -90,6 +91,12 @@ export class StorageVfs extends Vfs {
         });
         this.pending = result.then(() => { this.queued--; }, () => { this.queued--; });
         return result;
+    }
+
+    devctlAsync(command: number, input: Stream | null, output: Stream | null, device?: string) {
+        if (command !== deviceSyncCommand) return super.devctlAsync(command, input, output, device);
+        if (!input || input.available < 4) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        return this.queued ? PromiseFast.ensure(this.pending).thenFast(() => 0) : 0;
     }
 
     openImmediate(path: string, flags: FileOpenFlags) {

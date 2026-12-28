@@ -8,7 +8,7 @@ import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../../utils";
 import {HleDirectory, HleFile, Uri} from "../../manager/file";
 import type {Device} from "../../manager/file";
 import {MemoryPartition, OutOfMemoryError} from "../../manager/memory";
-import {FileMode, FileOpenFlags, VfsEntry, VfsStat} from "../../vfs/vfs";
+import {deviceSyncCommand, FileMode, FileOpenFlags, VfsEntry, VfsStat} from "../../vfs/vfs";
 import {VfsError} from "../../vfs/errors";
 import {PgdVfsFile} from "../../vfs/vfs_pgd";
 import {Thread} from "../../manager/thread";
@@ -196,14 +196,17 @@ export class IoFileMgrForUser {
 	@U32 sceIoDevctl(@STRING deviceName: string, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number, @U32 outputPointer: number, @I32 outputLength: number) {
         const input = this.deviceBuffer(inputPointer, inputLength);
 		const output = this.deviceBuffer(outputPointer, outputLength);
+        return this.deviceControl(deviceName, command, input, output);
+	}
 
+    private deviceControl(deviceName: string | null, command: number, input: Stream | null, output: Stream | null) {
         if (!deviceName) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
         try {
             return this.context.fileManager.devctlAsync(deviceName, command, input, output);
         } catch (error) {
             return this.pathError(error);
         }
-	}
+    }
 
     @nativeFunction(0x63632449, 150)
     @I32 sceIoIoctl(@I32 fd: number, @U32 command: number, @U32 inputPointer: number, @I32 inputLength: number,
@@ -524,10 +527,9 @@ export class IoFileMgrForUser {
 	}
 
     @nativeFunction(0xAB96437F, 150)
-    @I32 sceIoSync(@STRING _deviceName: string | null, @I32 _flag: number) {
-        // Synchronous writes already await the VFS. Per-file async results
-        // remain available to sceIoWaitAsync and sceIoPollAsync.
-        return 0;
+    @I32 sceIoSync(@STRING deviceName: string | null, @I32 flag: number) {
+        const input = Stream.fromSize(4).writeInt32(flag).sliceFrom(0);
+        return this.deviceControl(deviceName, deviceSyncCommand, input, null);
     }
 
     private write(file: HleFile, data: ArrayBuffer) {
