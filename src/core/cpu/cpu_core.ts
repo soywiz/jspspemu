@@ -2999,7 +2999,7 @@ export class InstructionCache {
     }
 
     getWasmLoop(address: number, info: FunctionInfo) {
-        if (this.config?.backend !== 'wasm' || typeof WebAssembly === 'undefined') return undefined;
+        if (this.config?.backend !== 'wasm' || this.blocks || typeof WebAssembly === 'undefined') return undefined;
         const cached = this.wasmLoops.get(address);
         if (cached) {
             if (cached.end - 4 > info.max) return undefined;
@@ -3015,15 +3015,15 @@ export class InstructionCache {
 
     private create(address: number, level: number): ICpuFunction {
         const start = performance.now();
-        const result = this.functionGenerator.create(address, level);
         if (!this.triedBlocks) {
             this.triedBlocks = true;
             const ram = workerWasmMemory(this.memory);
-            if (ram && this.config?.backend === 'javascript') {
+            if (ram && this.config && !this.config.interpreted) {
                 try { this.blocks = new WasmBlockCache(this.memory, ram); }
                 catch { this.config.compilation.wasmFailures++; }
             }
         }
+        const result = this.functionGenerator.create(address, level);
         this.blocks?.add(result.info);
         this.compiledRegions.set(address, {
             end: result.info.max + 4,

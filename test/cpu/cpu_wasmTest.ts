@@ -23,6 +23,32 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('uses shared Wasm blocks in the browser Wasm backend without compiling legacy loops', async () => {
+        const {state} = setup([
+            0x24420001, // addiu r2, r2, 1
+            0x2484ffff, // addiu r4, r4, -1
+            0x1480fffd, // bne r4, r0, entry
+            0,          // nop
+            0x03e00008, // jr ra
+            0,          // nop
+        ]);
+        state.config.backend = 'wasm';
+        state.setGPR(4, 4);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        assert.ok(blocks);
+        assert.equal(state.config.compilation.wasmEmission.count, 0);
+        await blocks.flush();
+
+        state.setPC(entry);
+        state.setGPR(2, 0);
+        state.setGPR(4, 4);
+        assert.ok(blocks.execute(state, 40));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.getGPR(2), 4);
+        assert.equal(state.getGPR(4), 0);
+    });
+
     it('reads the scheduler budget only when a Wasm entry can run', async () => {
         const {state, clock} = setup([0x03e00008, 0x24420001]); // jr ra / addiu r2, r2, 1
         state.getFunction(entry).execute(state);
