@@ -85,7 +85,9 @@ export class CallbackManager {
     }
 
     private findPending(thread: Thread) {
-        for (const callback of this.callbacksByThread.get(thread) ?? []) {
+        const callbacks = this.callbacksByThread.get(thread);
+        if (!callbacks) return;
+        for (const callback of callbacks) {
             if (callback.count > 0) return callback;
         }
         return undefined;

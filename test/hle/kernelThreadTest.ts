@@ -1,12 +1,44 @@
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
 import {AcceptCallbacks, CpuBreakException} from '../../src/global/utils';
+import {Callback} from '../../src/hle/manager/callback';
 import {PspThreadAttributes, ThreadStatus} from '../../src/hle/manager/thread';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
-import {assert, describe, it} from '../@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP kernel thread exports', () => {
+    it('skips iteration for threads without registered callbacks', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        const {threadManager, callbackManager} = emulator.context;
+        const resumeScheduler = threadManager.pauseForSnapshot();
+        try {
+            const thread = threadManager.create('Callback owner', 0, 0x20);
+            const iterator = Array.prototype[Symbol.iterator];
+            let emptyIterations = 0;
+            const pending = Object_definePropertyTemporarilly(Array.prototype, Symbol.iterator, {
+                value: function (this: unknown[]) {
+                    if (!this.length) emptyIterations++;
+                    return iterator.call(this);
+                },
+            }, () => callbackManager.hasPendingFor(thread));
+            assert.equal(pending, false);
+            assert.equal(emptyIterations, 0);
+
+            const callback = new Callback(thread, 'Registered callback', 0, 0);
+            callbackManager.register(callback);
+            assert.equal(callbackManager.hasPendingFor(thread), false);
+            assert.equal(callbackManager.notify(callback.id, 123), 0);
+            assert.equal(callbackManager.hasPendingFor(thread), true);
+            assert.equal(callbackManager.remove(callback.id), 0);
+            assert.equal(callbackManager.hasPendingFor(thread), false);
+        } finally {
+            emulator.stop();
+            resumeScheduler();
+        }
+    });
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`exits through the ThreadMan return import using v0 on the ${backend}`, () => {
