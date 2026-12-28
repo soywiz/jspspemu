@@ -1,0 +1,125 @@
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {Emulator} from '../../src/emu/emulator';
+import {Iso} from '../../src/format/iso';
+import {Psf} from '../../src/format/psf';
+import {downloadFileAsync} from '../../src/global/async';
+import {MemoryAsyncStream, Stream} from '../../src/global/stream';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {PspThreadAttributes} from '../../src/hle/manager/thread';
+import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
+
+function makePbp(executable: ArrayBuffer, sfo: ArrayBuffer) {
+    const dataStart = 40 + sfo.byteLength;
+    const pbp = Stream.fromSize(dataStart + executable.byteLength);
+    pbp.writeUInt32(0x50425000).writeUInt32(0x10000).writeUInt32(40);
+    for (let section = 1; section <= 6; section++) pbp.writeUInt32(dataStart);
+    pbp.writeUInt32(pbp.length);
+    pbp.writeBytes(new Uint8Array(sfo));
+    pbp.writeBytes(new Uint8Array(executable));
+    return pbp.toArrayBuffer();
+}
+
+describe('PSP boot chunks', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`exposes the actual PBP and UMD boot metadata through guest imports on the ${backend}`, async () => {
+            const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
+            const sfo = Psf.encode({TITLE: {value: 'Boot chunk test'}, CATEGORY: {value: 'MG'}, DISC_ID: {value: 'TEST00001'}});
+            const oversizedSfo = Psf.encode({TITLE: {value: 'Oversized boot metadata', capacity: 0x300000}});
+            const disc = await downloadFileAsync('data/samples/cube.iso');
+            const image = await Iso.fromStreamAsync(MemoryAsyncStream.fromArrayBuffer(disc));
+            const discParam = image.get('PSP_GAME/PARAM.SFO');
+            const discSfo = await discParam.readChunkAsync(0, discParam.size);
+
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.cpuConfig.emulateDataCache = true;
+            let resumeScheduler: (() => void) | undefined;
+            emulator.onRuntimeStarted = () => { resumeScheduler = emulator.context.threadManager.pauseForSnapshot(); };
+            try {
+                for (const [file, data, expected] of [
+                    ['EBOOT.PBP', makePbp(executable, sfo), sfo], ['cube.iso', disc, discSfo],
+                    ['oversized.pbp', makePbp(executable, oversizedSfo), undefined], ['simple.prx', executable, undefined],
+                ] as const) {
+                    emulator.stop();
+                    resumeScheduler?.();
+                    await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(data), file);
+                    const {context} = emulator;
+                    const {threadManager} = context;
+                    const owner = threadManager.create('InitForKernel test', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                    const {memory, call, state} = syscallFixture(interpreted, context, owner.state);
+                    const init = (nid: number, ...args: number[]) => call('InitForKernel', nid, ...args);
+                    const blockHead = (id: number) => call('SysMemForKernel', 0x9D9A5BA1, id);
+                    const get = 0x2C6E9FE9, register = 0x1D3256BA, release = 0xCE88E870, initSfo = 0xD83A9BD7;
+                    const sizeOut = 0x08900000;
+                    const vsh = init(get, 0), vshAddress = blockHead(vsh);
+                    assert.ok(vsh > 0 && vsh < 0xffffffff && vshAddress !== 0);
+                    assert.equal(memory.lwu(vshAddress), 256);
+                    assert.equal(memory.lwu(vshAddress + 4), 32);
+                    assert.equal(memory.lwu(vshAddress + 24), 0);
+                    assert.equal(init(get, 15), 0xffffffff);
+                    assert.equal(init(register, 15, vsh), vsh);
+                    assert.equal(init(get, 15), vsh);
+                    assert.equal(init(register, 15, -7), 0xfffffff9);
+                    assert.equal(init(get, 15), 0xfffffff9);
+                    assert.equal(init(release, 15), 0xffffffff);
+                    assert.equal(init(get, 15), 0xffffffff);
+                    assert.equal(blockHead(vsh), vshAddress);
+                    for (const invalid of [-1, 16]) {
+                        assert.equal(init(get, invalid), SceKernelErrors.ERROR_KERNEL_ILLEGAL_CHUNK_ID);
+                        assert.equal(init(register, invalid, vsh), SceKernelErrors.ERROR_KERNEL_ILLEGAL_CHUNK_ID);
+                        assert.equal(init(release, invalid), SceKernelErrors.ERROR_KERNEL_ILLEGAL_CHUNK_ID);
+                    }
+
+                    memory.sw(sizeOut, -1);
+                    const address = init(initSfo, sizeOut);
+                    assert.equal(memory.lwu(sizeOut), expected?.byteLength ?? 0);
+                    assert.equal(init(initSfo, 0), address);
+                    assert.equal(init(initSfo, sizeOut + 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                    if (!expected) {
+                        if (file === 'oversized.pbp') assert.equal(context.gameTitle, 'Oversized boot metadata');
+                        assert.equal(init(get, 4), 0xffffffff);
+                        assert.equal(address, 0);
+                        continue;
+                    }
+                    const block = init(get, 4);
+                    assert.ok(block !== 0xffffffff && address !== 0);
+                    assert.equal(address, blockHead(block));
+                    const bytes = new Uint8Array(expected);
+                    assert.ok(bytes.every((byte, offset) => memory.lbu(address + offset) === byte));
+                    if (file === 'EBOOT.PBP') await emulator.saveState();
+                    assert.equal(init(release, 4), 0xffffffff);
+                    assert.equal(init(get, 4), 0xffffffff);
+                    assert.equal(init(initSfo, sizeOut), address);
+                    assert.equal(blockHead(block), address);
+                    if (file === 'EBOOT.PBP') {
+                        await emulator.loadState();
+                        assert.equal(init(get, 4), block);
+                        assert.equal(init(initSfo, sizeOut), address);
+                    }
+
+                    const callback = sizeOut + 0x100, handler = callback + 0x40, log = handler + 0x40;
+                    new MipsAssembler().assembleToMemory(memory, callback, [
+                        'addiu r8, r0, 0x100', 'bne r4, r8, done', 'addu r2, r0, r0',
+                        'lw r8, 20(r6)', 'lw r9, 68(r8)', 'sw r9, 0(r28)', 'lw r9, 72(r8)', 'sw r9, 4(r28)',
+                        'addiu r2, r0, -1', ':done', 'jr r31', 'nop',
+                    ]);
+                    state.GP = log;
+                    memory.sw(handler, 0x40);
+                    memory.sw(handler + 8, 0xff00);
+                    memory.sw(handler + 12, callback);
+                    assert.equal(call('sceSysEventForKernel', 0xCD9E4BB5, handler), 0);
+                    assert.equal(call('scePower', 0xAC32C9CC), 0);
+                    threadManager.clock.advanceMicroseconds(20_000);
+                    while (threadManager.clock.runDue()) { }
+                    assert.equal(memory.lwu(log), address);
+                    assert.equal(memory.lwu(log + 4), expected.byteLength);
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler?.();
+            }
+        });
+    }
+});

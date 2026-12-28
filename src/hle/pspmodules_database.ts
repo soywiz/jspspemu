@@ -433,7 +433,8 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x7A2333AD": "sceKernelInitApitype",
         "0x9F9AE99C": "sceKernelSetInitCallback",
         "0xA6E71B93": "sceKernelInitFileName",
-        "0xCE88E870": "sceKernelReleaseChunk"
+        "0xCE88E870": "sceKernelReleaseChunk",
+        "0xD83A9BD7": "sceKernelInitParamSfo"
     },
     "InterruptManagerForKernel": {
         "0x02314986": "sceKernelCpuEnableIntr",

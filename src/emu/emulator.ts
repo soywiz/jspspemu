@@ -23,6 +23,7 @@ import {Battery, type BatteryInfo} from "../core/battery";
 import {PspController} from "../core/controller";
 import {Config} from "../hle/config";
 import {registerModulesAndSyscalls} from "../hle/pspmodules";
+import {InitForKernel} from "../hle/module/InitForKernel";
 import {Psf} from "../format/psf";
 import {
     AsyncStream,
@@ -702,7 +703,8 @@ export class Emulator {
 	private gameTitle: string = '';
     private discId?: string;
 
-	private processParamsPsf(psf: Psf) {
+	private processParamsPsf(data: Stream) {
+		const psf = Psf.fromStream(data.clone());
 		const entries = psf.entriesByName;
 		this.gameTitle = entries['TITLE'];
         const discId = entries['DISC_ID'];
@@ -716,6 +718,7 @@ export class Emulator {
             appVersion: text('APP_VER'), bootable: number('BOOTABLE'), opnssmpVersion: number('OPNSSMP_VER'),
             firmwareVersion: text('PSP_SYSTEM_VER'),
         };
+        this.moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!.setBootParamSfo(data.toArrayBuffer());
 		console.log(entries);
 	}
 
@@ -771,8 +774,7 @@ export class Emulator {
             case 'pbp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
                 const pbp = Pbp.fromStream(Stream.fromArrayBuffer(executableArrayBuffer));
-                const psf = Psf.fromStream(pbp.get(PbpNames.ParamSfo));
-                this.processParamsPsf(psf);
+                this.processParamsPsf(pbp.get(PbpNames.ParamSfo));
                 this.loadIcon0(pbp.get(PbpNames.Icon0Png));
                 this.loadPic1(pbp.get(PbpNames.Pic1Png));
                 return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, guestArguments);
@@ -809,8 +811,7 @@ export class Emulator {
                     return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), 'ms0:/PSP/GAME/virtual/EBOOT.PBP')
                 } else {
                     const paramSfoData = await isoFs.readAllAsync('PSP_GAME/PARAM.SFO')
-                    const psf = Psf.fromStream(Stream.fromArrayBuffer(paramSfoData))
-                    this.processParamsPsf(psf);
+                    this.processParamsPsf(Stream.fromArrayBuffer(paramSfoData));
 
                     for (const [path, signal] of [
                         ['PSP_GAME/ICON0.PNG', this.onPic0],
@@ -839,6 +840,7 @@ export class Emulator {
             case 'elf': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
                 const replacing = guestArguments !== undefined;
+                this.moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!.initializeBootChunks();
 
                 if (typeof document != 'undefined') {
                     document.title = this.gameTitle ? `${this.gameTitle} - JSPspEmu` : 'JSPspEmu';

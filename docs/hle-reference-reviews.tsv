@@ -1,9 +1,8 @@
 Library	NID	Status	Evidence
 ArkCtrl	0x8476E2F1	Unsupported guest subsystem	PPSSPP logs launcher exit as unimplemented and returns zero. JSPspEmu has no resident firmware launcher to exit through this call.
-InitForKernel	0x2C6E9FE9	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
-InitForKernel	0x977A0F90	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
-InitForKernel	0x9D33A110	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
-InitForKernel	0xEE67E450	Reference placeholder	The pinned implementations do not model boot chunks or the Go boot query.
+InitForKernel	0x977A0F90	Reference placeholder	PPSSPP maps this alias to its unimplemented PSP Go boot query.
+InitForKernel	0x9D33A110	Reference placeholder	PPSSPP logs an unimplemented PSP Go boot query and Jpcsp marks the export unimplemented.
+InitForKernel	0xEE67E450	Reference placeholder	PPSSPP maps this alias to its unimplemented PSP Go boot query.
 InterruptManager	0x0C5F7AE3	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x4D6E7305	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x58DD8978	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
@@ -211,7 +210,7 @@ scePower	0x04B7766E	Partial local behavior	Registered callbacks receive battery 
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
 scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
-scePower	0xAC32C9CC	Partial local behavior	Software suspend runs guest query, preparation, freeze, wake and completion events, waiting for busy kernel handlers, and pauses the guest scheduler and system clock until a virtual switch or RTC alarm wakes it. Init PARAM.SFO data and additional firmware resume information remain pending.
+scePower	0xAC32C9CC	Partial local behavior	Software suspend runs guest query, preparation, freeze, wake and completion events with the boot PARAM.SFO when available. It waits for busy handlers and pauses guest execution until a virtual switch or RTC alarm wakes it. Additional firmware resume information remains pending.
 scePower	0xB4432BC8	Partial local behavior	The status export returns the Syscon AC bit or the USB charging enum according to the simulated power source. Charging prohibition and battery-detection states remain unverified.
 scePower	0xCA3D34C1	Verified local behavior	User unlock returns the remaining shared user count and allows a deferred suspend when both lock classes reach zero.
 scePower	0xD6D016EF	Verified local behavior	User power locks share a nested count with sceSuspendForUser. Guests defer suspend while locked and wait for wake when locking during the suspend preparation phase.

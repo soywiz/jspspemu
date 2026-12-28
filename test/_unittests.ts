@@ -72,6 +72,7 @@ import './hle/usbCameraTest';
 import './hle/usbCameraStillTest';
 import './hle/usbGpsTest';
 import './hle/sysEventTest';
+import './hle/initKernelTest';
 import './hle/openPSIDTest';
 import './util/utilsTest';
 import './testasm';

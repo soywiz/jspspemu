@@ -12,6 +12,7 @@ import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {CPUSTATE, F32, I32, I64, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {InitForKernel} from "./InitForKernel";
 import {sceSyscon_driver} from "./sceSyscon";
 import {sceSysEventForKernel} from "./sceSysEventForKernel";
 import {SysMemForKernel} from "./SysMemForKernel";
@@ -373,6 +374,8 @@ export class scePower {
             memory.sw(resumeData, 128);
             memory.sw(resumeData + 4, SysMemUserForUser.devkitVersion);
             memory.sw(resumeData + 52, gameInfo);
+            const init = moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!;
+            memory.sw(resumeData + 68, init.sceKernelInitParamSfo(resumeData + 72));
             memory.sw(wakeupCondition, DEFAULT_WAKEUP_CONDITION);
             for (const [index, name] of POWER_EVENT_NAMES.entries()) {
                 const address = payload + POWER_EVENT_NAME_OFFSET + index * POWER_EVENT_NAME_STRIDE;
