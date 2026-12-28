@@ -35,6 +35,7 @@ import * as sceMePower from './module/sceMePower';
 import * as sceMpeg from './module/sceMpeg';
 import * as sceMp4 from './module/sceMp4';
 import * as sceMpegbase from './module/sceMpegbase';
+import * as sceNand from './module/sceNand';
 import * as sceNet from './module/sceNet';
 import * as sceNetLibc from './module/sceNetLibc';
 import * as sceNetAdhoc from './module/sceNetAdhoc';
@@ -143,6 +144,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceMp4);
 	manager.registerModule(sceMpegbase);
 	manager.registerAlias('sceMpegbase_driver', 'sceMpegbase');
+	manager.registerModule(sceNand);
 	manager.registerModule(sceNet);
 	manager.registerAlias('sceNetIfhandle_driver', 'sceNetIfhandle', [0xC80181A2, 0xFD8585E1]);
 	manager.registerModule(sceNetLibc);

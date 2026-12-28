@@ -24,6 +24,7 @@ import './hle/audioFrequencyTest';
 import './hle/referenceTest';
 import './hle/defltTest';
 import './hle/kernelDmaTest';
+import './hle/kernelNandTest';
 import './hle/kernelDebugTest';
 import './hle/hashRandomTest';
 import './hle/httpParsingTest';
