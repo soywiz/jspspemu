@@ -1,7 +1,7 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
-import {downloadFileAsync} from '../../src/global/async';
+import {downloadFileAsync, waitAsync} from '../../src/global/async';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -46,21 +46,30 @@ describe('PSP MPEG stream controls', () => {
             try {
                 const thread = threadManager.create('MPEG stream controls', 0, 0x20, 0x2000);
                 const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const clock = threadManager.clock;
                 thread.state.SP = thread.stackPartition.high - 0x80;
-                const mpeg = (nid: number, ...args: number[]) => {
-                    const clock = threadManager.clock;
+                const start = (nid: number, ...args: number[]) => {
                     while (clock.runDue()) { }
                     args.slice(4).forEach((value, index) => memory.sw(thread.state.SP + 16 + index * 4, value));
                     call('sceMpeg', nid, ...args);
-                    for (let step = 0; step < 16 && (thread.waitingPromise || thread.inCallback); step++) {
-                        if (thread.inCallback) CpuExecutor.executeAtPCAsync(thread.state);
-                        if (thread.waitingPromise) clock.advanceMicroseconds(5000);
-                        while (clock.runDue()) { }
-                        Microtask.execute();
-                    }
+                };
+                const tick = () => {
+                    if (thread.inCallback) CpuExecutor.executeAtPCAsync(thread.state);
+                    if (thread.waitingPromise) clock.advanceMicroseconds(5000);
+                    while (clock.runDue()) { }
+                    Microtask.execute();
+                };
+                const result = () => {
                     assert.equal(thread.inCallback, false);
                     assert.equal(thread.waitingPromise, null);
                     return thread.state.V0 >>> 0;
+                };
+                const mpeg = (nid: number, ...args: number[]) => {
+                    start(nid, ...args);
+                    for (let step = 0; step < 16 && (thread.waitingPromise || thread.inCallback); step++) {
+                        tick();
+                    }
+                    return result();
                 };
                 const handle = 0x08830000, ring = handle + 64, fileState = handle + 128;
                 const audioAu = handle + 256, videoAu = audioAu + 32, offset = videoAu + 32;
@@ -142,6 +151,41 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(mpeg(0x0E3C2E9D, handle, videoAu, 512, videoOutput, videoStatus), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
                 assert.equal(mpeg(0x234586AE, handle, video, 0), 0);
                 assert.equal(memory.lwu(video + 48) & 2, 0);
+
+                const detail = handle + 1536, seiOutput = detail + 64, image = input + 0x80000;
+                assert.equal(mpeg(0x37295ED8, ring, capacity, ringData, ringBytes, callback, fileState), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, 0x10000, ring, 512, 4, 0), 0);
+                assert.equal(mpeg(0x21FF80E4, handle, input, offset), 0);
+                memory.sw(fileState, input + memory.lwu(offset));
+                const decodeStream = mpeg(0x42560F23, handle, 0, 0);
+                const es = mpeg(0xA780CF7E, handle);
+                assert.equal(mpeg(0x167AFD9E, handle, es, videoAu), 0);
+                assert.equal(mpeg(0xB240A59E, ring, 30, capacity), 30);
+                const decode = async () => {
+                    assert.equal(mpeg(0xFE246728, handle, decodeStream, videoAu, 0), 0);
+                    memory.sw(videoOutput, image);
+                    start(0x0E3C2E9D, handle, videoAu, 512, videoOutput, videoStatus);
+                    for (let step = 0; step < 500 && thread.waitingPromise; step++) {
+                        tick();
+                        await waitAsync(1);
+                    }
+                    assert.equal(result(), 0);
+                };
+                await decode();
+                assert.equal(mpeg(0x6F314410, handle, seiOutput), 0);
+                const sei = memory.lwu(seiOutput);
+                assert.ok(sei >= work && sei + 0xa4 <= work + 0x10000);
+                assert.equal(memory.lwu(sei), 7);
+                assert.equal(memory.lwu(sei + 8), 90000);
+                await decode();
+                assert.equal(memory.lwu(videoStatus), 1);
+                assert.equal(mpeg(0xAB0E9556, handle, 0, detail), 0);
+                assert.equal(memory.lwu(detail + 8), 144);
+                assert.equal(memory.lwu(detail + 12), 80);
+                assert.equal(memory.lwu(detail + 32), 1);
+                memory.memset(detail, 0xcc, 52);
+                assert.equal(mpeg(0xAB0E9556, handle, 1, detail), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+                assert.equal(memory.lwu(detail + 4), 0xcccccccc);
             } finally {
                 emulator.stop();
                 resumeScheduler();

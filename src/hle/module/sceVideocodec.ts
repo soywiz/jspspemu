@@ -35,7 +35,7 @@ export class MediaAvcContext {
     private previousIntra?: boolean;
     private output?: {width: number; height: number; intra: boolean; records: number; recordsChanged: boolean};
 
-    constructor(private readonly memory: Memory, readonly address: number) {
+    constructor(private readonly memory: Memory, readonly address: number, private readonly extended = false) {
         const work = address + 0x80;
         this.descriptors = address + 0xc0;
         this.vui = address + 0x180;
@@ -90,11 +90,11 @@ export class MediaAvcContext {
         this.previousIntra = undefined;
     }
 
-    copyDetail(destination: Stream) {
+    copyDetail(destination: Stream, imageIndex = 0) {
         if (destination.available < 4) return Errors.ERROR_MPEG_INVALID_ADDR;
         destination.writeUInt32(0);
         const output = this.output;
-        if (!output || destination.available < 0x30) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        if (!output || imageIndex !== 0 || destination.available < 0x30) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
         const record = output.records;
         for (const value of [Number(output.intra), output.width, output.height, 0, 0, 0, 0,
             1, Number(output.recordsChanged), this.vui, record, record ? record + recordSize : 0]) destination.writeUInt32(value);
@@ -106,6 +106,20 @@ export class MediaAvcContext {
         if (!this.validBuffer(destination, recordSize)) return Errors.ERROR_INVALID_POINTER;
         this.memory.writeUint8Array(destination, this.supplemental[this.lastIndex]);
         return 0;
+    }
+
+    get supplementalOutputAddress() {
+        // The extended work area reserves picture records between VUI and the SEI output.
+        return this.extended ? this.vui + 0x80 + 0x540 : 0;
+    }
+
+    exportSupplementalInfo(output: Stream) {
+        const address = this.supplementalOutputAddress;
+        if (!address) return Errors.ERROR_INVALID_POINTER;
+        this.memory.writeInt32(this.address + 0x50, address);
+        const result = this.copySupplementalInfo();
+        if (result === 0) output.writeUInt32(address);
+        return result;
     }
 
     private validBuffer(address: number, size: number) {

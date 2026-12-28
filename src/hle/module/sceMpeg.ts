@@ -320,10 +320,12 @@ export class sceMpeg {
 		this.closeMpeg(handleAddress);
 		let videoCodec: MediaAvcContext | undefined;
 		// The modern AVC descriptor extends past the end of the 1.04 work area.
-		if (ringBuffer && mode === 0 && !legacy) {
-			videoCodec = new MediaAvcContext(memory, (dataPtr & 0x3fffffff) + 0xb330);
+		const extendedAvc = mode >= 3 && mode <= 6;
+		if (ringBuffer && (mode === 0 || extendedAvc) && !legacy) {
+			videoCodec = new MediaAvcContext(memory, (dataPtr & 0x3fffffff) + 0xb330, extendedAvc);
 			this.context.avcContexts.set(videoCodec.address, videoCodec);
 			memory.writeInt32(handleAddress + 0x6c0, videoCodec.address);
+			memory.writeInt32(handleAddress + 0x6f0, videoCodec.supplementalOutputAddress);
 		}
 		this.mpegs.set(handleAddress, new Mpeg(memory, handleAddress, frameWidth, ringbufferAddr, mode === 1 && !ringBuffer, videoCodec));
 		return this.finishOperation(thread, 29000);
@@ -662,9 +664,21 @@ export class sceMpeg {
 
 	@nativeFunction(0x0F6C18D7, 150)
 	@U32 sceMpegAvcDecodeDetail(@U32 mpegAddr: number, @PTR detail: Stream | null) {
+		return this.sceMpegAvcDecodeDetailIndex(mpegAddr, 0, detail);
+	}
+
+	@nativeFunction(0xAB0E9556, 150)
+	@U32 sceMpegAvcDecodeDetailIndex(@U32 mpegAddr: number, @I32 index: number, @PTR detail: Stream | null) {
 		const codec = this.getMpeg(mpegAddr)?.videoCodec;
 		if (!codec || !detail) return SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE;
-		return codec.copyDetail(detail);
+		return codec.copyDetail(detail, index);
+	}
+
+	@nativeFunction(0x6F314410, 150)
+	@U32 sceMpegAvcDecodeGetDecodeSEI(@U32 mpegAddr: number, @PTR seiAddress: Stream | null) {
+		const codec = this.getMpeg(mpegAddr)?.videoCodec;
+		if (!codec || !seiAddress || seiAddress.available < 4) return SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE;
+		return codec.exportSupplementalInfo(seiAddress);
 	}
 
 	@nativeFunction(0xCF3547A2, 150)
