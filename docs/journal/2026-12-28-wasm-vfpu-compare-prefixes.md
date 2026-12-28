@@ -18,6 +18,7 @@ The compiled path retains the per-lane and aggregate condition bits. Branches se
 - At 4×, the same replay made zero to two comparison calls, versus 393,072–399,304. The final build presented 33.1–33.8 FPS warm and 33.8 FPS in turbo, versus 31.8–33.8 FPS warm and 33.0–33.2 FPS in turbo. Cold runs took 3.913–4.057 s versus 3.881–4.084 s, with both builds presenting 108 frames each time.
 - The native classification trial alone still made around 380,000 calls. Profiling by instruction address identified the consecutive VPFXT and VCMP pairs, which led to folding the prefixes.
 - The web build, 1,230 unit tests, 12 serving tests and all 33 PSP VFPU fixtures passed. The VFPU fixtures ran on both Wasm and the interpreter. The game remains in `5. slow`, with a [separate 4× depth readback bottleneck](2026-12-28-logan-depth-wait-profile.md).
+- The full Wasm run on the committed revision `6cdab00c` passed 1,233 unit tests, 12 serving tests, and 814 of 816 PSP cases. `threads/scheduling/callcosts` missed the expected low-priority thread share during mono ATRAC decode. `threads/scheduling/scheduling` produced a different VBlank ordering. Both passed on a separate run of the same bundle, so their results remain sensitive to run conditions.
 
 ## Execution metadata
 
