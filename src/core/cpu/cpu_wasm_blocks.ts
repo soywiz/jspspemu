@@ -5,6 +5,7 @@ import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
+import {reciprocalSegments, reciprocalSqrtSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
 
@@ -23,6 +24,11 @@ const pendingSyscall = vramWriteMask + 1;
 const vfpuControl = pendingSyscall + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
 const scratchWords = vfpuControl + VFPU_CTRL.MAX;
+// After the register scratch and the GE's page flags, outside saved guest RAM.
+const mathTablesOffset = 8192;
+const mathTables = [reciprocalSegments, reciprocalSqrtSegments, squareRootSegments];
+const mathTablesSize = mathTables.reduce((size, table) => size + table.byteLength, 0);
+const enum RootOperation { Reciprocal, ReciprocalSqrt, Sqrt }
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -279,8 +285,9 @@ class BlockEmitter {
     private readonly ramLimit: number[];
     private readonly firstFloatLocal: number;
     private floatLocals = 2;
-    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
-                private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean) {
+    constructor(private readonly scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
+                private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean,
+                private readonly hasMathTables: boolean) {
         this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -377,6 +384,59 @@ class BlockEmitter {
         const lanes = getVectorRegs(VD, ONE_TWO);
         const packed = lanes.reduce((bits, lane, index) => bits | (lane << (index * 7)), (ONE_TWO - 1) << 28);
         return [...constant(packed), ...constant(exponent), Op.Call, this.shared ? vramStoreImport + 1 : vramStoreImport];
+    }
+
+    private vectorRoot(di: DecodedInstruction, operation: RootOperation) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const fn = this.shared ? vramStoreImport + 2 : vramStoreImport + 1;
+        const code = getVectorRegs(VS, size).flatMap(reg => [
+            Op.Const, 0, ...this.read(vfpuBase + reg), ...constant(operation), Op.Call, fn,
+        ]);
+        return this.storeVector(code, getVectorRegs(VD, size));
+    }
+
+    root() {
+        const word = 0, operation = 1;
+        const sign = 2, magnitude = 3, adjustment = 4, segment = 5, remainder = 6, distance = 7;
+        const infinity = constant(0x7f800000), minNormal = constant(0x00800000), nan = constant(0x7f800001);
+        const is = (kind: RootOperation) => [...get(operation), ...constant(kind), Op.Eq];
+        const signed = (bits: number[]) => [...get(sign), ...bits, Op.Or];
+        return [
+            1, 6, i32,
+            ...get(word), ...signBit, Op.And, ...put(sign),
+            ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude, ...minNormal, Op.LtU,
+            Op.If, voidType,
+                ...constant(0), ...signed(infinity), ...is(RootOperation.Sqrt), Op.Select, Op.Return,
+            Op.End,
+            ...is(RootOperation.Reciprocal), Op.If, voidType,
+                ...get(magnitude), ...infinity, Op.GtU, Op.If, voidType, ...signed(nan), Op.Return, Op.End,
+                ...get(magnitude), ...constant(0x7e800000), Op.GtU, Op.If, voidType, ...get(sign), Op.Return, Op.End,
+                ...constant(0x3f800000), ...get(magnitude), ...infinity, Op.And, Op.Sub, ...put(adjustment),
+            Op.Else,
+                ...get(sign), ...get(magnitude), ...infinity, Op.GtU, Op.Or,
+                Op.If, voidType, ...nan, ...signed(nan), ...is(RootOperation.Sqrt), Op.Select, Op.Return, Op.End,
+                ...get(magnitude), ...infinity, Op.Eq, Op.If, voidType,
+                    ...infinity, ...constant(0), ...is(RootOperation.Sqrt), Op.Select, Op.Return,
+                Op.End,
+                ...get(magnitude), ...minNormal, Op.Add, ...constant(1), Op.ShrU, Op.LocalTee, magnitude,
+                ...infinity, Op.And, ...constant(0x20000000), Op.Sub, ...put(adjustment),
+                ...get(adjustment), ...constant(0), ...get(adjustment), Op.Sub, ...is(RootOperation.Sqrt), Op.Select,
+                ...put(adjustment),
+            Op.End,
+            ...get(operation), ...constant(reciprocalSegments.byteLength), Op.Mul,
+            ...get(magnitude), ...constant(16), Op.ShrU, ...constant(127), Op.And, ...constant(12), Op.Mul,
+            Op.Add, ...put(segment),
+            ...get(magnitude), ...constant(0xffff), Op.And, ...put(remainder),
+            ...get(remainder), ...constant(6), Op.ShrU, ...constant(512), Op.Sub, ...put(distance),
+            // Both steps round toward negative infinity. Only the linear product needs i64.
+            ...get(segment), Op.Load, 2, ...unsignedLeb(this.scratch + mathTablesOffset),
+            ...get(segment), Op.Load, 2, ...unsignedLeb(this.scratch + mathTablesOffset + 4), Op.ExtendS,
+            ...get(remainder), Op.ExtendU, Op.I64Mul, Op.I64Const, 17, Op.I64ShrS, Op.I32WrapI64, Op.Add,
+            ...get(segment), Op.Load, 2, ...unsignedLeb(this.scratch + mathTablesOffset + 8),
+            ...get(distance), ...get(distance), Op.Mul, ...constant(255), Op.Add, ...constant(8), Op.ShrU, Op.Mul,
+            ...constant(9), Op.ShrS, Op.Add,
+            ...get(adjustment), Op.Add, ...constant(-4), Op.And, ...get(sign), Op.Or, Op.End,
+        ];
     }
 
     random() {
@@ -1231,7 +1291,10 @@ class BlockEmitter {
             else if (op === 'vrndi' || op === 'vrndf1' || op === 'vrndf2') {
                 fast = this.vectorRandom(di, op === 'vrndi' ? 0 : op === 'vrndf1' ? 0x3f800000 : 0x40000000);
             } else if (op === 'vdiv') fast = this.vectorDivide(di, 0xe4, 0xe4, 0);
-            else if (!this.shared) return fallback;
+            else if (this.hasMathTables && (op === 'vrcp' || op === 'vrsq' || op === 'vsqrt')) {
+                fast = this.vectorRoot(di, op === 'vrcp' ? RootOperation.Reciprocal :
+                    op === 'vrsq' ? RootOperation.ReciprocalSqrt : RootOperation.Sqrt);
+            } else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
                 case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
@@ -1478,7 +1541,7 @@ class BlockEmitter {
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
-                case 'vrot': case 'vrsq': case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
+                case 'vrot': case 'vrcp': case 'vrsq': case 'vsqrt': case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
                 case 'vexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
             }
             body.push(...bytes);
@@ -1518,9 +1581,9 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     // call it directly and only cross to JavaScript for a memory bus access.
     const emitsBlocks = blocks.length !== 0;
     const importsVramStore = shared && emitsBlocks;
-    const firstBlockFunction = importsVramStore ? 5 : 4;
+    const firstBlockFunction = importsVramStore ? 6 : 5;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
-        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random()];
+        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root()];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -1530,17 +1593,17 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32, 0x60, 2, i32, i32, 0]),
-        ...section(2, [5 + +importsVramStore + +emitsBlocks, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
+        ...section(2, [5 + +importsVramStore + 2 * +emitsBlocks, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
             ...field('env'), ...field('transfer'), 0, 2,
             ...(importsVramStore ? [...field('env'), ...field('vramStore'), 0, 4] : []),
-            ...(emitsBlocks ? [...field('env'), ...field('random'), 0, 4] : []),
+            ...(emitsBlocks ? [...field('env'), ...field('random'), 0, 4, ...field('env'), ...field('root'), 0, 1] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4] : [3, 4])]),
+        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1] : [3, 4, 1])]),
         ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
-            section(7, [shared ? 3 : 2, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
-                ...field('random'), 0, shared ? 5 : 4])),
+            section(7, [shared ? 4 : 3, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
+                ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -1561,8 +1624,9 @@ export class WasmRegionCompiler {
     private readonly emitter;
 
     constructor(private settings: WasmCompilerSettings) {
-        const {scratch, ramSize, vramPagesOffset, simd} = settings;
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, true);
+        const {scratch, ramSize, vramPagesOffset, simd, pages} = settings;
+        const hasMathTables = scratch + mathTablesOffset + mathTablesSize <= pages * 65536;
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, true, hasMathTables);
     }
 
     compile(regions: WasmCompileRegion[]) {
@@ -1635,6 +1699,14 @@ export class WasmBlockCache {
         this.pages = ram.buffer.byteLength / 65536;
         this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
         const scratch = savedBufferLength(ram.buffer);
+        let tableOffset = scratch + mathTablesOffset;
+        const hasMathTables = tableOffset + mathTablesSize <= ram.buffer.byteLength;
+        if (hasMathTables) {
+            for (const table of mathTables) {
+                new Int32Array(ram.buffer, tableOffset, table.length).set(table);
+                tableOffset += table.byteLength;
+            }
+        }
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
         this.fpr = this.registers.subarray(32, 64);
@@ -1651,7 +1723,7 @@ export class WasmBlockCache {
         const vector = new Instruction(0, 0);
         this.vramPages = workerVramPages(memory);
         const ramSize = memory.mainRamSize, vramPagesOffset = this.vramPages?.byteOffset ?? 0, simd = supportsWasmSimd();
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus);
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus, hasMathTables);
         if (compileRegions && compileSyscalls && !this.usesMemoryBus) {
             this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link};
         }
@@ -1755,9 +1827,10 @@ export class WasmBlockCache {
         };
         this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        const {run, vramStore, random} = new WebAssembly.Instance(module, this.imports).exports;
+        const {run, vramStore, random, root} = new WebAssembly.Instance(module, this.imports).exports;
         this.run = run as typeof this.run;
         env.random = random;
+        env.root = root;
         if (!this.usesMemoryBus) env.vramStore = vramStore;
     }
 

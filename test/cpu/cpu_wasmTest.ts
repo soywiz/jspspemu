@@ -2,7 +2,7 @@ import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager
 import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
-import {getVectorRegs, VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
+import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
@@ -1509,6 +1509,53 @@ describe('shared worker CPU blocks', () => {
                     pc += 0x20;
                 }
             }
+        });
+    }
+
+    for (const shared of [true, false]) {
+        it(`matches reciprocal and square root tables in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const source = getVectorRegs(4, VectorSize.Quad);
+            const operations = [
+                {word: 0xd0108488, kind: VfpuMathOperation.Reciprocal, target: getVectorRegs(8, VectorSize.Quad)},
+                {word: 0xd011848c, kind: VfpuMathOperation.ReciprocalSqrt, target: getVectorRegs(12, VectorSize.Quad)},
+                {word: 0xd0168484, kind: VfpuMathOperation.Sqrt, target: source},
+            ];
+            const words = [operations[0].word, operations[1].word, 0x03e00008, operations[2].word];
+            words.forEach((word, i) => memory.sw(entry + i * 4, word));
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            const inputs = [
+                [0, 0x80000000, 0x007fffff, 0x80800000],
+                [0x7f800000, 0xff800000, 0x7fc00000, 0xff800001],
+                [0x00800000, 0x7e800000, 0x7e800001, 0xfe800001],
+            ];
+            for (let segment = 0; segment < 128; segment++) {
+                const fraction = segment << 16;
+                inputs.push([0x3f800000 | fraction, 0x3f80ffff | fraction,
+                    0x40001234 | fraction, 0xbf80c321 | fraction]);
+            }
+            Object_definePropertyTemporarilly(state, 'vfpuUnaryMath', {
+                configurable: true, value: () => { throw new Error('Unprefixed math called the host helper'); },
+            }, () => {
+                for (const input of inputs) {
+                    state.setPC(entry);
+                    source.forEach((reg, i) => state.vfpr_i[reg] = input[i]);
+                    assert.ok(blocks.execute(state, words.length));
+                    assert.equal(state.PC, state.RA);
+                    for (const {kind, target} of operations) {
+                        assert.equal(target.map(reg => state.vfpr_i[reg]).join(),
+                            input.map(bits => vfpuMathBits(bits, kind)).join());
+                    }
+                }
+            });
         });
     }
 
