@@ -1333,6 +1333,7 @@ export class CpuState extends Instruction {
 			case 0x19: this.memory.maintainDataCacheLine(DataCacheOperation.Invalidate, address); break;
 			case 0x1a: this.memory.maintainDataCacheLine(DataCacheOperation.Writeback, address); break;
 			case 0x1b: this.memory.maintainDataCacheLine(DataCacheOperation.WritebackInvalidate, address); break;
+			case 0x1e: this.memory.fillDataCacheLine(address); break;
 		}
 	}
 

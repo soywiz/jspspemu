@@ -20,6 +20,9 @@ export class UtilsForKernel {
 		return UtilsForUser.writebackInvalidateDataRange(this.context.memory, pointer & Memory.MASK, size);
 	}
 
+	@nativeFunction(0x80001C4C, 150)
+	@I32 sceKernelDcacheProbe(@U32 address: number) { return this.user.sceKernelDcacheProbe(address); }
+
 	@nativeFunction(0xC2DF770E, 150)
 	@VOID sceKernelIcacheInvalidateRange(@U32 address: number, @U32 size: number) {
 		this.context.currentInstructionCache.invalidateGuestRange(address, size);

@@ -1,5 +1,7 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
-import {Memory} from '../../src/core/memory';
+import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {create as createMemory, Memory} from '../../src/core/memory';
 import {kirkCmac} from '../../src/core/kirk/kirk';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
@@ -237,6 +239,49 @@ describe('PSP kernel utility exports', () => {
                 allListener.cancel();
             }
             assert.equal(kernel(0x920F104A), 0);
+        });
+
+        it(`probes resident data cache lines without moving them on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            context.memory = createMemory();
+            const {memory, state, call} = syscallFixture(interpreted, context);
+            memory.setDataCacheEnabled(true);
+            const load = 0x08900000, prefetch = load + 16;
+            // Keep the data in a separate set from the call fixture's import stubs.
+            const first = 0x08850400, second = first + 0x2000, third = second + 0x2000;
+            [0x8c820000, 0x03e00008, 0].forEach((word, i) => memory.sw(load + i * 4, word));
+            [0xbc9e0000, 0x03e00008, 0].forEach((word, i) => memory.sw(prefetch + i * 4, word));
+            const execute = (entry: number, address: number) => {
+                state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                state.setPC(entry);
+                state.setGPR(4, address);
+                CpuExecutor.executeAtPCAsync(state);
+            };
+            const probe = (address: number, library = 'UtilsForUser') => call(library, 0x80001C4C, address);
+
+            assert.equal(probe(first), 0);
+            assert.equal(probe(first), 0);
+            assert.equal(probe(0), 0);
+            execute(load, first | 0x40000000);
+            execute(prefetch, first | 0x40000000);
+            assert.equal(probe(first), 0);
+            execute(load, first);
+            execute(load, second);
+            assert.equal(probe(second + 63), 1);
+            assert.equal(probe((first | 0x80000000) >>> 0, 'UtilsForKernel'), 1);
+            execute(prefetch, third);
+            assert.equal(probe(first), 0);
+            assert.equal(probe(second), 1);
+            assert.equal(probe(third), 1);
+
+            assert.equal(call('UtilsForUser', 0x3EE30821, third, 64), 0);
+            assert.equal(probe(third), 1);
+            assert.equal(call('UtilsForKernel', 0xBFA98062, (third | 0x80000000) >>> 0, 64), 0);
+            assert.equal(probe(third), 0);
+            memory.setDataCacheEnabled(false);
+            execute(load, third);
+            assert.equal(probe(second), 0);
+            assert.equal(probe(third), 0);
         });
 
         it(`dispatches and releases guest RTC hooks on the ${backend}`, () => {

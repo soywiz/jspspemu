@@ -358,8 +358,9 @@ scePopsMan	0xE7F06E2B	Different firmware library	The POPS export resolves in sce
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
 ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
 ThreadManForUser	0x532A522E	Verified local behavior	The firmware export is in ThreadManForUser. The import takes the thread entry result from v0, following Jpcsp, and uses the existing thread exit lifecycle.
-UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
-UtilsForUser	0x80001C4C	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
+UtilsForKernel	0x80001C4C	Partial local behavior	The verified kernel export reports the resident main RAM cache tag for guest aliases without updating replacement state. Cacheable VRAM and scratchpad are outside the current cache model.
+UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves the handler null. Accurate instruction cache residency requires guest fetch tags distinct from compiled function entries.
+UtilsForUser	0x80001C4C	Partial local behavior	Reports real main RAM data cache hits and misses without filling the line or changing its replacement priority. Cacheable VRAM and scratchpad are outside the current cache model.
 sceDdrdb	0xF013F8BF	Reference placeholder	Both pinned handlers return success without verifying the provided signature.
 sceLed	0xEA24BE03	Different firmware library	The firmware export resolves in sceLed_driver. The virtual indicators now run fixed, blink, and selective sequence modes at guest VBlank. See https://pspdev.github.io/psplibdoc/modules/led.prx_sceLed_driver.html.
 sceSyscon	0x18BFBE65	Different firmware library	The firmware export resolves in sceSyscon_driver. The virtual Syscon enables or disables the indicator circuits while the GPIO sequence continues. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.

@@ -167,6 +167,8 @@ export abstract class Memory {
     setDataCacheEnabled(_enabled: boolean) { }
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
+    probeDataCache(_address: number) { return false; }
+    fillDataCacheLine(_address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
     readGeWord(address4: number) { return this.lw_2(address4); }
     readGeBytes(address: number, size: number): Uint8Array { return this.getPointerU8Array(address, size); }
@@ -1135,6 +1137,16 @@ class FastMemory extends Memory {
     maintainDataCacheLine(operation: DataCacheOperation, address: number) {
         const physical = address & MASK;
         if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) this.dataCache.applyLine(operation, physical);
+    }
+
+    probeDataCache(address: number) {
+        const physical = address & MASK;
+        return !this.coherentRam && physical >= Memory.MAIN_OFFSET && physical < this.size - 4 && this.dataCache.hasLine(physical);
+    }
+
+    fillDataCacheLine(address: number) {
+        const physical = address & MASK;
+        if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) this.accessAddress(address, 1);
     }
 
     fetchInstruction(address: number) { return this.lw_2((address & MASK) >>> 2) | 0; }

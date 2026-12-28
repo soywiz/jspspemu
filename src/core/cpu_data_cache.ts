@@ -66,6 +66,12 @@ export class CpuDataCache {
         if (slot >= 0) this.maintain(slot, operation);
     }
 
+    hasLine(physical: number) {
+        const line = physical & lineMask;
+        const set = (line >>> 6) & (dataCacheSets - 1);
+        return line !== 0 && this.find(line, set * 2) >= 0;
+    }
+
     readBusAddress(physical: number) {
         const line = physical & lineMask;
         const first = ((line >>> 6) & (dataCacheSets - 1)) * 2;

@@ -162,6 +162,9 @@ export class UtilsForUser {
 		return UtilsForUser.writebackInvalidateDataRange(this.context.memory, pointer, size);
 	}
 
+	@nativeFunction(0x80001C4C, 150)
+	@I32 sceKernelDcacheProbe(@U32 address: number) { return Number(this.context.memory.probeDataCache(address)); }
+
 	static writebackInvalidateDataRange(memory: Memory, pointer: number, size: number) {
 		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;
 		if (pointer >= 0x80000000) return SceKernelErrors.ERROR_INVALID_POINTER;
