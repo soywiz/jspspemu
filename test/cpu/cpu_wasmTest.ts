@@ -1,7 +1,8 @@
 import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
-import {supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
+import {supportsWasmSimd, supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
-import {VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
+import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
+import {getVectorRegs, VectorSize, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
@@ -1692,6 +1693,50 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr[12], 0);
             assert.equal(state.vfpr_i[16] >>> 0, 0x80000000);
             assert.equal(calls.join(), masked ? '4' : '');
+        }
+    });
+
+    it('uses SIMD for VFPU arithmetic while preserving PSP underflow, NaN and overlapping operands', async () => {
+        if (!supportsWasmSimd()) return;
+        const words = [
+            0x64048088, // vmul.q C200, C000, C100
+            0x60848089, // vsub.q C210, C000, C100
+            0x6008a180, // vadd.q C000, R010, C200 (overlapping source)
+            0xd0008084, // vmov.q C100, C000
+            0x03e00008, // jr ra
+            0x6504828a, // vscl.q C220, C020, S100
+        ];
+        const {state, memory} = setup(words);
+        const reference = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));
+        reference.RA = state.RA;
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        const emitted = blocks['owners'].get(entry);
+        assert.ok(typeof emitted === 'object' && emitted.code.some((byte, i, code) =>
+            byte === 0xfd && code[i + 1] === 0xe6 && code[i + 2] === 1)); // f32x4.mul
+        await blocks.flush();
+
+        const source = getVectorRegs(0, VectorSize.Quad), target = getVectorRegs(4, VectorSize.Quad);
+        const cases = [
+            [0x00800000, 0x80800000, 0x00000001, 0x80000001, 0x3f7fffff, 0x3f7fffff, 0x7f800000, 0x80000000],
+            [0x7f800000, 0xff800000, 0x7f800001, 0xff800001, 0x80000000, 0, 0xbf800000, 0x3f800000],
+            [0x00800000, 0x80800000, 0x7f7fffff, 0xff7fffff, 0x00800001, 0x80800001, 0x40000000, 0x40000000],
+        ];
+        for (const [index, bits] of cases.entries()) {
+            for (const cpu of [state, reference]) {
+                cpu.setPC(entry);
+                cpu.vfpr.fill(1);
+                for (let lane = 0; lane < 4; lane++) {
+                    cpu.vfpr_i[source[lane]] = bits[lane];
+                    cpu.vfpr_i[target[lane]] = bits[lane + 4];
+                }
+                if (index === 2) cpu.setVpfxd(1 << 8);
+            }
+            for (let step = 0; step < words.length; step++) interpretCpuInstruction(reference);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.PC, reference.PC);
+            assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+            assert.equal(state.vfpuSourceLatch.join(), reference.vfpuSourceLatch.join());
         }
     });
 

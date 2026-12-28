@@ -19,7 +19,7 @@ Launched the same European MediEvil Resurrection save with the explicit WebAssem
 | Normal pacing, cold | 16.57 FPS | 56.25–56.55 FPS |
 | Normal pacing, after warmup | 17.02 FPS | 58.71–59.20 FPS |
 
-The warmed legacy run entered the old loop compiler 689,603 times. Neither warmed shared-block run entered it. The game used the same saved checkpoint in both configurations. Other scenes and browsers, and sustained performance during cold compilation, remain unverified.
+The warmed legacy run invoked compiled Wasm loops 689,603 times. The runs with the linked block cache reported zero legacy loop invocations. The game used the same saved checkpoint in both configurations. Other scenes and browsers, and sustained performance during cold compilation, remain unverified.
 
 ## Execution metadata
 

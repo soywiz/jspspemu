@@ -24,6 +24,7 @@ const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 2048;
 const ramBusMask = Memory.MASK | 0x10000000;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
+const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const get = (index: number) => [Op.LocalGet, index];
 const put = (index: number) => [Op.LocalSet, index];
 const signBit = constant(0x80000000);
@@ -34,6 +35,29 @@ const normalDotResult = [...biasedExponent, ...constant(minNormalExponent), Op.S
 const f64Zero = [Op.F64Const, 0, 0, 0, 0, 0, 0, 0, 0];
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl']);
+
+const enum Simd {
+    Load = 0x00, Store = 0x0b, Const = 0x0c, Splat32 = 0x11,
+    Eq32 = 0x37, Ne32 = 0x38, NeFloat = 0x42,
+    And = 0x4e, Or = 0x50, Xor = 0x51, Select = 0x52, AnyTrue = 0x53,
+    Load32Lane = 0x56, Store32Lane = 0x5a, Load32Zero = 0x5c,
+    AbsFloat = 0xe0, AddFloat = 0xe4, SubFloat = 0xe5, MulFloat = 0xe6,
+}
+
+function simd(op: Simd, ...operands: number[]) {
+    return [0xfd, ...unsignedLeb(op), ...operands];
+}
+
+function simdConstant(bits: number) {
+    const lane = [bits & 255, (bits >>> 8) & 255, (bits >>> 16) & 255, bits >>> 24];
+    return simd(Simd.Const, ...lane, ...lane, ...lane, ...lane);
+}
+
+const vectorZero = simdConstant(0);
+const vectorSignBit = simdConstant(0x80000000);
+const vectorExponent = simdConstant(0x7f800000);
+const vectorNaN = simdConstant(0x7f800001);
+const vectorMinNormal = simdConstant(0x00800000);
 
 // Swap adjacent groups as in BitUtils.bitrev32. Local 3 holds the branch
 // decision or return address when BITREV runs in a delay slot.
@@ -169,6 +193,15 @@ export function supportsWasmTailCalls() {
     ]));
 }
 
+export function supportsWasmSimd() {
+    const body = [0, ...vectorZero, Op.Drop, Op.End];
+    return WebAssembly.validate(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        ...section(1, [1, 0x60, 0, 0]), ...section(3, [1, 0]),
+        ...section(10, [1, body.length, ...body]),
+    ]));
+}
+
 function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
     const {owner, count, targets} = block;
     // A CACHE during async compilation can require linking this block
@@ -192,8 +225,10 @@ class BlockEmitter {
     private readonly loads: number[][];
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
+    private readonly firstFloatLocal: number;
     private floatLocals = 2;
-    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number) {
+    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number, private readonly simdEnabled: boolean) {
+        this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
         this.loads = reads(Op.Load);
@@ -209,6 +244,30 @@ class BlockEmitter {
 
     private write(index: number, value: number[], op = Op.Store) {
         return index ? [Op.Const, 0, ...value, op, 2, ...this.offsets[index]] : [...value, Op.Drop];
+    }
+
+    private readVector(lanes: readonly number[]) {
+        const offsets = this.offsets;
+        const first = lanes[0];
+        if (lanes.length === 4 && lanes.every((lane, i) => lane === first + i)) {
+            return [...constant(0), ...simd(Simd.Load, 2, ...offsets[vfpuBase + first])];
+        }
+        let code = [...constant(0), ...simd(Simd.Load32Zero, 2, ...offsets[vfpuBase + first])];
+        for (let lane = 1; lane < lanes.length; lane++) {
+            code = [...constant(0), ...code, ...simd(Simd.Load32Lane, 2, ...offsets[vfpuBase + lanes[lane]], lane)];
+        }
+        return code;
+    }
+
+    private writeVector(lanes: readonly number[]) {
+        const offsets = this.offsets;
+        const first = lanes[0];
+        if (lanes.length === 4 && lanes.every((lane, i) => lane === first + i)) {
+            return [...constant(0), ...get(vectorResult), ...simd(Simd.Store, 2, ...offsets[vfpuBase + first])];
+        }
+        return lanes.flatMap((reg, lane) => [
+            ...constant(0), ...get(vectorResult), ...simd(Simd.Store32Lane, 2, ...offsets[vfpuBase + reg], lane),
+        ]);
     }
 
     // Coherent RAM aliases share the same backing. Keep the original bus
@@ -359,11 +418,17 @@ class BlockEmitter {
         const code = [...this.read(rs), ...constant(IMM14 * 4), Op.Add, Op.LocalTee, 2, ...this.ramLimit,
             ...get(2), ...constant(quad ? 15 : 3), Op.And, Op.Eqz, Op.And, Op.If, voidType,
             ...get(2), ...constant(Memory.MASK), Op.And, ...put(2)];
-        for (let lane = 0; lane < lanes.length; lane++) {
-            const index = vfpuBase + lanes[lane];
-            const offset = unsignedLeb(guestMemoryBase + lane * 4);
-            if (load) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
-            else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
+        if (quad && this.simdEnabled) {
+            const offset = unsignedLeb(guestMemoryBase);
+            if (load) code.push(...get(2), ...simd(Simd.Load, 4, ...offset), ...put(vectorResult), ...this.writeVector(lanes));
+            else code.push(...get(2), ...this.readVector(lanes), ...simd(Simd.Store, 4, ...offset));
+        } else {
+            for (let lane = 0; lane < lanes.length; lane++) {
+                const index = vfpuBase + lanes[lane];
+                const offset = unsignedLeb(guestMemoryBase + lane * 4);
+                if (load) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
+                else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
+            }
         }
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
     }
@@ -376,6 +441,10 @@ class BlockEmitter {
             // Read every input first. Masked outputs still latch the source;
             // invalid swizzles write signed zero and leave the latch alone.
             const from = getVectorRegs(VS, size);
+            if (this.simdEnabled && size === VectorSize.Quad && source === 0xe4 && destination === 0) {
+                return [...constant(0), ...this.readVector(from), Op.LocalTee, vectorResult,
+                    ...simd(Simd.Store, 2, ...this.offsets[sourceLatch]), ...this.writeVector(to)];
+            }
             const values = from.map((_, lane) => this.vectorLaneBits(from, source, lane));
             for (let i = 0; i < size; i++) {
                 const bits = values[i];
@@ -576,6 +645,43 @@ class BlockEmitter {
     }
 
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        if (this.simdEnabled && di.instruction.ONE_TWO >= VectorSize.Triple && source === 0xe4 && target === 0xe4 && destination === 0) {
+            return this.vectorArithmeticSimd(di);
+        }
+        return this.vectorArithmeticScalar(di, source, target, destination);
+    }
+
+    private vectorArithmeticSimd(di: DecodedInstruction) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const name = di.type.name;
+        const op = name === 'vadd' ? Simd.AddFloat : name === 'vsub' ? Simd.SubFloat : Simd.MulFloat;
+        const t = name === 'vscl' ? [...this.read(vfpuBase + VT), ...simd(Simd.Splat32)] : this.readVector(getVectorRegs(VT, size));
+        const flush = (local: number) => [
+            ...get(local), ...get(local), ...vectorExponent, ...simd(Simd.And), ...vectorZero, ...simd(Simd.Ne32),
+            ...vectorSignBit, ...simd(Simd.Or), ...simd(Simd.And),
+        ];
+        const code = [
+            ...this.readVector(getVectorRegs(VS, size)), ...put(vectorSource), ...t, ...put(vectorTarget),
+            ...flush(vectorSource), ...flush(vectorTarget), ...simd(op), ...put(vectorResult),
+        ];
+        if (op === Simd.MulFloat) {
+            // A product can round from below the normal range up to its
+            // boundary. VFPU flushes the exact result before rounding.
+            code.push(...get(vectorResult), ...simd(Simd.AbsFloat), ...vectorMinNormal, ...simd(Simd.Eq32), ...simd(Simd.AnyTrue),
+                Op.If, voidType, ...transfer(Transfer.Vector, vectorIndex.get(name)!, constant(di.instruction.IDATA)), Op.Else);
+        }
+        code.push(...vectorNaN);
+        if (op === Simd.MulFloat) {
+            code.push(...get(vectorSource), ...get(vectorTarget), ...simd(Simd.Xor), ...vectorSignBit,
+                ...simd(Simd.And), ...simd(Simd.Or));
+        }
+        code.push(...flush(vectorResult), ...get(vectorResult), ...get(vectorResult), ...simd(Simd.NeFloat),
+            ...simd(Simd.Select), ...put(vectorResult), ...this.writeVector(getVectorRegs(VD, size)));
+        if (op === Simd.MulFloat) code.push(Op.End);
+        return code;
+    }
+
+    private vectorArithmeticScalar(di: DecodedInstruction, source: number, target: number, destination: number) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Op.F64Add : name === 'vsub' ? Op.F64Sub : Op.F64Mul;
@@ -631,11 +737,12 @@ class BlockEmitter {
     }
 
     private arithmeticBits(nanSign: number[] = []) {
+        const result = this.firstFloatLocal;
         return [
-            Op.LocalTee, 4, ...get(4), Op.F64Ne, Op.If, i32, ...constant(0x7f800001), ...nanSign,
+            Op.LocalTee, result, ...get(result), Op.F64Ne, Op.If, i32, ...constant(0x7f800001), ...nanSign,
             // vfpuArithmeticBits tests for underflow before f32 rounding.
-            Op.Else, ...get(4), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
-            ...get(2), ...signBit, Op.And, ...get(4), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
+            Op.Else, ...get(result), Op.F32DemoteF64, Op.I32ReinterpretF32, Op.LocalTee, 2,
+            ...get(2), ...signBit, Op.And, ...get(result), ...biasedExponent, ...constant(minNormalExponent), Op.GeU,
             Op.Select, Op.End,
         ];
     }
@@ -646,13 +753,14 @@ class BlockEmitter {
         const last = (size - 1) * size;
         const finalRow = this.swizzleLanes(from.slice(last), source);
         const factor = getVectorRegs(VT, VectorSize.Single)[0];
-        const code = [...this.read(vfpuBase + factor, Op.F32Load), Op.F64PromoteF32, ...put(5)];
+        const scale = this.firstFloatLocal + 1;
+        const code = [...this.read(vfpuBase + factor, Op.F32Load), Op.F64PromoteF32, ...put(scale)];
         const bits = this.arithmeticBits();
         for (let i = 0; i < from.length; i++) {
             const reg = i < last ? from[i] : finalRow[i - last];
             // VMSCL keeps denormal inputs and uses an unsigned VFPU NaN result.
             const input = reg === undefined ? [...constant(0), Op.F32ReinterpretI32] : this.read(vfpuBase + reg, Op.F32Load);
-            code.push(Op.Const, 0, ...input, Op.F64PromoteF32, ...get(5), Op.F64Mul, ...bits);
+            code.push(Op.Const, 0, ...input, Op.F64PromoteF32, ...get(scale), Op.F64Mul, ...bits);
         }
         return this.storeVector(code, getMatrixRegs(VD, size));
     }
@@ -721,8 +829,9 @@ class BlockEmitter {
         // Only accept finite sums with |sum| >= 2^-126. Check the biased f64
         // exponent in one unsigned comparison. Leave overlapping inputs intact
         // until we know the PSP cancellation and exception helper isn't needed.
-        code.push(Op.LocalTee, 4, ...normalDotResult,
-            Op.If, voidType, ...this.write(vfpuBase + VD, [...get(4), Op.F32DemoteF64], Op.F32Store),
+        const result = this.firstFloatLocal;
+        code.push(Op.LocalTee, result, ...normalDotResult,
+            Op.If, voidType, ...this.write(vfpuBase + VD, [...get(result), Op.F32DemoteF64], Op.F32Store),
             Op.Else, ...fallback, Op.End);
         return code;
     }
@@ -732,7 +841,7 @@ class BlockEmitter {
         const matrix = getMatrixRegs(VS, size);
         const input = columns === 1 ? getVectorRegs(VT, size) : getMatrixRegs(VT, size);
         const output = columns === 1 ? getVectorRegs(VD, size) : getMatrixRegs(VD, size);
-        const firstInput = 4, firstResult = firstInput + size;
+        const firstInput = this.firstFloatLocal, firstResult = firstInput + size;
         const firstMatrix = firstResult + output.length;
         const cacheMatrix = columns > 1;
         this.floatLocals = Math.max(this.floatLocals, firstMatrix - firstInput + (cacheMatrix ? matrix.length : 0));
@@ -1030,8 +1139,9 @@ class BlockEmitter {
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget on a table collision or when the whole block will not fit.
+        const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
         return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
-            2, 2, i32, this.floatLocals, f64, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
         ]};
@@ -1132,7 +1242,7 @@ export class WasmBlockCache {
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
         this.vramPages = workerVramPages(memory)!;
-        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset);
+        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset, supportsWasmSimd());
         this.imports = {env: {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
