@@ -25,7 +25,7 @@ import {normalizeOskText} from "../osk";
 import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
 import {ModuleMgrForUser} from "./ModuleMgrForUser";
 import {sceNetAdhocctl} from "./sceNetAdhocctl";
-import {sceNetApctl} from "./sceNetApctl";
+import {ApctlAddressField, apctlAddressLength, sceNetApctl} from "./sceNetApctl";
 import {sceReg} from "./sceReg";
 import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
@@ -141,6 +141,8 @@ export class sceUtility {
 	get legacyNetworkLatestId() { return this.latestNetParamId; }
 
 	private get registry() { return this.context.moduleManager.getByName('sceReg').getInstance(sceReg)!; }
+
+	private get apctl() { return this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!; }
 
 	@nativeFunction(0x2A2B3DE0, 150)
 	@U32 sceUtilityLoadModule(@I32 module: PspModule, @THREAD thread: Thread) {
@@ -273,7 +275,7 @@ export class sceUtility {
     }
 
     private updateNetconfAccessPoint(dialog: NetconfDialog, timedOut: boolean) {
-        const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!;
+        const apctl = this.apctl;
         const status = apctl.connectionResult;
         if (status === 0 || dialog.action === NetconfAction.ShowAccessPointStatus || status === SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED) {
             if (status === 0 && dialog.profile !== undefined) {
@@ -1662,19 +1664,19 @@ export class sceUtility {
 	}
 
 	private netProfile(id: number) {
-		const config = this.context.config;
-		if (id === 0) return config.wlanProfile(0) ?? config.wlanProfile(this.registry.getNetworkLatestId());
-		if (id >= 1 && id <= 24) return config.wlanProfile(id);
+		if (id >= 0 && id <= 24) return this.context.config.wlanProfile(id);
 	}
 
-	private withNetProfile<T>(id: number, action: () => T) {
-		return this.context.withWlanProfiles(() => id === 0 && !this.context.config.wlanProfile(0) ?
-			this.registry.withPersistedRegistry(action) : action());
+	private withNetProfile<T>(id: number, action: (profileId: number) => T) {
+		return this.context.withWlanProfiles(() => {
+			if (id !== 0 || this.netProfile(0)) return action(id);
+			return this.registry.withPersistedRegistry(() => action(this.registry.getNetworkLatestId()));
+		});
 	}
 
 	@nativeFunction(0x5EEE6548, 150)
 	@U32 sceUtilityCheckNetParam(@I32 id: number) {
-		return this.withNetProfile(id, () => this.netProfile(id) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
+		return this.withNetProfile(id, profileId => this.netProfile(profileId) === undefined ? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : 0);
 	}
 
 	private netParamValue(ssid: string, param: NetParam) {
@@ -1698,17 +1700,19 @@ export class sceUtility {
 
 	@nativeFunction(0x434D4B3A, 150)
 	@U32 sceUtilityGetNetParam(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
-		return this.withNetProfile(id, () => this.readNetParam(id, param, output));
+		return this.withNetProfile(id, profileId => this.readNetParam(profileId, param, output));
 	}
 
 	private readNetParam(id: number, param: NetParam, output: Stream | null) {
 		const profile = this.netProfile(id);
 		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		const length = netParamStringLengths[param];
+		const addressField = netParamAddressFields[param];
+		const length = addressField === undefined ? netParamStringLengths[param] : apctlAddressLength;
 		if (length !== undefined) {
 			if (!output || output.available < length) return SceKernelErrors.ERROR_INVALID_POINTER;
 			const field = new Uint8Array(length);
-			const text = param === NetParam.Name ? profile.name : param === NetParam.Ssid ? profile.ssid : profile.proxy?.hostname ?? '';
+			const text = addressField !== undefined ? this.apctl.getAddressInfo(addressField, id) ?? '' :
+				param === NetParam.Name ? profile.name : param === NetParam.Ssid ? profile.ssid : profile.proxy?.hostname ?? '';
 			new TextEncoder().encodeInto(text, field.subarray(0, param === NetParam.Ssid ? length : length - 1));
 			output.writeBytes(field);
 			return 0;
@@ -1932,7 +1936,12 @@ enum NetParam {
 	Ssid = 1,
 	Security = 2,
 	StaticIp = 4,
+	Ip = 5,
+	Netmask = 6,
+	Gateway = 7,
 	ManualDns = 8,
+	PrimaryDns = 9,
+	SecondaryDns = 10,
 	UseProxy = 13,
 	ProxyServer = 14,
 	ProxyPort = 15,
@@ -1941,6 +1950,14 @@ enum NetParam {
 	StartBrowser = 23,
 	WifiConfig = 24,
 }
+
+const netParamAddressFields: Partial<Record<NetParam, ApctlAddressField>> = {
+	[NetParam.Ip]: ApctlAddressField.Ip,
+	[NetParam.Netmask]: ApctlAddressField.Netmask,
+	[NetParam.Gateway]: ApctlAddressField.Gateway,
+	[NetParam.PrimaryDns]: ApctlAddressField.PrimaryDns,
+	[NetParam.SecondaryDns]: ApctlAddressField.SecondaryDns,
+};
 
 const netParamStringLengths: Partial<Record<NetParam, number>> = {
 	[NetParam.Name]: 64,

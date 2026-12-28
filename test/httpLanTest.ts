@@ -87,6 +87,14 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(profile(0x6B1BC62C, 4), 0);
                 assert.equal(utility(0x5EEE6548, 4), 0);
                 const param = base + 512;
+                const profileAddress = (id: number, field: number, library = 'sceUtility', nid = 0x434D4B3A) => {
+                    const {memory} = clientFixture;
+                    memory.memset(param, 0xA5, 17);
+                    assert.equal(clientFixture.call(library, nid, id, field, param), 0);
+                    assert.equal(memory.lbu(param + 15), 0);
+                    assert.equal(memory.lbu(param + 16), 0xA5);
+                    return memory.getPointerStream(param, 16)!.readStringz();
+                };
                 for (const [field, value] of [[0, 'Proxy profile'], [1, 'PSP LAN'], [14, 'guest.psp.test']] as const) {
                     clientFixture.memory.getPointerStream(param, 128)!.writeStringz(value);
                     assert.equal(profile(0xFC4516F3, field, param), 0);
@@ -109,6 +117,9 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(utility(0x434D4B3A, 4, 15, param), 0);
                 assert.equal(clientFixture.memory.lwu(param), 8080);
 
+                client.config.wlanProfiles[7] = 'PSP LAN';
+                delete client.config.wlanProfiles[0];
+                assert.equal(profileAddress(4, 5), '');
                 assert.equal(apctl(0xE2F91F9B, 0x1600, 0x30), 0);
                 apctl(0xCFB957C6, 4);
                 assert.equal(await settle(clientThread), 0);
@@ -116,6 +127,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 clock.advanceMicroseconds(2_600_000);
                 while (clock.runDue()) { }
                 await waitFor(() => !!client.context.netManager.lan?.lease);
+                assert.equal(profileAddress(4, 5), '');
                 clock.advanceMicroseconds(4_100_000);
                 while (clock.runDue()) { }
                 assert.equal(apctl(0x5DEAC81B, param), 0);
@@ -130,6 +142,24 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(apctl(0x2BEFDF23, 15, param), 0);
                 assert.equal(clientFixture.memory.lhu(param), 8080);
                 assert.equal(clientFixture.memory.lhu(param + 2), 0xa5a5);
+                const lease = client.context.netManager.lan!.lease!;
+                for (const [field, info, address] of [
+                    [5, 8, lease.ip], [6, 9, lease.mask], [7, 10, lease.gateway], [9, 11, lease.gateway], [10, 12, 0],
+                ]) {
+                    const text = formatIPv4(address);
+                    assert.equal(profileAddress(4, field), text);
+                    assert.equal(profileAddress(7, field), '');
+                    assert.equal(apctl(0x2BEFDF23, info, param), 0);
+                    assert.equal(clientFixture.memory.getPointerStream(param, 16)!.readStringz(), text);
+                }
+                assert.equal(profileAddress(4, 5, 'sceUtility_netparam_internal', 0x67C2105B), formatIPv4(lease.ip));
+                assert.equal(utility(0x434D4B3A, 4, 5, 0), Errors.ERROR_INVALID_POINTER);
+                assert.equal(utility(0x434D4B3A, 25, 5, param), Errors.ERROR_NETPARAM_BAD_NETCONF);
+                profile(0x6D77B975, 4);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(profileAddress(0, 5), formatIPv4(lease.ip));
+                assert.equal(profile(0x4CB183A4, 7, 0), 0);
+                assert.equal(profileAddress(0, 5), '');
                 const listener = inet(0x8B7B220F, 2, 1, 0);
                 assert.equal(inet(0x1A33F9AE, listener, base, 16), 0);
                 assert.equal(inet(0xD10A1A7A, listener, 4), 0);
@@ -303,7 +333,6 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 while (clock.runDue()) { }
                 assert.equal(apctl(0x5DEAC81B, param), 0);
                 assert.equal(clientFixture.memory.lwu(param), 0);
-                client.config.wlanProfiles[7] = 'PSP LAN';
                 apctl(0xCFB957C6, 7);
                 assert.equal(await settle(clientThread), 0);
                 clock.advanceMicroseconds(2_500_000);
@@ -322,6 +351,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(inet(0x8D7284EA, directPeer), 0);
                 assert.equal(apctl(0xB3EDD0EC), 0);
+                assert.equal(profileAddress(7, 5), '');
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);
             } finally {

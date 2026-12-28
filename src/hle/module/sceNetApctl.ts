@@ -9,6 +9,8 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
 const enum State { Disconnected, Scanning, Joining, GettingIp, GotIp }
 const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, GotIp, Disconnect, Error, ScanSsidComplete = 11 }
+export const enum ApctlAddressField { Ip = 8, Netmask, Gateway, PrimaryDns, SecondaryDns }
+export const apctlAddressLength = 16;
 
 const accessPointLimit = 19;
 const scanDuration = 1600000;
@@ -21,6 +23,7 @@ export class sceNetApctl {
     private cancelOperation?: () => void;
     private connected?: WlanAccessPoint;
     private connectedProfile?: WlanProfile;
+    private connectedProfileId?: number;
     private readonly knownAccessPoints = new Set<WlanAccessPoint>();
     private eventThread?: Thread;
     private readonly pendingCallbacks: Array<{address: number, args: number[]}> = [];
@@ -43,6 +46,14 @@ export class sceNetApctl {
 
     get activeProxy() {
         if (this.state === State.GotIp && this.context.netManager.lan?.lease) return this.connectedProfile?.proxy;
+    }
+
+    getAddressInfo(code: ApctlAddressField, profileId?: number) {
+        if (profileId !== undefined && (this.state !== State.GotIp || this.connectedProfileId !== profileId)) return;
+        const lease = this.context.netManager.lan?.lease;
+        if (!lease) return;
+        const address = [lease.ip, lease.mask, lease.gateway, lease.gateway, 0][code - ApctlAddressField.Ip];
+        if (address !== undefined) return formatIPv4(address);
     }
 
     @nativeFunction(0xE2F91F9B, 150)
@@ -79,6 +90,7 @@ export class sceNetApctl {
         if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopThread(thread);
         this.connected = undefined;
         this.connectedProfile = undefined;
+        this.connectedProfileId = undefined;
         this.context.netManager.leaveInfrastructure();
         this.state = State.Disconnected;
         this.initialized = false;
@@ -120,6 +132,7 @@ export class sceNetApctl {
             }
             this.connected = accessPoint;
             this.connectedProfile = {...settings, proxy: settings.proxy && {...settings.proxy}};
+            this.connectedProfileId = profile;
             network.infrastructureActive = true;
             this.notify(State.GettingIp, Event.Established);
             if (accessPoint.localNetwork) network.joinInfrastructure(accessPoint.bssid, lease => {
@@ -163,25 +176,21 @@ export class sceNetApctl {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         const entry = this.connected;
         if (!entry) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        const lease = this.context.netManager.lan?.lease;
-        if (code >= 8 && code <= 12 && !lease) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        const size = [64, 6, 32, 4, 4, 1, 1, 1, 16, 16, 16, 16, 16, 4, 128, 2][code];
+        const isAddress = code >= ApctlAddressField.Ip && code <= ApctlAddressField.SecondaryDns;
+        const address = isAddress ? this.getAddressInfo(code) : undefined;
+        if (isAddress && address === undefined) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+        const size = isAddress ? apctlAddressLength : [64, 6, 32, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, 4, 128, 2][code];
         if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
         if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         this.context.threadManager.clock.advanceMicroseconds(8.2);
+        if (address !== undefined) {
+            writeInfoText(output, size, address);
+            return 0;
+        }
         const proxy = this.connectedProfile?.proxy;
         switch (code) {
             case 0: writeInfoText(output, size, this.connectedProfile?.name ?? entry.ssid); break;
             case 2: writeInfoText(output, size, entry.ssid); break;
-            case 8:
-            case 9:
-            case 10:
-            case 11:
-            case 12: {
-                const address = [lease!.ip, lease!.mask, lease!.gateway, lease!.gateway, 0][code - 8];
-                writeInfoText(output, size, formatIPv4(address));
-                break;
-            }
             case 1: output.writeBytes(entry.bssid); break;
             case 3: output.writeInt32(new TextEncoder().encode(entry.ssid).subarray(0, 32).length); break;
             case 4: output.writeInt32(entry.security); break;
@@ -386,7 +395,10 @@ export class sceNetApctl {
     private notify(next: State, event: Event, error = 0) {
         const previous = this.state;
         this.state = next;
-        if (next === State.Disconnected) this.connectedProfile = undefined;
+        if (next === State.Disconnected) {
+            this.connectedProfile = undefined;
+            this.connectedProfileId = undefined;
+        }
         for (const {address, argument} of this.handlers.values()) {
             this.pendingCallbacks.push({address, args: [previous, next, event, error, argument]});
         }
