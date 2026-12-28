@@ -652,7 +652,14 @@ export class PspGpuList {
 				case Op.WORLDMATRIXDATA: this.writeMatrixValue(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, 12, 0xF, p); break;
 				case Op.BONEMATRIXDATA: this.writeMatrixValue(Op.BONEMATRIXNUMBER, Op.MAT_BONES, 96, 0x7F, p); break;
 				case Op.TGENMATRIXDATA: this.writeMatrixValue(Op.TGENMATRIXNUMBER, Op.MAT_TEXTURE, 12, 0xF, p); break;
-				
+
+                // Selecting the next element leaves the matrix used by queued primitives intact.
+                case Op.BONEMATRIXNUMBER:
+                case Op.WORLDMATRIXNUMBER:
+                case Op.VIEWMATRIXNUMBER:
+                case Op.PROJMATRIXNUMBER:
+                case Op.TGENMATRIXNUMBER: break;
+
 				// No invalidate prim
 				case Op.BASE: break;
 				case Op.IADDR: state.indexAddress = state.getAddressRelativeToBaseOffset(p); break;

@@ -44,6 +44,45 @@ import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_sta
 export function ref() { } // Workaround to allow typescript to include this module
 
 describe('gpu', () => {
+    it('keeps primitives together across matrix cursor writes and splits them when matrix data changes', () => {
+        const op = GpuOpCodes, float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        const matrices = [
+            [op.BONEMATRIXNUMBER, op.BONEMATRIXDATA, op.MAT_BONES],
+            [op.WORLDMATRIXNUMBER, op.WORLDMATRIXDATA, op.MAT_WORLD],
+            [op.VIEWMATRIXNUMBER, op.VIEWMATRIXDATA, op.MAT_VIEW],
+            [op.PROJMATRIXNUMBER, op.PROJMATRIXDATA, op.MAT_PROJ],
+            [op.TGENMATRIXNUMBER, op.TGENMATRIXDATA, op.MAT_TEXTURE],
+        ];
+        for (const [cursor, value, offset] of matrices) {
+            const memory = new TestMemory(0x20000), start = 0x10000, vertex = 0x11000;
+            const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            const emit = (opcode: GpuOpCodes, data = 0) => (opcode << 24) | data;
+            const triangle = emit(op.PRIM, PrimitiveType.Triangles << 16 | 3);
+            const commands = Uint32Array.of(
+                emit(op.VERTEXTYPE, NumericEnum.Float << 7), emit(op.VADDR, vertex),
+                emit(cursor), emit(value, float24(1)), triangle,
+                emit(cursor), emit(value, float24(1)), triangle,
+                emit(cursor), emit(value, float24(2)), triangle,
+                emit(cursor, 5), emit(value), triangle,
+                emit(op.FINISH), emit(op.END),
+            );
+            memory.writeUint8Array(start, new Uint8Array(commands.buffer));
+            const draws: string[] = [];
+            gpu.onDrawBatches.add((buffer, batches) => {
+                for (const batch of batches) {
+                    const indices = buffer.getIndices().subarray(batch.indexLow, batch.indexHigh);
+                    draws.push(`${batch.stateData[offset] >>> 8}/${indices.join()}`);
+                }
+                gpu.sync();
+            });
+            gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            gpu.unregister();
+            assert.equal(draws.join(';'), `${float24(1)}/0,1,2,3,4,5;${float24(2)}/0,1,2,3,4,5`);
+            assert.equal(gpu.state.data[cursor], 6);
+        }
+    });
+
     it('packs adjacent GE contexts without aliasing earlier draws or reordered transfers', () => {
         const state = new GpuState(), draw = new OptimizedDrawBuffer();
         const source = Array.from({length: 100}, (_, i) => {
