@@ -3,6 +3,7 @@ import {CpuInstructions} from '../../core/cpu/cpu_instructions';
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import {Memory} from '../../core/memory';
 import type {EmulatorContext} from '../../emu/context';
+import {decodeLzo1x} from '../../format/lzo1x';
 import {registerStateCallback} from '../../global/state_callback';
 import {OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
@@ -393,6 +394,21 @@ export class SystemCtrlForKernel {
     @nativeFunction(0xF9584CAD, 150)
     @U32 oe_malloc(@U32 size: number) {
         return this.context.moduleManager.getByName('SysclibForUser').getInstance(SysclibForUser)!.allocateKernel(size);
+    }
+
+    @nativeFunction(0x76C382FF, 150)
+    @I32 lzo1x_decompress(@U32 source: number, @U32 sourceSize: number, @U32 destination: number,
+        @U32 destinationSize: number, @U32 _workMemory: number) {
+        const {memory} = this.context;
+        const capacity = memory.validRangeSize(destination);
+        if (!capacity || !memory.isValidRange(source, sourceSize) || !memory.isValidRange(destinationSize, 4)) return -1;
+
+        // Unlike lzo1x_decompress_safe, this ABI uses destinationSize only as an output.
+        const result = decodeLzo1x(memory.readBytes(source, sourceSize), capacity);
+        if (typeof result === 'number') return result;
+        if (result.length) memory.writeUint8Array(destination, result);
+        memory.sw(destinationSize, result.length);
+        return 0;
     }
 
     @nativeFunction(0x16100529, 150)

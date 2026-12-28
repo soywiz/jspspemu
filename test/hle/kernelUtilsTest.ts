@@ -474,5 +474,56 @@ describe('PSP SystemCtrl utilities', () => {
             assert.equal(memory.getPointerStream(output, 20)!.readString(20), 'R'.repeat(20));
             assert.ok(decode(0, 18) < 0);
         });
+
+        it(`decompresses miniLZO streams through both SystemCtrl libraries on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const input = 0x08830000, length = input + 0x100, output = input + 0x200;
+            const decode = (library: string, size: number, destination = output) =>
+                call(library, 0x76C382FF, input, size, destination, length, 0) | 0;
+            // Produced by miniLZO 2.10 from a sector with repeating eight-byte runs.
+            const sector = Buffer.from('06000000000000000001c10002c10003c10004c10005c10006c10007c10008c10009c1000ac1000bc1000cc1000dc1000ec1000fc000200000000000000052fc0100020d0d0d0d0e0e0e0e0e0e0e0e0f0f0f0f0f0f0f0f110000', 'hex');
+            memory.writeUint8Array(input, sector);
+            for (const library of ['SystemCtrlForKernel', 'SystemCtrlForUser']) {
+                memory.sw(length, 0);
+                memory.memset(output - 1, 0xa5, 2050);
+                assert.equal(decode(library, sector.length), 0);
+                assert.equal(memory.lwu(length), 2048);
+                assert.ok(memory.readBytes(output, 2048).every((byte, index) => byte === (index >>> 3) % 16));
+                assert.equal(memory.lbu(output - 1), 0xa5);
+                assert.equal(memory.lbu(output + 2048), 0xa5);
+            }
+
+            const decodeKernel = (size: number, destination?: number) => decode('SystemCtrlForKernel', size, destination);
+            memory.memset(output, 0xa5, 2048);
+            memory.sb(input + sector.length, 0);
+            assert.equal(decodeKernel(sector.length + 1), -8);
+            assert.equal(decodeKernel(sector.length - 1), -4);
+            assert.ok(memory.readBytes(output, 2048).every(byte => byte === 0xa5));
+            assert.equal(memory.lwu(length), 2048);
+
+            const endOfRam = Memory.MAIN_OFFSET + memory.mainRamSize - 2;
+            memory.writeUint8Array(input, Buffer.from('14505350110000', 'hex'));
+            memory.memset(endOfRam, 0xa5, 2);
+            assert.equal(decodeKernel(7, endOfRam), -5);
+            assert.equal(memory.lhu(endOfRam), 0xa5a5);
+            assert.equal(memory.lwu(length), 2048);
+            assert.equal(decodeKernel(7), 0);
+            assert.equal(memory.lwu(length), 3);
+            assert.equal(memory.getPointerStream(output, 3)!.readString(3), 'PSP');
+
+            memory.writeUint8Array(input, Buffer.from('110000', 'hex'));
+            assert.equal(decodeKernel(3), 0);
+            assert.equal(memory.lwu(length), 0);
+            assert.equal(memory.getPointerStream(output, 3)!.readString(3), 'PSP');
+
+            // A 16,382-byte overlapping match followed by a match 16,385 bytes back.
+            const longMatches = Buffer.concat([
+                Buffer.from('1450535020', 'hex'), Buffer.alloc(64), Buffer.from('1d0000110400110000', 'hex'),
+            ]);
+            memory.writeUint8Array(input, longMatches);
+            assert.equal(decodeKernel(longMatches.length), 0);
+            assert.equal(memory.lwu(length), 16388);
+            assert.equal(Buffer.from(memory.readBytes(output, 16388)).toString(), 'PS' + 'P'.repeat(16383) + 'PSP');
+        });
     }
 });

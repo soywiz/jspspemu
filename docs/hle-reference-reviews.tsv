@@ -330,7 +330,7 @@ sceWlan	0xEEC2F8AB	Different firmware library	The 6.60 Game Mode send export res
 SysMemForKernel	0xC2460DD5	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SysMemForKernel	0xF91FE6AA	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SystemCtrlForKernel	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
-SystemCtrlForKernel	0x76C382FF	Reference placeholder	PPSSPP logs the LZO operation as unimplemented and returns a decode error. No pinned HLE implements the decompression.
+SystemCtrlForKernel	0x76C382FF	Verified local behavior	Both SystemCtrl libraries decode original LZO1X streams and report the output length. Guest fixtures pass on the JIT and interpreter and output matches miniLZO 2.10.
 SystemCtrlForUser	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
 SysMemUserForUser	0xD8DE5C1E	Reference placeholder	Both pinned handlers return a fixed zero and its firmware function contract remains unknown.
 scePopsMan	0xE7F06E2B	Different firmware library	The POPS export resolves in sceMeAudio on 6.60. Jpcsp lists the GE stall-address write under its scePopsMan Java class.
