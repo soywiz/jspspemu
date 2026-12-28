@@ -55,6 +55,7 @@ const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
+const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
 const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, Truncate, ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots, ScalarArithmetic }
 
 // Four scalar destinations in one column, with a common input vector and
@@ -188,7 +189,7 @@ class BlockEmitter {
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
     private floatLocals = 2;
-    constructor(scratch: number, ramSize: number) {
+    constructor(scratch: number, private readonly ramSize: number) {
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
         this.loads = reads(Op.Load);
@@ -231,6 +232,54 @@ class BlockEmitter {
         }
         return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
             Op.Else, ...get(2), ...this.read(index), ...constant(op), Op.Call, 1, Op.End];
+    }
+
+    private wordAccessRun(instructions: DecodedInstruction[], start: number, budget: number) {
+        const {rs, imm16} = instructions[start].instruction;
+        if (!rs) return;
+        let end = start, low = imm16, high = imm16;
+        const limit = Math.min(instructions.length, start + budget, start + 8);
+        for (; end < limit; end++) {
+            const {instruction, type} = instructions[end];
+            // Equal alignment lets every access use a displacement from the same aligned address.
+            if (instruction.rs !== rs || ((instruction.imm16 ^ imm16) & 3) || !isWordAccess(type.name)) break;
+            low = Math.min(low, instruction.imm16);
+            high = Math.max(high, instruction.imm16);
+            if (type.name === 'lw' && instruction.rt === rs) {
+                end++;
+                break;
+            }
+        }
+        const count = end - start, span = high - low;
+        if (count < 3 || span >= this.ramSize) return;
+
+        // Check the lowest address and leave room for the highest. The range
+        // then lies within one physical RAM alias with no bus boundary in between.
+        const code = [
+            ...this.read(rs), ...constant(low), Op.Add, ...constant(ramBusMask), Op.And,
+            ...constant(Memory.MAIN_OFFSET), Op.Sub, Op.LocalTee, 2, ...constant(this.ramSize - span),
+            Op.LtU, Op.If, voidType,
+            ...get(2), ...constant(-4), Op.And, ...put(2),
+        ];
+        for (let i = start; i < end; i++) {
+            const {instruction, type} = instructions[i];
+            const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
+            const offset = unsignedLeb(guestMemoryBase + Memory.MAIN_OFFSET + instruction.imm16 - low);
+            if (loads[type.name]) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
+            else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
+        }
+
+        // Resolve non-RAM accesses in guest order with their original bus addresses.
+        code.push(Op.Else);
+        for (let i = start; i < end; i++) {
+            const {instruction, type} = instructions[i];
+            const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
+            const address = [...this.read(rs), ...constant(instruction.imm16), Op.Add];
+            if (loads[type.name]) code.push(...this.write(index, [...address, ...constant(Op.Load), Op.Call, 0]));
+            else code.push(...address, ...this.read(index), ...constant(Op.Store), Op.Call, 1);
+        }
+        code.push(Op.End);
+        return {code, count};
     }
 
     private vectorAccess(di: DecodedInstruction) {
@@ -863,6 +912,15 @@ class BlockEmitter {
                     if (target) count += 2;
                 }
                 break;
+            }
+            if (isWordAccess(di.type.name)) {
+                const run = this.wordAccessRun(instructions, j, 64 - count);
+                if (run) {
+                    body.push(...run.code);
+                    count += run.count;
+                    j += run.count - 1;
+                    continue;
+                }
             }
             if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
                 let end = j + 1;

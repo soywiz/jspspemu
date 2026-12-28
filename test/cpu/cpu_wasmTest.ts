@@ -327,6 +327,56 @@ describe('shared worker CPU blocks', () => {
         assert.equal(load(base + 4), 0x12345678);
     });
 
+    it('guards a run of word accesses together and preserves order on the bus', async () => {
+        const {state, memory, clock} = setup([
+            0x8c86fffc, // lw r6, -4(r4)
+            0xe4800000, // swc1 f0, 0(r4)
+            0x8c840004, // lw r4, 4(r4)
+            0xac860000, // sw r6, 0(r4), using the new base
+            0x03e00008, // jr ra
+            0,          // nop
+        ]);
+        const base = entry + 0x100, destination = entry + 0x200;
+        const value = 0x12345678, floatBits = 0xffc00012 | 0;
+        const read = memory.lw.bind(memory), write = memory.sw.bind(memory);
+        write(base - 4, value);
+        write(base + 4, destination);
+        state.fpr_i[0] = floatBits;
+        state.setGPR(4, base);
+        state.getFunction(entry).execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+
+        const accesses: [string, number][] = [];
+        const edge = Memory.MAIN_OFFSET + memory.mainRamSize;
+        const straddlingBase = (edge - 4) | 0x40000002;
+        memory.lw = address => {
+            accesses.push(['read', address]);
+            return address === straddlingBase + 4 ? destination : read(address);
+        };
+        memory.sw = (address, value) => {
+            accesses.push(['write', address]);
+            write(address, value);
+        };
+        write(edge - 8, value);
+        for (const address of [base | 0x40000002, straddlingBase]) {
+            state.setPC(entry);
+            state.setGPR(4, address);
+            write(address, 0);
+            write(destination, 0);
+            const start = clock.microseconds;
+            assert.ok(blocks.execute(state, 6));
+            assert.equal(state.PC, state.RA);
+            assert.equal(Math.round((clock.microseconds - start) * 222), 6);
+            assert.equal(state.getGPR(4), destination);
+            assert.equal(read(address), floatBits);
+            assert.equal(read(destination), value);
+            assert.equal(JSON.stringify(accesses), JSON.stringify(address === straddlingBase ? [
+                ['read', address - 4], ['write', address], ['read', address + 4],
+            ] : []));
+        }
+    });
+
     it('merges both sides of unaligned words and preserves the branch target in a load delay slot', async () => {
         const {state, memory} = setup([
             0x98850000, // lwr r5, 0(r4)
