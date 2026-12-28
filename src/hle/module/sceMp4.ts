@@ -9,6 +9,12 @@ import {I32, PTR, THREAD, U32, nativeFunction} from '../utils';
 const videoTrackType = 0x11;
 const mediaTimescale = 90000;
 
+function mediaTicks(ticks: number, track: Mp4AvcTrack) { return Math.round(ticks * mediaTimescale / track.timescale); }
+
+function writeTimestamp(output: Stream, ticks: number) {
+    output.writeUInt32(Math.floor(ticks / 0x100000000)).writeUInt32(ticks);
+}
+
 interface FileCallbacks {
     argument: number;
     seek: number;
@@ -20,7 +26,7 @@ interface SampleBuffer {
     maxSampleSize: number;
     capacity: number;
     used: number;
-    samples: {sample: Mp4AvcSample; bytes: Uint8Array}[];
+    samples: {index: number; sample: Mp4AvcSample; bytes: Uint8Array}[];
 }
 
 interface Track {
@@ -200,6 +206,39 @@ export class sceMp4 {
         return 0;
     }
 
+    @nativeFunction(0xF7C51EC1, 150)
+    @I32 sceMp4GetSampleInfo(@U32 handle: number, @U32 trackAddress: number, @I32 index: number, @PTR info: Stream | null) {
+        const track = this.movies.get(handle)?.tracks.get(trackAddress);
+        if (!track || !info || info.available < 40 || (info.byteOffset & 3)) return Errors.ERROR_MP4_INVALID_VALUE;
+        const sampleIndex = index === -1 ? track.next : index;
+        const sample = track.video.samples[sampleIndex];
+        if (!sample) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+        if (sample.offset > 0xffffffff) return Errors.ERROR_MP4_INVALID_VALUE;
+        this.writeSampleInfo(info, track.video, sample, sampleIndex);
+        return 0;
+    }
+
+    private writeSampleInfo(info: Stream, track: Mp4AvcTrack, sample: Mp4AvcSample, sampleIndex: number) {
+        info.writeUInt32(sampleIndex).writeUInt32(sample.size).writeUInt32(sample.offset).writeUInt32(0)
+            .writeUInt32(mediaTicks(sample.duration, track)).writeUInt32(0);
+        writeTimestamp(info, mediaTicks(sample.dts, track));
+        writeTimestamp(info, mediaTicks(sample.pts, track));
+    }
+
+    @nativeFunction(0x74A1CA3E, 150)
+    @I32 sceMp4SearchSyncSampleNum(@U32 handle: number, @U32 trackAddress: number, @I32 direction: number, @I32 index: number) {
+        const track = this.movies.get(handle)?.tracks.get(trackAddress);
+        if (!track || (direction !== 0 && direction !== 1)) return Errors.ERROR_MP4_INVALID_VALUE;
+        const samples = track.video.samples;
+        if (index < 0 || index >= samples.length) return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+        if (direction === 1) {
+            for (let candidate = index; candidate < samples.length; candidate++) if (samples[candidate].sync) return candidate;
+        } else {
+            for (let candidate = index - 1; candidate >= 0; candidate--) if (samples[candidate].sync) return candidate;
+        }
+        return Errors.ERROR_MP4_INVALID_SAMPLE_NUMBER;
+    }
+
     @nativeFunction(0x8754ECB8, 150)
     @I32 sceMp4TrackSampleBufAvailableSize(@U32 handle: number, @U32 trackAddress: number, @PTR samples: Stream | null,
                                            @PTR bytes: Stream | null) {
@@ -234,7 +273,7 @@ export class sceMp4 {
                     thread.state.V0 = added || Errors.ERROR_MP4_NO_MORE_DATA;
                     return;
                 }
-                buffer.samples.push({sample, bytes});
+                buffer.samples.push({index: track.next, sample, bytes});
                 buffer.used += bytes.length;
                 track.next++;
                 added++;
@@ -246,13 +285,23 @@ export class sceMp4 {
         return fill() ? caller.throwEndCycles() : added;
     }
 
+    @nativeFunction(0x131BDE57, 150)
+    @I32 sceMp4InitAu(@U32 handle: number, @U32 address: number, @PTR au: Stream | null) {
+        if (!this.movies.has(handle) || !au || au.available < 24 || (au.byteOffset & 3)) return Errors.ERROR_MP4_INVALID_VALUE;
+        writeTimestamp(au, -1);
+        writeTimestamp(au, -1);
+        au.writeUInt32(address).writeUInt32(0);
+        return 0;
+    }
+
     @nativeFunction(0x503A3CBA, 150)
-    @I32 sceMp4GetAvcAu(@U32 handle: number, @U32 trackAddress: number, @PTR au: Stream | null, @PTR _info: Stream | null) {
+    @I32 sceMp4GetAvcAu(@U32 handle: number, @U32 trackAddress: number, @PTR au: Stream | null, @PTR info: Stream | null) {
         const track = this.movies.get(handle)?.tracks.get(trackAddress);
         const buffer = track?.buffer;
         if (!track || !buffer || !au || au.available < 24) return Errors.ERROR_MP4_INVALID_VALUE;
         const next = buffer.samples[0];
         if (!next) return Errors.ERROR_MP4_NO_MORE_DATA;
+        if (info && (info.available < 40 || (info.byteOffset & 3) || next.sample.offset > 0xffffffff)) return Errors.ERROR_MP4_INVALID_VALUE;
         const address = au.sliceFrom(16).readUInt32();
         const memory = this.context.memory;
         const headers = track.sendHeaders ? track.video.parameterSets : undefined;
@@ -261,10 +310,11 @@ export class sceMp4 {
         catch { return Errors.ERROR_MP4_INVALID_VALUE; }
         if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < data.length) return Errors.ERROR_MP4_NO_MEMORY;
         memory.writeUint8Array(address, data);
-        const pts = Math.round(next.sample.pts * mediaTimescale / track.video.timescale);
-        const dts = Math.round(next.sample.dts * mediaTimescale / track.video.timescale);
-        au.slice().writeUInt32(Math.floor(pts / 0x100000000)).writeUInt32(pts)
-            .writeUInt32(Math.floor(dts / 0x100000000)).writeUInt32(dts).writeUInt32(address).writeUInt32(data.length);
+        const output = au.slice();
+        writeTimestamp(output, mediaTicks(next.sample.pts, track.video));
+        writeTimestamp(output, mediaTicks(next.sample.dts, track.video));
+        output.writeUInt32(address).writeUInt32(data.length);
+        if (info) this.writeSampleInfo(info, track.video, next.sample, next.index ?? track.video.samples.indexOf(next.sample));
         buffer.used -= next.bytes.length;
         buffer.samples.shift();
         track.sendHeaders = false;
@@ -313,6 +363,6 @@ export class sceMp4 {
 
     private duration(track: Mp4AvcTrack) {
         const last = track.samples[track.samples.length - 1];
-        return last ? Math.round((last.dts + last.duration) * mediaTimescale / track.timescale) : 0;
+        return last ? mediaTicks(last.dts + last.duration, track) : 0;
     }
 }
