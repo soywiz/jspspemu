@@ -122,6 +122,7 @@ export class sceUsb {
 
 const resolutions = [[160, 120], [176, 144], [320, 240], [352, 288], [640, 480], [1024, 768], [1280, 960], [480, 272], [360, 272]];
 const extendedResolutions = [0, 1, 2, 3, 8, 7, 4, 5, 6];
+const videoModes = [...extendedResolutions.map(id => resolutions[id]), [1280, 1024]];
 const frameRates = [3.75, 5, 7.5, 10, 15, 20, 30, 60];
 const notSetup = 0x80243901;
 const invalidSize = 0x80243903;
@@ -161,6 +162,7 @@ export class sceUsbCam {
     private active = false;
     private streaming = false;
     private format?: CameraFormat;
+    private videoResolution?: {sensor: number; output: number};
     private reverseMode = 0;
     private autoImageReverse = false;
     private lensCallback?: number;
@@ -243,6 +245,7 @@ export class sceUsbCam {
         const [width, height] = resolution;
         this.imageControls = image;
         this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3), ...this.videoAdjustments()};
+        this.videoResolution = this.defaultVideoResolution(width, height, fps);
         if (this.streaming) this.restoreCamera();
         return 0;
     }
@@ -375,6 +378,7 @@ export class sceUsbCam {
         if (!address) return invalidPointer;
         const get = (command >>> 31) !== 0;
         const id = command & 0x7fffffff;
+        if (id === 0x0c) return this.videoResolutionControl(get, address);
         const control = directImageControls[id];
         const formatControl = (id === 9 && !get) || id === 0x0d;
         if (!control && id !== 5 && id !== 6 && !formatControl) return unknownControl;
@@ -393,6 +397,35 @@ export class sceUsbCam {
         return this.setImageControl(control!, value);
     }
 
+    private defaultVideoResolution(width: number, height: number, fps: number) {
+        const output = videoModes.findIndex(mode => mode[0] === width && mode[1] === height);
+        return {sensor: Math.max(fps < 20 ? 9 : 6, output), output};
+    }
+
+    private videoResolutionControl(get: boolean, address: number) {
+        if (!this.valid(address, 8)) return invalidAddress;
+        const format = this.format;
+        if (!format) return notSetup;
+        const {memory} = this.context;
+        if (get) {
+            const pair = this.videoResolution ?? this.defaultVideoResolution(format.width, format.height, format.fps);
+            memory.sw(address, pair.sensor);
+            memory.sw(address + 4, pair.output);
+            return 0;
+        }
+
+        const sensor = memory.lwu(address), output = memory.lwu(address + 4);
+        const sensorSize = videoModes[sensor], outputSize = videoModes[output];
+        if (!sensorSize || !outputSize || sensorSize[0] < outputSize[0] || sensorSize[1] < outputSize[1]) return outOfRange;
+        this.videoResolution = {sensor, output};
+        const [width, height] = outputSize;
+        if (format.width !== width || format.height !== height) {
+            this.format = {...format, width, height};
+            if (this.streaming) this.restoreCamera();
+        }
+        return 0;
+    }
+
     private videoFormatControl(id: number, get: boolean, address: number) {
         const format = this.format;
         if (!format) return notSetup;
@@ -409,6 +442,7 @@ export class sceUsbCam {
             const [width, height] = resolution;
             if (format.width === width && format.height === height) return 0;
             this.format = {...format, width, height};
+            this.videoResolution = this.defaultVideoResolution(width, height, format.fps);
         } else {
             const fps = frameRates[value];
             if (!fps) return outOfRange;

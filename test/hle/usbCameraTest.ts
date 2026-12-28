@@ -229,6 +229,48 @@ describe('USB camera', () => {
             }
         });
 
+        it(`applies the camera output mode from a firmware resolution pair on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {memory, call} = syscallFixture(interpreted, emulator.context);
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const params = 0x08830000, value = params + 128;
+                const control = (id: number, address = value) => camera(0x1E958148, id, address) >>> 0;
+                memory.getPointerU32Array(params, 48).set([48, 0, 6, 0, 125, 128, 64, 0, 0, 16384, 0, 8]);
+                let lastRequest: CameraRequest | undefined;
+                emulator.camera.onRequest = request => { lastRequest = request; };
+                assert.equal(camera(0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(camera(0x574A8C3F), 0);
+                assert.equal(control(0x8000000c), 0);
+                assert.equal(memory.lwu(value), 6);
+                assert.equal(memory.lwu(value + 4), 0);
+
+                memory.getPointerU32Array(value, 8).set([6, 5]);
+                assert.equal(control(0x0c), 0);
+                assert.equal(lastRequest?.format?.width, 480);
+                assert.equal(lastRequest?.format?.height, 272);
+                const token = lastRequest?.token;
+                memory.getPointerU32Array(value, 8).set([0, 5]);
+                assert.equal(control(0x0c), 0x80243905);
+                assert.equal(control(0x8000000c, 0x09fffffc), 0x80243904);
+                assert.equal(lastRequest?.token, token);
+                assert.equal(control(0x8000000c), 0);
+                assert.equal(memory.lwu(value), 6);
+                assert.equal(memory.lwu(value + 4), 5);
+                memory.getPointerU32Array(value, 8).set([9, 3]);
+                assert.equal(control(0x0c), 0);
+                assert.equal(lastRequest?.format?.width, 352);
+                assert.equal(lastRequest?.format?.height, 288);
+                assert.equal(control(0x8000000c), 0);
+                assert.equal(memory.lwu(value), 9);
+                assert.equal(memory.lwu(value + 4), 3);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`exposes the fixed lens and callback registration lifecycle on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
