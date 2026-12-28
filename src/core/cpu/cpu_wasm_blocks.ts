@@ -1927,6 +1927,10 @@ export class WasmBlockCache {
         return !this.disabled && this.compilerSettings !== undefined && this.compileRegions !== undefined;
     }
 
+    get hasCompilerWork() {
+        return this.usesCompilerWorker && (this.compilingRegions > 0 || this.pendingRegions.length > 0);
+    }
+
     hasPendingOrCompiledEntry(pc: number) {
         return this.owners.has(pc);
     }

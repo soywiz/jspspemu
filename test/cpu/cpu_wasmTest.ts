@@ -77,9 +77,12 @@ describe('shared worker CPU blocks', () => {
             return modules;
         };
         const blocks = state.icache.prepareWasmBlocks()!;
+        assert.equal(blocks.hasCompilerWork, false);
         state.icache.prepareWasmRegion(entry, blocks);
         state.icache.prepareWasmRegion(survivor, blocks);
+        assert.equal(blocks.hasCompilerWork, true);
         const original = blocks.flush();
+        assert.equal(blocks.hasCompilerWork, true);
         assert.equal(batches[0].join(), [entry, survivor].join());
         assert.equal(blocks.execute(state, 16), false);
 
@@ -89,6 +92,7 @@ describe('shared worker CPU blocks', () => {
         await blocks.flush();
         resume();
         await original;
+        assert.equal(blocks.hasCompilerWork, false);
 
         assert.ok(blocks.execute(state, 16));
         assert.equal(state.V0, 7);

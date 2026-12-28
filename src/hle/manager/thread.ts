@@ -980,8 +980,10 @@ export class ThreadManager implements Component {
                 throw e;
             }
 
-            const current = window.performance.now();
-            if (current - start >= 8) {
+            const elapsed = window.performance.now() - start;
+            // Return to the browser queue sooner while the compiler worker
+            // has code to deliver and the CPU can still be interpreting it.
+            if (elapsed >= 8 || (elapsed >= 2 && this.rootCpuState.icache.blocks?.hasCompilerWork)) {
                 this.eventOcurred();
                 Microtask.yieldToHost();
                 return;

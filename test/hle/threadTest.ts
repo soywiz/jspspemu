@@ -242,6 +242,32 @@ describe('thread wait release', () => {
 });
 
 describe('thread polling', () => {
+    it('yields the host earlier only while the Wasm compiler worker has pending work', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.threadManager;
+            const thread = manager.create('compile while running', 0, 0x20);
+            manager.clock.setFastForward(true);
+            let now = performance.now(), steps = 0, pending = true;
+            thread.kernelEntry = () => { now++; steps++; };
+            thread.start();
+            const blocks = {get hasCompilerWork() { return pending; }};
+            Object_definePropertyTemporarilly(thread.state.icache, 'blocks', {configurable: true, value: blocks}, () => {
+                Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => now}, () => {
+                    manager.eventOcurredCallback();
+                    assert.equal(steps, 2);
+                    pending = false;
+                    steps = 0;
+                    manager.eventOcurredCallback();
+                    assert.equal(steps, 8);
+                });
+            });
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('reports a normal system status over a dirty stack and counts real thread switches', () => {
         const emulator = new Emulator();
         emulator.start();
