@@ -373,6 +373,52 @@ describe('elf', () => {
             }
         });
 
+        it(`calls guest functions from SystemCtrl syscall numbers on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('SystemCtrl syscall', 0, 0x20, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, emulator.context, thread.state);
+                const code = 0x08830000, stub = code + 0x100;
+                const query = (address: number) => call('SystemCtrlForKernel', 0x56CEAF00, address);
+                assert.equal(query(0), 0xffffffff);
+                assert.equal(query(code + 1), 0xffffffff);
+                // addu v0,a0,t3; addu v1,a3,t0; jr ra; nop
+                [0x008b1021, 0x00e81821, 0x03e00008, 0].forEach((word, index) => memory.sw(code + index * 4, word));
+                const syscall = query(code);
+                assert.ok(syscall > 0 && syscall < 0x100000);
+                assert.equal(query(code), syscall);
+                memory.sw(stub, 0x03e00008);
+                memory.sw(stub + 4, (syscall << 6) | 0x0c);
+                assert.equal(call('InterruptManagerForKernel', 0x8B61808B, stub), syscall);
+
+                const entry = state.PC;
+                state.RA = entry;
+                state.setPC(stub);
+                [5, 6, 7, 9, 13, 14, 15, 16].forEach((value, index) => state.setGPR(4 + index, value));
+                try { CpuExecutor.executeAtPC(state, performance.now() + 30); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                assert.ok(thread.inCallback);
+                for (let step = 0; thread.inCallback && step < 4; step++) {
+                    try { CpuExecutor.executeAtPC(thread.state, performance.now() + 30); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                }
+                assert.equal(thread.inCallback, false);
+                assert.equal(state.V0, 21);
+                assert.equal(state.V1, 22);
+                assert.equal(state.PC, entry);
+                for (let slot = 1; slot < 8; slot++) assert.ok(query(code + slot * 16) < 0x100000);
+                assert.equal(query(code + 8 * 16), 0xffffffff);
+                assert.equal(query(code), syscall);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`runs the SystemCtrl start handler before the guest module entry point on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

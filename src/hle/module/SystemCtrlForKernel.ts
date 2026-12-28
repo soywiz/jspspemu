@@ -1,6 +1,7 @@
-import type {CpuState} from '../../core/cpu/cpu_core';
+import {NativeFunction, type CpuState, type IEmulatorContext} from '../../core/cpu/cpu_core';
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import type {EmulatorContext} from '../../emu/context';
+import {registerStateCallback} from '../../global/state_callback';
 import {OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32} from '../utils';
@@ -14,15 +15,49 @@ const arkConfigSize = 148;
 const seConfigFieldsSize = 34;
 const seConfigSize = 36;
 const umdPathSize = 256;
+const guestSyscallLimit = 8;
 
 export class SystemCtrlForKernel {
+    private static readonly finishGuestSyscall = registerStateCallback('systemctrl.finishGuestSyscall',
+        (thread: Thread, result: number, resultHigh: number) => {
+            thread.state.V0 = result;
+            thread.state.V1 = resultHigh;
+        });
+    private static readonly callGuestSyscall = registerStateCallback('systemctrl.callGuestSyscall',
+        (address: number, _context: IEmulatorContext, state: CpuState) => {
+            const thread = state.thread;
+            if (!thread || state.insideInterrupt) {
+                state.V0 = -1;
+                return;
+            }
+            const args = Array.from({length: 8}, (_, index) => state.getGPR(4 + index));
+            state.continueAfterSyscall(() => thread.beginCallback(address, args, SystemCtrlForKernel.finishGuestSyscall(thread)));
+        });
+
     private readonly hleStubs = new Map<string, number>();
+    private guestSyscalls?: Map<number, number>;
     private arkConfig = 0;
     private seConfig = 0;
     private umdPath = 0;
     private bootConfigIndex = 0;
 
     constructor(private readonly context: EmulatorContext) { }
+
+    @nativeFunction(0x56CEAF00, 150)
+    @I32 sctrlKernelQuerySystemCall(@U32 address: number, @CPUSTATE state: CpuState) {
+        if ((address & 3) !== 0 || !state.memory.isValidRange(address, 4)) return -1;
+        const syscalls = this.guestSyscalls ??= new Map();
+        const existing = syscalls.get(address);
+        if (existing !== undefined) return existing;
+        if (syscalls.size >= guestSyscallLimit) return -1;
+
+        const native = new NativeFunction();
+        native.name = 'SystemCtrl guest syscall';
+        native.call = SystemCtrlForKernel.callGuestSyscall(address);
+        const number = state.syscallManager.register(native);
+        syscalls.set(address, number);
+        return number;
+    }
 
     private allocateConfig(size: number, name: string) {
         const {memory, memoryManager} = this.context;
