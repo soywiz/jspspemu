@@ -18,6 +18,7 @@ function saveAs(data: Blob, fileName: string): void {
 }
 
 const MASK = 0x0FFFFFFF;
+const vramPageShift = 12;
 
 const LWR_MASK = new Uint32Array([0x00000000, 0xFF000000, 0xFFFF0000, 0xFFFFFF00]);
 const LWR_SHIFT = new Uint32Array([0, 8, 16, 24]);
@@ -245,7 +246,7 @@ export abstract class Memory {
 
 	static DEFAULT_FRAME_ADDRESS: number = 0x04000000;
 	static readonly EDRAM_SIZE = 2 * 1024 * 1024;
-    static readonly VRAM_PAGE_SIZE = 4096;
+    static readonly VRAM_PAGE_SIZE = 1 << vramPageShift;
 	static readonly VRAM_WINDOW_SIZE = Memory.EDRAM_SIZE * 4;
 	static MASK = 0x0FFFFFFF;
 	static MAIN_OFFSET = 0x08000000;
@@ -602,7 +603,7 @@ export abstract class Memory {
         // live flag even for adjacent words, since the GE can run ahead.
         const pages = this.#pendingGePages;
         return !pages || this.pendingVramWrites.size !== 0 ||
-            Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE)) !== 0;
+            Atomics.load(pages, (aligned - Memory.DEFAULT_FRAME_ADDRESS) >>> vramPageShift) !== 0;
     }
 
     protected prepareVramStore(aligned: number, size: number) {
@@ -614,9 +615,15 @@ export abstract class Memory {
     }
 
     protected accessAddress(address: number, size: number, writing = false) {
-        let aligned = (address & MASK) & ~(size - 1);
-        if (Memory.isVramAddress(aligned)) {
-            aligned = this.mapVramAddress(aligned);
+        return this.accessAlignedAddress((address & MASK) & ~(size - 1), size, writing);
+    }
+
+    protected accessAlignedAddress(aligned: number, size: number, writing: boolean) {
+        const offset = (aligned - Memory.DEFAULT_FRAME_ADDRESS) >>> 0;
+        if (offset < Memory.VRAM_WINDOW_SIZE) {
+            // The first bank is already physical. Translate the mirrors
+            // before checking page ownership and recording a write.
+            if (offset >= Memory.EDRAM_SIZE) aligned = this.mapVramAddress(aligned);
             if (writing) this.prepareVramStore(aligned, size);
             else if (this.vramPageMayHavePendingWrites(aligned)) this.resolveVramWrites(aligned, size, false, 'read');
         }
@@ -1044,7 +1051,7 @@ class FastMemory extends Memory {
             const uncached = (address & 0x40000000) !== 0 || (address >>> 29) === 5;
             return this.dataCache.address(physical, uncached, writing);
         }
-        return guestMemoryBase + super.accessAddress(address, size, writing);
+        return guestMemoryBase + this.accessAlignedAddress(physical, size, writing);
     }
 
     private isAlignedRamQuad(address: number) {

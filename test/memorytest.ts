@@ -25,7 +25,7 @@ describe('memory', function () {
         }
     });
 
-    it('stores command words in physical VRAM without bank translation and observes ownership within a run', () => {
+    it('uses physical VRAM directly for scalar accesses and observes ownership within a run', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS, alias = base | 0x40000000;
         const pages = new Int32Array(new SharedArrayBuffer(Memory.EDRAM_SIZE / Memory.VRAM_PAGE_SIZE * 4));
@@ -44,6 +44,16 @@ describe('memory', function () {
         assert.equal(dirty.length, 1);
         assert.equal(dirty[0].start, base);
         assert.equal(dirty[0].end, base + 128);
+
+        const physical = alias + Memory.VRAM_PAGE_SIZE;
+        memory.sb(physical, 0x42);
+        memory.sh(physical + 3, 0x1234);
+        memory.swc1(physical + 7, 0.5);
+        assert.equal(memory.lbu(physical), 0x42);
+        assert.equal(memory.lhu(physical + 2), 0x1234);
+        assert.equal(memory.lwc1(physical + 4), 0.5);
+        assert.equal(mapped.length, 0);
+
         const mirror = base + Memory.EDRAM_SIZE;
         memory.sw(mirror, 0x12345678);
         assert.equal(mapped.join(), String(mirror));
