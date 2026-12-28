@@ -7497,19 +7497,20 @@ describe('gpu', () => {
         }
     });
 
-    it('restarts each triangle fan and only carries its own vertices into a continuation', () => {
+    it('keeps a line strip separate from consecutive fans and carries only the last fan into a continuation', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
         const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
         const list = 0x100;
         const vertices = 0x200;
-        const source = memory.getPointerDataView(vertices, 10 * 12);
-        for (let vertex = 0; vertex < 10; vertex++) source.setFloat32(vertex * 12, vertex, true);
+        const source = memory.getPointerDataView(vertices, 13 * 12);
+        for (let vertex = 0; vertex < 13; vertex++) source.setFloat32(vertex * 12, vertex, true);
         const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
         const fan = command(GpuOpCodes.PRIM, (PrimitiveType.TriangleFan << 16) | 4);
         const commands = [
             command(GpuOpCodes.VERTEXTYPE, NumericEnum.Float << 7),
             command(GpuOpCodes.VADDR, vertices),
+            command(GpuOpCodes.PRIM, (PrimitiveType.LineStrip << 16) | 3),
             fan,
             fan,
             command(GpuOpCodes.PRIM, (PrimitiveType.KeepPrevious << 16) | 2),
@@ -7533,11 +7534,13 @@ describe('gpu', () => {
             gpu.listEnqueue(list, 0, 0, Stream.INVALID);
             Microtask.execute();
             display.vblank.dispatch(1);
-            assert.equal(draws.length, 2);
-            assert.equal(draws[0].type, PrimitiveType.Triangles);
-            assert.equal(draws[0].positions.join(','), '0,1,2,0,2,3,4,5,6,4,6,7');
-            assert.equal(draws[1].type, PrimitiveType.TriangleFan);
-            assert.equal(draws[1].positions.join(','), '4,7,8,9');
+            assert.equal(draws.length, 3);
+            assert.equal(draws[0].type, PrimitiveType.LineStrip);
+            assert.equal(draws[0].positions.join(','), '0,1,2');
+            assert.equal(draws[1].type, PrimitiveType.Triangles);
+            assert.equal(draws[1].positions.join(','), '3,4,5,3,5,6,7,8,9,7,9,10');
+            assert.equal(draws[2].type, PrimitiveType.TriangleFan);
+            assert.equal(draws[2].positions.join(','), '7,10,11,12');
         } finally {
             gpu.unregister();
         }

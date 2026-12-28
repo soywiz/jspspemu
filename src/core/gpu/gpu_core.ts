@@ -883,9 +883,10 @@ export class PspGpuList {
 	                             vertexSize: number, vertexInfo: VertexInfo, vertexAddress: number, joinStrip: boolean) {
         let current4 = (this.current4 - 1) | 0;
         const singleDraw = drawType === PrimDrawType.SINGLE_DRAW;
-        const next = singleDraw && this.current4 !== this.stall4 ? this.commandWord(this.current4) : 0;
+        const next = primitiveType === PrimitiveType.TriangleFan && vertexCount >= 3 && this.current4 !== this.stall4
+            ? this.commandWord(this.current4) : 0;
         // Convert consecutive complete fans to a triangle list so each draw keeps its own anchor.
-        const batchFans = vertexCount >= 3 && (next >>> 24) === Op.PRIM &&
+        const batchFans = (next >>> 24) === Op.PRIM &&
             param3(next, 16) === PrimitiveType.TriangleFan && param16(next, 0) >= 3;
         // Recheck the size and completeness of each list before joining it.
         const batchEnd4 = joinStrip || (singleDraw && !batchFans) ? this.current4 : this.stall4;
