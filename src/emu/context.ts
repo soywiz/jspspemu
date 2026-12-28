@@ -196,6 +196,7 @@ export class EmulatorContext {
     gps?: GpsPort;
     usbHostConnection = {connected: false, powered: false};
     powerSwitchPressed = false;
+    umdMedia?: {inserted: boolean};
     usb?: sceUsb;
     usbCam?: sceUsbCam;
     usbGps?: sceUsbGps;

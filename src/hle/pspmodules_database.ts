@@ -1830,6 +1830,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x92D16FC7": "sceSysconEnd",
         "0x992C22C2": "sceSysconSendSetParam",
         "0xD1B501E8": "sceSysconWritePommelReg",
+        "0xD6C2FD5F": "sceSysconSetUmdSwitchCallback",
         "0xE6B74CB9": "sceSysconNop",
         "0xE7E87741": "sceSysconGetPommelVersion",
         "0xF350F666": "sceSysconCmdSync"

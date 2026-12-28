@@ -366,7 +366,7 @@ sceSyscon	0x3B657A27	Partial reference behavior	Jpcsp returns a fixed raw sensor
 sceSyscon	0x3E0C521B	Unsupported guest subsystem	The callback listens for a Syscon accelerometer event. JSPspEmu has no virtual accelerometer wired to Syscon.
 sceSyscon	0x5C4C1130	Unsupported guest subsystem	The callback depends on Bluetooth power changes. JSPspEmu has no emulated Bluetooth adapter.
 sceSyscon	0x672B79E8	Unsupported guest subsystem	The callback depends on a PSP headphone jack connection edge. JSPspEmu has no headphone jack model.
-sceSyscon	0xD6C2FD5F	Unsupported guest subsystem	The physical UMD lid switch drives the callback. Mounting a file supplies virtual disc data without a lid signal.
+sceSyscon	0xD6C2FD5F	Different firmware library	The firmware exports this callback in sceSyscon_driver. Mounting and ejecting a virtual UMD now drive the registered guest callback in that library. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xD76A105E	Different firmware library	The firmware exports this callback in sceSyscon_driver. The virtual power switch delivers its pressed and released GPIO callbacks. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
 sceSyscon_driver	0x47C04A04	Verified local behavior	The Syscon driver versions read the virtual power switch level during both edges.

@@ -674,7 +674,7 @@ export class IoFileMgrForUser {
                 manager.clock.schedule(remaining, IoFileMgrForUser.publishRead({resolve, result}));
                 manager.eventOcurred();
             });
-        });
+        }, error => this.pathError(error));
     }
 
     private finishRead(file: HleFile, address: number, offset: number, data: ArrayBuffer) {

@@ -12,7 +12,8 @@ import {sceNetApctl} from './sceNetApctl';
 import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
-type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'powerSwitchCallback' | 'alarmCallback';
+type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'powerSwitchCallback' |
+    'alarmCallback' | 'umdSwitchCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 
@@ -33,6 +34,7 @@ export class sceSyscon_driver {
     private acSupply2Callback?: SysconCallback;
     private holdCallback?: SysconCallback;
     private powerSwitchCallback?: SysconCallback;
+    private umdSwitchCallback?: SysconCallback;
     private alarmCallback?: SysconCallback;
     private memoryStickPower = 1;
 
@@ -231,6 +233,16 @@ export class sceSyscon_driver {
     }
 
     powerSwitchChanged(pressed: boolean) { this.scheduleStateCallback('powerSwitchCallback', Number(pressed)); }
+
+    @nativeFunction(0x138747DE, 150)
+    @I32 sceSysconGetUmdSwitch() { return Number(Boolean(this.context.umdMedia?.inserted)); }
+
+    @nativeFunction(0xD6C2FD5F, 150)
+    @I32 sceSysconSetUmdSwitchCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('umdSwitchCallback', address, argument, state.GP);
+    }
+
+    umdSwitchChanged(inserted: boolean) { this.scheduleStateCallback('umdSwitchCallback', Number(inserted)); }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)

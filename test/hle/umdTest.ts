@@ -1,11 +1,17 @@
 import {CpuConfig, CpuState, SyscallManager} from '../../src/core/cpu/cpu_core';
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {getMemoryInstance, Memory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {Iso, SECTOR_SIZE} from '../../src/format/iso';
+import {downloadFileAsync} from '../../src/global/async';
+import {MemoryAsyncStream} from '../../src/global/stream';
 import {ModuleManager} from '../../src/hle/manager/module';
 import {sceUmdUser} from '../../src/hle/module/sceUmdUser';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
 
 describe('PSP peripheral and system dialog imports', () => {
     it('shares controller and GE operations with firmware driver imports', () => {
@@ -112,6 +118,140 @@ describe('PSP peripheral and system dialog imports', () => {
 });
 
 describe('sceUmdUser', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reports tray edges, wakes drive waiters, and retires the ejected disc on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/samples/cube.iso');
+            const source = new MemoryAsyncStream(image);
+            const readImage = source.readChunkPromiseAsync.bind(source);
+            let delayRead = false;
+            let finishRead: (() => void) | undefined;
+            source.readChunkPromiseAsync = (offset, length) => delayRead ? new Promise((resolve, reject) => {
+                finishRead = () => { void readImage(offset, length).then(resolve, reject); };
+            }) : readImage(offset, length);
+            const iso = await Iso.fromStreamAsync(source);
+            const path = 'PSP_GAME/PARAM.SFO';
+            const markerOffset = iso.get(path).extent * SECTOR_SIZE;
+            const replacementImage = image.slice(0);
+            const originalByte = new Uint8Array(image)[markerOffset];
+            const replacementByte = originalByte ^ 0xff;
+            new Uint8Array(replacementImage)[markerOffset] = replacementByte;
+            const replacement = await Iso.fromStreamAsync(new MemoryAsyncStream(replacementImage));
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('UMD callbacks', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('UMD media waiter', 0, 0x21, 0x2000);
+                const reader = threadManager.create('UMD file reader', 0, 0x22, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const umd = (nid: number, ...args: number[]) => call('sceUmdUser', nid, ...args);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const io = async (nid: number, ...args: number[]) => {
+                    call('IoFileMgrForUser', nid, ...args);
+                    const pending = owner.waitingPromise;
+                    if (pending) await new Promise<void>((resolve, reject) => pending.thenFast(() => resolve(), reject));
+                    return state.V0 >>> 0;
+                };
+                const gpioHandler = 0x08830000, umdHandler = gpioHandler + 0x40;
+                const events = gpioHandler + 0x100, gpio = events + 16, name = gpio + 16, rawName = name + 64, output = rawName + 16;
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, gpioHandler, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                assembler.assembleToMemory(memory, umdHandler, ['sw r5, 0(r6)', 'addu r2, r0, r0', 'jr r31', 'sw r4, 4(r6)']);
+                state.GP = 0x0890f000;
+                const setSwitch = 0xD6C2FD5F, readSwitch = 0x138747DE;
+                assert.equal(syscon(readSwitch), 0);
+                assert.equal(syscon(setSwitch, gpioHandler, gpio), 0);
+                assert.equal(syscon(setSwitch, gpioHandler + 1, gpio), SceKernelErrors.ERROR_INVALID_POINTER);
+                memory.getPointerStream(name, 64)!.writeStringz(`disc0:/${path}`);
+                memory.getPointerStream(rawName, 16)!.writeStringz('umd0:');
+                const callback = call('ThreadManForUser', 0xE81CAF8F, name, umdHandler, events);
+                assert.equal(umd(0xAEE7404D, callback), 0);
+                const notify = (switchValue: number, edges: number, umdFlags: number) => {
+                    while (threadManager.clock.runDue()) { }
+                    assert.equal(syscon(readSwitch), switchValue);
+                    assert.equal(memory.lwu(gpio), switchValue);
+                    assert.equal(memory.lwu(gpio + 4), 0x0890f000);
+                    assert.equal(memory.lwu(gpio + 8), edges);
+                    assert.equal(call('ThreadManForUser', 0x349D6D6C), 1);
+                    for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);
+                    assert.ok(!owner.inCallback);
+                    assert.equal(memory.lwu(events), umdFlags);
+                    assert.equal(memory.lwu(events + 4), 1);
+                };
+
+                emulator.mountDisc(iso);
+                notify(1, 1, 0x26);
+                assert.equal(umd(0x46EBB729), 1);
+                const file = await io(0x109F50BC, name, 1, 0);
+                const raw = await io(0x109F50BC, rawName, 1, 0);
+                assert.ok(file > 0 && file < 0x80000000 && raw > 0 && raw < 0x80000000);
+                assert.equal(await io(0x6A638D83, file, output, 1), 1);
+                assert.equal(memory.lbu(output), originalByte);
+                await emulator.saveState();
+
+                const readingCall = syscallFixture(interpreted, context, reader.state).call;
+                memory.sb(output, 0xcc);
+                delayRead = true;
+                readingCall('IoFileMgrForUser', 0x6A638D83, file, output, 1);
+                const pendingRead = reader.waitingPromise;
+                assert.ok(pendingRead && finishRead);
+                waitingCall('sceUmdUser', 0x8EF08FCE, 1);
+                assert.ok(waiter.waitingPromise);
+                assert.equal(emulator.ejectDisc(), true);
+                assert.equal(emulator.ejectDisc(), false);
+                finishRead!();
+                delayRead = false;
+                await new Promise<void>((resolve, reject) => pendingRead!.thenFast(() => resolve(), reject));
+                assert.equal(reader.state.V0 >>> 0, SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(memory.lbu(output), 0xcc);
+                notify(0, 2, 0x05);
+                assert.equal(umd(0x46EBB729), 0);
+                assert.equal(umd(0x6B4A146C), 1);
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                assert.equal(await io(0x109F50BC, name, 1, 0), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(await io(0x6A638D83, file, output, 1), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(await io(0x6A638D83, raw, output, 1), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(memory.lbu(output), 0xcc);
+
+                waitingCall('sceUmdUser', 0x8EF08FCE, 0x20);
+                assert.ok(waiter.waitingPromise);
+                context.compiledSdkVersion = 0x06060110;
+                emulator.mountDisc(replacement);
+                notify(1, 3, 0x36);
+                assert.equal(umd(0x6B4A146C), 0x32);
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                assert.equal(await io(0x6A638D83, file, output, 1), SceKernelErrors.ERROR_UMD_NO_DISC);
+                const newFile = await io(0x109F50BC, name, 1, 0);
+                assert.equal(await io(0x6A638D83, newFile, output, 1), 1);
+                assert.equal(memory.lbu(output), replacementByte);
+                assert.equal(syscon(setSwitch, 0, 0), 0);
+                assert.equal(emulator.ejectDisc(), true);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(syscon(readSwitch), 0);
+                assert.equal(memory.lwu(gpio + 8), 3);
+
+                await emulator.loadState();
+                assert.equal(syscon(readSwitch), 1);
+                assert.equal(umd(0x46EBB729), 1);
+                assert.equal(await io(0x6A638D83, file, output, 1), 1);
+                assert.equal(memory.lbu(output), new Uint8Array(image)[markerOffset + 1]);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+
     it('links UMD replacement controls and keeps them independent of drive activation', () => {
         const context = new EmulatorContext();
         context.memory = getMemoryInstance();

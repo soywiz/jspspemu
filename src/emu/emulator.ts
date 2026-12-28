@@ -56,6 +56,7 @@ import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
+import {sceUmdUser} from '../hle/module/sceUmdUser';
 import {scePower} from '../hle/module/scePower';
 import {sceRtc} from '../hle/module/sceRtc';
 import {sceSuspendForKernel} from '../hle/module/sceSuspendForKernel';
@@ -942,11 +943,34 @@ export class Emulator {
 	onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 
     mountDisc(iso: Iso, namedUmdUnits: 'bytes' | 'sectors' = 'sectors') {
-        const files = new IsoVfs(iso);
-        const media = new IsoVfs(iso, true, namedUmdUnits);
+        const previous = this.context.umdMedia;
+        const lidChanged = !previous?.inserted;
+        if (previous) previous.inserted = false;
+        const disc = this.context.umdMedia = {inserted: true};
+        const files = new IsoVfs(iso, false, namedUmdUnits, disc);
+        const media = new IsoVfs(iso, true, namedUmdUnits, disc);
         this.fileManager.mount('disc0', files).mount('disc1', files);
         this.fileManager.mount('umd0', media).mount('umd1', media);
+        this.notifyUmdMedia(true, lidChanged);
         return files;
+    }
+
+    ejectDisc() {
+        const disc = this.context.umdMedia;
+        if (!disc?.inserted) return false;
+        disc.inserted = false;
+        this.notifyUmdMedia(false, true);
+        return true;
+    }
+
+    private notifyUmdMedia(inserted: boolean, lidChanged: boolean) {
+        const modules = this.moduleManager.initializedModules;
+        if (lidChanged && modules.includes('sceSyscon_driver')) {
+            this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.umdSwitchChanged(inserted);
+        }
+        if (modules.includes('sceUmdUser')) {
+            this.moduleManager.getByName('sceUmdUser').getInstance(sceUmdUser)!.mediaChanged(inserted);
+        }
     }
 
 	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader,

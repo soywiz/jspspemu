@@ -50,7 +50,7 @@ export class sceUmdUser {
 
 	@nativeFunction(0x46EBB729, 150)
     @U32 sceUmdCheckMedium() {
-		return UmdCheckMedium.Inserted;
+		return this.context.umdMedia?.inserted === false ? UmdCheckMedium.NoDisc : UmdCheckMedium.Inserted;
 	}
 
     private waitDriveStat(thread: Thread, state: number, timeout: number, callbacks: AcceptCallbacks) {
@@ -90,6 +90,20 @@ export class sceUmdUser {
 		if (this.callbackId) this.context.callbackManager.notify(this.callbackId, data);
 	}
 
+    mediaChanged(inserted: boolean) {
+        let state = PspUmdState.PSP_UMD_NOT_PRESENT;
+        if (inserted) state = this.activated ? this.activationStatus() : this.sceUmdGetDriveStat();
+        this._notify(state | PspUmdState.PSP_UMD_CHANGED);
+    }
+
+    private activationStatus() {
+        if (this.sceUmdCheckMedium() === UmdCheckMedium.NoDisc) {
+            return PspUmdState.PSP_UMD_NOT_PRESENT | PspUmdState.PSP_UMD_NOT_READY;
+        }
+        const ready = this.context.compiledSdkVersion !== 0 ? PspUmdState.PSP_UMD_READY : 0;
+        return PspUmdState.PSP_UMD_READABLE | ready | PspUmdState.PSP_UMD_PRESENT;
+    }
+
 	@nativeFunction(0xC6183D47, 150)
     @U32 sceUmdActivate(@U32 mode: number, @U32 drive: number) {
 		const memory = this.context.memory;
@@ -98,8 +112,7 @@ export class sceUmdUser {
 			return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
 		}
 		this.activated = true;
-		const ready = this.context.compiledSdkVersion !== 0 ? PspUmdState.PSP_UMD_READY : 0;
-		this._notify(PspUmdState.PSP_UMD_READABLE | ready | PspUmdState.PSP_UMD_PRESENT);
+		this._notify(this.activationStatus());
 		return 0;
 	}
 
@@ -109,12 +122,15 @@ export class sceUmdUser {
         // The power-current mode leaves the mounted ISO's drive state as it is.
         if (mode === UmdPowerMode.Current) return 0;
 		this.activated = false;
-		this._notify(PspUmdState.PSP_UMD_READY | PspUmdState.PSP_UMD_PRESENT);
+		this._notify(this.sceUmdGetDriveStat());
 		return 0;
 	}
 
 	@nativeFunction(0x6B4A146C, 150)
     @U32 sceUmdGetDriveStat() {
+        if (this.sceUmdCheckMedium() === UmdCheckMedium.NoDisc) {
+            return PspUmdState.PSP_UMD_NOT_PRESENT | (this.activated ? 0 : PspUmdState.PSP_UMD_NOT_READY);
+        }
         return PspUmdState.PSP_UMD_PRESENT | PspUmdState.PSP_UMD_READY | (this.activated ? PspUmdState.PSP_UMD_READABLE : 0);
 	}
 
