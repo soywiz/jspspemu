@@ -144,6 +144,38 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('compiles each fixed scalar rounding instruction independently of FCR31 rounding mode', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (let mode = 0; mode < 4; mode++) {
+            const pc = entry + mode * 16;
+            memory.sw(pc, 0x4600108c | mode); // round/trunc/ceil/floor.w.s f2, f2
+            memory.sw(pc + 4, 0x03e00008);
+            memory.sw(pc + 8, 0);
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+        const inputs = [2.5, 3.5, -2.5, -3.5, 0, -0, Infinity, -Infinity, NaN, 0x80000000, -0x80000000];
+        for (let mode = 0; mode < 4; mode++) {
+            const pc = entry + mode * 16;
+            for (const control of [0, 0x01000080, 0x00800003]) for (const input of inputs) {
+                const reset = () => {
+                    state.setPC(pc);
+                    state.fpr[2] = input;
+                    state.fcr31 = control;
+                };
+                reset();
+                interpretCpuInstruction(state);
+                const expected = [state.fpr_i[2], state.fcr31].join();
+                reset();
+                assert.ok(blocks.execute(state, 3));
+                assert.equal([state.fpr_i[2], state.fcr31].join(), expected);
+                assert.equal(state.PC, state.RA);
+            }
+        }
+    });
+
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000

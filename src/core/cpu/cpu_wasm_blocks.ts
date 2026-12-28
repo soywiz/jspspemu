@@ -117,7 +117,7 @@ const loads: Record<string, Op> = {
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional, Truncate,
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional, ConvertFixedToInt,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl }
 
@@ -1475,7 +1475,11 @@ class BlockEmitter {
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': return this.vectorAccess(di);
             case 'mtv': return this.write(vfpuBase + di.instruction.VD, this.read(rt));
             case 'mfv': return this.write(rt, this.read(vfpuBase + di.instruction.VD));
-            case 'trunc.w.s': return transfer(Transfer.Truncate, fs, constant(fd));
+            case 'round.w.s': case 'trunc.w.s': case 'ceil.w.s': case 'floor.w.s': {
+                // These opcodes encode the fixed rounding mode in their low two bits.
+                const mode = di.instruction.IDATA & 3;
+                return transfer(Transfer.ConvertFixedToInt, fs | (mode << 5), constant(fd));
+            }
             case 'cvt.w.s': return transfer(Transfer.ConvertToInt, fs, constant(fd));
             case 'cvt.s.w': return transfer(Transfer.Convert, fs, constant(fd));
             case 'sqrt.s': return transfer(Transfer.Sqrt, fs, constant(fd));
@@ -1966,12 +1970,14 @@ export class WasmBlockCache {
                         this.registers[scalarExceptions] = state.fcr31Exceptions;
                         this.registers[scalarMode] = scalarModeFor(state);
                         break;
-                    case Transfer.Truncate: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
+                    case Transfer.ConvertFixedToInt: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
                         const trackFlags = this.registers[scalarMode] === ScalarMode.Nearest;
                         if (trackFlags) state.fcr31Exceptions = this.registers[scalarExceptions];
                         switch (op) {
-                            case Transfer.Truncate: this.fpr[value] = state.fpuFloatToInt(floats[reg], 1); break;
+                            case Transfer.ConvertFixedToInt:
+                                this.fpr[value] = state.fpuFloatToInt(floats[reg & 31], reg >>> 5);
+                                break;
                             case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                             case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                             case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
