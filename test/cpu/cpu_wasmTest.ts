@@ -1478,7 +1478,7 @@ describe('shared worker CPU blocks', () => {
             state.vfpr_i[0] = input;
             state.vfpr_i[32] = 0x7fff8000;
         };
-        const snapshot = () => [state.PC, state.getGPR(6), state.getGPR(7), ...state.vfpr_i, ...state.vfprc].join();
+        const snapshot = () => [state.PC, state.getGPR(6), state.getGPR(7), ...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch].join();
         const inputs = [-1, 0x80000002];
         const expected = inputs.map(value => {
             reset(value);
@@ -1487,6 +1487,9 @@ describe('shared worker CPU blocks', () => {
         });
         const blocks = state.icache.blocks!;
         await blocks.flush();
+        const unpack = state.vfpuPackedConvert.bind(state);
+        let helperCalls = 0;
+        state.vfpuPackedConvert = (...args) => { helperCalls++; unpack(...args); };
         inputs.forEach((value, i) => {
             reset(value);
             assert.equal(blocks.execute(state, words.length), true);
@@ -1497,6 +1500,57 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr[96], 32767);
             assert.equal(snapshot(), expected[i]);
         });
+        assert.equal(helperCalls, 0);
+    });
+
+    it('folds source modifiers and destination masks into VFPU moves and integer conversions', async () => {
+        const words = [
+            0xdc02101b, // reverse lanes, use a constant in x and negate y
+            0xde000200, // mask y without skipping its source latch
+            0xd0008080, // vmov.q C000, C000
+            0xdc0000f9, // swizzle y, z, w, w
+            0xde000800, // keep w in the destination
+            0xd2908088, // vi2f.q C200, C000, 16
+            0xdc010003, // invalid signed swizzle yields -0 and keeps the previous latch
+            0xd0000009, // vmov.s S210, S000
+            0xdc0000ff, // reuse the first two latched source words
+            0xd03b008c, // vs2i.p C300, C000
+            0xde000001, // saturate to [0, 1]
+            0xd000000a, // vmov.s S220, S000
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = (inherited: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr_i[0] = 0x3f800000;
+            state.vfpr_i[32] = 0x80000007;
+            state.vfpr_i[64] = 0x7f800123;
+            state.vfpr_i[96] = 0x01000000;
+            state.vfpuSourceLatch.fill(-7);
+            if (inherited) state.setVpfxt(0x0000f055);
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch].join();
+        const expected = [false, true].map(inherited => {
+            reset(inherited);
+            state.getFunction(entry).execute(state);
+            return snapshot();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        const calls: number[] = [];
+        const move = state.vfpuMove.bind(state), convert = state.vfpuScaledConvert.bind(state);
+        state.vfpuMove = (...args) => { calls.push(args[0]); move(...args); };
+        state.vfpuScaledConvert = (...args) => { calls.push(args[0]); convert(...args); };
+        for (const inherited of [false, true]) {
+            reset(inherited);
+            calls.length = 0;
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected[+inherited]);
+            assert.equal(state.vfpr_i[9] >>> 0, 0x80000000);
+            assert.equal(state.vfpr[104], 1);
+            assert.equal(calls.join(), inherited ? '0,10' : '10');
+        }
     });
 
     it('forwards vector comparisons to branches but delays control register reads for one instruction', async () => {

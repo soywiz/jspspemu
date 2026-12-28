@@ -249,19 +249,24 @@ class BlockEmitter {
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
     }
 
-    private vectorMove(di: DecodedInstruction, swizzle = 0xe4) {
+    private vectorMove(di: DecodedInstruction, source = 0xe4, destination = 0) {
         const {VD, VS, ONE_TWO: size} = di.instruction;
         const to = getVectorRegs(VD, size);
         const code: number[] = [];
         if (di.type.name === 'vmov') {
-            // Read every input first, including on self-moves. A later invalid
-            // unpack swizzle can observe the last latched word in each lane.
+            // Read every input first. Masked outputs still latch the source;
+            // invalid swizzles write signed zero and leave the latch alone.
             const from = getVectorRegs(VS, size);
+            const values = from.map((_, lane) => this.vectorLaneBits(from, source, lane));
             for (let i = 0; i < size; i++) {
-                const lane = (swizzle >>> (i * 2)) & 3;
-                code.push(...this.write(sourceLatch + i, this.read(vfpuBase + from[lane])));
+                const bits = values[i];
+                if (bits) code.push(...this.write(sourceLatch + i, bits));
             }
-            for (let i = 0; i < size; i++) code.push(...this.write(vfpuBase + to[i], this.read(sourceLatch + i)));
+            for (let i = 0; i < size; i++) {
+                if (destination & (1 << (8 + i))) continue;
+                const bits = values[i] ? this.read(sourceLatch + i) : source & (1 << (16 + i)) ? signBit : constant(0);
+                code.push(...this.write(vfpuBase + to[i], bits));
+            }
         } else {
             const value = di.type.name === 'vone' ? 1 :
                 di.type.name === 'vcst' ? VfpuConstants[di.instruction.IMM5]?.value ?? 0 : 0;
@@ -353,21 +358,23 @@ class BlockEmitter {
         return [...bits, ...(absolute ? [...constant(0x7fffffff), Op.And] : []), ...(negate ? [...signBit, Op.Xor] : [])];
     }
 
-    private vectorConvert(di: DecodedInstruction) {
+    private vectorConvert(di: DecodedInstruction, source = 0xe4, destination = 0) {
         const {VD, VS, ONE_TWO: size, IMM5: shift} = di.instruction;
         const op = di.type.name, toFloat = op === 'vi2f';
+        const from = getVectorRegs(VS, size), maskedLanes = destination >>> 8;
         const code: number[] = [];
         // A power of two preserves the significand. Any f32 overflow here
         // will saturate to the same signed integer as a double intermediate.
         const exponent = 127 + (toFloat ? -shift : shift);
         const scale = shift ? [...constant(exponent << 23), Op.F32ReinterpretI32, Op.F32Mul] : [];
-        for (const reg of getVectorRegs(VS, size)) {
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
             code.push(Op.Const, 0);
             if (toFloat) {
-                code.push(...this.read(vfpuBase + reg), Op.F32ConvertI32S, ...scale, Op.I32ReinterpretF32);
+                code.push(...this.vectorLaneBits(from, source, lane, true)!, Op.F32ConvertI32S, ...scale, Op.I32ReinterpretF32);
                 continue;
             }
-            code.push(...this.vectorFloat(reg), ...scale);
+            code.push(...this.vectorFloat(from[lane]), ...scale);
             if (op === 'vf2in') code.push(Op.F32Nearest);
             if (op === 'vf2iu') code.push(Op.F32Ceil);
             if (op === 'vf2id') code.push(Op.F32Floor);
@@ -376,7 +383,21 @@ class BlockEmitter {
             code.push(Op.Misc, 0, ...constant(0x7fffffff), ...get(2), ...constant(0x7fffffff), Op.And,
                 ...constant(0x7f800000), Op.LeU, Op.Select);
         }
-        return this.storeVector(code, getVectorRegs(VD, size));
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
+    }
+
+    private unpackSignedShorts(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const from = getVectorRegs(VS, size), to = getVectorRegs(VD, size * 2);
+        const code = from.flatMap((reg, lane) => this.write(sourceLatch + lane, this.read(vfpuBase + reg)));
+        // In-place expansion can overwrite another packed input. Both
+        // words have already been latched for this and later instructions.
+        for (let lane = 0; lane < size; lane++) {
+            const word = this.read(sourceLatch + lane);
+            code.push(...this.write(vfpuBase + to[2 * lane], [...word, ...constant(16), Op.Shl]),
+                ...this.write(vfpuBase + to[2 * lane + 1], [...word, ...constant(0xffff0000), Op.And]));
+        }
+        return code;
     }
 
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
@@ -465,7 +486,9 @@ class BlockEmitter {
         const sign = name === 'vneg' || name === 'vabs';
         const arithmetic = vectorArithmetic.has(name);
         const minMax = name === 'vmin' || name === 'vmax';
-        if (!sign && !arithmetic && !minMax && name !== 'vmov' && name !== 'vdot' && name !== 'vmscl') return;
+        const move = name === 'vmov', toFloat = name === 'vi2f';
+        const readsLaneBits = sign || arithmetic || minMax || move || toFloat;
+        if (!readsLaneBits && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
             const bits = prefix.instruction.IDATA;
@@ -473,12 +496,11 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if ((d & 0x55) || (d && !sign && !arithmetic && !minMax)) return;
-        if (name === 'vmov' && (s > 0xff || prefixes.length !== 1 || prefixes[0].type.name !== 'vpfxs')) return;
+        if ((d & 0x55) || (d && !readsLaneBits)) return;
         const size = op.instruction.ONE_TWO;
         // VMSCL overrides the T selectors to broadcast its scalar.
         if (name === 'vmscl' && t > 0xff) return;
-        const masks = sign || arithmetic || minMax ? [] : name === 'vmscl' ? [s] : [s, t];
+        const masks = readsLaneBits ? [] : name === 'vmscl' ? [s] : [s, t];
         for (const mask of masks) {
             if (mask & 0xf0f00) return; // negate or absolute
             for (let i = 0; i < 4; i++) {
@@ -494,7 +516,7 @@ class BlockEmitter {
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
         const fallback = [...prefixes.flatMap(call), ...call(op)];
         const fast = sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
-            name === 'vmov' ? this.vectorMove(op, s) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
+            move ? this.vectorMove(op, s, d) : toFloat ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
@@ -627,6 +649,10 @@ class BlockEmitter {
                 case 'vtfm4':
                     if (di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
                     fast = this.quadTransform(di, fallback);
+                    break;
+                case 'vs2i':
+                    if (di.instruction.ONE_TWO > VectorSize.Pair) return fallback;
+                    fast = this.unpackSignedShorts(di);
                     break;
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': fast = this.vectorConvert(di); break;
                 default: return fallback;
@@ -774,7 +800,7 @@ class BlockEmitter {
                 case 'vmidt': case 'vmzero': case 'vmone':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
-                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
+                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': prefixesClear = true; break;
             }
             body.push(...bytes);
