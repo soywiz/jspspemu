@@ -1,3 +1,4 @@
+import {PspCtrlButtons} from '../../core/controller';
 import type {CpuState} from '../../core/cpu/cpu_core';
 import {InterruptHandler, PspInterrupts} from '../../core/interrupt';
 import {pspModelForMemory} from '../../core/psp_model';
@@ -9,21 +10,24 @@ import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceNetApctl} from './sceNetApctl';
 
 type WlanStatus = 'switch' | 'power';
-type BatteryCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback';
-type CallbackSlot = 'switchCallback' | 'powerCallback' | BatteryCallbackSlot;
+type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback';
+type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 
 export class sceSyscon_driver {
     private static readonly notifyWlan = registerStateCallback('syscon.notifyWlan',
         ({driver, status, value}: {driver: sceSyscon_driver; status: WlanStatus; value: number}) => driver.interruptWlan(status, value));
-    private static readonly notifyBattery = registerStateCallback('syscon.notifyBattery',
-        ({driver, slot, value}: {driver: sceSyscon_driver; slot: BatteryCallbackSlot; value: number}) => driver.interruptCallback(slot, value));
+    private static readonly notifyStateChange = registerStateCallback('syscon.notifyBattery',
+        ({driver, slot, value}: {driver: sceSyscon_driver; slot: StateCallbackSlot; value: number}) => driver.interruptCallback(slot, value));
+    private static readonly onHoldChanged = registerStateCallback('syscon.controllerHoldChanged',
+        (driver: sceSyscon_driver, held: number) => driver.scheduleStateCallback('holdCallback', held));
     private static readonly restoreCallbackGp = registerStateCallback('syscon.callbackGp', (gp: number, state: CpuState) => { state.GP = gp; });
     private switchCallback?: SysconCallback;
     private powerCallback?: SysconCallback;
     private lowBatteryCallback?: SysconCallback;
     private acSupplyCallback?: SysconCallback;
     private acSupply2Callback?: SysconCallback;
+    private holdCallback?: SysconCallback;
     private memoryStickPower = 1;
 
     constructor(private context: EmulatorContext) { }
@@ -110,15 +114,46 @@ export class sceSyscon_driver {
 
     batteryChanged(acChanged: boolean, lowChanged: boolean) {
         const {charging, isLowBattery} = this.context.battery;
-        if (lowChanged) this.scheduleBatteryCallback('lowBatteryCallback', Number(isLowBattery));
+        if (lowChanged) this.scheduleStateCallback('lowBatteryCallback', Number(isLowBattery));
         if (acChanged) {
-            this.scheduleBatteryCallback('acSupplyCallback', Number(charging));
-            this.scheduleBatteryCallback('acSupply2Callback', Number(charging));
+            this.scheduleStateCallback('acSupplyCallback', Number(charging));
+            this.scheduleStateCallback('acSupply2Callback', Number(charging));
         }
     }
 
-    private scheduleBatteryCallback(slot: BatteryCallbackSlot, value: number) {
-        if (this[slot]) this.context.threadManager.clock.schedule(0, sceSyscon_driver.notifyBattery({driver: this, slot, value}));
+    private scheduleStateCallback(slot: StateCallbackSlot, value: number) {
+        if (this[slot]) this.context.threadManager.clock.schedule(0, sceSyscon_driver.notifyStateChange({driver: this, slot, value}));
+    }
+
+    @nativeFunction(0xF6BB4649, 100)
+    @nativeFunction(0xF1275EC9, 370)
+    @nativeFunction(0xCEFC8C4A, 380)
+    @nativeFunction(0x70F257D9, 395)
+    @nativeFunction(0x40FFDF1B, 420)
+    @nativeFunction(0xDAAB2914, 500)
+    @nativeFunction(0x73B8182B, 570)
+    @nativeFunction(0x475743E5, 600)
+    @nativeFunction(0xB2C3A628, 630)
+    @nativeFunction(0x01792223, 660)
+    @I32 sceSysconGetHoldSwitch() {
+        return Number((this.context.controller.data.buttons & PspCtrlButtons.hold) !== 0);
+    }
+
+    @nativeFunction(0x7479DB05, 100)
+    @nativeFunction(0xC5030F49, 370)
+    @nativeFunction(0xE6C100C7, 380)
+    @nativeFunction(0xE5D8370D, 395)
+    @nativeFunction(0xBA1F3A37, 420)
+    @nativeFunction(0x2A0217BB, 500)
+    @nativeFunction(0xFF015972, 570)
+    @nativeFunction(0xA6E2325E, 600)
+    @nativeFunction(0xC15ECA50, 630)
+    @nativeFunction(0x399708EB, 660)
+    @I32 sceSysconSetHoldSwitchCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        const result = this.setCallback('holdCallback', address, argument, state.GP);
+        if (result !== 0) return result;
+        this.context.controller.onHoldChanged = address ? sceSyscon_driver.onHoldChanged(this) : undefined;
+        return 0;
     }
 
     @nativeFunction(0xBDA16E46, 150)

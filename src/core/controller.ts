@@ -19,6 +19,7 @@ export class PspController implements IPspController {
     private static readonly blockedHostInput = new WeakSet<PspController>();
     data = new SceCtrlData()
     samplingMode = 0;
+    onHoldChanged?: (held: number) => void;
     private cycle = 0;
 
     private registered = false;
@@ -162,6 +163,7 @@ export class PspController implements IPspController {
 
         const reader = this.readers.shift();
         if (reader) reader.resolve(this.consumeSamples(reader.output, reader.count, reader.negative));
+        if (changed & PspCtrlButtons.hold) this.onHoldChanged?.(Number((buttons & PspCtrlButtons.hold) !== 0));
     }
 
     peekSamples(output: Stream, count: number, negative = false) {
@@ -253,6 +255,7 @@ export abstract class PspControllerContributor implements Component {
 export interface IPspController extends Component {
     data: SceCtrlData;
     samplingMode: number;
+    onHoldChanged?: (held: number) => void;
     readonly samplingCycle: number;
     setSamplingCycle(cycle: number): number;
     setButtonIntercept(buttons: number, intercept: boolean): void;

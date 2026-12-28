@@ -1,5 +1,6 @@
 import {create, Memory} from '../../src/core/memory';
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {PspControllerContributor, PspCtrlButtons} from '../../src/core/controller';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -155,6 +156,60 @@ describe('PSP motherboard models', () => {
                 assert.equal(memory.lwu(ac), 1);
                 assert.equal(memory.lwu(ac + 8), 2);
                 assert.equal(memory.lwu(ac2 + 8), 1);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
+        it(`reports sampled Hold switch edges through Syscon on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {controller} = emulator;
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const input = new class extends PspControllerContributor {}();
+                controller.addContributor(input);
+                const thread = threadManager.create('Syscon Hold switch', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const callback = 0x08830000, result = callback + 0x100, gp = 0x0883f000;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                state.GP = gp;
+                const getters = [0xF6BB4649, 0x01792223];
+                const setters = [0x7479DB05, 0x399708EB];
+                for (const nid of getters) assert.equal(syscon(nid), 0);
+                for (const nid of setters) assert.equal(syscon(nid, callback, result), 0);
+                assert.equal(syscon(setters[0], callback + 1, result), SceKernelErrors.ERROR_INVALID_POINTER);
+                state.GP = 0;
+                const sample = (buttons: PspCtrlButtons) => {
+                    input.data.buttons = buttons;
+                    controller.frame(clock.microseconds);
+                    clock.advanceMicroseconds(500);
+                    while (clock.runDue()) { }
+                };
+
+                sample(PspCtrlButtons.hold);
+                for (const nid of getters) assert.equal(syscon(nid), 1);
+                assert.equal(memory.lwu(result), 1);
+                assert.equal(memory.lwu(result + 4), gp);
+                assert.equal(memory.lwu(result + 8), 1);
+                sample(PspCtrlButtons.hold | PspCtrlButtons.cross);
+                assert.equal(memory.lwu(result + 8), 1);
+                sample(PspCtrlButtons.cross);
+                assert.equal(syscon(getters[1]), 0);
+                assert.equal(memory.lwu(result), 0);
+                assert.equal(memory.lwu(result + 8), 2);
+                assert.equal(syscon(setters[1], 0, 0), 0);
+                sample(PspCtrlButtons.hold);
+                assert.equal(syscon(getters[0]), 1);
+                assert.equal(memory.lwu(result + 8), 2);
             } finally {
                 resumeScheduler();
                 emulator.stop();
