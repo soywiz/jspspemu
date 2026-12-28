@@ -22,12 +22,16 @@ export class AdhocGameModeData {
 
     constructor(private context: EmulatorContext) { }
 
+    get active() { return this.listener !== undefined; }
+
+    getMemberId(mac: Uint8Array) { return this.memberIds.get(mac2string(mac)); }
+
     start(members: Uint8Array[]) {
         this.stop();
         this.memberIds = new Map(members.map((mac, index) => [mac2string(mac), index]));
         this.listener = this.context.netManager.onmessage(ADHOC_GAME_MODE_PORT).add(packet => {
             if (packet.type !== 'GameModeData') return;
-            const member = this.memberIds.get(mac2string(packet.mac));
+            const member = this.getMemberId(packet.mac);
             const replica = member === undefined ? undefined : this.replicas.get(member);
             if (!replica) return;
             replica.latest = packet.payload;
@@ -97,7 +101,7 @@ export class AdhocGameModeData {
         if (!mac || mac.available < 6 || !buffer || size < 0 || buffer.available < size) {
             return Errors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         }
-        const id = this.memberIds.get(mac2string(mac.readBytes(6)));
+        const id = this.getMemberId(mac.readBytes(6));
         if (id === undefined) return Errors.ERROR_WLAN_BAD_PARAMS;
         if (this.replicas.has(id)) return Errors.ERROR_NET_ADHOC_GAME_MODE_ALREADY_CREATED;
         this.replicas.set(id, {buffer: buffer.sliceWithLength(0, size), timestamp: 0});

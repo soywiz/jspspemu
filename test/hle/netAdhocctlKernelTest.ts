@@ -7,6 +7,46 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP ad hoc control driver imports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`looks up WLAN game mode peers and shares drop settings through the driver on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {netManager, threadManager} = emulator.context;
+                const thread = threadManager.create('WLAN driver', 0, 0x20, 0x2000);
+                const {memory, call, modules} = syscallFixture(interpreted, emulator.context, thread.state);
+                modules.getByName('sceNetAdhocctl');
+                const session = emulator.context.adhocControl!.gameModeData;
+                const driver = (nid: number, ...args: number[]) => call('sceWlanDrv_driver', nid, ...args);
+                const info = 0x08830000, macAddress = info + 0x10;
+                const peer = Uint8Array.of(0x02, 0x11, 0x22, 0x33, 0x44, 0x55);
+                memory.writeUint8Array(macAddress, peer);
+                assert.equal(driver(0x7C0EC2A9), 0);
+                assert.equal(driver(0xED79DCD4, macAddress), 0xffffffff);
+                session.start([netManager.mac, peer]);
+                assert.equal(driver(0x7C0EC2A9), 1);
+                assert.equal(call('sceWlanDrv_lib', 0x5E7C8D94), 1);
+                assert.equal(driver(0xED79DCD4, macAddress), 1);
+                assert.equal(call('sceWlanDrv_lib', 0x5ED4049A, macAddress), 1);
+                assert.equal(driver(0xED79DCD4, 0), 0xffffffff);
+                session.stop();
+                assert.equal(driver(0x7C0EC2A9), 0);
+
+                assert.equal(driver(0x325F7172, 20, 450), 0);
+                assert.equal(call('sceNetIfhandle', 0xC80181A2, info, info + 4), 0);
+                assert.equal(memory.lwu(info), 20);
+                assert.equal(memory.lwu(info + 4), 450);
+                assert.equal(call('sceNetIfhandle', 0xFD8585E1, 80, 700), 0);
+                assert.equal(call('sceWlanDrv_lib', 0x44A99F9D, info, 0), 0);
+                assert.equal(memory.lwu(info), 80);
+                assert.equal(memory.lwu(info + 4), 450);
+                assert.equal(driver(0xB6A9700D, 0, info + 4), 0);
+                assert.equal(memory.lwu(info + 4), 700);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`delivers discovery and wake events to registered guest handlers on the ${backend}`, () => {
             const factory = NetManager.adhocFactory;
             let nearby: (() => void) | undefined, watches = 0, cancelled = 0;
