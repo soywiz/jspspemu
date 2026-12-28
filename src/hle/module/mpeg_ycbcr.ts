@@ -55,8 +55,7 @@ function getPlanes(memory: Memory, address: number, width: number, height: numbe
 }
 
 export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame, pictures?: AvcFrame[], index = 0) {
-    const {yuv} = frame;
-    if (!yuv) return false;
+    if (!frame.yuv) return false;
     const width = (frame.width + 15) & ~15;
     const height = (frame.height + 15) & ~15;
     if (!getAvcYCbCrSize(width, height)) return false;
@@ -71,6 +70,12 @@ export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame, 
     const buffers = getPlanes(memory, address, width, height);
     if (!buffers) return false;
     const {planes, pointers} = buffers;
+    tileAvcYCbCr(frame, frame.yuv, planes, width, height);
+    finishAvcYCbCr(memory, address, width, height, planes, pointers);
+    return true;
+}
+
+export function tileAvcYCbCr(frame: AvcFrame, yuv: NonNullable<AvcFrame['yuv']>, planes: Uint8Array[], width: number, height: number) {
     const chromaWidth = (frame.width + 1) >> 1;
 
     // The Media Engine splits even and odd scanlines and alternating 16-pixel columns into separate buffers.
@@ -94,8 +99,6 @@ export function writeAvcYCbCr(memory: Memory, address: number, frame: AvcFrame, 
             }
         }
     }
-    finishAvcYCbCr(memory, address, width, height, planes, pointers);
-    return true;
 }
 
 function finishAvcYCbCr(memory: Memory, address: number, width: number, height: number, planes: Uint8Array[], pointers: number[]) {

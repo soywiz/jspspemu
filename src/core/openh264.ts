@@ -15,6 +15,7 @@ interface DecoderExports {
     ok_decoder_flush(decoder: number): number;
     ok_decoder_frame_width(decoder: number): number;
     ok_decoder_frame_height(decoder: number): number;
+    ok_decoder_frame_pts(decoder: number): bigint;
     ok_decoder_frame_plane(decoder: number, plane: number, stride: number): number;
 }
 
@@ -22,6 +23,7 @@ export interface AvcFrame {
     width: number;
     height: number;
     rgba: Uint8Array;
+    timestamp?: number;
     yuv?: {y: Uint8Array; cb: Uint8Array; cr: Uint8Array};
 }
 
@@ -114,7 +116,7 @@ export class OpenH264Decoder {
         if (this.heap.buffer !== wasm.memory.buffer) this.heap = new Uint8Array(wasm.memory.buffer);
     }
 
-    decode(unit: Uint8Array, includeYuv = false) {
+    decode(unit: Uint8Array, includeYuv = false, timestamp = 0) {
         const wasm = this.getInstance();
         try {
             if (unit.length + 4 > this.capacity) {
@@ -126,7 +128,8 @@ export class OpenH264Decoder {
                 this.capacity = capacity;
             }
             new Uint8Array(wasm.memory.buffer, this.input, unit.length).set(unit);
-            return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(0)) === 1 ? this.readFrame(wasm, includeYuv) : undefined;
+            return wasm.ok_decoder_decode(this.handle, this.input, unit.length, BigInt(timestamp)) === 1 ?
+                this.readFrame(wasm, includeYuv) : undefined;
         } finally {
             this.updateHeap(wasm);
         }
@@ -173,6 +176,8 @@ export class OpenH264Decoder {
             }
         }
         const frame: AvcFrame = {width, height, rgba: new Uint8Array(rgba.buffer)};
+        const timestamp = wasm.ok_decoder_frame_pts(handle);
+        if (timestamp) frame.timestamp = Number(timestamp);
         if (includeYuv) {
             const copyPlane = (start: number, stride: number, columns: number, rows: number) => {
                 const plane = new Uint8Array(columns * rows);

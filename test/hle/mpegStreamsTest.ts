@@ -1,6 +1,7 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
+import {PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from '../../src/format/psmf';
 import {downloadFileAsync, waitAsync} from '../../src/global/async';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -10,6 +11,115 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP MPEG stream controls', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`decodes and drains a raw AVC context into Media Engine frame buffers on the ${backend}`, async () => {
+            const file = await downloadFileAsync('data/pspautotests-disabled/tests/video/mpeg/test.pmf');
+            const header = readPsmfHeader(file, file.byteLength)!;
+            const program = new PsmfProgramReader(header.size, (offset, size) => file.slice(header.offset + offset, header.offset + offset + size));
+            const reader = new PsmfVideoReader(program, header.video[0].id);
+            const unit = (await reader.nextUnit())!;
+            assert.ok(unit.length > 0);
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {mediaEngine, threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                const thread = threadManager.create('Video codec test', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const invoke = async (library: string, nid: number, ...args: number[]) => {
+                    call(library, nid, ...args);
+                    for (let attempt = 0; thread.waitingPromise && attempt < 120; attempt++) {
+                        clock.advanceMicroseconds(40000);
+                        while (clock.runDue()) { }
+                        Microtask.execute();
+                        await waitAsync(1);
+                    }
+                    assert.equal(thread.waitingPromise, null);
+                    return thread.state.V0 >>> 0;
+                };
+                const context = 0x08830000, output = context + 0x100, pictures = context + 0x200;
+                const copy = context + 0x400, records = context + 0x800, sei = context + 0x1000;
+                const y = 0x08900000, cb = y + 0x40000, cr = cb + 0x10000;
+                const input = mediaEngine.allocateMemory(unit.length);
+                mediaEngine.writeLocalRam(input, unit);
+                memory.sw(context + 16, output);
+                memory.sw(context + 36, input);
+                memory.sw(context + 44, pictures);
+                memory.sw(context + 56, records);
+                memory.sw(context + 80, sei);
+                const codec = (nid: number, type = 0) => invoke('sceVideocodec', nid, context, type);
+                const assertPlane = (pointer: number, expected: Uint8Array) => {
+                    const actual = mediaEngine.readLocalRam(pointer, expected.length);
+                    assert.ok(actual && actual.every((sample, index) => sample === expected[index]));
+                };
+                assert.equal(await codec(0xDBA273FA), 0xffffffff);
+                assert.equal(await codec(0xC01EC829), 0);
+                assert.equal(await codec(0x2D31F5B1), 0);
+                assert.equal(await codec(0x17099F0A), 0);
+                assert.equal(memory.lwu(context + 12), memory.lwu(context + 20) + 8);
+                assert.equal(await codec(0xDBA273FA), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
+                memory.sw(context + 40, unit.length);
+                assert.equal(await codec(0xDBA273FA), 0);
+                assert.equal(await codec(0x627B7D42), 0);
+                const decoded = memory.lwu(output + 32);
+                assert.equal(await codec(0xA2F0564E), 0);
+                assert.equal(decoded + memory.lwu(output + 32), 1);
+                const width = memory.lwu(output + 8), height = memory.lwu(output + 12);
+                assert.equal(width, header.video[0].width);
+                assert.ok(height > 0);
+                const frameAddress = memory.lwu(pictures);
+                assert.ok(frameAddress > 0 && mediaEngine.isLocalRamRange(frameAddress, 64));
+                assert.equal(memory.lwu(pictures + 32), 1);
+                assert.equal(memory.lwu(pictures + 36), records);
+                assert.equal(memory.lwu(pictures + 40), records + 0xa4);
+                const lastSEI = memory.readBytes(sei, 0xa4);
+                assert.ok(memory.readBytes(records, 0xa4).every((byte, index) => byte === lastSEI[index]));
+                memory.sw(copy, width);
+                memory.sw(copy + 4, height);
+                for (const [index, plane] of [0, 2, 4, 6, 1, 3, 5, 7].entries()) memory.sw(copy + 12 + index * 4, memory.lwu(pictures + plane * 4));
+                memory.sw(copy + 44, y);
+                memory.sw(copy + 48, cb);
+                memory.sw(copy + 52, cr);
+                assert.equal(await invoke('sceVideocodec', 0xD95C24D5, copy, 0), 0);
+                const luma = memory.readBytes(y, width * height);
+                assert.ok(luma.some(pixel => pixel !== luma[0]));
+                assert.equal(await codec(0xA2F0564E), 0);
+                assert.equal(memory.lwu(output + 32), 0);
+                const edram = memory.lwu(context + 20);
+                assert.equal(await codec(0x307E6E1C), 0);
+                assert.equal(memory.lwu(context + 20), 0);
+                assert.equal(mediaEngine.allocateMemory(0x3c2c), edram);
+                assert.equal(await codec(0xDBA273FA), 0xffffffff);
+
+                const inputInGameRam = 0x08a00000;
+                assert.equal(await codec(0xC01EC829, 1), 0);
+                assert.equal(await codec(0x17099F0A, 1), 0);
+                memory.sw(context + 36, inputInGameRam);
+                let accessUnit = unit;
+                for (let attempt = 0; attempt < 8; attempt++) {
+                    memory.writeUint8Array(inputInGameRam, accessUnit);
+                    memory.sw(context + 40, accessUnit.length);
+                    assert.equal(await codec(0xDBA273FA, 1), 0);
+                    if (memory.lwu(output + 60) === 2) break;
+                    accessUnit = (await reader.nextUnit())!;
+                }
+                assert.equal(memory.lwu(output + 60), 2);
+                assert.equal(memory.lwu(output + 48), width);
+                assert.equal(memory.lwu(output + 52), height);
+                assert.equal(memory.lwu(output + 96), width);
+                assert.equal(memory.lwu(output + 100), width >> 1);
+                assertPlane(memory.lwu(output + 84), luma);
+                assertPlane(memory.lwu(output + 88), memory.readBytes(cr, width * height >> 2));
+                assertPlane(memory.lwu(output + 92), memory.readBytes(cb, width * height >> 2));
+                assert.equal(await codec(0xA2F0564E, 1), 0);
+                assert.equal(await codec(0x307E6E1C, 1), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`reads private MPEG streams, flushes a stream and changes AVC mode on the ${backend}`, async () => {
             const videoFile = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/video/psmfplayer/test.pmf'));
             const file = new Uint8Array(videoFile.length + 7 * 2048);

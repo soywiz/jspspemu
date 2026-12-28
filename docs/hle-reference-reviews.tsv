@@ -189,6 +189,10 @@ sceVaudio_driver	0x346FBE94	Partial reference behavior	Buffering, ME processing 
 sceVaudio_driver	0x504E4745	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio_driver	0xCBD4AC51	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio_driver	0xE8E78DC8	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
+sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations return success without reporting the coded frame crop.
+sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
+sceVideocodec	0x745A7B7A	Reference placeholder	The pinned HLE implementations do not configure the caller-supplied memory fields.
+sceVideocodec	0x893B32B1	Reference placeholder	PPSSPP documents the mode-1 Media Engine operation but leaves it unimplemented. Jpcsp returns success without applying a mode.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0x93440B11	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0xD7763699	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.

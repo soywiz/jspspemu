@@ -218,7 +218,7 @@ export class AvcPictureTiming {
         const info = this.readAccessUnit(unit);
         const delay = info.picture?.output;
         const outputDelay = delay === undefined ? undefined : this.sequence?.frameOnly ? Math.ceil(delay / 2) : delay;
-        return {references: this.sequence?.references, outputDelay};
+        return {references: this.sequence?.references, outputDelay, info};
     }
 
     readAccessUnit(unit: Uint8Array): AvcAccessUnitInfo {

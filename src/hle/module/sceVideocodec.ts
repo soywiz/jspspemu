@@ -1,16 +1,18 @@
 import {Memory} from '../../core/memory';
+import {OpenH264Decoder} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
 import type {EmulatorContext} from '../../emu/context';
 import {AvcPictureTiming} from '../../format/avc';
 import type {AvcAccessUnitInfo} from '../../format/avc';
 import type {Stream} from '../../global/stream';
-import {AcceptCallbacks} from '../../global/utils';
+import {AcceptCallbacks, Compensate, PromiseFast, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import type {MemoryPartition} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {I32, THREAD, U32, nativeFunction} from '../utils';
-import {registerStateTypes} from "../../global/state_callback";
-import {avcTileSizes, untileAvcYCbCr} from './mpeg_ycbcr';
+import {registerStateCallback, registerStateTypes} from '../../global/state_callback';
+import {RawAvcVideo} from './avc_playback';
+import {avcTileSizes, tileAvcYCbCr, untileAvcYCbCr} from './mpeg_ycbcr';
 
 const contextMagic = 0x05100601;
 const contextSize = 0x60;
@@ -21,8 +23,55 @@ const recordSize = 0xa4;
 const pictureSlots = 4;
 const descriptorSize = 0x2c;
 
+interface CodecDecode {
+    codec: sceVideocodec;
+    session: VideoCodecSession;
+    address: number;
+    output: number;
+    input: number;
+    bytes: Uint8Array;
+    cancelWait?: () => void;
+}
+
+class VideoCodecSession {
+    readonly playback = new RawAvcVideo();
+    readonly metadata = new Map<number, AvcAccessUnitInfo>();
+    readonly stores: MemoryPartition[] = [];
+    decoder?: OpenH264Decoder;
+    pending?: CodecDecode;
+    lastUnit?: AvcAccessUnitInfo;
+    frameCount = 0;
+    width = 0;
+    height = 0;
+
+    constructor(readonly type: number) { }
+
+    reset() {
+        this.pending = undefined;
+        this.decoder?.close();
+        this.decoder = undefined;
+        this.playback.reset();
+        this.metadata.clear();
+        this.lastUnit = undefined;
+    }
+
+    close() {
+        this.reset();
+        for (const store of this.stores) if (store?.allocated) store.deallocate();
+        this.stores.length = 0;
+    }
+}
+
 export class sceVideocodec {
     private readonly allocations = new Map<number, MemoryPartition>();
+    private readonly sessions = new Map<number, VideoCodecSession>();
+
+    private static readonly completeDecode = registerStateCallback('videocodec.completeDecode', (job: CodecDecode) =>
+        job.codec.completeDecode(job));
+    private static readonly cancelDecode = registerStateCallback('videocodec.cancelDecode', (job: CodecDecode) => {
+        if (job.session.pending === job) job.session.pending = undefined;
+        job.cancelWait?.();
+    });
 
     constructor(private readonly context: EmulatorContext) { }
 
@@ -30,6 +79,7 @@ export class sceVideocodec {
     @I32 sceVideocodecOpen(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
         const {memory} = this.context;
         if (!memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
+        this.openSession(address, type);
         memory.writeInt32(address, contextMagic);
         memory.writeInt32(address + 8, type === 0 ? 1 : 0);
         memory.writeInt32(address + edramSize, type === 0 ? 0x3c2c : 0x264c);
@@ -65,13 +115,18 @@ export class sceVideocodec {
         const {memory} = this.context;
         if (!memory.isValidRange(address, contextSize)) return -1;
         if (!memory.readUInt32(address + edramToken)) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        this.freeEDRAM(address);
+        return this.wait(thread, 66);
+    }
+
+    private freeEDRAM(address: number) {
         const key = address & Memory.MASK;
         const allocation = this.allocations.get(key);
         if (allocation?.allocated) allocation.deallocate();
         this.allocations.delete(key);
+        const {memory} = this.context;
         memory.writeInt32(address + edramAddress, 0);
         memory.writeInt32(address + edramToken, 0);
-        return this.wait(thread, 66);
     }
 
     @nativeFunction(0x26927D19, 150)
@@ -80,6 +135,83 @@ export class sceVideocodec {
         if (!memory.isValidRange(address, contextSize)) return -1;
         memory.writeInt32(address + 4, 0x78);
         return this.wait(thread, 94);
+    }
+
+    @nativeFunction(0x17099F0A, 150)
+    @I32 sceVideocodecInit(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
+        this.openSession(address, type);
+        memory.writeInt32(address + 12, memory.readUInt32(address + edramAddress) + 8);
+        return this.wait(thread, 26600);
+    }
+
+    @nativeFunction(0xDBA273FA, 150)
+    @I32 sceVideocodecDecode(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        const {memory, mediaEngine} = this.context;
+        const session = this.sessions.get(address & Memory.MASK);
+        if (!session || session.type !== type || !memory.isValidRange(address, contextSize)) return -1;
+        if (session.pending) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        const output = memory.readUInt32(address + 16);
+        memory.writeInt32(address + 8, 0);
+        if (!memory.isValidRange(output, 108)) return -1;
+        const input = memory.readUInt32(address + 36);
+        const size = memory.readInt32(address + 40);
+        if (type === 0 && size <= 0) return Errors.ERROR_AVC_VIDEO_FATAL;
+        const bytes = size > 0 && (mediaEngine.readLocalRam(input, size) ??
+            (memory.isValidRange(input, size) ? memory.readBytes(input, size) : undefined));
+        if (!bytes) {
+            if (type === 0) this.publishTiled(session, address, output, []);
+            else this.publishPlanar(session, address, output, input, size);
+            return 0;
+        }
+        if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
+            return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        }
+        const delay = session.width && session.height ? Math.ceil(3400 * session.width * session.height / (480 * 272)) : 3400;
+        const wait = thread.delay(delay, AcceptCallbacks.NO);
+        const job: CodecDecode = {codec: this, session, address, output, input, bytes: bytes.slice(), cancelWait: wait.cancel};
+        session.pending = job;
+        const complete = sceVideocodec.completeDecode(job);
+        const result = session.decoder ? PromiseFast.ensure(wait.promise).thenFast(complete) :
+            Promise.all([OpenH264Decoder.create().then(decoder => {
+                if (session.pending !== job) decoder.close();
+                else session.decoder = decoder;
+            }), wait.promise]).then(complete, () => {
+                if (session.pending === job) session.pending = undefined;
+                job.cancelWait?.();
+                return Errors.ERROR_AVCODEC_DECODE_FAILED;
+            });
+        return new WaitingThreadInfo('sceVideocodecDecode', session, result, AcceptCallbacks.NO, Compensate.NO,
+            sceVideocodec.cancelDecode(job)).asInternal();
+    }
+
+    @nativeFunction(0xA2F0564E, 150)
+    @I32 sceVideocodecStop(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        const {memory} = this.context;
+        const session = this.sessions.get(address & Memory.MASK);
+        if (!session || session.type !== type || !memory.isValidRange(address, contextSize)) return -1;
+        if (session.pending) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        const output = memory.readUInt32(address + 16);
+        if (!memory.isValidRange(output, 108)) return -1;
+        try {
+            if (type === 0) this.publishTiled(session, address, output, session.playback.flush(session.decoder, true));
+        } catch {
+            return Errors.ERROR_AVC_VIDEO_FATAL;
+        } finally {
+            session.reset();
+        }
+        return this.wait(thread, 132);
+    }
+
+    @nativeFunction(0x307E6E1C, 150)
+    @I32 sceVideocodecDelete(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
+        if (!this.context.memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
+        const key = address & Memory.MASK;
+        this.sessions.get(key)?.close();
+        this.sessions.delete(key);
+        if (this.allocations.has(key)) this.freeEDRAM(address);
+        return this.wait(thread, 21000);
     }
 
     @nativeFunction(0xD95C24D5, 150)
@@ -111,6 +243,120 @@ export class sceVideocodec {
         return 0;
     }
 
+    private openSession(address: number, type: number) {
+        const key = address & Memory.MASK;
+        this.sessions.get(key)?.close();
+        this.sessions.set(key, new VideoCodecSession(type));
+    }
+
+    private completeDecode(job: CodecDecode) {
+        const {session, address, output, input, bytes} = job;
+        if (session.pending !== job || !session.decoder) return Errors.ERROR_AVCODEC_INVALID_DATA;
+        session.pending = undefined;
+        try {
+            if (session.type === 0) {
+                const {index, info} = session.playback.prepare(bytes);
+                const timestamp = index + 1;
+                session.lastUnit = info;
+                session.metadata.set(timestamp, info);
+                // Bound records for access units that never yield a picture.
+                session.metadata.delete(timestamp - 64);
+                const frame = session.decoder.decode(bytes, true, timestamp);
+                this.publishTiled(session, address, output, session.playback.complete(index, frame, session.decoder, true));
+            } else {
+                this.publishPlanar(session, address, output, input, bytes.length, session.decoder.decode(bytes, true));
+            }
+        } catch {
+            session.reset();
+            return Errors.ERROR_AVC_VIDEO_FATAL;
+        }
+        return 0;
+    }
+
+    private frameStore(session: VideoCodecSession, sizes: number[], slots: number) {
+        const mediaEngine = this.context.mediaEngine;
+        const padded = sizes.map(size => (size + 63) & ~63);
+        const length = padded.reduce((total, size) => total + size, 0);
+        const slot = session.frameCount % slots;
+        let store = session.stores[slot];
+        if (!store?.allocated || store.size < length) {
+            // Avoid the low address range shared with the CPU's scratchpad.
+            const replacement = mediaEngine.allocateMemoryBlock(length, true);
+            if (!replacement) return;
+            if (store?.allocated) store.deallocate();
+            session.stores[slot] = store = replacement;
+        }
+        let next = store.low;
+        const addresses = padded.map(size => {
+            const pointer = next;
+            next += size;
+            return pointer;
+        });
+        return {addresses, planes: sizes.map((size, index) => mediaEngine.readLocalRam(addresses[index], size)!)};
+    }
+
+    private publishTiled(session: VideoCodecSession, address: number, output: number, frames: AvcFrame[]) {
+        const {memory} = this.context;
+        const descriptors = memory.readUInt32(address + 44);
+        const records = memory.readUInt32(address + 56);
+        let published = 0;
+        for (const frame of frames.slice(0, pictureSlots)) {
+            const descriptor = descriptors + published * descriptorSize;
+            if (!descriptors || !frame.yuv || !memory.isValidRange(descriptor, descriptorSize)) break;
+            const width = (frame.width + 15) & ~15, height = (frame.height + 15) & ~15;
+            const store = this.frameStore(session, avcTileSizes(width, height), pictureSlots);
+            if (!store) break;
+            tileAvcYCbCr(frame, frame.yuv, store.planes, width, height);
+            store.addresses.forEach((value, index) => memory.writeInt32(descriptor + index * 4, value));
+            const info = frame.timestamp === undefined ? undefined : session.metadata.get(frame.timestamp);
+            if (frame.timestamp !== undefined) session.metadata.delete(frame.timestamp);
+            const record = records + published * recordSize * 2;
+            const validRecord = records && memory.isValidRange(record, recordSize * 2);
+            memory.writeInt32(descriptor + 32, Number(!!info?.intra));
+            memory.writeInt32(descriptor + 36, validRecord ? record : 0);
+            memory.writeInt32(descriptor + 40, validRecord ? record + recordSize : 0);
+            if (validRecord) {
+                const bytes = new Uint8Array(recordSize * 2);
+                if (info) writeSupplementalInfo(bytes, info);
+                memory.writeUint8Array(record, bytes);
+            }
+            if (!published) {
+                session.width = frame.width;
+                session.height = frame.height;
+                memory.writeInt32(output + 8, frame.width);
+                memory.writeInt32(output + 12, frame.height);
+                memory.writeInt32(output + 28, 1);
+                const vui = memory.readUInt32(address + 48);
+                if (info?.sequence?.vui && memory.isValidRange(vui, 0x64)) writeVui(memory, vui, info.sequence.vui);
+            }
+            published++;
+            session.frameCount++;
+        }
+        memory.writeInt32(output + 32, published);
+        memory.writeInt32(output + 36, published ? 0 : 1);
+    }
+
+    private publishPlanar(session: VideoCodecSession, address: number, output: number, input: number, size: number, frame?: AvcFrame) {
+        const {memory} = this.context;
+        const yuv = frame?.yuv;
+        const store = yuv && this.frameStore(session, [yuv.y.length, yuv.cr.length, yuv.cb.length], 2);
+        const ready = !!(store && frame && yuv);
+        for (const [offset, value] of [[0, input], [4, size], [8, memory.readUInt32(address + 56)], [12, 0x40], [16, 0],
+            [44, size], [48, ready ? frame.width : 0], [52, ready ? frame.height : 0], [60, ready ? 2 : 1],
+            [64, 1], [72, -1], [76, session.frameCount * 0x64], [80, 2997]]) memory.writeInt32(output + offset, value);
+        if (ready) {
+            const width = frame.width, chroma = (width + 1) >> 1;
+            for (const [index, plane] of [yuv.y, yuv.cr, yuv.cb].entries()) {
+                store.planes[index].set(plane);
+                memory.writeInt32(output + 84 + index * 4, store.addresses[index]);
+                memory.writeInt32(output + 96 + index * 4, index ? chroma : width);
+            }
+            session.width = width;
+            session.height = frame.height;
+            session.frameCount++;
+        }
+    }
+
     private wait(thread: Thread, microseconds: number) {
         return thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled ? 0 :
             thread.delay(microseconds, AcceptCallbacks.NO, 0);
@@ -118,9 +364,19 @@ export class sceVideocodec {
 
     @nativeFunction(0x627B7D42, 150)
     @U32 sceVideocodecGetSEI(@U32 address: number, @I32 type: number) {
-        const codec = this.context.avcContexts.get(address & 0x3fffffff);
-        if (!codec || type !== 0) return Errors.ERROR_AVCODEC_INVALID_DATA;
-        return codec.copySupplementalInfo();
+        if (type !== 0) return Errors.ERROR_AVCODEC_INVALID_DATA;
+        const {memory, avcContexts} = this.context;
+        const key = address & Memory.MASK;
+        const codec = avcContexts.get(key);
+        if (codec) return codec.copySupplementalInfo();
+        const session = this.sessions.get(key);
+        if (session?.type !== type || !memory.isValidRange(address, contextSize)) return Errors.ERROR_AVCODEC_INVALID_DATA;
+        const destination = memory.readUInt32(address + 0x50);
+        if (!memory.isValidRange(destination, recordSize)) return Errors.ERROR_INVALID_POINTER;
+        const bytes = new Uint8Array(recordSize);
+        if (session.lastUnit) writeSupplementalInfo(bytes, session.lastUnit);
+        memory.writeUint8Array(destination, bytes);
+        return 0;
     }
 }
 
@@ -159,8 +415,8 @@ export class MediaAvcContext {
         let accessUnit: AvcAccessUnitInfo;
         try { accessUnit = this.timing.readAccessUnit(bytes); }
         catch { accessUnit = {intra: false}; }
-        this.writeSupplementalInfo(current, accessUnit);
-        if (accessUnit.sequence?.vui) this.writeVui(accessUnit.sequence.vui);
+        writeSupplementalInfo(current, accessUnit);
+        if (accessUnit.sequence?.vui) writeVui(this.memory, this.vui, accessUnit.sequence.vui);
 
         // OpenH264 can hold the first picture even when the SEI specifies immediate output.
         // Keep reordered streams on their normal path, including the final DecodeStop.
@@ -226,83 +482,84 @@ export class MediaAvcContext {
         return this.memory.isValidAddress(address) && this.memory.availableAfterAddress(address) >= size;
     }
 
-    private writeVui(vui: NonNullable<NonNullable<AvcAccessUnitInfo['sequence']>['vui']>) {
-        const info = this.memory.getPointerDataView(this.vui, 0x64);
-        const byte = (offset: number, value = 0) => info.setUint8(offset, value);
-        const word = (offset: number, value = 0) => info.setUint32(offset, value, true);
-        byte(0, Number(vui.aspect !== undefined));
-        byte(1, vui.aspect);
-        word(4, vui.sar?.width);
-        word(8, vui.sar?.height);
-        byte(12, Number(vui.overscan !== undefined));
-        byte(13, vui.overscan);
-        byte(14, Number(!!vui.signal));
-        byte(15, vui.signal?.format);
-        byte(16, vui.signal?.fullRange);
-        byte(17, Number(!!vui.signal?.colour));
-        byte(18, vui.signal?.colour?.primaries);
-        byte(19, vui.signal?.colour?.transfer);
-        byte(20, vui.signal?.colour?.matrix);
-        byte(21, Number(!!vui.chroma));
-        byte(22, Number(!!vui.timing));
-        word(24, vui.chroma?.top);
-        word(28, vui.chroma?.bottom);
-        word(32, vui.timing?.ticks);
-        word(36, vui.timing?.scale);
-        byte(40, vui.timing?.fixedRate);
-        byte(41, Number(!!vui.nal));
-        byte(42, Number(!!vui.vcl));
-        byte(43, vui.lowDelay);
-        byte(44, vui.pictureStructure);
-        const delays = vui.nal ?? vui.vcl;
-        if (delays) {
-            byte(0x48, delays.initialBits - 1);
-            byte(0x49, delays.removalBits - 1);
-            byte(0x4a, delays.outputBits - 1);
-            byte(0x4b, delays.timeOffsetBits);
-        }
-        for (const [offset, hrd] of [[0x4c, vui.nal], [0x58, vui.vcl]] as const) {
-            byte(offset, (hrd?.schedules.length ?? 1) - 1);
-            byte(offset + 1, hrd?.bitRateScale);
-            byte(offset + 2, hrd?.bufferSizeScale);
-            byte(offset + 3, hrd?.schedules[0]?.constant);
-            word(offset + 4, hrd?.schedules[0]?.bitRate);
-            word(offset + 8, hrd?.schedules[0]?.bufferSize);
-        }
-    }
+}
 
-    private writeSupplementalInfo(data: Uint8Array, unit: AvcAccessUnitInfo) {
-        const view = new DataView(data.buffer);
-        const word = (offset: number, value = 0) => view.setUint32(offset, value, true);
-        const {buffering, picture, recovery} = unit;
-        word(0, Number(!!buffering) | (Number(!!picture) << 1) | (Number(!!recovery) << 2));
-        if (buffering) {
-            word(4, buffering.sequenceId);
-            word(8, buffering.nal?.[0]?.delay);
-            word(12, buffering.nal?.[0]?.offset);
-            word(16, buffering.vcl?.[0]?.delay);
-            word(20, buffering.vcl?.[0]?.offset);
-        }
-        if (picture) {
-            word(24, picture.removal);
-            word(28, picture.output);
-            data[32] = picture.structure;
-            for (let i = 0; i < picture.clocks.length; i++) {
-                const clock = picture.clocks[i];
-                data[33 + i] = Number(!!clock);
-                if (!clock) continue;
-                const offset = 36 + i * 20;
-                data.set([clock.type, clock.fieldBased, clock.countingType, clock.full, clock.discontinuity, clock.dropped,
-                    clock.frames, Number(clock.seconds !== undefined), clock.seconds ?? 0, Number(clock.minutes !== undefined),
-                    clock.minutes ?? 0, Number(clock.hours !== undefined), clock.hours ?? 0], offset);
-                word(offset + 16, clock.timeOffset);
-            }
-        }
-        if (recovery) {
-            word(0x60, recovery.frames);
-            data.set([recovery.exact, recovery.broken, recovery.sliceGroup], 0x64);
-        }
+function writeVui(memory: Memory, address: number, vui: NonNullable<NonNullable<AvcAccessUnitInfo['sequence']>['vui']>) {
+    const info = memory.getPointerDataView(address, 0x64);
+    const byte = (offset: number, value = 0) => info.setUint8(offset, value);
+    const word = (offset: number, value = 0) => info.setUint32(offset, value, true);
+    byte(0, Number(vui.aspect !== undefined));
+    byte(1, vui.aspect);
+    word(4, vui.sar?.width);
+    word(8, vui.sar?.height);
+    byte(12, Number(vui.overscan !== undefined));
+    byte(13, vui.overscan);
+    byte(14, Number(!!vui.signal));
+    byte(15, vui.signal?.format);
+    byte(16, vui.signal?.fullRange);
+    byte(17, Number(!!vui.signal?.colour));
+    byte(18, vui.signal?.colour?.primaries);
+    byte(19, vui.signal?.colour?.transfer);
+    byte(20, vui.signal?.colour?.matrix);
+    byte(21, Number(!!vui.chroma));
+    byte(22, Number(!!vui.timing));
+    word(24, vui.chroma?.top);
+    word(28, vui.chroma?.bottom);
+    word(32, vui.timing?.ticks);
+    word(36, vui.timing?.scale);
+    byte(40, vui.timing?.fixedRate);
+    byte(41, Number(!!vui.nal));
+    byte(42, Number(!!vui.vcl));
+    byte(43, vui.lowDelay);
+    byte(44, vui.pictureStructure);
+    const delays = vui.nal ?? vui.vcl;
+    if (delays) {
+        byte(0x48, delays.initialBits - 1);
+        byte(0x49, delays.removalBits - 1);
+        byte(0x4a, delays.outputBits - 1);
+        byte(0x4b, delays.timeOffsetBits);
+    }
+    for (const [offset, hrd] of [[0x4c, vui.nal], [0x58, vui.vcl]] as const) {
+        byte(offset, (hrd?.schedules.length ?? 1) - 1);
+        byte(offset + 1, hrd?.bitRateScale);
+        byte(offset + 2, hrd?.bufferSizeScale);
+        byte(offset + 3, hrd?.schedules[0]?.constant);
+        word(offset + 4, hrd?.schedules[0]?.bitRate);
+        word(offset + 8, hrd?.schedules[0]?.bufferSize);
     }
 }
 
-registerStateTypes('hle.avc', {MediaAvcContext});
+function writeSupplementalInfo(data: Uint8Array, unit: AvcAccessUnitInfo) {
+    const view = new DataView(data.buffer);
+    const word = (offset: number, value = 0) => view.setUint32(offset, value, true);
+    const {buffering, picture, recovery} = unit;
+    word(0, Number(!!buffering) | (Number(!!picture) << 1) | (Number(!!recovery) << 2));
+    if (buffering) {
+        word(4, buffering.sequenceId);
+        word(8, buffering.nal?.[0]?.delay);
+        word(12, buffering.nal?.[0]?.offset);
+        word(16, buffering.vcl?.[0]?.delay);
+        word(20, buffering.vcl?.[0]?.offset);
+    }
+    if (picture) {
+        word(24, picture.removal);
+        word(28, picture.output);
+        data[32] = picture.structure;
+        for (let i = 0; i < picture.clocks.length; i++) {
+            const clock = picture.clocks[i];
+            data[33 + i] = Number(!!clock);
+            if (!clock) continue;
+            const offset = 36 + i * 20;
+            data.set([clock.type, clock.fieldBased, clock.countingType, clock.full, clock.discontinuity, clock.dropped,
+                clock.frames, Number(clock.seconds !== undefined), clock.seconds ?? 0, Number(clock.minutes !== undefined),
+                clock.minutes ?? 0, Number(clock.hours !== undefined), clock.hours ?? 0], offset);
+            word(offset + 16, clock.timeOffset);
+        }
+    }
+    if (recovery) {
+        word(0x60, recovery.frames);
+        data.set([recovery.exact, recovery.broken, recovery.sliceGroup], 0x64);
+    }
+}
+
+registerStateTypes('hle.avc', {MediaAvcContext, VideoCodecSession});

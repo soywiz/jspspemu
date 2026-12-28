@@ -200,7 +200,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceUtility);
 	manager.registerModule(sceVaudio);
 	manager.registerAlias('sceVaudio_driver', 'sceVaudio');
-	manager.registerClass(sceVideocodec);
+	manager.registerModule({sceVideocodec});
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
 	manager.registerModule(SysclibForKernel);

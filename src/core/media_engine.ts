@@ -114,14 +114,15 @@ export class MediaEngine implements WordMmio {
         return block.low;
     }
 
-    allocateMemoryBlock(size: number) {
+    allocateMemoryBlock(size: number, fromHigh = false) {
         if (!Number.isInteger(size) || size <= 0 || size > this.memory.ramSize) return undefined;
         if (!this.heap) {
             this.heap = new MemoryPartition('Media Engine RAM', 0x10000, this.memory.ramSize, false);
             this.heap.allocateSet(mediaCodecMemoryEnd - mediaCodecMemoryStart, mediaCodecMemoryStart, 'Audiocodec');
         }
         try {
-            return this.heap.allocateLow(size, 'Media Engine buffer', 64);
+            return fromHigh ? this.heap.allocateHigh(size, 'Media Engine buffer', 64) :
+                this.heap.allocateLow(size, 'Media Engine buffer', 64);
         } catch (error) {
             if (error instanceof OutOfMemoryError) return undefined;
             throw error;

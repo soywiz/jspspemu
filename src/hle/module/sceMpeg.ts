@@ -5,7 +5,6 @@ import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import type {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
-import {AvcPictureTiming} from '../../format/avc';
 import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfProgramReader,
 	PsmfUserdataReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
 import type {PsmfAccessUnit, PsmfPacket} from '../../format/psmf';
@@ -19,6 +18,7 @@ import {Thread} from '../manager/thread';
 import {OutOfMemoryError} from '../manager/memory';
 import type {MemoryPartition} from '../manager/memory';
 import {MediaAvcContext} from './sceVideocodec';
+import {RawAvcVideo} from './avc_playback';
 import {convertAvcYCbCr, copyAvcYCbCr, exportAvcYuv420, getAvcYCbCrSize, initAvcYCbCr, writeAvcYCbCr} from './mpeg_ycbcr';
 import {Struct, StructInt32, StructInt32_l, StructUInt32_l} from "../../global/struct";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
@@ -775,51 +775,6 @@ const mpegStreamLayouts: Partial<Record<StreamType, {offset: number; channels: n
 	[StreamType.Audio]: {offset: 0x1700, channels: 32},
 };
 
-class RawAvcVideo {
-	private timing = new AvcPictureTiming();
-	private index = 0;
-	private readonly deadlines: number[] = [];
-	private readonly pictures: AvcFrame[] = [];
-
-	submit(unit: Uint8Array) {
-		const {references, outputDelay} = this.timing.read(unit);
-		if ((references ?? 0) > 3) throw new Error('More than three SPS reference pictures');
-		const index = this.index++;
-		this.deadlines.push(index + (outputDelay ?? 3));
-		this.deadlines.sort((a, b) => a - b);
-		return index;
-	}
-
-	complete(index: number, picture: AvcFrame | undefined, decoder: OpenH264Decoder | undefined, ycbcr = false) {
-		if (picture) this.pictures.push(picture);
-		const ready = this.deadlines.findIndex(deadline => deadline > index);
-		const due = ready === -1 ? this.deadlines.length : ready;
-		// OpenH264 may retain a picture that the PSP is already required to display by its SEI.
-		if (due > this.pictures.length) {
-			const pending = decoder?.flush(ycbcr);
-			if (pending) this.pictures.push(pending);
-		}
-		const frames = this.pictures.splice(0, due);
-		this.deadlines.splice(0, frames.length);
-		return frames;
-	}
-
-	flush(decoder: OpenH264Decoder | undefined, ycbcr = false) {
-		while (this.pictures.length < this.deadlines.length) {
-			const frame = decoder?.flush(ycbcr);
-			if (!frame) break;
-			this.pictures.push(frame);
-		}
-		this.deadlines.length = 0;
-		return this.pictures.splice(0);
-	}
-
-	reset() {
-		this.timing = new AvcPictureTiming();
-		this.index = this.deadlines.length = this.pictures.length = 0;
-	}
-}
-
 class Mpeg {
 	private static readonly ringViews = new WeakMap<Mpeg, RingBuffer>();
 	private static readonly readProgram = registerStateCallback('mpeg.readProgram', (
@@ -1198,4 +1153,4 @@ const ringMpegOffset = RingBuffer.struct.offsetOfField('mpeg');
 const ringGpOffset = RingBuffer.struct.offsetOfField('gp');
 const ringPacketsAvailOffset = RingBuffer.struct.offsetOfField('packetsAvail');
 
-registerStateTypes('hle.mpeg', {Mpeg, MpegTrack, RawAvcVideo, RingBuffer});
+registerStateTypes('hle.mpeg', {Mpeg, MpegTrack, RingBuffer});
