@@ -3,16 +3,23 @@ import {OutOfMemoryError, type MemoryPartition} from '../manager/memory';
 import {I32, nativeFunction, U32} from '../utils';
 
 const poolHeaderSize = 0x20;
+const contextSize = 0x44;
+const contextLimit = 7;
 
 const enum MatchingError {
     OutOfMemory = 0x80550C01,
     AlreadyInitialized = 0x80550C02,
     NotInitialized = 0x80550C03,
+    ContextMax = 0x80550C04,
+    ContextNotFound = 0x80550C06,
     InvalidArgument = 0x80550C0A,
+    InvalidContextId = 0x80550C0B,
 }
 
 export class sceNpMatching2 {
     private pool?: MemoryPartition;
+    private contexts?: Map<number, MemoryPartition>;
+    private peakUsage?: number;
 
     constructor(private readonly context: EmulatorContext) { }
 
@@ -34,6 +41,45 @@ export class sceNpMatching2 {
         if (!this.pool) return MatchingError.NotInitialized;
         this.pool.deallocate();
         this.pool = undefined;
+        this.contexts = undefined;
+        this.peakUsage = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0x5030CC53, 150)
+    @I32 sceNpMatching2CreateContext(@U32 communicationId: number, @U32 passphrase: number,
+        @U32 output: number, @I32 _options: number) {
+        const pool = this.pool;
+        if (!pool) return MatchingError.NotInitialized;
+        const {memory} = this.context;
+        if ((output & 1) !== 0 || !memory.isValidRange(output, 2) ||
+            !memory.isValidRange(communicationId, 12) || !memory.isValidRange(passphrase, 128)) {
+            return MatchingError.InvalidArgument;
+        }
+
+        let id = 1;
+        while (this.contexts?.has(id)) id++;
+        if (id > contextLimit) return MatchingError.ContextMax;
+        const start = pool.low + poolHeaderSize + (id - 1) * contextSize;
+        if (start + contextSize > pool.high) return MatchingError.OutOfMemory;
+
+        const block = pool.allocateSet(contextSize, start, 'NP Matching2 context');
+        memory.memset(block.low, 0, block.size);
+        const contexts = this.contexts ??= new Map();
+        contexts.set(id, block);
+        this.peakUsage = Math.max(this.peakUsage ?? 0, contexts.size * contextSize);
+        memory.writeInt16(output, id);
+        return 0;
+    }
+
+    @nativeFunction(0x3DE70241, 150)
+    @I32 sceNpMatching2DestroyContext(@I32 id: number) {
+        if (!this.pool) return MatchingError.NotInitialized;
+        if (id < 1 || id > contextLimit) return MatchingError.InvalidContextId;
+        const block = this.contexts?.get(id);
+        if (!block) return MatchingError.ContextNotFound;
+        block.deallocate();
+        this.contexts!.delete(id);
         return 0;
     }
 
@@ -44,9 +90,8 @@ export class sceNpMatching2 {
         if ((output & 3) !== 0 || !memory.isValidRange(output, 12)) return MatchingError.InvalidArgument;
         const capacity = this.pool.size - poolHeaderSize;
         memory.writeInt32(output, capacity);
-        // The idle pool has no matching contexts or outstanding requests.
-        memory.writeInt32(output + 4, 0);
-        memory.writeInt32(output + 8, capacity);
+        memory.writeInt32(output + 4, this.peakUsage ?? 0);
+        memory.writeInt32(output + 8, this.pool.getTotalFreeMemory() - poolHeaderSize);
         return 0;
     }
 }

@@ -188,8 +188,8 @@ sceNpAuth	0xCD86A656	Transport unavailable	The pinned HLEs can enqueue completio
 sceNpAuth	0xD99455DD	Partial reference behavior	PPSSPP drops a queued callback and leaves cancellation of the authentication connection as a TODO. Jpcsp marks the abort unimplemented.
 sceNpMatching2	0x190FF903	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
 sceNpMatching2	0x2B3892FC	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
-sceNpMatching2	0x3DE70241	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
-sceNpMatching2	0x5030CC53	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
+sceNpMatching2	0x3DE70241	Verified local behavior	Releases the specified local context ID and pool allocation. Guest tests verify invalid IDs, repeated destruction, slot reuse and restored allocations. There are no remote rooms to leave yet.
+sceNpMatching2	0x5030CC53	Partial local behavior	Allocates the context ID and guest pool slot after validating all three buffer extents. Guest tests cover slot and capacity limits, 16-bit writes and storage reuse. Use of the communication credentials for matching services remains pending.
 sceNpMatching2	0x55F7837F	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
 sceNpMatching2	0x81C13E6D	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
 sceNpMatching2	0xAAD0946A	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.

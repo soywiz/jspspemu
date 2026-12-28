@@ -307,6 +307,43 @@ describe('save states', () => {
         }
     });
 
+    it('restores Matching2 context IDs and their pool allocations', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const title = 0x08930000, passphrase = title + 0x10, output = title + 0x90;
+            const stat = output + 4;
+            const guest = syscallFixture(false, original.context);
+            const np = (nid: number, ...args: number[]) => guest.call('sceNpMatching2', nid, ...args);
+            const capture = () => np(0x5030CC53, title, passphrase, output, 0);
+            assert.equal(np(0x2E61F6E1, 0x420, 0x20, 0, 0x4000), 0);
+            assert.equal(capture(), 0);
+            assert.equal(capture(), 0);
+            assert.equal(guest.memory.lhu(output), 2);
+            assert.equal(np(0x3DE70241, 1), 0);
+
+            restored.manager.getByName('sceNpMatching2');
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const data = encodeState(original.context, original.bindings, 'matching2', 0, false);
+            decodeState(data, restored.bindings, 'matching2').restore();
+
+            const {memory, call} = syscallFixture(false, restored.context);
+            assert.equal(call('sceNpMatching2', 0x22F38DAF, stat), 0);
+            assert.equal(memory.lwu(stat + 4), 0x88);
+            assert.equal(memory.lwu(stat + 8), 0x3bc);
+            assert.equal(call('sceNpMatching2', 0x5030CC53, title, passphrase, output, 0), 0);
+            assert.equal(memory.lhu(output), 1);
+            assert.equal(call('sceNpMatching2', 0x3DE70241, 2), 0);
+            assert.equal(call('sceNpMatching2', 0x3DE70241, 1), 0);
+            assert.equal(call('sceNpMatching2', 0x22F38DAF, stat), 0);
+            assert.equal(memory.lwu(stat + 4), 0x88);
+            assert.equal(memory.lwu(stat + 8), 0x400);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
     it('resumes saved UMD waiters from before the MediaMan event flag', () => {
         const original = freshHleRuntime(), restored = freshHleRuntime();
         try {

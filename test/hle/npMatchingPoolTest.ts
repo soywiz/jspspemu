@@ -40,6 +40,64 @@ describe('PSP NP Matching2 memory pool', () => {
             assert.equal(term(), 0);
             assert.equal(partition.getTotalFreeMemory(), available);
         });
+
+        it(`allocates and frees Matching2 contexts over guest imports on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const matching = (nid: number, ...args: number[]) => call('sceNpMatching2', nid, ...args);
+            const title = 0x08930000, passphrase = title + 0x10, output = title + 0x90, stat = output + 4;
+            const capacity = 0x400;
+            const contextSize = 0x44;
+            const create = (id = output, titleId = title, phrase = passphrase) => matching(0x5030CC53, titleId, phrase, id, 0);
+            const destroy = (id: number) => matching(0x3DE70241, id);
+            const init = (size = capacity) => matching(0x2E61F6E1, size + 0x20, 0x20, 0, 0x4000);
+            const checkStat = (capacity: number, peak: number, free: number) => {
+                assert.equal(matching(0x22F38DAF, stat), 0);
+                assert.equal(memory.lwu(stat), capacity);
+                assert.equal(memory.lwu(stat + 4), peak);
+                assert.equal(memory.lwu(stat + 8), free);
+            };
+
+            memory.getPointerStream(title, 12)!.writeStringz('NPWR00001');
+            memory.memset(passphrase, 0, 128);
+            memory.sw(output, 0x5A5AA5A5);
+            assert.equal(create(), 0x80550C03);
+            assert.equal(destroy(1), 0x80550C03);
+            assert.equal(init(), 0);
+            assert.equal(create(output + 1), 0x80550C0A);
+            assert.equal(create(output, 0), 0x80550C0A);
+            assert.equal(create(output, title, 0), 0x80550C0A);
+            assert.equal(memory.lwu(output), 0x5A5AA5A5);
+            assert.equal(destroy(0), 0x80550C0B);
+            assert.equal(destroy(8), 0x80550C0B);
+            assert.equal(destroy(1), 0x80550C06);
+
+            for (let id = 1; id <= 7; id++) {
+                assert.equal(create(), 0);
+                assert.equal(memory.lwu(output), 0x5A5A0000 + id);
+                checkStat(capacity, id * contextSize, capacity - id * contextSize);
+            }
+            assert.equal(create(), 0x80550C04);
+            assert.equal(memory.lwu(output), 0x5A5A0007);
+            assert.equal(destroy(2), 0);
+            assert.equal(destroy(2), 0x80550C06);
+            checkStat(capacity, 7 * contextSize, capacity - 6 * contextSize);
+            assert.equal(create(), 0);
+            assert.equal(memory.lhu(output), 2);
+            assert.equal(matching(0x8BF37D8C), 0);
+
+            const smallCapacity = 2 * contextSize - 1;
+            assert.equal(init(smallCapacity), 0);
+            checkStat(smallCapacity, 0, smallCapacity);
+            assert.equal(destroy(1), 0x80550C06);
+            assert.equal(create(), 0);
+            assert.equal(memory.lhu(output), 1);
+            assert.equal(create(), 0x80550C01);
+            assert.equal(memory.lhu(output), 1);
+            checkStat(smallCapacity, contextSize, smallCapacity - contextSize);
+            assert.equal(destroy(1), 0);
+            checkStat(smallCapacity, contextSize, smallCapacity);
+            assert.equal(matching(0x8BF37D8C), 0);
+        });
     }
 });
 
