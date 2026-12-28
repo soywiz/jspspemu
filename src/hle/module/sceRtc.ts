@@ -6,6 +6,7 @@ import {Memory} from "../../core/memory";
 import {I32, I64, nativeFunction, PTR, STRING, U32} from "../utils";
 import {ScePspDateTime} from "../structs";
 import {sprintf} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 
 const UNIX_EPOCH = Integer64.fromNumber(62135596800000000);
 const FILETIME_EPOCH = Integer64.fromNumber(50491123200000000);
@@ -22,8 +23,34 @@ function divideUnsigned(value: Integer64, divisor: number) {
 }
 
 export class sceRtc {
+    private static readonly updateAlarm = registerStateCallback('rtc.updateAlarm', (rtc: sceRtc) => rtc.refreshAlarmObserver(true));
     private alarmTick?: Integer64;
+    private alarmObserver?: (value: number) => void;
+    private cancelAlarmUpdate?: () => void;
+    private alarmReported = false;
     constructor(private context: EmulatorContext) { }
+
+    setAlarmObserver(observer?: (value: number) => void) {
+        this.alarmObserver = observer;
+        this.refreshAlarmObserver(false);
+    }
+
+    private refreshAlarmObserver(notify: boolean) {
+        this.cancelAlarmUpdate?.();
+        this.cancelAlarmUpdate = undefined;
+        if (!this.alarmObserver) return;
+        const alarmed = this.sceRtcIsAlarmed() === 1;
+        const changed = alarmed !== (this.alarmReported ?? false);
+        this.alarmReported = alarmed;
+        if (notify && changed) this.alarmObserver(Number(alarmed));
+        if (alarmed || !this.alarmTick) return;
+
+        const remaining = this.alarmTick.sub(this.currentTick());
+        const microseconds = (remaining.high >>> 0) * 0x100000000 + remaining.lowUnsigned;
+        // Bound each scheduled interval so very distant unsigned ticks retain clock precision.
+        const interval = Math.min(microseconds, 86400000000);
+        this.cancelAlarmUpdate = this.context.threadManager.clock.schedule(interval, sceRtc.updateAlarm(this));
+    }
 
     private tickPointer(address: number) {
         const memory = this.context.memory;
@@ -181,8 +208,7 @@ export class sceRtc {
         return 0;
     }
 
-    // Keep the requested tick in the emulated RTC so polling also works
-    // after a save state is restored. No host wakeup is scheduled.
+    // Keep the alarm and any guest callback deadlines on the emulated RTC clock.
     @nativeFunction(0x7D1FBED3, 150)
     @nativeFunction(0x329E8E3A, 371)
     @nativeFunction(0x827BCB3F, 372)
@@ -195,6 +221,7 @@ export class sceRtc {
         const tick = this.tickPointer(input)?.readInt64();
         if (input && !tick) return -1;
         this.alarmTick = tick?.isZero() ? undefined : tick;
+        this.refreshAlarmObserver(true);
         return 0;
     }
 

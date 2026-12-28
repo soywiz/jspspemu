@@ -8,9 +8,10 @@ import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from '../utils';
 import {sceNetApctl} from './sceNetApctl';
+import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
-type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback';
+type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'alarmCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 
@@ -21,6 +22,8 @@ export class sceSyscon_driver {
         ({driver, slot, value}: {driver: sceSyscon_driver; slot: StateCallbackSlot; value: number}) => driver.interruptCallback(slot, value));
     private static readonly onHoldChanged = registerStateCallback('syscon.controllerHoldChanged',
         (driver: sceSyscon_driver, held: number) => driver.scheduleStateCallback('holdCallback', held));
+    private static readonly onAlarmChanged = registerStateCallback('syscon.rtcAlarmChanged',
+        (driver: sceSyscon_driver, alarmed: number) => driver.scheduleStateCallback('alarmCallback', alarmed));
     private static readonly restoreCallbackGp = registerStateCallback('syscon.callbackGp', (gp: number, state: CpuState) => { state.GP = gp; });
     private switchCallback?: SysconCallback;
     private powerCallback?: SysconCallback;
@@ -28,9 +31,41 @@ export class sceSyscon_driver {
     private acSupplyCallback?: SysconCallback;
     private acSupply2Callback?: SysconCallback;
     private holdCallback?: SysconCallback;
+    private alarmCallback?: SysconCallback;
     private memoryStickPower = 1;
 
     constructor(private context: EmulatorContext) { }
+
+    private get rtc() { return this.context.moduleManager.getByName('sceRtc').getInstance(sceRtc)!; }
+
+    @nativeFunction(0xEA5B9823, 100)
+    @nativeFunction(0x8AE7E22C, 370)
+    @nativeFunction(0x5C4F4361, 380)
+    @nativeFunction(0xC715A540, 395)
+    @nativeFunction(0xFED8B679, 420)
+    @nativeFunction(0xBFB957F3, 500)
+    @nativeFunction(0x7182551B, 570)
+    @nativeFunction(0x0D7477A5, 600)
+    @nativeFunction(0xA2B95839, 630)
+    @nativeFunction(0xC8DB7B74, 660)
+    @I32 sceSysconIsAlarmed() { return this.rtc.sceRtcIsAlarmed(); }
+
+    @nativeFunction(0xA068B3D0, 100)
+    @nativeFunction(0xC4D1ABF7, 370)
+    @nativeFunction(0x12BC7086, 380)
+    @nativeFunction(0x438C658E, 395)
+    @nativeFunction(0x9195CFF4, 420)
+    @nativeFunction(0xBB17DCDD, 500)
+    @nativeFunction(0xF98BCE05, 570)
+    @nativeFunction(0x4BAEC2F6, 600)
+    @nativeFunction(0x1E9F1794, 630)
+    @nativeFunction(0x2B7A0D32, 660)
+    @I32 sceSysconSetAlarmCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        const result = this.setCallback('alarmCallback', address, argument, state.GP);
+        if (result !== 0) return result;
+        this.rtc.setAlarmObserver(address ? sceSyscon_driver.onAlarmChanged(this) : undefined);
+        return 0;
+    }
 
     @nativeFunction(0xFD5C58CB, 150)
     @U32 _sceSysconGetBaryonVersion() { return pspModelForMemory(this.context.memory).baryon; }

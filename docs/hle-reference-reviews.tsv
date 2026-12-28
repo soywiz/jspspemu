@@ -219,6 +219,7 @@ sceSuspendForUser	0x090CCB3F	Local placeholder	The current imports validate the 
 sceSuspendForUser	0x3AEE7261	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSuspendForUser	0xEADB1BD7	Local placeholder	The current imports validate the lock type where applicable and omit lock, unlock, and idle-timer side effects.
 sceSyscon	0x0B51E34D	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
+sceSyscon	0x2B7A0D32	Different firmware library	The RTC alarm callback resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
 sceSyscon	0x2D510164	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0x399708EB	Different firmware library	The Hold switch callback resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
 sceSyscon	0x48448373	Different firmware library	These WLAN controls resolve in sceSyscon_driver. Jpcsp lists them under its sceSyscon Java class. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.

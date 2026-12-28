@@ -3,6 +3,7 @@ import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {PspControllerContributor, PspCtrlButtons} from '../../src/core/controller';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {Integer64} from '../../src/global/int64';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {NetManager} from '../../src/hle/manager/net';
 import {assert, describe, it} from '../@microtest';
@@ -156,6 +157,68 @@ describe('PSP motherboard models', () => {
                 assert.equal(memory.lwu(ac), 1);
                 assert.equal(memory.lwu(ac + 8), 2);
                 assert.equal(memory.lwu(ac2 + 8), 1);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
+        it(`delivers RTC alarm edges to the registered Syscon handler on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Syscon RTC alarm', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const callback = 0x08830000, result = callback + 0x100, tick = result + 0x20, gp = 0x0883f000;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                const syscon = (nid: number, address: number, argument: number) => call('sceSyscon_driver', nid, address, argument);
+                const rtc = (nid: number, ...args: number[]) => call('sceRtc', nid, ...args);
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const alarmIn = (microseconds: number) => {
+                    assert.equal(rtc(0x3F7AD767, tick), 0);
+                    const target = memory.getPointerStream(tick, 8)!.readInt64().add(Integer64.fromInt(microseconds));
+                    memory.getPointerStream(tick, 8)!.writeUInt64(target);
+                    assert.equal(rtc(0x7D1FBED3, tick), 0);
+                };
+
+                state.GP = gp;
+                assert.equal(syscon(0xA068B3D0, callback, result), 0);
+                assert.equal(syscon(0x2B7A0D32, callback, result), 0);
+                assert.equal(syscon(0x2B7A0D32, callback + 1, result), SceKernelErrors.ERROR_INVALID_POINTER);
+                state.GP = 0;
+                alarmIn(20000);
+                advance(10000);
+                assert.equal(memory.lwu(result + 8), 0);
+                alarmIn(50000);
+                advance(20000);
+                assert.equal(memory.lwu(result + 8), 0);
+                advance(31000);
+                assert.equal(rtc(0x81FCDA34), 1);
+                assert.equal(call('sceSyscon_driver', 0xC8DB7B74), 1);
+                assert.equal(memory.lwu(result), 1);
+                assert.equal(memory.lwu(result + 4), gp);
+                assert.equal(memory.lwu(result + 8), 1);
+                assert.equal(rtc(0x7D1FBED3, 0), 0);
+                advance(1000);
+                assert.equal(rtc(0x81FCDA34), 0);
+                assert.equal(call('sceSyscon_driver', 0xEA5B9823), 0);
+                assert.equal(memory.lwu(result), 0);
+                assert.equal(memory.lwu(result + 8), 2);
+                alarmIn(5000);
+                assert.equal(syscon(0x2B7A0D32, 0, 0), 0);
+                advance(10000);
+                assert.equal(rtc(0x81FCDA34), 1);
+                assert.equal(memory.lwu(result + 8), 2);
             } finally {
                 resumeScheduler();
                 emulator.stop();
