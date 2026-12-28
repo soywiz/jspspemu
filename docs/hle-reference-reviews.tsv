@@ -247,6 +247,7 @@ sceUsbGps	0x54D26AA4	Reference placeholder	PPSSPP leaves the destination unchang
 sceUsbMic	0x45310F07	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbMic	0xB8E536EB	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented USB mass storage capacity call and changes no state.
+sceUtility	0x048BFC46	Different firmware library	The applet loader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x0940A1B9	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
 sceUtility	0x094198B8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
@@ -289,6 +290,7 @@ sceUtility	0xE19C97D6	Partial reference behavior	PPSSPP simulates sign-in succes
 sceUtility	0xE7B778D8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0xED0FAD38	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0xF3FBC572	Partial reference behavior	PPSSPP simulates sign-in success after a delay. Jpcsp marks the account signed in through guest memory. JSPspEmu can report the service unavailable through InitStart.
+sceUtility	0x78A2FE0C	Different firmware library	The applet unloader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceVaudio	0x27ACC20B	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0x346FBE94	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.
 sceVaudio	0x504E4745	Partial reference behavior	Buffering, ME processing and automatic level control lack an observable audio model.

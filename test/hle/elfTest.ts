@@ -278,6 +278,52 @@ describe('elf', () => {
             }
         });
 
+        it(`loads and unloads a flash applet through the private Utility imports on the ${backend}`, async () => {
+            const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {fileManager, memoryManager, moduleManager, threadManager} = emulator.context;
+                const flash = new MemoryVfs();
+                flash.addFile('/vsh/module/htmlviewer_ui.prx', image);
+                fileManager.mount('flash0', flash);
+                const thread = threadManager.create('Utility applet loader', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const name = 0x08830000;
+                const options = memoryManager.kernelPartition.allocateLow(0x14, 'Applet module options').low;
+                memory.memset(options, 0, 0x14);
+                memory.sw(options, 0x14);
+                const execute = async (library: string, nid: number, ...args: number[]) => {
+                    call(library, nid, ...args);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return state.V0 >>> 0;
+                };
+                const utility = 'sceUtility_private', modules = 'ModuleMgrForUser';
+                const load = 0x048BFC46, unload = 0x78A2FE0C;
+                const applet = (value: string) => memory.getPointerStream(name, 64)!.writeStringz(value);
+                assert.equal(await execute(utility, load, 0, 0, 0), 0xffffffff);
+                applet('../htmlviewer_ui');
+                assert.equal(await execute(utility, load, name, 0, 0), 0xffffffff);
+                applet('netfront');
+                assert.equal(await execute(utility, load, name, 0, 0), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+
+                applet('htmlviewer_ui');
+                const first = await execute(utility, load, name, 0, options);
+                assert.equal(moduleManager.getGuestModule(first)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(await execute(modules, 0x50F0C1EC, first, 0, 0, 0, 0), first);
+                assert.equal(await execute(utility, unload, first), SceKernelErrors.ERROR_KERNEL_MODULE_CANNOT_REMOVE);
+                assert.equal(await execute(modules, 0xD1FF982A, first, 0, 0, 0, 0), 0);
+                assert.equal(await execute(utility, unload, first), first);
+                assert.equal(await execute(utility, unload, first), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE);
+                const second = await execute(utility, 0x00948E27, name, 0, 0);
+                assert.equal(moduleManager.getGuestModule(second)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(await execute(utility, 0x4ACD6532, second), second);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`loads a PRX, copies its module descriptor and invalidates code through KUBridge on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const emulator = new Emulator();

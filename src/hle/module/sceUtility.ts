@@ -15,13 +15,14 @@ import {Psf} from "../../format/psf";
 import {memoryStickClusterBytes} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
-import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {FileOpenFlags, VfsDirectoryFile, VfsFileReplacement} from "../vfs/vfs";
 import {FileNotFoundError, VfsError} from "../vfs/errors";
 import {ButtonPreference, PspLanguages, ScePspDateTime} from "../structs";
 import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 import {normalizeOskText} from "../osk";
 import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
+import {ModuleMgrForUser} from "./ModuleMgrForUser";
 import {sceNetAdhocctl} from "./sceNetAdhocctl";
 import {sceNetApctl} from "./sceNetApctl";
 import {sceReg} from "./sceReg";
@@ -1706,6 +1707,58 @@ export class sceUtility {
 	@U32 sceUtilityUnloadAvModule(@U32 id: number, @THREAD thread: Thread) {
 		if (id > 7) return SceKernelErrors.ERROR_AV_MODULE_BAD_ID;
 		return this.delayUtilityCall(thread, 800, this.unloadModule(PspModule.PSP_MODULE_AV_AVCODEC + id, 'av'));
+	}
+}
+
+const appletModulePaths = new Map([
+	['htmlviewer_ui', 'flash0:/vsh/module/htmlviewer_ui.prx'],
+	['hvauth_r', 'flash0:/vsh/module/hvauth_r.prx'],
+	['hvauth_t', 'flash0:/vsh/module/hvauth_t.prx'],
+	['netfront', 'flash0:/vsh/module/netfront.prx'],
+	['mgvideo', 'flash0:/kd/mgvideo.prx'],
+	['mm_flash', 'flash0:/vsh/module/mm_flash.prx'],
+	['libslim', 'flash0:/vsh/module/libslim.prx'],
+	['libwww', 'flash0:/vsh/module/libwww.prx'],
+	['libfont_hv', 'flash0:/vsh/module/libfont_hv.prx'],
+]);
+
+export class sceUtility_private {
+	constructor(private readonly context: EmulatorContext) { }
+
+	private get loader() {
+		return this.context.moduleManager.getByName('ModuleMgrForUser').getInstance(ModuleMgrForUser)!;
+	}
+
+	@nativeFunction(0x00948E27, 200)
+	@nativeFunction(0x6324267B, 350)
+	@nativeFunction(0xE3A07780, 370)
+	@nativeFunction(0xB1614D56, 380)
+	@nativeFunction(0x77838187, 395)
+	@nativeFunction(0xAED4DD54, 420)
+	@nativeFunction(0xEF6B75B3, 500)
+	@nativeFunction(0x8DAA397B, 570)
+	@nativeFunction(0x08AC201E, 600)
+	@nativeFunction(0xE7C368AC, 630)
+	@nativeFunction(0x048BFC46, 660)
+	@I32 sceUtilityAppletLoadModule(@STRING name: string | null, @U32 _flags: number, @U32 options: number, @THREAD thread: Thread) {
+		const path = name === null ? undefined : appletModulePaths.get(name);
+		if (path === undefined) return -1;
+		return this.loader.loadModule(path, options, thread, thread.isKernelMode);
+	}
+
+	@nativeFunction(0x4ACD6532, 200)
+	@nativeFunction(0xF7B30D67, 350)
+	@nativeFunction(0x4559DE9A, 370)
+	@nativeFunction(0x77A96919, 380)
+	@nativeFunction(0xFA8F6D15, 395)
+	@nativeFunction(0xD4B6B680, 420)
+	@nativeFunction(0x8E7B9318, 500)
+	@nativeFunction(0x1099350D, 570)
+	@nativeFunction(0xA4018A2A, 600)
+	@nativeFunction(0x70BBDB98, 630)
+	@nativeFunction(0x78A2FE0C, 660)
+	@I32 sceUtilityAppletUnloadModule(@I32 id: number, @THREAD thread: Thread) {
+		return this.loader.sceKernelUnloadModule(id, thread);
 	}
 }
 
