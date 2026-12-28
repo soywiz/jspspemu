@@ -983,8 +983,9 @@ class BlockEmitter {
             ], Op.F32Store),
             Op.End,
         ];
-        // Leave compare/branch hazards to the fallback, including delay slots.
-        if (compares[op] && next && !next.type.hasDelayedBranch && !next.type.isSyscall &&
+        // Only a COP1 branch at the next PC observes the old condition bit.
+        // A compare in a delay slot can resume at a dynamic target.
+        if (compares[op] && next && !next.type.name.startsWith('bc1') && !next.type.isSyscall &&
             !next.type.isBreak && next.type.name !== 'eret') {
             return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
         }

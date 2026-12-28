@@ -396,6 +396,40 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('executes a scalar comparison before an integer branch in Wasm', async () => {
+        const {state} = setup([
+            0x4602083c, // c.lt.s f1, f2
+            0x14800002, // bne a0, zero, entry + 16
+            0x24420001, // addiu v0, v0, 1
+            0x24420002, // addiu v0, v0, 2
+            0x45010002, // bc1t entry + 28
+            0x24420004, // addiu v0, v0, 4
+            0x24420008, // addiu v0, v0, 8
+            0x03e00008, 0,
+        ]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        for (const taken of [false, true]) {
+            for (const left of [1, 3, NaN]) {
+                state.setPC(entry);
+                state.fpr[1] = left;
+                state.fpr[2] = 2;
+                state.fcr31 = left < 2 ? 0 : 0x800000;
+                state.setGPR(4, Number(taken));
+                state.V0 = 0;
+                assert.ok(blocks.execute(state, 3));
+                assert.equal(state.PC, taken ? entry + 16 : entry + 12);
+                assert.equal(state.fcr31_cc, left < 2);
+                assert.equal(state.V0, 1);
+                assert.ok(blocks.execute(state));
+                assert.equal(state.PC, state.RA);
+                assert.equal(state.V0, 5 + (taken ? 0 : 2) + (left < 2 ? 0 : 8));
+            }
+        }
+    });
+
     it('keeps blocks linked across directed rounding and matches the live scalar result and flags', async () => {
         const {state} = setup([
             0x24010001, // li r1, 1
