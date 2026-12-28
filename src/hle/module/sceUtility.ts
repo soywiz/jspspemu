@@ -24,6 +24,7 @@ import {normalizeOskText} from "../osk";
 import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
 import {sceNetAdhocctl} from "./sceNetAdhocctl";
 import {sceNetApctl} from "./sceNetApctl";
+import {sceReg} from "./sceReg";
 import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
@@ -401,6 +402,26 @@ export class sceUtility {
     @nativeFunction(0x16D02AF0, 150)
     @U32 sceUtilityNpSigninInitStart(@PTR pointer: Stream | null) {
         return this.startUnavailableDialog(pointer, [0x40]);
+    }
+
+    @nativeFunction(0x28D35634, 350)
+    @U32 sceUtilityGetAuthName(@U32 address: number) {
+        const {memory, moduleManager} = this.context;
+        if (!memory.isValidRange(address, 64)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const output = memory.getPointerStream(address, 64)!;
+        const registry = moduleManager.getByName('sceReg').getInstance(sceReg)!;
+        output.writeString(registry.getMessengerAuthName().slice(0, 64).padEnd(64, '\0'));
+        return 0;
+    }
+
+    @nativeFunction(0xECE1D3E5, 350)
+    @U32 sceUtilitySetAuthName(@U32 address: number) {
+        const {memory, moduleManager} = this.context;
+        const size = Math.min(64, memory.validRangeSize(address));
+        if (!size) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const input = memory.getPointerStream(address, size)!;
+        const registry = moduleManager.getByName('sceReg').getInstance(sceReg)!;
+        return registry.setMessengerAuthName(input.readStringz(size)) ? 0 : SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
     }
 
     @nativeFunction(0x0251B134, 150)

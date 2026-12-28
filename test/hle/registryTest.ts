@@ -31,6 +31,36 @@ describe('PSP registry libraries', () => {
             assert.equal(reg(0x49D77D65, 0), 0);
         });
 
+        it(`shares the Go!Messenger account name between utility and registry calls on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const reg = (nid: number, ...args: number[]) => call('sceReg', nid, ...args);
+            const utility = (nid: number, address: number) => call('sceUtility', nid, address);
+            const input = 0x08820000, output = input + 0x100, params = input + 0x200, category = input + 0x400, key = input + 0x500;
+            memory.memset(output - 1, 0x6a, 66);
+            assert.equal(utility(0x28D35634, output), 0);
+            assert.equal(memory.lbu(output), 0);
+            memory.getPointerStream(input)!.writeStringz('local-demo');
+            assert.equal(utility(0xECE1D3E5, input), 0);
+            assert.equal(utility(0x28D35634, 0x00013fe0), SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+            assert.equal(utility(0x28D35634, output), 0);
+            assert.equal(memory.getPointerStream(output)!.readStringz(), 'local-demo');
+            assert.equal(memory.lbu(output - 1), 0x6a);
+            assert.equal(memory.lbu(output + 64), 0x6a);
+
+            memory.sw(params, 1);
+            memory.getPointerStream(category)!.writeStringz('/CONFIG/NETWORK/GO_MESSENGER');
+            memory.getPointerStream(key)!.writeStringz('auth_name');
+            assert.equal(reg(0x92E41280, params, 1, output), 0);
+            assert.equal(reg(0x1D8A762E, 0, category, 1, output), 0);
+            const handle = memory.lwu(output);
+            assert.equal(reg(0x30BE0259, handle, key, output, 64), 0);
+            assert.equal(memory.getPointerStream(output)!.readStringz(), 'local-demo');
+            memory.getPointerStream(input)!.writeStringz('from-registry');
+            assert.equal(reg(0x17768E14, handle, key, input, 14), 0);
+            assert.equal(utility(0x28D35634, output), 0);
+            assert.equal(memory.getPointerStream(output)!.readStringz(), 'from-registry');
+        });
+
         it(`writes typed entries and closes invalidated handles on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const reg = (nid: number, ...args: number[]) => call('sceReg', nid, ...args);

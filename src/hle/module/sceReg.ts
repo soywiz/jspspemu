@@ -10,6 +10,7 @@ const keyAlreadyExists = 0x80082728;
 const permissionFailure = 0x8008273B;
 const keyNameSize = 27;
 const readWrite = 1;
+const messengerCategory = ['CONFIG', 'NETWORK', 'GO_MESSENGER'];
 
 type RegistryValue = RegistryCategory | number | string | Uint8Array;
 interface RegistryCategory {
@@ -33,6 +34,7 @@ interface CategoryHandle {
 const systemRegistry: RegistryCategory = {
     REGISTRY: {},
     CONFIG: {
+        NETWORK: {GO_MESSENGER: {auth_name: ""}},
         PREMO: {
             guide_page: 1,
             response: 0,
@@ -68,6 +70,18 @@ export class sceReg {
 
     private get systemProfile() {
         return this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
+    }
+
+    getMessengerAuthName() {
+        const name = sceReg.findCategory(this.systemProfile.root, messengerCategory)?.auth_name;
+        return typeof name === 'string' ? name : '';
+    }
+
+    setMessengerAuthName(name: string) {
+        const directory = sceReg.findCategory(this.systemProfile.root, messengerCategory, true);
+        if (!directory) return false;
+        sceReg.put(directory, 'auth_name', name);
+        return true;
     }
 
     private get profileRoots() { return this.profiles ??= new Map<string, RegistryCategory>(); }
