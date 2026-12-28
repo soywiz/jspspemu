@@ -8278,6 +8278,40 @@ describe('gpu', () => {
         assert.equal(first[0], 1);
     });
 
+    it('loads GE palettes from the bus before and after each CPU cache line is written back', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const address = Memory.MAIN_OFFSET + 48;
+        const state = new GpuState(), clut = state.texture.clut;
+        state.data[GpuOpCodes.CLUTADDR] = address;
+        state.data[GpuOpCodes.CLUTADDRUPPER] = 0x080000;
+        const load = () => {
+            clut.load(ge, 1);
+            return clut.snapshot;
+        };
+        const color = (palette: Uint8Array, byte = 0) =>
+            new DataView(palette.buffer, palette.byteOffset).getUint32(byte, true);
+
+        cpu.sw(address | 0x40000000, 0xff102030);
+        cpu.sw((address + 16) | 0x40000000, 0xff405060);
+        const before = load();
+        cpu.sw(address, 0xffa0b0c0);
+        cpu.sw(address + 16, 0xffd0e0f0);
+        assert.ok(load() === before);
+        assert.equal(color(before), 0xff102030);
+        assert.equal(color(before, 16), 0xff405060);
+
+        cpu.maintainDataCacheLine(DataCacheOperation.Writeback, address);
+        const first = load();
+        assert.equal(color(first), 0xffa0b0c0);
+        assert.equal(color(first, 16), 0xff405060);
+        cpu.maintainDataCacheLine(DataCacheOperation.Writeback, address + 16);
+        const second = load();
+        assert.equal(color(second), 0xffa0b0c0);
+        assert.equal(color(second, 16), 0xffd0e0f0);
+        assert.equal(color(first, 16), 0xff405060);
+    });
+
     it('uses the palette loaded for each draw in the same submission', () => {
         const address = 0x10000;
         const memory = new TestMemory(address + 64);

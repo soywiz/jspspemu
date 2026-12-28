@@ -446,7 +446,12 @@ export class ClutState {
         if (memory.isValidAddress(address)) {
             let bytes = Math.min(size, memory.availableAfterAddress(address));
             while (bytes > 0 && !memory.isValidAddress(address + bytes - 1)) bytes = Math.max(0, bytes - 16);
-            if (bytes > 0) source = memory.readBytes(address, bytes);
+            if (bytes > 0) {
+                // CLOAD sees the GE bus. A CPU cache line may still own newer RAM bytes.
+                source = address >= Memory.MAIN_OFFSET
+                    ? memory.readGeBytes(address, bytes)
+                    : memory.readBytes(address, bytes);
+            }
         }
         let run = paletteRuns.get(this);
         if (!run || run.last !== this.palette || run.size !== size) {
