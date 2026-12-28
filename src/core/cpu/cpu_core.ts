@@ -1188,6 +1188,12 @@ export class CpuState extends Instruction {
             (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) === -1;
     }
 
+    syncSequentialPC() {
+        // Generated JavaScript stores PC alone at block boundaries. Older
+        // states can therefore have a stale next PC outside a delay slot.
+        if (this.delaySlot === DelaySlot.None) this.nPC = this.PC + 4;
+    }
+
     private setFpuExceptions(exceptions: number) {
         const previous = this.fcr31Exceptions;
         const enables = (previous >>> 7) & 31;
@@ -2944,7 +2950,7 @@ export class InstructionCache {
             const region = this.compiledRegions.get(start);
             if (!region || region.end <= low) continue;
             this.blocks?.invalidateRegion(start, region.end);
-            this.cache[start].invalidate();
+            this.cache[start]?.invalidate();
             this.compiledRegions.delete(start);
         }
     }
@@ -2964,7 +2970,7 @@ export class InstructionCache {
         for (const [start, region] of this.compiledRegions) {
             if (overlaps(start, region.end)) {
                 removed?.add(start);
-                this.cache[start].invalidate();
+                this.cache[start]?.invalidate();
                 this.compiledRegions.delete(start);
             }
         }
@@ -2987,7 +2993,7 @@ export class InstructionCache {
             const matches = region.words.every((word, index) => this.memory.fetchInstruction(start + index * 4) === word);
             if (!matches || region.loops?.some(loop => !loop.matchesCode(this.memory))) {
                 removed?.add(start);
-                this.cache[start].invalidate();
+                this.cache[start]?.invalidate();
                 this.compiledRegions.delete(start);
             }
         }
@@ -3013,8 +3019,7 @@ export class InstructionCache {
         return loop;
     }
 
-    private create(address: number, level: number): ICpuFunction {
-        const start = performance.now();
+    prepareWasmBlocks() {
         if (!this.triedBlocks) {
             this.triedBlocks = true;
             const ram = workerWasmMemory(this.memory);
@@ -3023,13 +3028,32 @@ export class InstructionCache {
                 catch { this.config.compilation.wasmFailures++; }
             }
         }
-        const result = this.functionGenerator.create(address, level);
-        this.blocks?.add(result.info);
-        this.compiledRegions.set(address, {
-            end: result.info.max + 4,
-            words: Int32Array.from(result.info.instructions, entry => entry.instruction.IDATA),
-            loops: result.code.loops,
+        return this.blocks;
+    }
+
+    prepareWasmRegion(address: number, blocks: WasmBlockCache) {
+        const cached = this.compiledRegions.get(address);
+        if (cached) return cached.end;
+        const info = this.functionGenerator.getFunctionInfo(address, 0);
+        this.trackRegion(info);
+        blocks.add(info);
+        return info.max + 4;
+    }
+
+    private trackRegion(info: FunctionInfo, loops?: readonly WasmLoop[]) {
+        this.compiledRegions.set(info.start, {
+            end: info.max + 4,
+            words: Int32Array.from(info.instructions, entry => entry.instruction.IDATA),
+            loops,
         });
+    }
+
+    private create(address: number, level: number): ICpuFunction {
+        const start = performance.now();
+        const blocks = this.prepareWasmBlocks();
+        const result = this.functionGenerator.create(address, level);
+        blocks?.add(result.info);
+        this.trackRegion(result.info, result.code.loops);
         if (DEBUG_FUNCGEN) {
             console.log(result.info);
             console.log(result.code.code.toString(), result.code.args);

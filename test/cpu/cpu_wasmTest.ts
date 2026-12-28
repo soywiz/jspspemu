@@ -1,4 +1,4 @@
-import {CpuConfig, CpuState, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
+import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmSimd, supportsWasmTailCalls} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
@@ -23,6 +23,83 @@ describe('shared worker CPU blocks', () => {
         state.setPC(entry);
         return {state, memory, clock};
     }
+
+    it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
+        const {state, memory} = setup([
+            0x2402002a, // addiu v0, zero, 42
+            0x00400011, // mthi v0
+            0x00001810, // mfhi v1
+            0x03e00008, // jr ra
+            0x24630001, // addiu v1, v1, 1
+        ]);
+        state.config.backend = 'wasm';
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        state.nPC = entry + 0x400; // A prior JavaScript dispatch saved only PC.
+        const run = (expected = 43) => {
+            CpuExecutor.executeAtPC(state);
+            assert.equal(state.getGPR(3), expected);
+            assert.equal(state.config.compilation.javascript.count, 0);
+        };
+        run();
+        await state.icache.blocks!.flush();
+        state.setPC(entry);
+        state.HI = 0;
+        state.setGPR(3, 0);
+        assert.ok(state.icache.blocks!.execute(state, 1));
+        assert.equal(state.PC, entry + 4);
+        assert.equal(state.nPC, entry + 8);
+        run();
+
+        memory.sw(entry, 0x2402000a); // addiu v0, zero, 10
+        state.icache.invalidateLine(entry);
+        state.setPC(entry);
+        assert.equal(state.icache.blocks!.execute(state, 1), false);
+        run(11);
+    });
+
+    it('can execute Wasm-mode callbacks without shared Wasm memory', () => {
+        const memory = new TestMemory(entry + 0x100);
+        const config = new CpuConfig();
+        config.backend = 'wasm';
+        const state = new CpuState(memory, new SyscallManager({}), config);
+        memory.sw(entry, 0x03e00008); // jr ra
+        memory.sw(entry + 4, 0x2402000c); // addiu v0, zero, 12
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        state.setPC(entry);
+
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.V0, 12);
+        state.setPC(entry);
+        state.V0 = 0;
+        CpuExecutor.executeAtPCAsync(state);
+        assert.equal(state.V0, 12);
+        assert.equal(state.icache.blocks, undefined);
+        assert.equal(config.compilation.javascript.count, 0);
+    });
+
+    it('can yield before an interpreted syscall delay slot and resume at that slot', async () => {
+        const {state, memory, clock} = setup([0x03e00008, 0]); // jr ra / syscall
+        state.config.backend = 'wasm';
+        const target = CpuSpecialAddresses.EXIT_INTERRUPT;
+        const returns: number[] = [];
+        const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
+            call: () => { returns.push(state.PC); },
+        }));
+        memory.sw(entry + 4, (syscall << 6) | 12);
+        state.RA = target | 3;
+        clock.schedule(1 / 222, () => {});
+
+        const result = await assert.catchExceptionAsync(() => CpuExecutor.executeAtPC(state, Number.MAX_VALUE));
+        assert.ok(CpuBreakException.is(result));
+        assert.equal(state.PC, entry + 4);
+        assert.equal(state.nPC, target);
+        assert.equal(returns.length, 0);
+        assert.ok(clock.runDue());
+
+        CpuExecutor.executeAtPC(state);
+        assert.equal(returns.join(), String(target));
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
 
     it('uses shared Wasm blocks in the browser Wasm backend without compiling legacy loops', async () => {
         const {state} = setup([

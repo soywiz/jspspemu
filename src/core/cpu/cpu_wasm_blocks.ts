@@ -1389,7 +1389,7 @@ export class WasmBlockCache {
                 break;
             }
         } catch {
-            // JS regions already exist and remain the fallback on a compilation failure.
+            // The executor can keep using its non-Wasm path on a compilation failure.
             this.disabled = true;
         }
     }
@@ -1473,7 +1473,7 @@ export class WasmBlockCache {
         }
     }
 
-    execute(state: CpuState, cycleLimit: number | KernelClock): boolean {
+    execute(state: CpuState, cycleLimit: number | KernelClock = maxDispatchCycles): boolean {
         const pc = state.PC;
         if (this.disabled || !pc) return false;
         const entryMatches = this.entries[slot(pc)] === pc;
@@ -1506,6 +1506,7 @@ export class WasmBlockCache {
         state.HI = r[hi];
         state.fcr31_cc = !!r[cc];
         state.PC = next;
+        state.nPC = next + 4;
         state.jumpCall = null;
         state.checkCompiledCycles(state.kernelClock, elapsed,
             !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
