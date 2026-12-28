@@ -55,6 +55,7 @@ interface PendingVramWrite {
     readHalfword?: (address: number) => number | undefined;
     prepareRead?: (start: number, size: number) => Promise<void> | undefined;
     overwritten?: VramRange[];
+    rasterized?: boolean;
 }
 
 export interface VramRange {
@@ -256,6 +257,7 @@ export abstract class Memory {
 	get mainRamSize() { return Memory.STANDARD_RAM_SIZE; }
 
     private readonly pendingVramWrites = new Map<PendingVramWrite, true>();
+    private hasRasterizedVramWrites = false;
     private cpuVramWrites: VramRange[] = [];
     private cpuVramWriteIndex = 0;
     private edramTranslation = 0x400;
@@ -428,12 +430,13 @@ export abstract class Memory {
     }
 
     deferVramWrite(start: number, size: number, rowBytes: number, finish: PendingVramWrite['finish'], sourceAddress = start,
-                   {supersedes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd, replaceOverlaps}: {
+                   {supersedes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd, replaceOverlaps, rasterizedHoles}: {
                        supersedes?: {start: number; pending: PendingVramWrite};
                        writtenRowBytes?: number;
                        dirtyRowBytes?: number;
                        paddingDirtyEnd?: number;
                        replaceOverlaps?: boolean;
+                       rasterizedHoles?: readonly VramRange[];
                    } = {}) {
         const end = start + size;
         // The renderer can already have the earlier pixels in the replacement image.
@@ -453,18 +456,29 @@ export abstract class Memory {
             // publishing it to guest RAM. Only inherit a known clean suffix.
             if (dirtyRowBytes && previous.start < end && previous.end > start) dirtyRowBytes = undefined;
             if (previous.start !== start || previous.end !== end || previous.rowBytes !== rowBytes ||
-                previous.sourceAddress !== sourceAddress || previous.writtenRowBytes !== writtenRowBytes) continue;
+                previous.sourceAddress !== sourceAddress || previous.writtenRowBytes !== writtenRowBytes || rasterizedHoles) continue;
             // A newer snapshot of the same pixels supersedes the older one on the GPU.
             this.pendingVramWrites.delete(previous);
             previous.finish();
         }
-        if (replaceOverlaps && writtenRowBytes) {
+        if (rasterizedHoles) {
+            // A translated rectangle can leave holes in the physical address range.
+            // The new snapshot never owned those bytes, even before a CPU store.
+            let first = start;
+            for (const hole of rasterizedHoles) {
+                if (first < hole.start) this.overwriteVramWrites(first, hole.start);
+                first = hole.end;
+            }
+            if (first < end) this.overwriteVramWrites(first, end);
+        } else if (replaceOverlaps && writtenRowBytes) {
             if (writtenRowBytes === rowBytes) this.overwriteVramWrites(start, end);
             else for (let row = start; row < end; row += rowBytes) this.overwriteVramWrites(row, Math.min(end, row + writtenRowBytes));
         } else {
             this.resolveVramWrites(start, size, true);
         }
-        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd, sourceAddress, finish};
+        const write: PendingVramWrite = {start, end, rowBytes, writtenRowBytes, dirtyRowBytes, paddingDirtyEnd,
+            sourceAddress, finish, overwritten: rasterizedHoles?.map(hole => ({...hole})), rasterized: rasterizedHoles !== undefined};
+        if (rasterizedHoles) this.hasRasterizedVramWrites = true;
         Memory.cleanGePage.delete(this);
         this.pendingVramWrites.set(write, true);
         return write;
@@ -536,6 +550,14 @@ export abstract class Memory {
         }
     }
 
+    publishRasterizedVramWrites() {
+        if (!this.hasRasterizedVramWrites) return;
+        this.hasRasterizedVramWrites = false;
+        for (const write of this.pendingVramWrites.keys()) {
+            if (write.rasterized) this.finishVramWrite(write);
+        }
+    }
+
     protected resolveVramWrites(start: number, size: number, includeOverwritten = false,
                                 access: 'read' | 'write' | 'view' = 'view', rows?: DisplayRows) {
         if (start >= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
@@ -582,19 +604,24 @@ export abstract class Memory {
                     continue;
                 }
             }
-            this.pendingVramWrites.delete(write);
-            const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);
-            const overwritten = write.overwritten;
-            if (!overwritten) {
-                write.finish(destination);
-                continue;
-            }
-            const preserved = overwritten.map(range => destination.slice(range.start - address, range.end - address));
-            try {
-                write.finish(destination);
-            } finally {
-                overwritten.forEach((range, i) => destination.set(preserved[i], range.start - address));
-            }
+            this.finishVramWrite(write);
+        }
+    }
+
+    private finishVramWrite(write: PendingVramWrite) {
+        this.pendingVramWrites.delete(write);
+        const address = write.start;
+        const destination = new Uint8Array(this.getBuffer(address), this.getOffsetInBuffer(address), write.end - address);
+        const overwritten = write.overwritten;
+        if (!overwritten) {
+            write.finish(destination);
+            return;
+        }
+        const preserved = overwritten.map(range => destination.slice(range.start - address, range.end - address));
+        try {
+            write.finish(destination);
+        } finally {
+            overwritten.forEach((range, i) => destination.set(preserved[i], range.start - address));
         }
     }
 
@@ -602,6 +629,7 @@ export abstract class Memory {
         Memory.cleanGePage.delete(this);
         for (const write of this.pendingVramWrites.keys()) write.finish();
         this.pendingVramWrites.clear();
+        this.hasRasterizedVramWrites = false;
         this.cpuVramWrites.length = 0;
         this.setEdramTranslation(0x400);
     }

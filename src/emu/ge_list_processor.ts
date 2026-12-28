@@ -125,6 +125,7 @@ export class GeListProcessor {
                     // Finish the CPU read before the next list can reuse the destination.
                     if (this.pendingRead) await this.pendingRead;
                     this.gpu.flushStallWrites();
+                    this.memory.publishRasterizedVramWrites();
                     this.publishPendingVram();
                     this.resumeAfterDraw();
                     this.checkAfterDecode();

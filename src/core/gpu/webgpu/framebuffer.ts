@@ -1,9 +1,10 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
-import {Memory} from '../../memory';
+import {Memory, type VramRange} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
 import {GpuState, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import {batchState, getResidentTexture, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
+import {SmallDepthBuffer, type DepthRectangle} from '../gpu_patch_raster';
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
@@ -17,6 +18,17 @@ export const depthFormat = 'depth24plus-stencil8';
 const maxTransferReadback = 4096;
 const nativeColorReadHistory = 16;
 const nativeColorReadWindow = 5;
+
+interface SmallDepthLayout {
+    address: number;
+    stride: number;
+    translation: number;
+    rect: DepthRectangle;
+    start: number;
+    size: number;
+    runs: {source: number; physical: number; count: number}[];
+    holes: VramRange[];
+}
 
 // REGION2 is inclusive. A scissor may cover only a small portion of this
 // target or extend a pixel past it. Keep the LCD size as the default.
@@ -681,6 +693,9 @@ export class Framebuffer {
     private depthOffset = 0;
     private depthStride = 0;
     depthClear?: {left: number; top: number; right: number; bottom: number; value: number};
+    smallDepth?: SmallDepthBuffer;
+    private smallDepthLayout?: SmallDepthLayout;
+    private depthDrawCount = 0;
     private endDepthRow = 0;
     private endDepthColumn = 0;
     private firstColorRow: number;
@@ -1650,6 +1665,8 @@ export class Framebuffer {
             this.selectDepth(state, changed, encoder);
         }
         if (writesDepth) {
+            this.depthDrawCount++;
+            if (state.clearing) this.smallDepth = undefined;
             this.depthClear = undefined;
             this.depthOffset = state.depthTest.bufferOffset & (Memory.EDRAM_SIZE - 16);
             this.depthStride = state.depthTest.bufferStride;
@@ -2262,11 +2279,72 @@ export class Framebuffer {
         this.stencilRestored = false;
     }
 
+    beginSmallDepth() {
+        const clear = this.depthClear;
+        const color = this.target;
+        if (!clear || !color || this.depthDrawCount !== 1 || !this.allowLazyReadback || !this.lazyReadback ||
+            this.ratio <= 1 || clear.left < 0 || clear.top < 0 || clear.right > this.depthStride ||
+            this.depthStride > 64 || clear.bottom > 64) return;
+        const range = this.memory.vramMappedRange(this.depthAddress, (clear.bottom * this.depthStride) * 2);
+        // Mixed color/depth targets depend on the ordering of individual GPU draws.
+        if (range.start + range.size > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
+            (range.start < color.address + color.size && color.address < range.start + range.size)) return;
+        this.smallDepth = new SmallDepthBuffer(clear, clear.value);
+    }
+
+    private get depthAddress() { return Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + this.depthOffset; }
+
+    private smallDepthTransfer(rect: DepthRectangle, width: number) {
+        const address = this.depthAddress;
+        const memory = this.memory;
+        const stride = this.depthStride, translation = memory.vramTranslation;
+        const cached = this.smallDepthLayout;
+        if (cached?.address === address && cached.stride === stride && cached.translation === translation &&
+            cached.rect.left === rect.left && cached.rect.right === rect.right &&
+            cached.rect.top === rect.top && cached.rect.bottom === rect.bottom) return cached;
+        const {start, size} = memory.vramMappedRange(address, rect.bottom * stride * 2);
+        const runs: SmallDepthLayout['runs'] = [];
+        for (let y = rect.top; y < rect.bottom; y++) {
+            const row = address + (y * stride + rect.left) * 2;
+            for (let x = 0; x < width;) {
+                const virtual = row + x * 2;
+                const count = memory.vramContiguousBytes(virtual, (width - x) * 2) / 2;
+                const physical = (memory.mapVramAddress(virtual) - start) / 2;
+                const source = (y - rect.top) * width + x;
+                runs.push({source, physical, count});
+                x += count;
+            }
+        }
+        runs.sort((a, b) => a.physical - b.physical);
+        const holes: VramRange[] = [];
+        let end = start;
+        for (const {physical, count} of runs) {
+            const next = start + physical * 2;
+            if (end < next) holes.push({start: end, end: next});
+            end = next + count * 2;
+        }
+        if (end < start + size) holes.push({start: end, end: start + size});
+        return this.smallDepthLayout = {address, stride, translation, rect, start, size, runs, holes};
+    }
+
+    private storeSmallDepth(buffer: SmallDepthBuffer) {
+        const {address, start, size, runs, holes} = this.smallDepthTransfer(buffer.rect, buffer.width);
+        const words = new Uint16Array(size / 2);
+        for (const {source, physical, count} of runs) {
+            for (let i = 0; i < count; i++) words[physical + i] = buffer.pixels[source + i];
+        }
+        this.invalidateScanout(start, start + size);
+        // Keep the worker's existing visibility barrier. Only the producer of
+        // the bytes changes, so reads do not need to wait for the GPU queue.
+        const bytes = new Uint8Array(words.buffer);
+        this.memory.deferVramWrite(start, size, size, destination => destination?.set(bytes), address, {rasterizedHoles: holes});
+    }
+
     stage(encoder: GPUCommandEncoder, trackStencil = false) {
         this.stagedNativeColor = undefined;
         if (!trackStencil || !this.target) this.ensureStencil(encoder);
         const color = this.colorWriteRows();
-        const depthRows = this.depthRows;
+        const depthRows = this.smallDepth ? 0 : this.depthRows;
         this.stagedNoWrites = !!this.target && !color && !depthRows;
         if (this.stagedNoWrites) return;
         const stencil = this.target?.format !== PixelFormat.RGBA_5650;
@@ -2331,6 +2409,12 @@ export class Framebuffer {
     }
 
     readback(): true | Promise<false> {
+        if (this.smallDepth) {
+            this.storeSmallDepth(this.smallDepth);
+            this.smallDepth = undefined;
+            this.depthStride = 0;
+        }
+        this.depthDrawCount = 0;
         if (this.stagedNoWrites) {
             this.stagedNoWrites = false;
             this.firstColorRow = this.capacity;

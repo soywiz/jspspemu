@@ -118,6 +118,63 @@ export interface TriangleFog {
     color: number;
 }
 
+export interface DepthRectangle {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+}
+
+export class SmallDepthBuffer {
+    readonly pixels: Uint16Array;
+    readonly width: number;
+
+    constructor(readonly rect: DepthRectangle, clear: number) {
+        this.width = rect.right - rect.left;
+        this.pixels = new Uint16Array(this.width * (rect.bottom - rect.top)).fill(clear);
+    }
+
+    // The projected vertices already carry the provoking vertex's color.
+    // Lighting with full global ambient alpha preserves that vertex's alpha.
+    draw(vertices: Uint8Array, format: VertexInfo, scissor: DepthRectangle) {
+        const view = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);
+        const points = [{x: 0, y: 0, z: 0}, {x: 0, y: 0, z: 0}, {x: 0, y: 0, z: 0}];
+        const [a, b, c] = points;
+        for (let base = 0; base < view.byteLength; base += 3 * format.size) {
+            if (!view.getUint8(base + format.colorOffset + 3)) continue;
+            for (let i = 0; i < 3; i++) {
+                const position = base + i * format.size + format.positionOffset;
+                const point = points[i];
+                point.x = view.getFloat32(position, true);
+                point.y = view.getFloat32(position + 4, true);
+                point.z = readDepth(view, position);
+            }
+            const left = Math.max(scissor.left, Math.ceil(Math.min(a.x, b.x, c.x) - 0.5));
+            const right = Math.min(scissor.right - 1, Math.floor(Math.max(a.x, b.x, c.x) - 0.5));
+            const top = Math.max(scissor.top, Math.ceil(Math.min(a.y, b.y, c.y) - 0.5));
+            const bottom = Math.min(scissor.bottom - 1, Math.floor(Math.max(a.y, b.y, c.y) - 0.5));
+            if (left > right || top > bottom) continue;
+            const triangle = geTriangleSetup(points);
+            if (!triangle) continue;
+            const depth = triangle.plane([a.z, b.z, c.z], 0);
+            if (!depth) return false;
+            const [edge0, edge1, edge2] = triangle.coverage();
+            for (let y = top; y <= bottom; y++) {
+                const sy = y * 16 + 8;
+                const start0 = edge0.base + edge0.y * sy, start1 = edge1.base + edge1.y * sy, start2 = edge2.base + edge2.y * sy;
+                const row = (y - this.rect.top) * this.width - this.rect.left;
+                for (let x = left; x <= right; x++) {
+                    const sx = x * 16 + 8;
+                    if (start0 + edge0.x * sx < 0 || start1 + edge1.x * sx < 0 || start2 + edge2.x * sx < 0) continue;
+                    const value = clamp(Math.floor((depth.base + depth.dx * sx + depth.dy * sy) / 16384), 65535);
+                    this.pixels[row + x] = Math.max(value, this.pixels[row + x]);
+                }
+            }
+        }
+        return true;
+    }
+}
+
 export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16Array | Uint32Array, format: VertexInfo,
                                           smooth: boolean, buffer: Uint8Array, fog?: TriangleFog) {
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);

@@ -1486,6 +1486,7 @@ export class WebGpuPspDrawDriver {
             if (!region.rect.height) return;
             if (state.clearing && depth && !morph && !region.left && !region.row && this.frame.allowLazyReadback) {
                 this.frame.depthClear = throughDepthClear(region.rect, vertices, vs, elements, ratio);
+                if (!this.preciseBlending && this.drawRatio === 1) this.frame.beginSmallDepth();
             }
         } else if (projectedSprite && !this.preciseBlending && regions.length === 1 &&
             (elements.length === 6 || this.frame.colorStride < drawWidth)) {
@@ -1493,6 +1494,24 @@ export class WebGpuPspDrawDriver {
             writtenRows = clipProjectedSpriteRows(region.rect, vertices, stride, viewport.height,
                 viewport.y - offset.y + region.row, ratio, viewport.width, viewport.x - offset.x);
             if (!writtenRows.height) return;
+        }
+        if (depth && !state.clearing && !depthTest.mask && this.frame.smallDepth) {
+            const buffer = this.frame.smallDepth;
+            const clip = state.clipPlane, bounds = buffer.rect;
+            const scissor = {left: clip.left, top: clip.top, right: clip.drawRight + 1, bottom: clip.drawBottom + 1};
+            const alpha = state.alphaTest;
+            // These fixed-function states let the depth pass use only vertex
+            // position and provoking alpha. Anything else stays on WebGPU.
+            const supported = !wrap && !batch.immediate && !morph && !vs.transform2D && !vs.hasWeight &&
+                !rasterized && primType === PrimitiveType.Triangles && vs.position === NumericEnum.Float &&
+                vs.color === ColorEnum.Color8888 && state.shadeModel === ShadingModelEnum.Flat && this.enableColors &&
+                !textured && !state.stencil.enabled && !colorTest.enabled && depthTest.func === TestFunctionEnum.GreaterOrEqual &&
+                alpha.enabled && alpha.func === TestFunctionEnum.Greater && alpha.value === 0 && alpha.mask === 255 &&
+                (!lighting || (!!(state.materialUpdate & 1) && state.lightning.ambientLightColor.a === 1)) &&
+                scissor.left >= bounds.left && scissor.top >= bounds.top &&
+                scissor.right <= bounds.right && scissor.bottom <= bounds.bottom;
+            const projected = supported && projectTriangles(state, this.transformMatrix, vs, input, primType, drawIndices);
+            if (!projected || !buffer.draw(projected.vertices, vs, scissor)) this.frame.smallDepth = undefined;
         }
         // Probes and post-processing strips often keep the LCD scissor on much smaller
         // targets. Limit VRAM ownership, leaving the actual scissor unchanged.

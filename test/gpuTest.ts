@@ -5,6 +5,7 @@ import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
+import {SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
 import {PatchBuffer} from "../src/core/gpu/gpu_bezier";
 import {GpuBoundingBox} from "../src/core/gpu/gpu_bounds";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
@@ -5886,6 +5887,74 @@ describe('gpu', () => {
         vertices[2] = -1;
         indices[1] = 1;
         assert.equal(clear(), undefined);
+    });
+
+    it('rasterizes native depth with the scissor, flat alpha and greater-or-equal depth test', () => {
+        const bounds = {left: 0, top: 0, right: 4, bottom: 4};
+        const depth = new SmallDepthBuffer(bounds, 11);
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (NumericEnum.Float << 7) | (ColorEnum.Color8888 << 2);
+        const format = new VertexInfo().setState(state);
+        const vertices = new Uint8Array(format.size * 3);
+        const view = new DataView(vertices.buffer);
+        const draw = (z: number, alpha: number) => {
+            const corners = [[0, 0], [4, 0], [0, 4]];
+            for (let i = 0; i < corners.length; i++) {
+                const base = i * format.size;
+                const position = base + format.positionOffset;
+                view.setFloat32(position, corners[i][0], true);
+                view.setFloat32(position + 4, corners[i][1], true);
+                view.setFloat32(position + 8, z, true);
+                view.setUint8(base + format.colorOffset + 3, alpha);
+            }
+            assert.ok(depth.draw(vertices, format, {...bounds, left: 1}));
+        };
+        draw(1024, 255);
+        draw(512, 255);
+        draw(2048, 0);
+        assert.equal(depth.pixels[0], 11);
+        assert.equal(depth.pixels[1], 1024);
+        assert.equal(depth.pixels[5], 1024);
+        assert.equal(depth.pixels[15], 11);
+    });
+
+    it('publishes the rasterized depth rectangle without resolving or replacing its translated neighbors', () => {
+        const base = Memory.DEFAULT_FRAME_ADDRESS, offset = 0xc8000;
+        const memory = new TestMemory(base + Memory.EDRAM_SIZE);
+        const depth = new SmallDepthBuffer({left: 0, top: 0, right: 63, bottom: 63}, 0x1234);
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, depthOffset: offset, depthStride: 64, invalidateScanout: () => {},
+        });
+        const address = base + Memory.EDRAM_SIZE * 3 + offset;
+        const sample = memory.mapVramAddress(address);
+        const last = memory.mapVramAddress(address + (62 * 64 + 62) * 2);
+        const neighbor = last + 2;
+        let fallback = 0;
+        memory.deferVramWrite(last, 4, 4, bytes => {
+            if (bytes) {
+                fallback++;
+                bytes.fill(0x55);
+            }
+        });
+        frame.storeSmallDepth(depth);
+        assert.equal(memory.lhu(sample), 0x1234);
+        assert.equal(memory.lhu(last), 0x1234);
+        assert.equal(fallback, 0);
+        assert.equal(memory.lhu(neighbor), 0x5555);
+        assert.equal(fallback, 1);
+        assert.equal(memory.lhu(last), 0x1234);
+
+        depth.pixels.fill(0x7654);
+        frame.storeSmallDepth(depth);
+        // CPU and GE share the bytes. A store posted during the draw must win
+        // before the worker publishes the raster result.
+        const view = memory.physicalViewRange(sample, 2);
+        new DataView(view.buffer, view.start, 2).setUint16(0, 0x2468, true);
+        memory.invalidateVramRanges([{start: sample, end: sample + 2}]);
+        memory.publishRasterizedVramWrites();
+        assert.equal(memory.lhu(sample), 0x2468);
+        assert.equal(memory.lhu(last), 0x7654);
+        assert.equal(memory.lhu(neighbor), 0x5555);
     });
 
     it('shares a depth probe across nearby samples and preserves CPU writes on a distant read', () => {
