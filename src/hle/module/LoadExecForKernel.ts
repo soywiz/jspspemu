@@ -27,6 +27,21 @@ export class LoadExecForKernel {
         return this.sceKernelLoadExecVSHMs2(path, params, thread);
     }
 
+    @nativeFunction(0xBEF585EC, 150)
+    @I32 sceKernelLoadExecBufferVSHUsbWlan(@I32 size: number, @U32 address: number, @U32 params: number, @THREAD thread: Thread) {
+        if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        if (size <= 0) return Errors.ERROR_KERNEL_ILLEGAL_SIZE;
+        const memory = this.context.memory;
+        if ((!thread.isKernelMode && address >= 0x80000000) || !memory.isValidRange(address, size)) {
+            return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        const args = this.loader.readArguments(params, thread.isKernelMode);
+        if (typeof args === 'number') return args;
+        return this.context.loadExecBuffer?.(memory.readArrayBuffer(address, size), args ?? new Uint8Array(0))
+            ?? Errors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
+    }
+
     @nativeFunction(0x08F7166C, 660)
     @nativeFunction(0xA3D5E142, 150)
     @I32 sceKernelExitVSHVSH(@U32 params: number, @THREAD thread: Thread) {

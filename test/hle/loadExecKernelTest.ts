@@ -1,6 +1,7 @@
 import {Emulator} from '../../src/emu/emulator';
 import {downloadFileAsync, waitAsync} from '../../src/global/async';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {Uri} from '../../src/hle/manager/file';
 import {PspThreadAttributes} from '../../src/hle/manager/thread';
 import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
 import {assert, describe, it} from '../@microtest';
@@ -9,7 +10,7 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel LoadExec', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`replaces the runtime through a VSH file import on the ${backend}`, async () => {
+        for (const buffered of [false, true]) it(`replaces the runtime from ${buffered ? 'guest memory' : 'a VSH file'} on the ${backend}`, async () => {
             const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
@@ -25,22 +26,38 @@ describe('PSP kernel LoadExec', () => {
                 const path = 0x08830000, parameters = path + 64, argumentsAddress = parameters + 64;
                 memory.getPointerStream(argumentsAddress)!.writeStringz('test argument');
                 memory.getPointerStream(parameters)!.writeUInt32(48).writeUInt32(14).writeUInt32(argumentsAddress);
-                const exec = async (nid: number) => {
-                    call('LoadExecForKernel', nid, path, parameters);
+                const exec = async (nid: number, ...args: number[]) => {
+                    call('LoadExecForKernel', nid, ...args);
                     const wait = thread.waitingPromise;
                     if (wait) await new Promise((resolve, reject) => wait.thenFast(resolve, reject));
                     return thread.state.V0 >>> 0;
                 };
-                memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
-                for (const nid of [0x28D0D249, 0xD940C83C, 0xF9CFCF2F]) {
-                    assert.equal(await exec(nid), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                const image = 0x08900000;
+                let launch: () => Promise<number>;
+                if (buffered) {
+                    const nid = 0xBEF585EC;
+                    assert.equal(await exec(nid, 0, image, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
+                    assert.equal(await exec(nid, executable.byteLength, 0, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                    memory.memset(image, 0xcc, 32);
+                    assert.equal(await exec(nid, 32, image, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT);
                     assert.equal(emulator.context, context);
                     assert.equal(modules.getByName('LoadExecForUser').getByNid(nid), undefined);
+                    context.fileManager.host0Directory = new Uri('disc0:/keep');
+                    memory.writeBytes(image, executable);
+                    launch = () => exec(nid, executable.byteLength, image, parameters);
+                } else {
+                    memory.getPointerStream(path)!.writeStringz('disc0:/missing.prx');
+                    for (const nid of [0x28D0D249, 0xD940C83C, 0xF9CFCF2F]) {
+                        assert.equal(await exec(nid, path, parameters), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                        assert.equal(emulator.context, context);
+                        assert.equal(modules.getByName('LoadExecForUser').getByNid(nid), undefined);
+                    }
+                    memory.sw(parameters + 8, 0);
+                    assert.equal(await exec(0xD8320A28, path, parameters), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                    memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
+                    launch = () => exec(0xD8320A28, path, parameters);
                 }
-                memory.sw(parameters + 8, 0);
-                assert.equal(await exec(0xD8320A28), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
                 memory.sw(parameters + 8, argumentsAddress | 0x80000000);
-                memory.getPointerStream(path)!.writeStringz('disc0:/simple.prx');
                 const output: string[] = [];
                 context.onStdout.add(value => output.push(value));
                 let argument = '';
@@ -50,9 +67,15 @@ describe('PSP kernel LoadExec', () => {
                         argument = emulator.memory.getPointerStream(started.state.getGPR(5), 14)!.readString(14);
                     }
                 };
-                await exec(0xD8320A28);
+                await launch();
                 assert.ok(emulator.context !== context);
-                assert.equal(emulator.context.executablePath, 'disc0:/simple.prx');
+                if (buffered) {
+                    assert.equal(emulator.context.gameId, 'SIMPLE');
+                    assert.equal(emulator.context.executablePath, 'ms0:/PSP/GAME/virtual/EBOOT.ELF');
+                    assert.equal(emulator.context.fileManager.host0Directory?.path, 'disc0:/keep');
+                } else {
+                    assert.equal(emulator.context.executablePath, 'disc0:/simple.prx');
+                }
                 assert.equal(argument, 'test argument\0');
                 for (let step = 0; step < 100 && !output.join('').includes('Hello world!'); step++) await waitAsync(10);
                 assert.equal(output.join('').trim(), 'Hello world!');

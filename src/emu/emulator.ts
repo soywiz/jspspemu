@@ -426,6 +426,8 @@ export class Emulator {
         this.context.gps = this.gps;
         this.context.showSystemMessage = this.showSystemMessage;
         this.context.loadExec = (path, args) => this.replaceExecutable(path, args);
+        const context = this.context;
+        this.context.loadExecBuffer = (data, args) => this.replaceProgram(context, data, `${virtualGameDirectory}/EBOOT.ELF`, args);
         if (previous) {
             this.context.onStdout = previous.onStdout;
             this.context.onStderr = previous.onStderr;
@@ -524,6 +526,12 @@ export class Emulator {
         } catch {
             return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
         }
+        const directory = executable.path.lastIndexOf('/');
+        const cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
+        return this.replaceProgram(previous, data, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'), cwd);
+    }
+
+    private async replaceProgram(previous: EmulatorContext, data: ArrayBuffer, path: string, args: Uint8Array, cwd?: Uri) {
         const stream = MemoryAsyncStream.fromArrayBuffer(data);
         let format: string;
         try {
@@ -539,13 +547,15 @@ export class Emulator {
             // Stop the guest and drain the renderer before resetting the shared RAM.
             this.stop();
             await this.prepareDisplayRestore(true);
+            if (this.context !== previous) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
         }
         this.startRuntime(true);
-        const directory = executable.path.lastIndexOf('/');
-        this.fileManager.cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
-        this.fileManager.host0Directory = this.fileManager.cwd;
+        if (cwd) {
+            this.fileManager.cwd = cwd;
+            this.fileManager.host0Directory = cwd;
+        }
         try {
-            await this._loadAndExecuteAsync(stream, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'));
+            await this._loadAndExecuteAsync(stream, path, args);
             return 0;
         } catch (error) {
             console.error('sceKernelLoadExec:', error);

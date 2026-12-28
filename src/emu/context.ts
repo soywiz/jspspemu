@@ -186,6 +186,7 @@ export class EmulatorContext {
     atrac?: sceAtrac3plus;
     adhocControl?: sceNetAdhocctl;
     loadExec?: (path: string, args: Uint8Array | undefined) => Promise<number>;
+    loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array) => Promise<number>;
     showSystemMessage?: (message: string, options?: SystemMessageOptions) => SystemMessageResult | Promise<SystemMessageResult>;
 
 	constructor() {
