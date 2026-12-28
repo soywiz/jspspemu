@@ -41,7 +41,7 @@ describe('USB camera', () => {
                 assert.ok(token > 0);
                 assert.equal(usb(0x5BE0E002, 0, 0, 0), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_ILLEGAL_WAIT_PATTERN);
                 assert.equal(usb(0x5BE0E002, 0x20, 2, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MODE);
-                memory.sw(timeout, 5000);
+                memory.sw(timeout, 100000);
                 usb(0x5BE0E002, 0x20, 0, timeout);
                 assert.ok(thread.waitingPromise);
                 emulator.camera.receive({token, connected: true});
@@ -63,6 +63,79 @@ describe('USB camera', () => {
                 assert.equal(thread.waitingPromise, null);
                 assert.equal(thread.state.V0 >>> 0, 0x80243008);
                 assert.equal(memory.lwu(timeout), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
+        it(`configures extended video and waits for camera frame transfers on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('camera reader', 0, 0x20, 0x2000);
+                const control = threadManager.create('camera controller', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const controller = syscallFixture(interpreted, emulator.context, control.state).call;
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const params = 0x08830000, destination = params + 128;
+                const settings = memory.getPointerU32Array(params, 100);
+                settings.set([100, 9, 5, 6]);
+                settings[22] = 16384;
+                let token = 0;
+                emulator.camera.onRequest = request => {
+                    token = request?.token ?? 0;
+                    if (request?.format) {
+                        const {width, height, fps, maxBytes} = request.format;
+                        assert.equal([width, height, fps, maxBytes].join(), '480,272,30,16384');
+                    }
+                };
+                assert.equal(camera(0xCFE9E999, params, 0, 0), 0);
+                assert.equal(camera(0xF90B2293), 0x8024390C);
+                assert.equal(camera(0x574A8C3F), 0);
+                assert.ok(token > 0);
+                memory.memset(destination - 1, 0xCC, 10);
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                };
+
+                assert.equal(camera(0x7DAC0C71, 0, 8), 0x80243907);
+                camera(0x7DAC0C71, destination, 8);
+                assert.ok(thread.waitingPromise);
+                advance(1000);
+                assert.ok(thread.waitingPromise);
+                assert.equal(controller('sceUsbCam', 0x99D86281, destination, 8), 0x80243909);
+                const jpeg = new Uint8Array([255, 216, 255, 217]);
+                emulator.camera.receive({token, connected: true, jpeg});
+                assert.equal(memory.lbu(destination), 0xCC);
+                advance(34000);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 4);
+                assert.equal(memory.getPointerU8Array(destination - 1, 6).join(), '204,255,216,255,217,204');
+
+                assert.equal(camera(0x99D86281, destination + 4, 2), 0);
+                camera(0xF90B2293);
+                assert.ok(thread.waitingPromise);
+                advance(34000);
+                assert.equal(thread.state.V0 >>> 0, 0x8024390A);
+                assert.equal(camera(0xDF9D0C92), 0);
+                assert.equal(memory.lbu(destination + 6), 0xCC);
+
+                emulator.camera.receive({token, connected: false});
+                camera(0x7DAC0C71, destination, 8);
+                assert.ok(thread.waitingPromise);
+                advance(34000);
+                assert.equal(thread.state.V0 >>> 0, 0x8024390E);
+                camera(0x7DAC0C71, destination, 8);
+                assert.ok(thread.waitingPromise);
+                assert.equal(controller('sceUsbCam', 0x6CF32CB9), 0);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 0);
+                assert.equal(camera(0xF90B2293), 0x8024390C);
             } finally {
                 emulator.stop();
                 resumeScheduler();

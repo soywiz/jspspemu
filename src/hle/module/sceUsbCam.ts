@@ -121,6 +121,7 @@ export class sceUsb {
 }
 
 const resolutions = [[160, 120], [176, 144], [320, 240], [352, 288], [640, 480], [1024, 768], [1280, 960], [480, 272], [360, 272]];
+const extendedResolutions = [0, 1, 2, 3, 8, 7, 4, 5, 6];
 const frameRates = [3.75, 5, 7.5, 10, 15, 20, 30, 60];
 const notSetup = 0x80243901;
 const invalidSize = 0x80243903;
@@ -132,11 +133,21 @@ const tooSmall = 0x8024390A;
 const notPending = 0x8024390C;
 const noFrame = 0x8024390E;
 
+interface VideoRead { address: number; size: number; }
+
 export class sceUsbCam {
+    private static readonly finishVideoWait = registerStateCallback('usbCam.finishVideoWait', (
+        {camera, read}: {camera: sceUsbCam, read: VideoRead},
+    ) => {
+        const waiter = camera.videoWaiters?.entries.find(entry => entry.value === read);
+        if (waiter) waiter.finish(camera.copyVideoFrame(read));
+    });
     private active = false;
     private streaming = false;
     private format?: CameraFormat;
-    private videoRead?: {address: number, size: number};
+    private videoRead?: VideoRead;
+    private videoWaiters?: KernelWaitQueue<VideoRead>;
+    private videoStartTime?: number;
     private videoLength = 0;
     private micFrequency = 44100;
     private micStarted = false;
@@ -170,11 +181,21 @@ export class sceUsbCam {
     @I32 sceUsbCamSetupVideo(@U32 param: number, @U32 work: number, @I32 workSize: number) {
         if (!this.valid(param, 48)) return invalidAddress;
         const memory = this.context.memory;
-        const resolution = resolutions[memory.lwu(param + 4)];
-        const fps = frameRates[memory.lwu(param + 8)];
+        return this.configureVideo(memory.lwu(param + 4), memory.lwu(param + 8), memory.lwu(param + 36));
+    }
+
+    @nativeFunction(0xCFE9E999, 271)
+    @I32 sceUsbCamSetupVideoEx(@U32 param: number, @U32 work: number, @I32 workSize: number) {
+        if (!this.valid(param, 100)) return invalidAddress;
+        const memory = this.context.memory;
+        return this.configureVideo(extendedResolutions[memory.lwu(param + 8)], memory.lwu(param + 12), memory.lwu(param + 88));
+    }
+
+    private configureVideo(resolutionId: number, rateId: number, maxBytes: number) {
+        const resolution = resolutions[resolutionId];
+        const fps = frameRates[rateId];
         if (!resolution || !fps) return outOfRange;
         const [width, height] = resolution;
-        const maxBytes = memory.lwu(param + 36);
         this.format = {width, height, fps, maxBytes: Math.min(maxBytes || 40000, width * height * 3)};
         if (this.streaming) this.restoreCamera();
         return 0;
@@ -184,6 +205,7 @@ export class sceUsbCam {
     @I32 sceUsbCamStartVideo() {
         if (!this.format) return notSetup;
         this.streaming = true;
+        this.videoStartTime = this.context.threadManager.clock.microseconds;
         this.restoreCamera();
         return 0;
     }
@@ -192,6 +214,7 @@ export class sceUsbCam {
     @I32 sceUsbCamStopVideo() {
         this.streaming = false;
         this.videoLength = 0;
+        this.videoWaiters?.finishAll(0, 0x7f);
         this.context.camera?.close();
         return 0;
     }
@@ -209,22 +232,50 @@ export class sceUsbCam {
     @I32 sceUsbCamReadVideoFrame(@U32 address: number, @U32 size: number) {
         if (!address) return invalidPointer;
         if (!this.streaming) return notPending;
-        if (this.videoRead) return busy;
+        if (this.videoRead || this.videoWaiters?.entries.length) return busy;
         if (!size) return invalidSize;
         if (!this.valid(address, size)) return invalidAddress;
         this.videoRead = {address, size};
         return 0;
     }
 
+    @nativeFunction(0x7DAC0C71, 271, {disableInsideInterrupt: true})
+    @I32 sceUsbCamReadVideoFrameBlocking(@U32 address: number, @U32 size: number, @THREAD thread: Thread) {
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const result = this.sceUsbCamReadVideoFrame(address, size);
+        return result || this.sceUsbCamWaitReadVideoFrameEnd(thread);
+    }
+
+    @nativeFunction(0xF90B2293, 271, {disableInsideInterrupt: true})
+    @I32 sceUsbCamWaitReadVideoFrameEnd(@THREAD thread: Thread) {
+        const read = this.videoRead;
+        if (!read) return notPending;
+        if (!this.streaming || !this.format) return this.sceUsbCamPollReadVideoFrameEnd();
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        this.videoRead = undefined;
+        const queue = this.videoWaiters ??= new KernelWaitQueue(this, 'sceUsbCamWaitReadVideoFrameEnd');
+        const clock = thread.manager.clock;
+        const now = clock.microseconds;
+        const interval = Math.round(1000000 / this.format.fps);
+        const elapsed = now - (this.videoStartTime ?? now);
+        clock.schedule(interval - elapsed % interval, sceUsbCam.finishVideoWait({camera: this, read}));
+        return queue.wait(thread, read, null, AcceptCallbacks.NO);
+    }
+
     @nativeFunction(0x41E73E95, 271)
     @I32 sceUsbCamPollReadVideoFrameEnd() {
         if (!this.videoRead) return notPending;
-        const frame = this.context.camera?.frame;
-        if (this.streaming && !frame) return noFrame;
-        const {address, size} = this.videoRead;
+        if (this.streaming && !this.context.camera?.frame) return noFrame;
+        const read = this.videoRead;
         this.videoRead = undefined;
+        return this.copyVideoFrame(read);
+    }
+
+    private copyVideoFrame({address, size}: VideoRead) {
         this.videoLength = 0;
-        if (!frame || !this.streaming) return 0;
+        if (!this.streaming) return 0;
+        const frame = this.context.camera?.frame;
+        if (!frame) return noFrame;
         this.context.memory.getPointerU8Array(address, size).set(frame.subarray(0, size));
         if (frame.length > size) return tooSmall;
         this.videoLength = frame.length;
