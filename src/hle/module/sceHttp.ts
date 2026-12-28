@@ -1,4 +1,5 @@
 import type {SerializedCookieJar} from 'tough-cookie';
+import type {CpuState} from "../../core/cpu/cpu_core";
 import {EmulatorContext} from "../../emu/context";
 import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
@@ -10,7 +11,7 @@ import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, read
 import {decodeHttpCertificates, HttpTlsSession, validateHttpTrust} from "../manager/http_tls";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
-import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import type {MyStorage} from "../vfs/indexeddb";
 import {FileOpenFlags} from "../vfs/vfs";
 import {sceNetApctl} from "./sceNetApctl";
@@ -29,6 +30,7 @@ const defaultReceiveTimeout = 30_000_000;
 const systemCookieHeapSize = 130 * 1024;
 const systemCookieKey = 'system-v1';
 const maxTrustFileSize = 2 * 1024 * 1024;
+const authFieldSize = 256;
 
 const enum HttpKind {
     Template = 0x00000000,
@@ -51,6 +53,15 @@ interface HttpSettings {
     cookies?: boolean;
     cacheEnabled?: boolean;
     proxy?: HttpProxy;
+    authEnabled?: boolean;
+    authCallback?: HttpCallback | null;
+    redirectCallback?: HttpCallback | null;
+}
+
+interface HttpCallback {
+    address: number;
+    gp: number;
+    argument: number;
 }
 
 interface HttpTemplate extends HttpSettings {
@@ -91,6 +102,7 @@ type SocketResult = number | WaitingThreadInfo<number>;
 interface HttpOperation {
     error?: number;
     cancelLookup?: () => void;
+    cancelCallback?: () => void;
     networkErrno?: number;
 }
 
@@ -111,9 +123,15 @@ interface HttpMessage {
     proxy?: WlanProxy;
 }
 
-interface HttpProxyAuthentication {
+interface HttpAuthentication {
     authorization: string;
     active: () => boolean;
+}
+
+interface HttpRetry {
+    ip: number;
+    proxyAuth?: HttpAuthentication;
+    originAuth?: HttpAuthentication;
 }
 
 interface HttpTrust {
@@ -361,6 +379,7 @@ export class sceHttp {
         if (!url) return Errors.ERROR_HTTP_INVALID_URL;
         return this.allocate({
             ...connection, kind: HttpKind.Request, headers: new Map(connection.headers), url: url.href, method, connectionId: id, contentLength,
+            authEnabled: undefined, authCallback: undefined, redirectCallback: undefined,
         });
     }
 
@@ -383,6 +402,42 @@ export class sceHttp {
         const object = this.objects.get(id);
         if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
         object.redirect = enabled;
+        return 0;
+    }
+
+    @nativeFunction(0x9FC5F10D, 150)
+    @I32 sceHttpEnableAuth(@I32 id: number) { return this.setAuth(id, true); }
+
+    @nativeFunction(0xAE948FEE, 150)
+    @I32 sceHttpDisableAuth(@I32 id: number) { return this.setAuth(id, false); }
+
+    private setAuth(id: number, enabled: boolean) {
+        const object = this.objects.get(id);
+        if (!object) return Errors.ERROR_HTTP_INVALID_ID;
+        object.authEnabled = enabled;
+        return 0;
+    }
+
+    @nativeFunction(0x267618F4, 150)
+    @I32 sceHttpSetAuthInfoCallback(@I32 id: number, @U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setHttpCallback(id, 'authCallback', address, argument, state.GP);
+    }
+
+    @nativeFunction(0x2A6C3296, 150)
+    @I32 sceHttpSetAuthInfoCB(@I32 id: number, @U32 address: number, @CPUSTATE state: CpuState) {
+        return this.setHttpCallback(id, 'authCallback', address, 0, state.GP);
+    }
+
+    @nativeFunction(0xA4496DE5, 150)
+    @I32 sceHttpSetRedirectCallback(@I32 id: number, @U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setHttpCallback(id, 'redirectCallback', address, argument, state.GP);
+    }
+
+    private setHttpCallback(id: number, key: 'authCallback' | 'redirectCallback', address: number, argument: number, gp: number) {
+        const object = this.objects.get(id);
+        if (!object) return Errors.ERROR_HTTP_INVALID_ID;
+        if (address && ((address & 3) || !this.context.memory.isValidRange(address, 4))) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        object[key] = address ? {address, gp, argument} : null;
         return 0;
     }
 
@@ -546,7 +601,7 @@ export class sceHttp {
         return {...endpoint, hostname};
     }
 
-    private proxyAuthentication(connection: HttpConnection, request: HttpRequest, message: HttpMessage): HttpProxyAuthentication | undefined {
+    private proxyAuthentication(connection: HttpConnection, request: HttpRequest, message: HttpMessage): HttpAuthentication | undefined {
         const settings = connection.proxy;
         const hasGuestHeader = () => message.includePrivateHeaders && request.headers.has('proxy-authorization');
         if (!this.proxyAuthEnabled || !message.proxy || settings?.mode !== 0 || hasGuestHeader()) return;
@@ -554,11 +609,11 @@ export class sceHttp {
         const lease = this.context.netManager.lan?.lease;
         const username = profile?.proxyCredentials?.username;
         const password = profile?.proxyCredentials?.password;
-        const isControl = (byte: number) => byte < 0x20 || byte === 0x7f;
-        if (!lease || !username?.length || username.includes(0x3a) || username.some(isControl) || password?.some(isControl)) return;
-        const bytes = Uint8Array.of(...username, 0x3a, ...(password ?? []));
+        if (!lease || !username?.length) return;
+        const authorization = basicAuthorization(username, password ?? new Uint8Array(0));
+        if (!authorization) return;
         return {
-            authorization: `Basic ${Stream.fromUint8Array(bytes).toBase64()}`,
+            authorization,
             active: () => this.proxyAuthEnabled && connection.proxy === settings && !hasGuestHeader() &&
                 this.context.netManager.lan?.lease === lease && this.activeProxyProfile() === profile,
         };
@@ -618,6 +673,7 @@ export class sceHttp {
         if (operation) {
             operation.error = Errors.ERROR_HTTP_ABORTED;
             operation.cancelLookup?.();
+            operation.cancelCallback?.();
         }
         this.abortCacheCapture(request);
         this.closeSocket(request, true);
@@ -724,7 +780,7 @@ export class sceHttp {
         }
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const payload = size ? body!.slice().readBytes(size).slice() : undefined;
-        return this.waitForIo(request, inet, operation => this.exchange({request, inet, thread, operation}, connection, url, payload));
+        return this.waitForIo(request, inet, operation => this.exchange({request, inet, thread, operation}, id, connection, url, payload));
     }
 
     @nativeFunction(0xD081EC8F, 150)
@@ -814,6 +870,73 @@ export class sceHttp {
         return request.error ?? (request.response ? request : Errors.ERROR_HTTP_BEFORE_SEND);
     }
 
+    private runHttpCallback<T>({thread, operation}: HttpExchange, callback: HttpCallback, argumentCount: number, scratchSize: number,
+        prepare: (scratch: number) => number[], finish: (result: number, scratch: number) => T) {
+        const {memory} = this.context;
+        const argumentSize = Math.max(4, argumentCount) * 4;
+        const oldSp = thread.state.SP >>> 0;
+        const frame = (oldSp - argumentSize - scratchSize) & ~15;
+        const physicalFrame = frame & 0x1fffffff;
+        const physicalSp = oldSp & 0x1fffffff;
+        const {low, high} = thread.stackPartition;
+        if (physicalFrame < (low & 0x1fffffff) || physicalSp > (high & 0x1fffffff) ||
+            !memory.isValidRange(frame, argumentSize + scratchSize)) throw Errors.ERROR_HTTP_NO_MEMORY;
+        if (operation.error !== undefined) throw operation.error;
+
+        // The suspended sender owns the callback's o32 argument area and temporary strings.
+        const scratch = frame + argumentSize;
+        memory.memset(frame, 0, argumentSize + scratchSize);
+        const args = prepare(scratch);
+        for (let index = 4; index < args.length; index++) memory.writeInt32(frame + index * 4, args[index]);
+        return new Promise<T | undefined>((resolve, reject) => {
+            const cancel = () => resolve(undefined);
+            operation.cancelCallback = cancel;
+            thread.beginCallback(callback.address, args.slice(0, 4), result => {
+                if (operation.cancelCallback === cancel) operation.cancelCallback = undefined;
+                try {
+                    resolve(operation.error === undefined ? finish(result, scratch) : undefined);
+                } catch (error) {
+                    reject(error);
+                } finally {
+                    memory.memset(frame, 0, argumentSize + scratchSize);
+                }
+            });
+            thread.state.SP = frame;
+            thread.state.GP = callback.gp;
+            thread.readyOrder = thread.manager.nextReadyOrder();
+            thread.manager.eventOcurred();
+        });
+    }
+
+    private credentialsFromCallback(exchange: HttpExchange, id: number, callback: HttpCallback, realm: string) {
+        const {memory} = this.context;
+        const size = 12 + 2 * authFieldSize + realm.length + 1;
+        return this.runHttpCallback(exchange, callback, 10, size, scratch => {
+            const username = scratch + 12;
+            const password = username + authFieldSize;
+            const realmAddress = password + authFieldSize;
+            memory.getPointerStream(realmAddress, realm.length + 1)!.writeStringz(realm);
+            return [id, 0, realmAddress, username, password, 0, scratch, scratch + 4, scratch + 8, callback.argument];
+        }, (result, scratch) => {
+            if (result !== 0) return;
+            const username = memory.getPointerU8Array(scratch + 12, authFieldSize);
+            const password = memory.getPointerU8Array(scratch + 12 + authFieldSize, authFieldSize);
+            const usernameEnd = username.indexOf(0);
+            const passwordEnd = password.indexOf(0);
+            if (usernameEnd < 0 || passwordEnd < 0) return;
+            return basicAuthorization(username.subarray(0, usernameEnd), password.subarray(0, passwordEnd));
+        });
+    }
+
+    private redirectFromCallback(exchange: HttpExchange, id: number, callback: HttpCallback, status: number, location: string, method: number) {
+        const {memory} = this.context;
+        return this.runHttpCallback(exchange, callback, 5, 4 + location.length + 1, scratch => {
+            memory.writeInt32(scratch, method);
+            memory.getPointerStream(scratch + 4, location.length + 1)!.writeStringz(location);
+            return [id, status, scratch, scratch + 4, callback.argument];
+        }, (result, scratch) => result === 0 ? memory.readInt32(scratch) : undefined);
+    }
+
     private waitForIo(request: HttpRequest, inet: sceNetInet, work: (operation: HttpOperation) => Promise<number>) {
         const operation: HttpOperation = {};
         operations.set(request, operation);
@@ -831,7 +954,7 @@ export class sceHttp {
         return new WaitingThreadInfo('sceHttp', inet, completion, AcceptCallbacks.NO, Compensate.NO, () => this.cancel(request));
     }
 
-    private async exchange(exchange: HttpExchange, connection: HttpConnection, initialUrl: URL, payload: Uint8Array | undefined) {
+    private async exchange(exchange: HttpExchange, id: number, connection: HttpConnection, initialUrl: URL, payload: Uint8Array | undefined) {
         const {request, inet, operation} = exchange;
         let url = initialUrl;
         let method = request.method;
@@ -850,8 +973,16 @@ export class sceHttp {
             const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
             const auth = this.proxyAuthentication(connection, request, message);
+            const originCallback = () => request.authCallback === undefined ? connection.authCallback : request.authCallback;
+            const originAuth = () => {
+                const route = this.proxyFor(connection);
+                return includePrivateHeaders && (request.authEnabled ?? connection.authEnabled) === true &&
+                    !request.headers.has('authorization') && route !== null && sameProxy(proxy, route);
+            };
+            const useOriginAuth = originAuth();
             // An authenticated representation must never enter or be served from the public response cache.
-            const cache = !secure && !auth && connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
+            const cache = !secure && !auth && !useOriginAuth && connection.cacheEnabled && method !== 1 &&
+                !payload && !url.username && !url.password ? this.cache : undefined;
             const generation = cache?.generation;
             const cacheRequest = cache && makeCacheRequest(request, message);
             const clock = this.context.threadManager.clock.eventMicroseconds / 1000000;
@@ -884,13 +1015,30 @@ export class sceHttp {
                 result = await this.sendMessage(exchange, message);
             }
             if (operation.error !== undefined) throw operation.error;
-            const peer = request.socket?.socket.peer;
+            let peer = request.socket?.socket.peer;
+            let proxyAuth: HttpAuthentication | undefined;
             if (auth?.active() && peer && peer.port === proxy?.port && result.response.status === 407 &&
-                offersBasicProxyAuth(result.response)) {
+                basicRealm(result.response, 'proxy-authenticate') !== undefined) {
+                proxyAuth = auth;
                 this.closeSocket(request, result.response.mode !== 'complete');
                 operation.networkErrno = undefined;
                 // Retry the challenged TCP peer without another hostname lookup.
-                result = await this.sendMessage(exchange, message, undefined, {auth, ip: peer.ip});
+                result = await this.sendMessage(exchange, message, undefined, {proxyAuth, ip: peer.ip});
+                peer = request.socket?.socket.peer;
+            }
+            if (peer && result.response.status === 401 && useOriginAuth && originAuth()) {
+                const realm = basicRealm(result.response, 'www-authenticate');
+                const callback = originCallback();
+                const authorization = realm === undefined ? undefined : callback ?
+                    await this.credentialsFromCallback(exchange, id, callback, realm) : basicUrlAuthorization(url);
+                if (operation.error !== undefined) throw operation.error;
+                const active = () => originAuth() && originCallback() === callback && (!trust || this.https === trust);
+                if (authorization && active()) {
+                    this.closeSocket(request, result.response.mode !== 'complete');
+                    request.secure = secure || undefined;
+                    operation.networkErrno = undefined;
+                    result = await this.sendMessage(exchange, message, undefined, {ip: peer.ip, proxyAuth, originAuth: {authorization, active}}, trust);
+                }
             }
             const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
@@ -898,7 +1046,22 @@ export class sceHttp {
             if (connection.cookies && cookieHelpers && response.setCookies?.length && !(proxy && response.status === 407)) {
                 this.cookieJar = cookieHelpers.receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
             }
-            if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
+            let next: URL | undefined;
+            let nextMethod = method;
+            if (connection.redirect && redirectStatuses.has(response.status) && response.location) {
+                next = parseHttpUrl(response.location, url.href);
+                if (!next) throw Errors.ERROR_HTTP_INVALID_URL;
+                if (method === 1 && (response.status === 301 || response.status === 302 || response.status === 303)) nextMethod = 0;
+                const callback = request.redirectCallback === undefined ? connection.redirectCallback : request.redirectCallback;
+                if (callback) {
+                    const selected = await this.redirectFromCallback(exchange, id, callback, response.status, response.location, nextMethod);
+                    if (operation.error !== undefined) throw operation.error;
+                    if (selected === undefined) next = undefined;
+                    else if (!methods[selected]) throw Errors.ERROR_HTTP_UNKNOWN_METHOD;
+                    else nextMethod = selected;
+                }
+            }
+            if (!next) {
                 request.input = input;
                 request.response = response;
                 if (method === 0 && cacheRequest && cache && this.cache === cache &&
@@ -915,13 +1078,9 @@ export class sceHttp {
             }
             if (response.mode === 'complete') this.finishResponse(request, response, input);
             else this.closeSocket(request, false);
-            const next = parseHttpUrl(response.location, url.href);
-            if (!next) throw Errors.ERROR_HTTP_INVALID_URL;
             if (next.origin !== url.origin) includePrivateHeaders = false;
-            if (method === 1 && (response.status === 301 || response.status === 302 || response.status === 303)) {
-                method = 0;
-                payload = undefined;
-            }
+            method = nextMethod;
+            if (method !== 1) payload = undefined;
             url = next;
         }
         throw Errors.ERROR_HTTP_BAD_RESPONSE;
@@ -940,7 +1099,7 @@ export class sceHttp {
     }
 
     private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient,
-        retry?: {auth: HttpProxyAuthentication; ip: number}, trust?: HttpTrust) {
+        retry?: HttpRetry, trust?: HttpTrust) {
         const {url, method, payload, keepAlive, proxy} = message;
         const sendTimeout = request.sendTimeout || defaultSendTimeout;
         const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
@@ -963,8 +1122,8 @@ export class sceHttp {
             const port = proxy?.port ?? (url.port ? Number(url.port) : trust ? 443 : 80);
             await this.socketResult(inet.connectTcpClient(client, ip, port, timeout, thread), inet, thread, operation, deadline);
         }
-        if (retry && !retry.auth.active()) throw Errors.ERROR_HTTP_ABORTED;
-        const header = encodeRequest(request, message, retry?.auth.authorization);
+        if ((retry?.proxyAuth && !retry.proxyAuth.active()) || (retry?.originAuth && !retry.originAuth.active())) throw Errors.ERROR_HTTP_ABORTED;
+        const header = encodeRequest(request, message, retry);
         if (trust) {
             const session = await HttpTlsSession.create(url.hostname, trust.certificates);
             if (operation.error !== undefined) {
@@ -974,6 +1133,7 @@ export class sceHttp {
             tlsSessions.set(request, session);
             const transport = this.tlsTransport({request, inet, thread, operation}, client);
             await session.handshake(transport);
+            if (retry?.originAuth && !retry.originAuth.active()) throw Errors.ERROR_HTTP_ABORTED;
             await session.write(header, transport);
             if (payload?.length) await session.write(payload, transport);
         } else {
@@ -1117,8 +1277,8 @@ function sameProxy(first: WlanProxy | undefined, second: WlanProxy | undefined) 
 
 function cacheUrl(url: URL) { return url.origin + url.pathname + url.search; }
 
-function offersBasicProxyAuth(response: HttpResponse) {
-    const challenges = httpHeaderFields(response.headers).fields.get('proxy-authenticate') ?? [];
+function basicRealm(response: HttpResponse, header: string) {
+    const challenges = httpHeaderFields(response.headers).fields.get(header) ?? [];
     const parameter = /^([^\s=]+)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\s,]+)$/;
     for (const challenge of challenges) {
         let basic = false;
@@ -1133,10 +1293,32 @@ function offersBasicProxyAuth(response: HttpResponse) {
                 match = start && parameter.exec(start[1]);
                 basic = !!match;
             }
-            if (basic && match?.[1].toLowerCase() === 'realm' && (match[2].startsWith('"') || httpFieldName.test(match[2]))) return true;
+            if (basic && match?.[1].toLowerCase() === 'realm') {
+                if (match[2].startsWith('"')) return match[2].slice(1, -1).replace(/\\(.)/g, '$1');
+                if (httpFieldName.test(match[2])) return match[2];
+            }
         }
     }
-    return false;
+}
+
+function basicAuthorization(username: Uint8Array, password: Uint8Array) {
+    const isControl = (byte: number) => byte < 0x20 || byte === 0x7f;
+    if (username.includes(0x3a) || username.some(isControl) || password.some(isControl)) return;
+    const bytes = new Uint8Array(username.length + 1 + password.length);
+    bytes.set(username);
+    bytes[username.length] = 0x3a;
+    bytes.set(password, username.length + 1);
+    return `Basic ${Stream.fromUint8Array(bytes).toBase64()}`;
+}
+
+function basicUrlAuthorization(url: URL) {
+    if (!url.username && !url.password) return;
+    try {
+        const encoder = new TextEncoder();
+        return basicAuthorization(encoder.encode(decodeURIComponent(url.username)), encoder.encode(decodeURIComponent(url.password)));
+    } catch {
+        return;
+    }
 }
 
 function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCacheRequest {
@@ -1153,7 +1335,7 @@ function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCache
 }
 
 function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage,
-    proxyAuthorization?: string) {
+    retry?: HttpRetry) {
     const version = request.version === 0 ? '1.0' : '1.1';
     const connection = keepAlive ? 'keep-alive' : 'close';
     const target = `${proxy ? url.origin : ''}${url.pathname}${url.search}`;
@@ -1166,7 +1348,8 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
     if (cookieHeader && validFieldValue(cookieHeader) && (!includePrivateHeaders || !request.headers.has('cookie'))) {
         header += `Cookie: ${cookieHeader}\r\n`;
     }
-    if (proxy && proxyAuthorization) header += `Proxy-Authorization: ${proxyAuthorization}\r\n`;
+    if (proxy && retry?.proxyAuth) header += `Proxy-Authorization: ${retry.proxyAuth.authorization}\r\n`;
+    if (retry?.originAuth) header += `Authorization: ${retry.originAuth.authorization}\r\n`;
     const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';
