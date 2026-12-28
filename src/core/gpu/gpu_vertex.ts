@@ -403,13 +403,79 @@ const sparseVertexTables = new WeakMap<OptimizedDrawBuffer, {indices: Uint8Array
 // including after a save is loaded without the original allocation cursor.
 const lastContext = new WeakMap<OptimizedDrawBuffer, Uint32Array>();
 
+const contextWords = GpuState.contextSize / Uint32Array.BYTES_PER_ELEMENT;
+const initialContexts = 4;
+const contextsPerPage = 32;
+
+interface ContextPages {
+    pages: ArrayBuffer[];
+    transfers: number;
+}
+
+// Only the GE worker reuses these pages. A group can still be open in the
+// decoder or retained by the renderer for replay after the decoder resets.
+class ContextPagePool {
+    private readonly small: ArrayBuffer[] = [];
+    private readonly large: ArrayBuffer[] = [];
+    private active?: ContextPages;
+    private page?: ArrayBuffer;
+    private offset = 0;
+
+    capture(data: Uint32Array) {
+        let page = this.page;
+        if (!page || this.offset === page.byteLength) {
+            const capacity = page ? contextsPerPage : initialContexts;
+            const spare = page ? this.large : this.small;
+            this.page = page = spare.pop() ?? new ArrayBuffer(capacity * GpuState.contextSize);
+            const active = this.active ??= {pages: [], transfers: 0};
+            active.pages.push(page);
+            this.offset = 0;
+        }
+        const view = new Uint32Array(page, this.offset, contextWords);
+        this.offset += GpuState.contextSize;
+        view.set(data);
+        return view;
+    }
+
+    retain() {
+        const active = this.active;
+        if (active) active.transfers++;
+        return active;
+    }
+
+    release(contexts: ContextPages) {
+        contexts.transfers--;
+        if (contexts !== this.active && contexts.transfers === 0) this.recycle(contexts);
+    }
+
+    reset() {
+        const active = this.active;
+        this.active = undefined;
+        this.page = undefined;
+        if (active && active.transfers === 0) this.recycle(active);
+    }
+
+    private recycle(contexts: ContextPages) {
+        for (const page of contexts.pages) {
+            const small = page.byteLength === initialContexts * GpuState.contextSize;
+            const spare = small ? this.small : this.large;
+            if (spare.length < (small ? 4 : 64)) spare.push(page);
+        }
+    }
+}
+
+const contextPools = new WeakMap<OptimizedDrawBuffer, ContextPagePool>();
+const transferContexts = new WeakMap<BatchesTransfer, {pool: ContextPagePool; contexts: ContextPages}>();
+
 function captureContext(draw: OptimizedDrawBuffer, state: GpuState) {
+    const pool = contextPools.get(draw);
+    if (pool) return pool.capture(state.data);
     const last = lastContext.get(draw);
     const bytes = GpuState.contextSize;
     // Keep small submissions cheap, then allocate 64 KiB at a time for meshes.
     const next = last && last.byteOffset + 2 * bytes <= last.buffer.byteLength
         ? new Uint32Array(last.buffer, last.byteOffset + bytes, state.data.length)
-        : new Uint32Array(new ArrayBuffer((last ? 32 : 4) * bytes), 0, state.data.length);
+        : new Uint32Array(new ArrayBuffer((last ? contextsPerPage : initialContexts) * bytes), 0, state.data.length);
     next.set(state.data);
     lastContext.set(draw, next);
     return next;
@@ -428,6 +494,11 @@ export class OptimizedDrawBufferTransfer {
 
     static release(transfer: BatchesTransfer) {
         transfer.batches.forEach(releaseResidentTexture);
+        const contextLease = transferContexts.get(transfer);
+        if (contextLease) {
+            transferContexts.delete(transfer);
+            contextLease.pool.release(contextLease.contexts);
+        }
         const lease = transferGeometry.get(transfer);
         if (!lease) return;
         transferGeometry.delete(transfer);
@@ -467,8 +538,7 @@ export class OptimizedDrawBufferTransfer {
 
         // Keep contexts together even when consecutive draws change textures.
         // Restored batches or a partial replay can start anywhere in a page.
-        // A local renderer already owns the immutable register pages. Resetting
-        // the draw buffer drops the allocator cursor and never reuses a page.
+        // A local renderer keeps the register views until it releases the transfer.
         let stateOffset = local ? 0 : alloc(batches2.length * GpuState.contextSize);
         let context: typeof chunks[number] | undefined;
         function packContext(data: Uint32Array) {
@@ -550,6 +620,11 @@ export class OptimizedDrawBufferTransfer {
             const storage = pool.borrowed = {vertices: odb.data, indices: odb.indices};
             transferGeometry.set(transfer, {pool, storage, views: {vertices: odbData, indices: odbIndices}});
         }
+        if (local === 'ge-worker') {
+            const contexts = contextPools.get(odb);
+            const active = contexts?.retain();
+            if (contexts && active) transferContexts.set(transfer, {pool: contexts, contexts: active});
+        }
         return transfer;
 	}
 
@@ -619,9 +694,14 @@ export class OptimizedDrawBuffer {
 	}
 
     get renderer() { return batchRenderers.get(this); }
+
+    reuseContextPages() {
+        if (!contextPools.has(this)) contextPools.set(this, new ContextPagePool());
+    }
 	
 	reset() {
 		lastContext.delete(this);
+        contextPools.get(this)?.reset();
         const pool = geometryPools.get(this);
         if (pool?.borrowed) {
             // The renderer may still be encoding or replaying the submitted draw.

@@ -128,6 +128,40 @@ describe('gpu', () => {
         }
     });
 
+    it('recycles GE worker register pages after the last transfer releases them', () => {
+        const state = new GpuState(), draw = new OptimizedDrawBuffer();
+        draw.reuseContextPages();
+        const capture = (firstWord: number) => Array.from({length: 6}, (_, i) => {
+            state.data[0] = firstWord + i;
+            state.data[511] = firstWord + i + 1000;
+            return draw.createBatch(state, PrimitiveType.Triangles);
+        });
+        const submit = (batches: ReturnType<typeof capture>) =>
+            OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, batches, 'ge-worker');
+        const original = capture(10);
+        const first = submit(original), retained = submit(original);
+        draw.reset();
+        const second = submit(capture(20));
+        OptimizedDrawBufferTransfer.release(first);
+        draw.reset();
+        const third = capture(30);
+        assert.ok(third[0].stateData.buffer !== original[0].stateData.buffer);
+        assert.ok(third[4].stateData.buffer !== original[4].stateData.buffer);
+        assert.equal(retained.batches[0].localState![0], 10);
+        assert.equal(retained.batches[4].localState![511], 1014);
+        const saved = OptimizedDrawBufferTransfer.serialize(retained);
+
+        draw.reset();
+        OptimizedDrawBufferTransfer.release(retained);
+        const recycled = capture(40);
+        assert.ok(recycled[0].stateData.buffer === original[0].stateData.buffer);
+        assert.ok(recycled[4].stateData.buffer === original[4].stateData.buffer);
+        assert.equal(second.batches[4].localState![511], 1024);
+        assert.equal(new Uint32Array(saved.buffer, saved.batches[0].stateOffset, 512)[0], 10);
+        assert.equal(new Uint32Array(saved.buffer, saved.batches[4].stateOffset, 512)[511], 1014);
+        OptimizedDrawBufferTransfer.release(second);
+    });
+
     it('reuses GE worker geometry after replay releases it and keeps exported bytes independent', () => {
         const draw = new OptimizedDrawBuffer(), state = new GpuState();
         const submit = (value: number) => {

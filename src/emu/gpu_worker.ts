@@ -60,6 +60,7 @@ async function receive(request: GpuWorkerRequest) {
                         (buffer, batches) => driver.drawBatchesTransfer(
                             OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present);
                     lists.gpu.drawBuffer.setRenderer(driver);
+                    lists.gpu.drawBuffer.reuseContextPages();
                     return lists;
                 };
                 listProcessor = createLists();
