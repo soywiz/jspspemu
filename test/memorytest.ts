@@ -89,6 +89,43 @@ describe('memory', function () {
         assert.equal(memory.lwu(base + pageSize + 4), 0x12345678);
     });
 
+    it('checks live GE ownership before reading scalar values from physical VRAM pages', () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 4096);
+        const ge = createSharedMemory(buffer, 4096).memory;
+        const base = Memory.DEFAULT_FRAME_ADDRESS, pageSize = Memory.VRAM_PAGE_SIZE;
+        const pages = new Int32Array(new SharedArrayBuffer(Memory.EDRAM_SIZE / pageSize * 4));
+        const reads: number[] = [];
+        cpu.setVramAccessHandler((address, size, writing) => {
+            assert.equal(writing, false);
+            reads.push(address);
+            if (size === 2) ge.sh(address, 0x1234);
+            if (size === 4) ge.swc1(address, 0.5);
+        }, pages);
+        ge.sb(base + pageSize - 1, 0x42);
+        assert.equal(cpu.lbu((base | 0x40000000) + pageSize - 1), 0x42);
+        assert.equal(reads.length, 0);
+
+        const address = base + pageSize;
+        Atomics.store(pages, 1, 1);
+        assert.equal(cpu.lhu(address + 1), 0x1234);
+        Atomics.store(pages, 1, 0);
+        assert.equal(cpu.lhu(address), 0x1234);
+
+        const mirror = base + Memory.EDRAM_SIZE * 3 + pageSize * 2;
+        const physical = cpu.mapVramAddress(mirror);
+        Atomics.store(pages, (physical - base) / pageSize | 0, 1);
+        assert.equal(cpu.lwc1(mirror), 0.5);
+        assert.equal(reads.join(), [address, physical].join());
+
+        const local = base + pageSize * 4;
+        cpu.deferVramWrite(local, 4, 4, dst => dst?.fill(0x5a));
+        assert.equal(cpu.lwu(local), 0x5a5a5a5a);
+        assert.equal(reads[reads.length - 1], local);
+        cpu.setVramAccessHandler(address => reads.push(address));
+        assert.equal(cpu.lbu(base), 0);
+        assert.equal(reads[reads.length - 1], base);
+    });
+
     it('does not probe a framebuffer word containing a newer CPU byte', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

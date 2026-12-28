@@ -597,12 +597,16 @@ export abstract class Memory {
         this.setEdramTranslation(0x400);
     }
 
-    protected prepareVramStore(aligned: number, size: number) {
-        // An aligned scalar store fits in one physical page. Check its
+    private vramPageMayHavePendingWrites(aligned: number) {
+        // An aligned scalar access fits in one physical page. Check its
         // live flag even for adjacent words, since the GE can run ahead.
         const pages = this.#pendingGePages;
-        if (!pages || this.pendingVramWrites.size ||
-            Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE))) {
+        return !pages || this.pendingVramWrites.size !== 0 ||
+            Atomics.load(pages, Math.floor((aligned - Memory.DEFAULT_FRAME_ADDRESS) / Memory.VRAM_PAGE_SIZE)) !== 0;
+    }
+
+    protected prepareVramStore(aligned: number, size: number) {
+        if (this.vramPageMayHavePendingWrites(aligned)) {
             this.resolveVramWrites(aligned, size, false, 'write');
         }
         // A mapped scalar cannot straddle the end of physical VRAM.
@@ -614,7 +618,7 @@ export abstract class Memory {
         if (Memory.isVramAddress(aligned)) {
             aligned = this.mapVramAddress(aligned);
             if (writing) this.prepareVramStore(aligned, size);
-            else this.resolveVramWrites(aligned, size, false, 'read');
+            else if (this.vramPageMayHavePendingWrites(aligned)) this.resolveVramWrites(aligned, size, false, 'read');
         }
         return aligned;
     }
