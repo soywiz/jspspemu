@@ -8,10 +8,14 @@ import {Integer64} from "../../global/int64";
 import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks} from "../../global/utils";
-import {Thread} from "../manager/thread";
+import {OutOfMemoryError} from "../manager/memory";
+import {PspThreadAttributes, Thread} from "../manager/thread";
 import {KernelWaitQueue} from "../manager/waitqueue";
 import {CPUSTATE, F32, I32, I64, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {sceSyscon_driver} from "./sceSyscon";
+import {sceSysEventForKernel} from "./sceSysEventForKernel";
+import {SysMemForKernel} from "./SysMemForKernel";
+import {SysMemUserForUser} from "./SysMemUserForUser";
 
 const PLL_FREQUENCIES = [190.285721, 222, 266.399994, 333];
 const BUS_FREQUENCIES = [95.142860, 111, 133.199997, 166.5];
@@ -32,6 +36,11 @@ const RESUME_SETTLE_US = 5_000;
 const HARDWARE_REQUEST_SUSPEND = 2;
 const POWER_SWITCH_CALLBACK = 1;
 const POWER_SWITCH_TRANSITION = 2;
+const SUSPEND_EVENTS = 0xff00;
+const SUSPEND_QUERY = 0x100;
+const SUSPEND_CANCELED = 0x101;
+const SUSPEND_START = 0x102;
+const DEFAULT_WAKEUP_CONDITION = 8;
 const enum IdlePhase { Registered, Counting, Expired }
 type PowerLockOwner = 'user' | 'kernel';
 type PowerPhase = 'preparing' | 'sleeping' | 'resuming';
@@ -302,6 +311,13 @@ export class scePower {
         if (!this.phase) {
             if (!this.scePowerIsRequest() || this.powerLocks?.user || this.powerLocks?.kernel) return;
             this.phase = 'preparing';
+            if (!this.querySuspendHandlers()) {
+                this.phase = undefined;
+                this.hardwareSuspend = false;
+                this.softwareSuspend = false;
+                this.requestWaiters?.finishAll(0, 0x7f);
+                return;
+            }
             this.powerFlags = (this.powerFlags ?? 0) | PowerFlagsSet.Suspending;
             this.notifyPowerChange();
         } else if (!this.powerLocks?.kernel && !this.context.memoryManager.volatileMemory.inUse &&
@@ -310,6 +326,52 @@ export class scePower {
             return;
         }
         this.scheduleSuspend();
+    }
+
+    private querySuspendHandlers() {
+        const {interruptManager, memory, memoryManager, moduleManager, threadManager} = this.context;
+        if (!moduleManager.initializedModules.includes('sceSysEventForKernel')) return true;
+        const events = moduleManager.getByName('sceSysEventForKernel').getInstance(sceSysEventForKernel)!;
+        if (!events.sceKernelReferSysEventHandler()) return true;
+        let worker: Thread;
+        try {
+            worker = threadManager.create('ScePowerSwitch', 0, 4, 0x1000, PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return false;
+            throw error;
+        }
+        try {
+            const gameInfo = moduleManager.getByName('SysMemForKernel').getInstance(SysMemForKernel)!.sceKernelGetGameInfo();
+            const payload = worker.stackPartition.high - 0x160;
+            const resumeData = payload + 0x80;
+            const wakeupCondition = payload + 0x130;
+            const result = payload + 0x134;
+            const stoppedAt = payload + 0x138;
+            const name = payload + 0x140;
+            worker.state.SP = payload - 0x20;
+            memory.memset(payload, 0, 0x160);
+            memory.sw(payload, 64);
+            memory.sw(payload + 16, wakeupCondition);
+            memory.sw(payload + 20, resumeData);
+            memory.sw(resumeData, 128);
+            memory.sw(resumeData + 4, SysMemUserForUser.devkitVersion);
+            memory.sw(resumeData + 52, gameInfo);
+            memory.sw(wakeupCondition, DEFAULT_WAKEUP_CONDITION);
+            memory.getPointerStream(name, 6)!.writeStringz('query');
+
+            const interruptFlags = interruptManager.suspend();
+            try {
+                const status = events.sceKernelSysEventDispatch(worker.state, SUSPEND_EVENTS, SUSPEND_QUERY, name, payload, result, 1, stoppedAt);
+                const approved = status >= 0;
+                events.sceKernelSysEventDispatch(worker.state, SUSPEND_EVENTS, approved ? SUSPEND_START : SUSPEND_CANCELED,
+                    name, payload, 0, 0, 0);
+                return approved;
+            } finally {
+                interruptManager.resume(interruptFlags);
+            }
+        } finally {
+            worker.delete();
+        }
     }
 
     private suspendCallbacksPending() {

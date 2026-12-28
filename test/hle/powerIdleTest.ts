@@ -1,3 +1,4 @@
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
@@ -9,6 +10,107 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`honors a guest system event handler's suspend veto on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const owner = threadManager.create('Suspend veto owner', 0, 0x20, 0x2000);
+                const waiter = threadManager.create('Suspend request waiter', 0, 0x21, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, context, owner.state);
+                const waitingCall = syscallFixture(interpreted, context, waiter.state).call;
+                const power = (nid: number) => call('scePower', nid);
+                const callback = 0x08830000, handler = callback + 0x100, log = handler + 0x40;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'lw r9, 4(r28)',
+                    'sw r4, 0(r9)',
+                    'lw r10, 0(r5)',
+                    'sw r10, 4(r9)',
+                    'sw r6, 8(r9)',
+                    'sltu r10, r0, r7',
+                    'sw r10, 12(r9)',
+                    'lw r10, 0(r6)',
+                    'sw r10, 16(r9)',
+                    'lw r10, 16(r6)',
+                    'lw r10, 0(r10)',
+                    'sw r10, 20(r9)',
+                    'lw r10, 20(r6)',
+                    'lw r11, 0(r10)',
+                    'sw r11, 24(r9)',
+                    'lw r10, 52(r10)',
+                    'lw r10, 0(r10)',
+                    'sw r10, 28(r9)',
+                    'addiu r9, r9, 32',
+                    'sw r9, 4(r28)',
+                    'lw r2, 0(r28)',
+                    'jr r31',
+                    'nop',
+                ]);
+                state.GP = log;
+                memory.sw(handler, 0x40);
+                memory.sw(handler + 8, 0xff00);
+                memory.sw(handler + 12, callback);
+                memory.sw(log, -1);
+                memory.sw(log + 4, log + 8);
+                assert.equal(call('sceSysEventForKernel', 0xCD9E4BB5, handler), 0);
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                };
+                const expectQueryEvents = (index: number, decision: number) => {
+                    const query = log + 8 + index * 32, outcome = query + 32;
+                    assert.equal(memory.lwu(log + 4), outcome + 32);
+                    assert.equal(memory.lwu(query + 8), memory.lwu(outcome + 8));
+                    for (const [address, event, result] of [[query, 0x100, 1], [outcome, decision, 0]]) {
+                        assert.equal(memory.lwu(address), event);
+                        assert.equal(memory.lwu(address + 4), 0x72657571); // "quer"
+                        assert.ok(memory.lwu(address + 8) !== 0);
+                        assert.equal(memory.lwu(address + 12), result);
+                        assert.equal(memory.lwu(address + 16), 64);
+                        assert.equal(memory.lwu(address + 20), 8);
+                        assert.equal(memory.lwu(address + 24), 128);
+                        assert.equal(memory.lwu(address + 28), 220);
+                    }
+                };
+
+                assert.equal(power(0xAC32C9CC), 0);
+                waitingCall('scePower', 0x3951AF53);
+                assert.ok(waiter.waitingPromise);
+                advance(20_000);
+                expectQueryEvents(0, 0x101);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                advance(20_000);
+                assert.equal(emulator.isPowerSuspended, false);
+
+                emulator.pressPowerSwitch();
+                advance(160_000);
+                advance(20_000);
+                expectQueryEvents(2, 0x101);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(power(0x0074EF9B), 0);
+
+                memory.sw(log, 0);
+                assert.equal(power(0xAC32C9CC), 0);
+                advance(20_000);
+                expectQueryEvents(4, 0x102);
+                advance(20_000);
+                assert.equal(emulator.isPowerSuspended, true);
+                emulator.pressPowerSwitch();
+                advance(20_000);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(power(0x7FA406DD), 0);
+                assert.equal(power(0x0074EF9B), 1);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`suspends and wakes the PSP through live power imports on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

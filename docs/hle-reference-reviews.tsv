@@ -211,7 +211,7 @@ scePower	0x04B7766E	Partial local behavior	Registered callbacks receive battery 
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0x3951AF53	Verified local behavior	A guest waiting for a software suspend resumes after the resumption phase completes. Both firmware libraries use the same wait queue.
 scePower	0x7FA406DD	Verified local behavior	The guest queries real queued software and physical-switch suspend requests and observes their completion after wake.
-scePower	0xAC32C9CC	Partial local behavior	Software suspend waits for locks and callbacks, runs kernel handlers, and pauses the guest scheduler and system clock until a virtual switch or RTC alarm wakes it. Full firmware system-event phases and veto handlers remain pending.
+scePower	0xAC32C9CC	Partial local behavior	Software suspend waits for locks and callbacks, honors kernel system-event query vetoes, and pauses the guest scheduler and system clock until a virtual switch or RTC alarm wakes it. Later system-event phases and init PARAM.SFO data remain pending.
 scePower	0xB4432BC8	Partial local behavior	The status export returns the Syscon AC bit or the USB charging enum according to the simulated power source. Charging prohibition and battery-detection states remain unverified.
 scePower	0xCA3D34C1	Verified local behavior	User unlock returns the remaining shared user count and allows a deferred suspend when both lock classes reach zero.
 scePower	0xD6D016EF	Verified local behavior	User power locks share a nested count with sceSuspendForUser. Guests defer suspend while locked and wait for wake when locking during the suspend preparation phase.
