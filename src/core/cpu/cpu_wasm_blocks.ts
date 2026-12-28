@@ -990,6 +990,67 @@ class BlockEmitter {
         return code;
     }
 
+    private writeVectorDots(code: number[], output: readonly number[], firstResult: number, fallback: number[]) {
+        // Check all lanes before modifying any operand. Exceptional results
+        // must be recomputed from the original registers.
+        for (let lane = 0; lane < output.length; lane++) {
+            code.push(...get(firstResult + lane), ...normalDotResult);
+            if (lane) code.push(Op.And);
+        }
+        code.push(Op.If, voidType);
+        for (let lane = 0; lane < output.length; lane++) {
+            code.push(...this.write(vfpuBase + output[lane], [...get(firstResult + lane), Op.F32DemoteF64], Op.F32Store));
+        }
+        code.push(Op.Else, ...fallback, Op.End);
+        return code;
+    }
+
+    private vectorCross(di: DecodedInstruction, fallback: number[]) {
+        const {VD, VS, VT} = di.instruction;
+        const size = VectorSize.Triple;
+        const output = getVectorRegs(VD, size), s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const firstResult = this.firstFloatLocal;
+        this.floatLocals = Math.max(this.floatLocals, size);
+        const operand = (reg: number, lane: number) => {
+            const written = output.indexOf(reg);
+            // Later lanes are written first. An overlapping operand sees the
+            // rounded f32 value of that lane, with denormals flushed.
+            if (written <= lane) return this.vectorOperand(reg);
+            return [...this.floatFromVectorBits([...get(firstResult + written), Op.F32DemoteF64, Op.I32ReinterpretF32], false),
+                Op.F64PromoteF32];
+        };
+        const code: number[] = [];
+        for (let lane = size - 1; lane >= 0; lane--) {
+            const a = (lane + 1) % size, b = (lane + 2) % size;
+            code.push(...operand(s[a], lane), ...operand(t[b], lane), Op.F64Mul,
+                ...operand(s[b], lane), ...operand(t[a], lane), Op.F64Mul, Op.F64Sub, ...put(firstResult + lane));
+        }
+        return this.writeVectorDots(code, output, firstResult, fallback);
+    }
+
+    private vectorQuaternion(di: DecodedInstruction, fallback: number[]) {
+        const {VD, VS, VT} = di.instruction;
+        const size = VectorSize.Quad;
+        const firstSource = this.firstFloatLocal, firstTarget = firstSource + size, firstResult = firstTarget + size;
+        this.floatLocals = Math.max(this.floatLocals, size * 3);
+        const code: number[] = [];
+        for (const [vector, first] of [[VS, firstSource], [VT, firstTarget]]) {
+            getVectorRegs(vector, size).forEach((reg, lane) => code.push(...this.vectorOperand(reg), ...put(first + lane)));
+        }
+        // Each row is a permutation of the target with one-based signed lanes.
+        const targetLanes = [[4, 3, -2, 1], [-3, 4, 1, 2], [2, -1, 4, 3], [-1, -2, -3, 4]];
+        targetLanes.forEach((row, result) => {
+            row.forEach((target, lane) => {
+                code.push(...get(firstSource + lane), ...get(firstTarget + Math.abs(target) - 1));
+                if (target < 0) code.push(Op.F64Neg);
+                code.push(Op.F64Mul);
+                if (lane) code.push(Op.F64Add);
+            });
+            code.push(...put(firstResult + result));
+        });
+        return this.writeVectorDots(code, getVectorRegs(VD, size), firstResult, fallback);
+    }
+
     private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize, columns = 1) {
         const {VD, VS, VT} = di.instruction;
         const matrix = getMatrixRegs(VS, size);
@@ -1143,6 +1204,11 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                case 'vcrsp.t': case 'vqmul': {
+                    if (op === 'vqmul' && di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
+                    fast = op === 'vcrsp.t' ? this.vectorCross(di, fallback) : this.vectorQuaternion(di, fallback);
+                    break;
+                }
                 case 'vtfm3': case 'vtfm4': {
                     const size = op === 'vtfm3' ? VectorSize.Triple : VectorSize.Quad;
                     if (di.instruction.ONE_TWO !== size) return fallback;

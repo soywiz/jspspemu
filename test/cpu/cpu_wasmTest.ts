@@ -1740,6 +1740,59 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    for (const [operation, opcode, source, target, size] of [
+        ['cross product', 0xf2848000, 0, 4, VectorSize.Triple],
+        ['quaternion product', 0xf2858484, 4, 5, VectorSize.Quad],
+    ] as const) {
+        it(`executes overlapping ${operation} in Wasm and preserves exceptional VFPU results`, async () => {
+            const words = [0x03e00008, opcode]; // The vector instruction is in the return delay slot.
+            const {state} = setup(words);
+            const helper = size === VectorSize.Triple ? 'vfpuCross' : 'vfpuQuaternionMultiply';
+            const original = Object.getPrototypeOf(state)[helper];
+            const reset = (input: string) => {
+                state.setPC(entry);
+                state.eatPrefixes();
+                state.vfpr_i.fill(0);
+                getVectorRegs(source, size).forEach((reg, i) => { state.vfpr[reg] = [2, 3, 7, 5][i]; });
+                getVectorRegs(target, size).forEach((reg, i) => { state.vfpr[reg] = [11, 13, 17, 19][i]; });
+                if (input === 'prefixed') {
+                    state.setVpfxs(0x1b);
+                    state.setVpfxd(0x101);
+                } else if (input === 'denormal') {
+                    state.vfpr_i[getVectorRegs(source, size)[0]] = 0x80000002;
+                } else if (input === 'nonfinite') {
+                    state.vfpr_i[getVectorRegs(source, size)[0]] = 0x7f800000;
+                } else if (input === 'cancellation') {
+                    getVectorRegs(source, size).forEach((reg, i) => { state.vfpr[reg] = i === 3 ? -1 : 1; });
+                    getVectorRegs(target, size).forEach(reg => { state.vfpr[reg] = 1; });
+                } else if (input === 'underflow') {
+                    for (const reg of [...getVectorRegs(source, size), ...getVectorRegs(target, size)]) {
+                        state.vfpr[reg] *= 2 ** -80;
+                    }
+                } else if (input === 'zero') {
+                    state.vfpr_i.fill(0);
+                }
+            };
+            const snapshot = () => [state.PC, state.nPC, ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+            state.config.backend = 'wasm';
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            for (const input of ['normal', 'denormal', 'prefixed', 'nonfinite', 'cancellation', 'underflow', 'zero']) {
+                reset(input);
+                for (const _ of words) interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset(input);
+                let calls = 0;
+                Object_definePropertyTemporarilly(state, helper, {
+                    configurable: true, value: (...args: number[]) => { calls++; original.apply(state, args); },
+                }, () => assert.ok(blocks.execute(state, words.length)));
+                assert.equal(snapshot(), expected);
+                assert.equal(calls, input === 'normal' || input === 'denormal' ? 0 : 1);
+            }
+        });
+    }
+
     it('links prefixed vertex conversion, constants and an overlapping quaternion product', async () => {
         const words = [
             0xdc00001b, // vpfxs [w, z, y, x]
