@@ -76,15 +76,15 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(inet(0xD10A1A7A, listener, 4), 0);
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
                 const template = http(0x9B1F1F36, 0, 1, 0);
-                const makeRequest = (hostname: string) => {
-                    clientFixture.memory.getPointerStream(base, 256)!.writeStringz(`http://${hostname}:8080/hello`);
-                    const connection = http(0xCDF8ECB9, template, base, 0);
+                const makeRequest = (hostname: string, path = '/hello', existing?: number) => {
+                    clientFixture.memory.getPointerStream(base, 256)!.writeStringz(`http://${hostname}:8080${path}`);
+                    const connection = existing ?? http(0xCDF8ECB9, template, base, 1);
                     const request = http(0xB509B09E, connection, 0, base, 0, 0, 0);
                     assert.ok(request >= 0x02000001 && request < 0x03000000);
-                    return request;
+                    return {connection, request};
                 };
 
-                const request = makeRequest('guest.psp.test');
+                const {connection, request} = makeRequest('guest.psp.test');
                 http(0xBB70706F, request, 0, 0);
                 inet(0xDB094E1B, listener, 0, 0);
                 const peer = await settle(hostThread);
@@ -102,9 +102,21 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(await settle(clientThread), 3);
                 assert.equal(clientFixture.memory.getPointerStream(buffer, 3)!.readString(3), 'PSP');
                 assert.equal(http(0xA5512E01, request), 0);
+
+                const {request: reused} = makeRequest('guest.psp.test', '/reused', connection);
+                http(0xBB70706F, reused, 0, 0);
+                inet(0xCDA85C99, peer, buffer, 1024, 0);
+                const reusedBytes = await settle(hostThread);
+                assert.ok(hostFixture.memory.getPointerStream(buffer, reusedBytes)!.readString(reusedBytes).startsWith('GET /reused HTTP/1.1\r\n'));
+                const close = 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n';
+                hostFixture.memory.getPointerStream(buffer, close.length)!.writeString(close);
+                assert.equal(inet(0x7AA671BC, peer, buffer, close.length, 0), close.length);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(http(0xA5512E01, reused), 0);
+                assert.equal(http(0x5152773B, connection), 0);
                 assert.equal(inet(0x8D7284EA, peer), 0);
 
-                const outside = makeRequest('outside.psp.test');
+                const {request: outside} = makeRequest('outside.psp.test');
                 http(0xBB70706F, outside, 0, 0);
                 assert.equal(await settle(clientThread), Errors.ERROR_HTTP_NETWORK);
                 assert.equal(requests.join(','), 'guest.psp.test,outside.psp.test');

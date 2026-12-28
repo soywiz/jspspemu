@@ -16,6 +16,7 @@ export interface HttpResponse {
     headers: Uint8Array;
     contentLength?: number;
     location?: string;
+    persistent: boolean;
     mode: 'complete' | 'fixed' | 'close' | 'chunked';
     remaining: number;
     chunkEndPending: boolean;
@@ -64,7 +65,8 @@ export async function readHttpResponse(input: HttpInput, head: boolean, receive:
     for (let interim = 0; interim < 10; interim++) {
         const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive);
         const [statusLine, ...lines] = text(raw.subarray(0, raw.length - 4)).split('\r\n');
-        const status = Number(/^HTTP\/1\.[01] ([1-5]\d\d)(?: [^\r\n]*)?$/.exec(statusLine)?.[1]);
+        const statusParts = /^HTTP\/1\.([01]) ([1-5]\d\d)(?: [^\r\n]*)?$/.exec(statusLine);
+        const status = Number(statusParts?.[2]);
         if (!status || status === 101) throw Errors.ERROR_HTTP_BAD_RESPONSE;
         if (status < 200) continue;
 
@@ -93,9 +95,12 @@ export async function readHttpResponse(input: HttpInput, head: boolean, receive:
             }
         }
         const bodyless = head || status === 204 || status === 304;
+        const mode = bodyless || contentLength === 0 ? 'complete' : coding ? 'chunked' : lengths ? 'fixed' : 'close';
+        const connection = fields.get('connection')?.flatMap(value => value.toLowerCase().split(',').map(token => token.trim())) ?? [];
+        const persistent = mode !== 'close' && !connection.includes('close') &&
+            (statusParts?.[1] === '1' || connection.includes('keep-alive'));
         return {
-            status, headers: raw, contentLength, location: fields.get('location')?.[0],
-            mode: bodyless || contentLength === 0 ? 'complete' : coding ? 'chunked' : lengths ? 'fixed' : 'close',
+            status, headers: raw, contentLength, location: fields.get('location')?.[0], mode, persistent,
             remaining: contentLength ?? 0, chunkEndPending: false,
         };
     }

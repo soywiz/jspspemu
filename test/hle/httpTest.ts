@@ -46,9 +46,9 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
                 const template = http(0x9B1F1F36, 0, 1, 0);
                 const connection = http(0xCDF8ECB9, template, url, 0);
-                const createRequest = (target: string, method = 0, length = 0) => {
+                const createRequest = (target: string, method = 0, length = 0, parent = connection) => {
                     memory.getPointerStream(path, 256)!.writeStringz(target);
-                    const id = http(0x47347B50, connection, method, path, 0, length, 0);
+                    const id = http(0x47347B50, parent, method, path, 0, length, 0);
                     assert.ok(id >= 0x02000001 && id < 0x03000000);
                     return id;
                 };
@@ -191,6 +191,99 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(await settle(client), Errors.ERROR_HTTP_TIMEOUT);
                 assert.equal(http(0xA5512E01, timedOut), 0);
                 assert.equal(inet(0x8D7284EA, stalledPeer), 0);
+
+                assert.equal(http(0x1F0FC3E3, connection, 0), 0);
+                assert.equal(http(0x78A0D3EC, connection), 0);
+                const first = createRequest('/persistent');
+                http(0xBB70706F, first, 0, 0);
+                const persistentPeer = await accept();
+                assert.ok((await receive(persistentPeer)).includes('\r\nConnection: keep-alive\r\n'));
+                reply(persistentPeer, 'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nPSP');
+                assert.equal(await settle(client), 0);
+
+                const overlapping = createRequest('/while-body-unread');
+                http(0xBB70706F, overlapping, 0, 0);
+                const otherPeer = await accept();
+                assert.ok(otherPeer !== persistentPeer);
+                assert.ok((await receive(otherPeer)).startsWith('GET /while-body-unread HTTP/1.1\r\n'));
+                reply(otherPeer, 'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, overlapping), 0);
+                assert.equal(inet(0x8D7284EA, otherPeer), 0);
+
+                http(0xEDEEB999, first, output, 6);
+                assert.equal(await settle(client), 3);
+                assert.equal(http(0xA5512E01, first), 0);
+                const reused = createRequest('/reused');
+                http(0xBB70706F, reused, 0, 0);
+                assert.ok((await receive(persistentPeer)).startsWith('GET /reused HTTP/1.1\r\n'));
+                reply(persistentPeer, 'HTTP/1.1 204 No Content\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, reused), 0);
+                assert.equal(inet(0x8D7284EA, persistentPeer), 0);
+
+                const disconnected = createRequest('/after-idle-close');
+                http(0xBB70706F, disconnected, 0, 0);
+                const recurringPeer = await accept();
+                assert.ok((await receive(recurringPeer)).startsWith('GET /after-idle-close HTTP/1.1\r\n'));
+                reply(recurringPeer, 'HTTP/1.1 204 No Content\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, disconnected), 0);
+
+                const retry = createRequest('/retry-get');
+                http(0xBB70706F, retry, 0, 0);
+                assert.ok((await receive(recurringPeer)).startsWith('GET /retry-get HTTP/1.1\r\n'));
+                assert.equal(inet(0x8D7284EA, recurringPeer), 0);
+                const replacement = await accept();
+                assert.ok((await receive(replacement)).startsWith('GET /retry-get HTTP/1.1\r\n'));
+                reply(replacement, 'HTTP/1.1 204 No Content\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, retry), 0);
+
+                const unsafe = createRequest('/submit-once', 1);
+                http(0xBB70706F, unsafe, 0, 0);
+                assert.ok((await receive(replacement)).startsWith('POST /submit-once HTTP/1.1\r\n'));
+                assert.equal(inet(0x805502DD, replacement), 0);
+                assert.equal(await settle(client), Errors.ERROR_HTTP_NETWORK);
+                assert.equal(http(0xD081EC8F, unsafe, output), 0);
+                assert.equal(memory.lwu(output), 104);
+                assert.equal(http(0xA5512E01, unsafe), 0);
+
+                const last = createRequest('/before-disable');
+                http(0xBB70706F, last, 0, 0);
+                const idlePeer = await accept();
+                assert.ok((await receive(idlePeer)).includes('\r\nConnection: keep-alive\r\n'));
+                reply(idlePeer, 'HTTP/1.1 204 No Content\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, last), 0);
+                assert.equal(http(0xC7EF2559, connection), 0);
+                inet(0xCDA85C99, idlePeer, serverBuffer, 6, 0);
+                assert.equal(await settle(server), 0);
+                assert.equal(inet(0x8D7284EA, idlePeer), 0);
+                assert.equal(http(0x78A0D3EC, 0), Errors.ERROR_HTTP_INVALID_ID);
+
+                const template10 = http(0x9B1F1F36, 0, 0, 0);
+                assert.equal(http(0x78A0D3EC, template10), 0);
+                const connection10 = http(0xCDF8ECB9, template10, url, 0);
+                const first10 = createRequest('/http10', 0, 0, connection10);
+                http(0xBB70706F, first10, 0, 0);
+                const peer10 = await accept();
+                const headers10 = await receive(peer10);
+                assert.ok(headers10.startsWith('GET /http10 HTTP/1.0\r\n'));
+                assert.ok(headers10.includes('\r\nConnection: keep-alive\r\n'));
+                reply(peer10, 'HTTP/1.0 200 OK\r\nConnection: Keep-Alive\r\nContent-Length: 0\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, first10), 0);
+                const reused10 = createRequest('/http10-reused', 0, 0, connection10);
+                http(0xBB70706F, reused10, 0, 0);
+                assert.ok((await receive(peer10)).startsWith('GET /http10-reused HTTP/1.0\r\n'));
+                reply(peer10, 'HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n');
+                assert.equal(await settle(client), 0);
+                assert.equal(http(0xA5512E01, reused10), 0);
+                inet(0xCDA85C99, peer10, serverBuffer, 6, 0);
+                assert.equal(await settle(server), 0);
+                assert.equal(inet(0x8D7284EA, peer10), 0);
+                assert.equal(http(0x5152773B, connection10), 0);
                 assert.equal(http(0x5152773B, connection), 0);
                 assert.equal(http(0xD1C8945E), 0);
             } finally {

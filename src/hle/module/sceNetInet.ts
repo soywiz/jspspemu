@@ -335,9 +335,21 @@ export class sceNetInet {
         const id = this.sceNetInetSocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, thread);
         const socket = this.sockets.get(id);
         if (!socket) return;
-        socket.sendTimeout = sendTimeout;
-        socket.receiveTimeout = receiveTimeout;
-        return {id, socket};
+        const client = {id, socket};
+        this.setTcpClientTimeouts(client, sendTimeout, receiveTimeout);
+        return client;
+    }
+
+    setTcpClientTimeouts(client: InetTcpClient, sendTimeout: number, receiveTimeout: number) {
+        client.socket.sendTimeout = sendTimeout;
+        client.socket.receiveTimeout = receiveTimeout;
+    }
+
+    isTcpClientIdle(client: InetTcpClient) {
+        const {id, socket} = client;
+        const endpoint = socket.endpoint;
+        return this.sockets.get(id) === socket && !!endpoint && endpoint.sendOpen && endpoint.receiveOpen &&
+            !endpoint.endOfStream && !endpoint.reset && endpoint.buffered === 0 && this.writableBytes(socket, endpoint) >= 0;
     }
 
     connectTcpClient(client: InetTcpClient, ip: number, port: number, timeout: number, thread: Thread) {

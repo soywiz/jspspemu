@@ -37,6 +37,7 @@ interface HttpSettings {
 
 interface HttpTemplate extends HttpSettings {
     kind: HttpKind.Template;
+    keepAlive?: boolean;
     redirect?: boolean;
 }
 
@@ -54,10 +55,12 @@ interface HttpRequest extends HttpSettings {
     method: number;
     contentLength: Integer64;
     socket?: InetTcpClient;
+    reusableOrigin?: string;
     response?: HttpResponse;
     input?: HttpInput;
     headerBlock?: number;
     error?: number;
+    networkErrno?: number;
 }
 
 type HttpObject = HttpTemplate | HttpConnection | HttpRequest;
@@ -66,6 +69,22 @@ type SocketResult = number | WaitingThreadInfo<number>;
 interface HttpOperation {
     error?: number;
     cancelLookup?: () => void;
+    networkErrno?: number;
+}
+
+interface HttpExchange {
+    request: HttpRequest;
+    inet: sceNetInet;
+    thread: Thread;
+    operation: HttpOperation;
+}
+
+interface HttpMessage {
+    url: URL;
+    method: number;
+    payload?: Uint8Array;
+    keepAlive: boolean;
+    includePrivateHeaders: boolean;
 }
 
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
@@ -74,6 +93,7 @@ const operations = new WeakMap<HttpRequest, HttpOperation>();
 export class sceHttp {
     private initialized = false;
     private readonly objects = new Map<number, HttpObject>();
+    private idleSockets?: Map<number, {origin: string; client: InetTcpClient}>;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -94,6 +114,7 @@ export class sceHttp {
         for (const object of this.objects.values()) {
             if (object.kind === HttpKind.Request) this.disposeRequest(object);
         }
+        for (const connectionId of this.idleSockets?.keys() ?? []) this.closeIdleSocket(connectionId);
         this.objects.clear();
         this.initialized = false;
     }
@@ -132,7 +153,10 @@ export class sceHttp {
 
     private createConnection(template: HttpTemplate, url: URL | undefined, keepAlive: number) {
         if (!url) return Errors.ERROR_HTTP_INVALID_URL;
-        return this.allocate({...template, kind: HttpKind.Connection, headers: new Map(template.headers), url: url.href, keepAlive: keepAlive !== 0});
+        return this.allocate({
+            ...template, kind: HttpKind.Connection, headers: new Map(template.headers), url: url.href,
+            keepAlive: template.keepAlive ?? (keepAlive !== 0),
+        });
     }
 
     @nativeFunction(0x5152773B, 150)
@@ -141,6 +165,7 @@ export class sceHttp {
         for (const object of this.objects.values()) {
             if (object.kind === HttpKind.Request && object.connectionId === id) return Errors.ERROR_HTTP_CONNECTION_HAS_REQUESTS;
         }
+        this.closeIdleSocket(id);
         this.objects.delete(id);
         return 0;
     }
@@ -187,6 +212,20 @@ export class sceHttp {
         return 0;
     }
 
+    @nativeFunction(0x78A0D3EC, 150)
+    @I32 sceHttpEnableKeepAlive(@I32 id: number) { return this.setKeepAlive(id, true); }
+
+    @nativeFunction(0xC7EF2559, 150)
+    @I32 sceHttpDisableKeepAlive(@I32 id: number) { return this.setKeepAlive(id, false); }
+
+    private setKeepAlive(id: number, enabled: boolean) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        object.keepAlive = enabled;
+        if (!enabled) this.closeIdleSocket(id);
+        return 0;
+    }
+
     @nativeFunction(0xC10B6BD9, 150)
     @I32 sceHttpAbortRequest(@I32 id: number) {
         const request = this.objects.get(id);
@@ -199,7 +238,34 @@ export class sceHttp {
     private closeSocket(request: HttpRequest, reset: boolean) {
         const socket = request.socket;
         request.socket = undefined;
+        request.reusableOrigin = undefined;
         if (socket) this.context.netManager?.inet?.closeTcpClient(socket, reset);
+    }
+
+    private takeIdleSocket(connectionId: number) {
+        const idle = this.idleSockets?.get(connectionId);
+        this.idleSockets?.delete(connectionId);
+        return idle;
+    }
+
+    private closeIdleSocket(connectionId: number) {
+        const idle = this.takeIdleSocket(connectionId);
+        if (idle) this.context.netManager?.inet?.closeTcpClient(idle.client, false);
+    }
+
+    private finishResponse(request: HttpRequest, response: HttpResponse, input: HttpInput) {
+        const {socket, reusableOrigin, connectionId} = request;
+        const connection = this.objects.get(connectionId);
+        const inet = this.context.netManager?.inet;
+        if (!socket || !reusableOrigin || connection?.kind !== HttpKind.Connection || !connection.keepAlive ||
+            !response.persistent || input.eof || input.pending.length || !inet?.isTcpClientIdle(socket)) {
+            this.closeSocket(request, false);
+            return;
+        }
+        request.socket = undefined;
+        request.reusableOrigin = undefined;
+        this.closeIdleSocket(connectionId);
+        (this.idleSockets ??= new Map()).set(connectionId, {origin: reusableOrigin, client: socket});
     }
 
     private cancel(request: HttpRequest) {
@@ -285,6 +351,9 @@ export class sceHttp {
         if (!methods[request.method]) return Errors.ERROR_HTTP_UNKNOWN_METHOD;
         if (size > (body?.available ?? 0) || request.contentLength.isNegative()) return Errors.ERROR_HTTP_INVALID_PARAMETER;
         if (![...request.headers.values()].every(values => values.every(validFieldValue))) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const connection = this.objects.get(request.connectionId);
+        if (connection?.kind !== HttpKind.Connection) return Errors.ERROR_HTTP_INVALID_ID;
+        request.networkErrno = undefined;
 
         const url = new URL(request.url);
         const network = this.context.netManager;
@@ -299,8 +368,16 @@ export class sceHttp {
         if (url.protocol === 'https:') return Errors.ERROR_HTTP_SSL;
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const payload = size ? body!.slice().readBytes(size).slice() : undefined;
-        const connection = this.objects.get(request.connectionId) as HttpConnection;
-        return this.waitForIo(request, inet, operation => this.exchange(request, Boolean(connection?.redirect), url, payload, inet, thread, operation));
+        return this.waitForIo(request, inet, operation => this.exchange({request, inet, thread, operation}, connection, url, payload));
+    }
+
+    @nativeFunction(0xD081EC8F, 150)
+    @I32 sceHttpGetNetworkErrno(@I32 id: number, @PTR output: Stream | null) {
+        const request = this.objects.get(id);
+        if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        if (!output || output.available < 4) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        output.writeUInt32(request.networkErrno ?? 0);
+        return 0;
     }
 
     @nativeFunction(0x4CC7D78F, 150)
@@ -359,7 +436,7 @@ export class sceHttp {
         return this.waitForIo(request, inet, async operation => {
             const bytes = await readHttpBody(response, request.input!, size, () => this.receive(request, inet, thread, operation));
             if (operation.error !== undefined) throw operation.error;
-            if (response.mode === 'complete') this.closeSocket(request, false);
+            if (response.mode === 'complete') this.finishResponse(request, response, request.input!);
             output!.writeBytes(bytes);
             return bytes.length;
         });
@@ -379,39 +456,48 @@ export class sceHttp {
             if (request.response) request.error = result;
             this.closeSocket(request, true);
             return result;
-        }).finally(() => operations.delete(request));
+        }).finally(() => {
+            request.networkErrno = operation.networkErrno;
+            operations.delete(request);
+        });
         // The HTTP call parks on the Inet wait owner, so socket completion can advance the exchange without waking the guest early.
         return new WaitingThreadInfo('sceHttp', inet, completion, AcceptCallbacks.NO, Compensate.NO, () => this.cancel(request));
     }
 
-    private async exchange(request: HttpRequest, redirect: boolean, initialUrl: URL, payload: Uint8Array | undefined,
-                           inet: sceNetInet, thread: Thread, operation: HttpOperation) {
+    private async exchange(exchange: HttpExchange, connection: HttpConnection, initialUrl: URL, payload: Uint8Array | undefined) {
+        const {request, inet, operation} = exchange;
         let url = initialUrl;
         let method = request.method;
         let includePrivateHeaders = true;
         for (let hop = 0; hop <= maxRedirects; hop++) {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
-            const ip = await this.resolveHost(request, url.hostname, thread, operation);
+            const message = {url, method, payload, keepAlive: connection.keepAlive, includePrivateHeaders};
+            const idle = this.takeIdleSocket(request.connectionId);
+            let client: InetTcpClient | undefined;
+            if (idle) {
+                if (message.keepAlive && idle.origin === url.origin && inet.isTcpClientIdle(idle.client)) client = idle.client;
+                else inet.closeTcpClient(idle.client, false);
+            }
+            let result;
+            try {
+                result = await this.sendMessage(exchange, message, client);
+            } catch (error) {
+                // GET and HEAD may retry once when a cached connection has gone away before the response.
+                if (!client || method === 1 || error !== Errors.ERROR_HTTP_NETWORK || operation.error !== undefined) throw error;
+                this.closeSocket(request, true);
+                operation.networkErrno = undefined;
+                result = await this.sendMessage(exchange, message);
+            }
+            const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
-            const client = inet.openTcpClient(thread, request.sendTimeout || defaultSendTimeout, request.recvTimeout || defaultReceiveTimeout);
-            if (!client) throw Errors.ERROR_HTTP_NETWORK;
-            request.socket = client;
-            const timeout = request.connectTimeout || defaultConnectTimeout;
-            const deadline = thread.manager.clock.microseconds + timeout;
-            await this.socketResult(inet.connectTcpClient(client, ip, Number(url.port) || 80, timeout, thread), inet, thread, operation, deadline);
-            await this.send(client, Stream.fromUint8Array(encodeRequest(request, url, method, payload?.length ?? 0, includePrivateHeaders)), inet, thread, operation);
-            if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
-
-            const input: HttpInput = {pending: new Uint8Array(0), eof: false};
-            const response = await readHttpResponse(input, method === 2, () => this.receive(request, inet, thread, operation));
-            if (operation.error !== undefined) throw operation.error;
-            if (!redirect || !redirectStatuses.has(response.status) || !response.location) {
+            if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
                 request.input = input;
                 request.response = response;
-                if (response.mode === 'complete') this.closeSocket(request, false);
+                if (response.mode === 'complete') this.finishResponse(request, response, input);
                 return 0;
             }
-            this.closeSocket(request, false);
+            if (response.mode === 'complete') this.finishResponse(request, response, input);
+            else this.closeSocket(request, false);
             const next = parseHttpUrl(response.location, url.href);
             if (!next) throw Errors.ERROR_HTTP_INVALID_URL;
             if (next.origin !== url.origin) includePrivateHeaders = false;
@@ -422,6 +508,46 @@ export class sceHttp {
             url = next;
         }
         throw Errors.ERROR_HTTP_BAD_RESPONSE;
+    }
+
+    private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient) {
+        const {url, method, payload, keepAlive} = message;
+        const sendTimeout = request.sendTimeout || defaultSendTimeout;
+        const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
+        request.reusableOrigin = keepAlive ? url.origin : undefined;
+        if (client) {
+            request.socket = client;
+            inet.setTcpClientTimeouts(client, sendTimeout, receiveTimeout);
+        } else {
+            const ip = await this.resolveHost(request, url.hostname, thread, operation);
+            if (operation.error !== undefined) throw operation.error;
+            client = inet.openTcpClient(thread, sendTimeout, receiveTimeout);
+            if (!client) {
+                operation.networkErrno = inet.sceNetInetGetErrno(thread);
+                throw Errors.ERROR_HTTP_NETWORK;
+            }
+            request.socket = client;
+            const timeout = request.connectTimeout || defaultConnectTimeout;
+            const deadline = thread.manager.clock.microseconds + timeout;
+            await this.socketResult(inet.connectTcpClient(client, ip, url.port ? Number(url.port) : 80, timeout, thread),
+                inet, thread, operation, deadline);
+        }
+        await this.send(client, Stream.fromUint8Array(encodeRequest(request, message)), inet, thread, operation);
+        if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
+
+        const input: HttpInput = {pending: new Uint8Array(0), eof: false};
+        let receivedBytes = false;
+        try {
+            const response = await readHttpResponse(input, method === 2, async () => {
+                const bytes = await this.receive(request, inet, thread, operation);
+                receivedBytes ||= bytes.length > 0;
+                return bytes;
+            });
+            return {response, input};
+        } catch (error) {
+            if (error === Errors.ERROR_HTTP_BAD_RESPONSE && !receivedBytes && input.eof) throw Errors.ERROR_HTTP_NETWORK;
+            throw error;
+        }
     }
 
     private async resolveHost(request: HttpRequest, hostname: string, thread: Thread, operation: HttpOperation) {
@@ -481,6 +607,7 @@ export class sceHttp {
         const value = typeof result === 'number' ? result : await result.promise;
         if (operation.error !== undefined) throw operation.error;
         if (value < 0) {
+            operation.networkErrno = inet.sceNetInetGetErrno(thread);
             const timeout = inet.tcpClientTimedOut(thread) || thread.manager.clock.microseconds >= deadline;
             throw timeout ? Errors.ERROR_HTTP_TIMEOUT : Errors.ERROR_HTTP_NETWORK;
         }
@@ -518,13 +645,15 @@ function validFieldValue(value: string) { return !/[\x00-\x08\x0a-\x1f\x7f\u0100
 
 function canWait(thread: Thread) { return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled; }
 
-function encodeRequest(request: HttpRequest, url: URL, method: number, size: number, includePrivateHeaders: boolean) {
+function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders}: HttpMessage) {
     const version = request.version === 0 ? '1.0' : '1.1';
-    let header = `${methods[method]} ${url.pathname}${url.search} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: close\r\n`;
+    const connection = keepAlive ? 'keep-alive' : 'close';
+    let header = `${methods[method]} ${url.pathname}${url.search} HTTP/${version}\r\nHost: ${url.host}\r\nConnection: ${connection}\r\n`;
     for (const [name, values] of request.headers) {
         if (reservedHeaders.has(name) || (!includePrivateHeaders && privateHeaders.has(name))) continue;
         for (const value of values) header += `${name}: ${value}\r\n`;
     }
+    const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';
     return Uint8Array.from(header, char => char.charCodeAt(0));
