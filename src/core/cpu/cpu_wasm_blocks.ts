@@ -18,7 +18,8 @@ const pendingComparePc = sourceLatch + 4;
 const previousVectorCondition = pendingComparePc + 1;
 const useVramStores = previousVectorCondition + 1;
 const vramWriteStart = useVramStores + 1, vramWriteEnd = vramWriteStart + 1;
-const scratchWords = vramWriteEnd + 1;
+const pendingSyscall = vramWriteEnd + 1;
+const scratchWords = pendingSyscall + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 2048;
@@ -184,6 +185,7 @@ interface Block {
     count: number;
     targets: number[];
     code: number[];
+    syscall: boolean;
 }
 
 // Older engines can still dispatch every branch through the shared table.
@@ -214,8 +216,10 @@ function linkBlock(block: Block, blocks: Block[], local: Map<number, number>) {
         const direct = index !== undefined && blocks[index].owner === owner;
         // Local 3 holds the computed destination for jr/jalr or the condition
         // captured before the delay slot for a two-way branch.
+        // A syscall publishes its resume PC and stops the dispatcher for HLE.
         return [...(pc === undefined ? get(3) : constant(pc)), ...get(1), ...constant(count), Op.Sub,
-            ...(direct ? [Op.ReturnCall, ...unsignedLeb(index + 3)] : [Op.Return])];
+            ...(block.syscall ? [...constant(-1), Op.Xor, Op.Return] :
+                direct ? [Op.ReturnCall, ...unsignedLeb(index + 3)] : [Op.Return])];
     };
     if (targets.length === 2) code.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
     code.push(...edge(targets[targets.length - 1]), Op.End);
@@ -229,7 +233,8 @@ class BlockEmitter {
     private readonly ramLimit: number[];
     private readonly firstFloatLocal: number;
     private floatLocals = 2;
-    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number, private readonly simdEnabled: boolean) {
+    constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
+                private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean) {
         this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -1112,6 +1117,7 @@ class BlockEmitter {
         const body: number[] = [];
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
+        let syscall = false;
         // Unknown on entry, including direct links. Only emit a runtime
         // guard until we see a prefix write or a guaranteed consumer.
         let prefixesClear: boolean | undefined;
@@ -1119,10 +1125,19 @@ class BlockEmitter {
             const di = instructions[j];
             if (di.type.hasDelayedBranch) {
                 const slot = instructions[j + 1];
-                const delay = slot && this.instruction(slot, undefined, undefined, prefixesClear);
+                syscall = this.compileSyscalls && di.type.name === 'jr' && !!slot?.type.isSyscall;
+                const delay = syscall ? this.write(pendingSyscall, constant(slot.instruction.IDATA)) :
+                    slot && this.instruction(slot, undefined, undefined, prefixesClear);
                 if (delay) target = this.branch(di, delay, body);
                 else if (slot?.type.name === 'break') target = this.branchWithBreak(di, count, body);
                 if (target) count += 2;
+                break;
+            }
+            if (this.compileSyscalls && di.type.isSyscall) {
+                body.push(...this.write(pendingSyscall, constant(di.instruction.IDATA)));
+                target = [di.PC + 4];
+                syscall = true;
+                count++;
                 break;
             }
             const accessRun = di.type.name === 'lh' || di.type.name === 'lhu'
@@ -1178,7 +1193,7 @@ class BlockEmitter {
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget when the dispatcher must stop and return to JavaScript.
         const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
-        return {pc, owner, count, targets: target ?? [pc + count * 4], code: [
+        return {pc, owner, count, syscall, targets: target ?? [pc + count * 4], code: [
             ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
@@ -1263,7 +1278,7 @@ export class WasmBlockCache {
     private disabled = false;
     private active?: CpuState;
 
-    constructor(private readonly memory: Memory, ram: WebAssembly.Memory) {
+    constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false) {
         this.pages = ram.buffer.byteLength / 65536;
         const scratch = savedBufferLength(ram.buffer);
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
@@ -1280,7 +1295,7 @@ export class WasmBlockCache {
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
         this.vramPages = workerVramPages(memory)!;
-        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset, supportsWasmSimd());
+        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset, supportsWasmSimd(), compileSyscalls);
         this.imports = {env: {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
@@ -1533,6 +1548,7 @@ export class WasmBlockCache {
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[useVramStores] = +this.memory.canStoreVramWithPages(this.vramPages);
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
+        r[pendingSyscall] = 0;
         let next: number;
         try {
             next = this.run(pc, budget);
@@ -1548,8 +1564,11 @@ export class WasmBlockCache {
         state.PC = next;
         state.nPC = next + 4;
         state.jumpCall = null;
-        state.checkCompiledCycles(state.kernelClock, elapsed,
-            !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
+        const clock = state.kernelClock;
+        const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;
+        const syscall = r[pendingSyscall];
+        if (syscall) state.completeWasmSyscall(syscall, clock, elapsed, countHostCycles);
+        else state.checkCompiledCycles(clock, elapsed, countHostCycles, 0);
         return true;
     }
 }

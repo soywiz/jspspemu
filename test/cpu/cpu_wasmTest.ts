@@ -101,6 +101,61 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('dispatches native syscall exits with the correct return PC and guest clock', async () => {
+        for (const delayed of [false, true]) {
+            const {state, memory, clock} = setup(delayed ? [0x03e00008, 0] : [0]);
+            state.config.backend = 'wasm';
+            const target = delayed ? CpuSpecialAddresses.EXIT_INTERRUPT : entry + 4;
+            state.RA = target | 3; // JR must discard the two low bits.
+            const calls: [number, number, number][] = [];
+            const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
+                call: () => { calls.push([state.PC, state.nPC, state.getGPR(4)]); state.V0 = 42; },
+            }));
+            memory.sw(delayed ? entry + 4 : entry, (syscall << 6) | 12);
+            const cache = state.icache;
+            const blocks = cache.prepareWasmBlocks()!;
+            cache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            state.setGPR(4, 17);
+            if (delayed) {
+                const cancel = clock.schedule(1 / 222, () => {});
+                assert.equal(blocks.execute(state, clock), false);
+                assert.equal(state.PC, entry);
+                assert.equal(calls.length, 0);
+                cancel();
+            }
+            assert.ok(blocks.execute(state, clock));
+            assert.equal(calls.length, 1);
+            assert.equal(calls[0].join(), [target, target + 4, 17].join());
+            assert.equal(state.V0, 42);
+            assert.equal(Math.round(clock.microseconds * 222), delayed ? 3 : 2);
+            assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
+    it('resumes after a compiled syscall yields from its delay slot', async () => {
+        const {state, memory, clock} = setup([0x03e00008, 0]); // jr ra / syscall
+        state.config.backend = 'wasm';
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        let calls = 0;
+        const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
+            call: () => { calls++; state.throwEndCycles(true); },
+        }));
+        memory.sw(entry + 4, (syscall << 6) | 12);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const result = await assert.catchExceptionAsync(() => blocks.execute(state, clock));
+        assert.ok(CpuBreakException.is(result));
+        assert.equal(result.resumeCurrentThread, true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.nPC, state.RA + 4);
+        assert.equal(Math.round(clock.microseconds * 222), 2);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(calls, 1);
+    });
+
     it('uses shared Wasm blocks in the browser Wasm backend without compiling legacy loops', async () => {
         const {state} = setup([
             0x24420001, // addiu r2, r2, 1

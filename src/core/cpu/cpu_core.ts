@@ -1340,6 +1340,16 @@ export class CpuState extends Instruction {
         };
     }
 
+    completeWasmSyscall(word: number, clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
+        // The block fit before the next timer, including the delay slot.
+        // Charge the syscall instruction after HLE returns, as in the interpreter.
+        clock?.advance(cycles - 1);
+        if (countHostCycles) this.cycles += cycles - 1;
+        this.IDATA = word;
+        this.syscall(this.vsyscall);
+        this.checkCompiledCycles(clock, 1, countHostCycles, 0);
+    }
+
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);
@@ -3024,7 +3034,7 @@ export class InstructionCache {
             this.triedBlocks = true;
             const ram = workerWasmMemory(this.memory);
             if (ram && this.config && !this.config.interpreted) {
-                try { this.blocks = new WasmBlockCache(this.memory, ram); }
+                try { this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm'); }
                 catch { this.config.compilation.wasmFailures++; }
             }
         }
