@@ -15,7 +15,7 @@ const {connectToServer} = require('../utils/adhoc_server');
 describe('PSP HTTP on the infrastructure relay', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`resolves and downloads from a second console on the ${backend}`, async () => {
+        it(`uses direct and proxy HTTP routes and saves cookies on the ${backend}`, async () => {
             const server = createServer();
             const requests: string[] = [];
             let serverIp = 0;
@@ -28,12 +28,22 @@ describe('PSP HTTP on the infrastructure relay', () => {
             }});
             const consoles = [new Emulator(createMemory()), new Emulator(createMemory())];
             const resumes: (() => void)[] = [];
+            const globals = ['location', 'WebSocket'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
             try {
                 server.listen(0, '127.0.0.1');
                 await once(server, 'listening');
                 const address = server.address();
                 if (!address || typeof address === 'string') throw new Error('The local relay has no TCP address');
                 const endpoint = `127.0.0.1:${address.port}`;
+                const origin = `http://${endpoint}`;
+                class LocalRelaySocket extends RelaySocket {
+                    constructor(url: string, protocol: string) {
+                        super(url, protocol, {origin});
+                        this.on('error', () => this.close());
+                    }
+                }
+                Object.defineProperty(globalThis, 'location', {configurable: true, value: new URL(origin)});
+                Object.defineProperty(globalThis, 'WebSocket', {configurable: true, value: LocalRelaySocket});
                 const waitFor = async (check: () => boolean) => {
                     for (let tick = 0; tick < 200; tick++) {
                         if (check()) return;
@@ -50,12 +60,10 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     emulator.interpreted = interpreted;
                     emulator.start();
                     resumes.push(emulator.context.threadManager.pauseForSnapshot());
-                    const socket = new RelaySocket(`ws://${endpoint}/adhoc?lan=02:00:00:00:00:03`, 'adhoc', {origin: `http://${endpoint}`});
-                    socket.on('error', () => socket.close());
-                    emulator.context.netManager.lan = new InetLan(socket, () => {});
                 }
                 const [client, host] = consoles;
-                await waitFor(() => consoles.every(emulator => !!emulator.context.netManager.lan?.lease));
+                host.context.netManager.lan = new InetLan(new LocalRelaySocket(`ws://${endpoint}/adhoc?lan=02:00:00:00:00:03`, 'adhoc'), () => {});
+                await waitFor(() => !!host.context.netManager.lan?.lease);
                 serverIp = host.context.netManager.lan!.lease!.ip;
                 const clientThread = client.context.threadManager.create('LAN HTTP client', 0, 0x20, 0x4000);
                 const hostThread = host.context.threadManager.create('LAN HTTP server', 0, 0x20, 0x4000);
@@ -63,6 +71,9 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 const hostFixture = syscallFixture(interpreted, host.context, hostThread.state);
                 const inet = (nid: number, ...args: number[]) => hostFixture.call('sceNetInet', nid, ...args);
                 const http = (nid: number, ...args: number[]) => clientFixture.call('sceHttp', nid, ...args);
+                const profile = (nid: number, ...args: number[]) => clientFixture.call('sceUtility_netparam_internal', nid, ...args);
+                const utility = (nid: number, ...args: number[]) => clientFixture.call('sceUtility', nid, ...args);
+                const apctl = (nid: number, ...args: number[]) => clientFixture.call('sceNetApctl', nid, ...args);
                 const settle = async (thread: Thread) => {
                     await waitFor(() => !thread.waitingPromise);
                     return thread.state.V0 >>> 0;
@@ -71,6 +82,54 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 hostFixture.memory.getPointerStream(base, 16)!.writeUInt8(16).writeUInt8(2).writeUInt16BE(8080).writeUInt32BE(serverIp);
                 assert.equal(inet(0x17943399), 0);
                 assert.equal(clientFixture.call('sceNetInet', 0x17943399), 0);
+                client.config.wlanAccessPoints = [{ssid: 'PSP LAN', bssid: Uint8Array.of(2, 0, 0, 0, 0, 3),
+                    channel: 6, strength: 90, security: 0, localNetwork: true}];
+                assert.equal(profile(0x6B1BC62C, 4), 0);
+                assert.equal(utility(0x5EEE6548, 4), 0);
+                const param = base + 512;
+                for (const [field, value] of [[0, 'Proxy profile'], [1, 'PSP LAN'], [14, 'guest.psp.test']] as const) {
+                    clientFixture.memory.getPointerStream(param, 128)!.writeStringz(value);
+                    assert.equal(profile(0xFC4516F3, field, param), 0);
+                }
+                clientFixture.memory.sw(param, 1);
+                assert.equal(profile(0x5D63AA06, 13, param), 0);
+                clientFixture.memory.sw(param, 8080);
+                assert.equal(profile(0xFC4516F3, 15, param), 0);
+                clientFixture.memory.sw(param, 65536);
+                assert.equal(profile(0xFC4516F3, 15, param), Errors.ERROR_NETPARAM_BAD_PARAM);
+                clientFixture.memory.getPointerStream(param, 128)!.writeStringz('http://guest.psp.test/');
+                assert.equal(profile(0xFC4516F3, 14, param), Errors.ERROR_NETPARAM_BAD_PARAM);
+                assert.equal(profile(0x4CB183A4, 0, 4), 0);
+                clientFixture.memory.sw(param, 0);
+                assert.equal(profile(0xFC4516F3, 13, param), 0);
+                assert.equal(utility(0x434D4B3A, 4, 13, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 1);
+                assert.equal(utility(0x434D4B3A, 4, 14, param), 0);
+                assert.equal(clientFixture.memory.getPointerStream(param, 128)!.readStringz(), 'guest.psp.test');
+                assert.equal(utility(0x434D4B3A, 4, 15, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 8080);
+
+                assert.equal(apctl(0xE2F91F9B, 0x1600, 0x30), 0);
+                apctl(0xCFB957C6, 4);
+                assert.equal(await settle(clientThread), 0);
+                const clock = client.context.threadManager.clock;
+                clock.advanceMicroseconds(2_600_000);
+                while (clock.runDue()) { }
+                await waitFor(() => !!client.context.netManager.lan?.lease);
+                clock.advanceMicroseconds(4_100_000);
+                while (clock.runDue()) { }
+                assert.equal(apctl(0x5DEAC81B, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 4);
+                assert.equal(apctl(0x2BEFDF23, 0, param), 0);
+                assert.equal(clientFixture.memory.getPointerStream(param, 64)!.readStringz(), 'Proxy profile');
+                assert.equal(apctl(0x2BEFDF23, 13, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 1);
+                assert.equal(apctl(0x2BEFDF23, 14, param), 0);
+                assert.equal(clientFixture.memory.getPointerStream(param, 128)!.readStringz(), 'guest.psp.test');
+                clientFixture.memory.sw(param, 0xa5a5a5a5);
+                assert.equal(apctl(0x2BEFDF23, 15, param), 0);
+                assert.equal(clientFixture.memory.lhu(param), 8080);
+                assert.equal(clientFixture.memory.lhu(param + 2), 0xa5a5);
                 const listener = inet(0x8B7B220F, 2, 1, 0);
                 assert.equal(inet(0x1A33F9AE, listener, base, 16), 0);
                 assert.equal(inet(0xD10A1A7A, listener, 4), 0);
@@ -191,6 +250,36 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(requests.join(','), 'guest.psp.test,guest.psp.test,guest.psp.test,outside.psp.test,guest.psp.test');
                 assert.equal(inet(0x8D7284EA, proxyPeer), 0);
 
+                const {connection: automatic, request: autoRequest} = makeRequest('via-auto.psp.test', '/auto');
+                assert.equal(http(0xF0F46C62, automatic, 1, 0, 0, 0), 0);
+                assert.equal(http(0xD70D4847, automatic, param, param + 4, param + 16, 128, param + 8), 0);
+                assert.equal(clientFixture.memory.lwu(param), 1);
+                assert.equal(clientFixture.memory.lwu(param + 4), 0);
+                assert.equal(clientFixture.memory.lhu(param + 8), 8080);
+                assert.equal(clientFixture.memory.getPointerStream(param + 16, 128)!.readStringz(), 'guest.psp.test');
+                http(0xBB70706F, autoRequest, 0, 0);
+                const automaticPeer = await accept();
+                assert.ok((await receive(automaticPeer)).startsWith('GET http://via-auto.psp.test:8080/auto HTTP/1.1\r\n'));
+                const keepOpen = 'HTTP/1.1 204 No Content\r\n\r\n';
+                respond(automaticPeer, keepOpen);
+                assert.equal(await settle(clientThread), 0);
+                const {request: reusedAuto} = makeRequest('via-auto.psp.test', '/auto-reused', automatic);
+                http(0xBB70706F, reusedAuto, 0, 0);
+                assert.ok((await receive(automaticPeer)).startsWith('GET http://via-auto.psp.test:8080/auto-reused HTTP/1.1\r\n'));
+                respond(automaticPeer, keepOpen);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(requests.join(','), 'guest.psp.test,guest.psp.test,guest.psp.test,outside.psp.test,guest.psp.test,guest.psp.test');
+                assert.equal(http(0xF0F46C62, automatic, 0, 0, 0, 0), 0);
+                inet(0xCDA85C99, automaticPeer, buffer, 1024, 0);
+                assert.equal(await settle(hostThread), 0);
+                assert.equal(inet(0x8D7284EA, automaticPeer), 0);
+                const {request: withoutAuto} = makeRequest('via-auto.psp.test', '/without-auto', automatic);
+                http(0xBB70706F, withoutAuto, 0, 0);
+                assert.equal(await settle(clientThread), Errors.ERROR_NET_RESOLVER_INVALID_HOST);
+                assert.equal(requests[requests.length - 1], 'via-auto.psp.test');
+                assert.equal(profile(0x61D0686E, 4), 0);
+                assert.equal(utility(0x5EEE6548, 4), Errors.ERROR_NETPARAM_BAD_NETCONF);
+
                 http(0x76D1363B);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(http(0xD1C8945E), 0);
@@ -208,11 +297,40 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 respond(persistedPeer, close);
                 assert.equal(await settle(clientThread), 0);
                 assert.equal(inet(0x8D7284EA, persistedPeer), 0);
+
+                assert.equal(apctl(0x24FE91A1), 0);
+                clock.advanceMicroseconds(1_100_000);
+                while (clock.runDue()) { }
+                assert.equal(apctl(0x5DEAC81B, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 0);
+                client.config.wlanProfiles[7] = 'PSP LAN';
+                apctl(0xCFB957C6, 7);
+                assert.equal(await settle(clientThread), 0);
+                clock.advanceMicroseconds(2_500_000);
+                while (clock.runDue()) { }
+                await waitFor(() => !!client.context.netManager.lan?.lease);
+                clock.advanceMicroseconds(1_200_000);
+                while (clock.runDue()) { }
+                assert.equal(apctl(0x5DEAC81B, param), 0);
+                assert.equal(clientFixture.memory.lwu(param), 4);
+                const {connection: direct, request: fallback} = makeRequest('guest.psp.test', '/direct-profile');
+                assert.equal(http(0xF0F46C62, direct, 1, 0, 0, 0), 0);
+                http(0xBB70706F, fallback, 0, 0);
+                const directPeer = await accept();
+                assert.ok((await receive(directPeer)).startsWith('GET /direct-profile HTTP/1.1\r\n'));
+                respond(directPeer, close);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(inet(0x8D7284EA, directPeer), 0);
+                assert.equal(apctl(0xB3EDD0EC), 0);
                 assert.equal(http(0xD1C8945E), 0);
                 assert.equal(inet(0x8D7284EA, listener), 0);
             } finally {
                 for (const emulator of consoles) emulator.stop();
                 for (const resume of resumes) resume();
+                for (const [key, descriptor] of globals) {
+                    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+                    else Reflect.deleteProperty(globalThis, key);
+                }
                 relay.close();
                 server.close();
             }

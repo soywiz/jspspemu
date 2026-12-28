@@ -12,7 +12,7 @@ import {
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
-import {memoryStickClusterBytes} from "../config";
+import {memoryStickClusterBytes, normalizeProxyHostname} from "../config";
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -1636,8 +1636,9 @@ export class sceUtility {
 	}
 
 	private netProfile(id: number) {
-		const profileId = id === 0 ? this.latestNetParamId ?? 1 : id;
-		if (profileId >= 1 && profileId <= 24) return this.context.config.wlanProfiles[profileId];
+		const config = this.context.config;
+		if (id === 0) return config.wlanProfile(0) ?? config.wlanProfile(this.latestNetParamId ?? 1);
+		if (id >= 1 && id <= 24) return config.wlanProfile(id);
 	}
 
 	@nativeFunction(0x5EEE6548, 150)
@@ -1655,10 +1656,9 @@ export class sceUtility {
 				break;
 			}
 			case NetParam.Version: return 2;
-			// The configured wireless profiles obtain addresses by DHCP and have no proxy or enterprise authentication.
+			// The emulated access points assign addresses by DHCP and use no enterprise authentication.
 			case NetParam.StaticIp:
 			case NetParam.ManualDns:
-			case NetParam.UseProxy:
 			case NetParam.AuthType:
 			case NetParam.StartBrowser:
 			case NetParam.WifiConfig: return 0;
@@ -1667,17 +1667,19 @@ export class sceUtility {
 
 	@nativeFunction(0x434D4B3A, 150)
 	@U32 sceUtilityGetNetParam(@I32 id: number, @I32 param: NetParam, @PTR output: Stream | null) {
-		const ssid = this.netProfile(id);
-		if (ssid === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		if (param === NetParam.Name || param === NetParam.Ssid) {
-			const length = param === NetParam.Name ? 64 : 32;
+		const profile = this.netProfile(id);
+		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		const length = netParamStringLengths[param];
+		if (length !== undefined) {
 			if (!output || output.available < length) return SceKernelErrors.ERROR_INVALID_POINTER;
 			const field = new Uint8Array(length);
-			new TextEncoder().encodeInto(ssid, field.subarray(0, param === NetParam.Name ? length - 1 : length));
+			const text = param === NetParam.Name ? profile.name : param === NetParam.Ssid ? profile.ssid : profile.proxy?.hostname ?? '';
+			new TextEncoder().encodeInto(text, field.subarray(0, param === NetParam.Ssid ? length : length - 1));
 			output.writeBytes(field);
 			return 0;
 		}
-		const value = this.netParamValue(ssid, param);
+		const value = param === NetParam.UseProxy ? Number(profile.proxy?.enabled ?? false) :
+			param === NetParam.ProxyPort ? profile.proxy?.port ?? 0 : this.netParamValue(profile.ssid, param);
 		if (value === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
 		if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
 		output.writeInt32(value);
@@ -1778,6 +1780,111 @@ export class sceUtility_netparam_internal {
 	@U32 sceUtilitySetNetParamLatestID(@I32 id: number) {
 		return this.utility.setNetParamLatestID(id);
 	}
+
+	@nativeFunction(0x072DEBF2, 150)
+	@nativeFunction(0x636A8F8F, 350)
+	@nativeFunction(0xD9AF57C6, 370)
+	@nativeFunction(0x2ED98100, 380)
+	@nativeFunction(0xC43B42B7, 395)
+	@nativeFunction(0x43C63E06, 420)
+	@nativeFunction(0xF547B8FC, 500)
+	@nativeFunction(0xB3919B30, 570)
+	@nativeFunction(0x90B83B5C, 600)
+	@nativeFunction(0x294F324E, 630)
+	@nativeFunction(0x6B1BC62C, 660)
+	@U32 sceUtilityCreateNetParam(@I32 id: number) {
+		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		const profiles = this.context.config.wlanProfiles;
+		if (profiles[id] !== undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		profiles[id] = {name: '', ssid: ''};
+		profiles[0] = {name: '', ssid: ''};
+		return 0;
+	}
+
+	@nativeFunction(0x9CE50172, 150)
+	@nativeFunction(0x854ACDD6, 350)
+	@nativeFunction(0x1E3D87A0, 370)
+	@nativeFunction(0xFD421B8D, 380)
+	@nativeFunction(0x157244CD, 395)
+	@nativeFunction(0xCAE957D8, 420)
+	@nativeFunction(0x0BA36F3F, 500)
+	@nativeFunction(0x30C52604, 570)
+	@nativeFunction(0xE2AA9609, 600)
+	@nativeFunction(0x069F9E82, 630)
+	@nativeFunction(0x61D0686E, 660)
+	@U32 sceUtilityDeleteNetParam(@I32 id: number) {
+		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		const profiles = this.context.config.wlanProfiles;
+		if (profiles[id] === undefined) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		delete profiles[id];
+		return 0;
+	}
+
+	@nativeFunction(0xFB0C4840, 150)
+	@nativeFunction(0xD6F3CC68, 350)
+	@nativeFunction(0x6DCBD306, 370)
+	@nativeFunction(0x9CB24205, 380)
+	@nativeFunction(0x82B169DC, 395)
+	@nativeFunction(0xAA238BA4, 420)
+	@nativeFunction(0xBEE92A0A, 500)
+	@nativeFunction(0xB792E3C9, 570)
+	@nativeFunction(0xE9A91104, 600)
+	@nativeFunction(0x710C338C, 630)
+	@nativeFunction(0x4CB183A4, 660)
+	@U32 sceUtilityCopyNetParam(@I32 source: number, @I32 target: number) {
+		if (source < 0 || source > 24 || target < 0 || target > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		const config = this.context.config;
+		const profile = config.wlanProfile(source);
+		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		config.wlanProfiles[target] = {...profile, proxy: profile.proxy && {...profile.proxy}};
+		return 0;
+	}
+
+	@nativeFunction(0xFC4516F3, 150)
+	@nativeFunction(0x3073F954, 350)
+	@nativeFunction(0x1E580C3C, 370)
+	@nativeFunction(0xA809D346, 380)
+	@nativeFunction(0x05E1354C, 395)
+	@nativeFunction(0xF4A52BA9, 420)
+	@nativeFunction(0x4CBB0CA0, 500)
+	@nativeFunction(0x1DBDE32A, 570)
+	@nativeFunction(0xE042EE9D, 600)
+	@nativeFunction(0xD2A93580, 630)
+	@nativeFunction(0x5D63AA06, 660)
+	@U32 sceUtilitySetNetParam(@I32 param: NetParam, @PTR input: Stream | null) {
+		if (!input) return SceKernelErrors.ERROR_INVALID_POINTER;
+		const config = this.context.config;
+		const profile = config.wlanProfile(0) ?? {name: '', ssid: ''};
+		const length = netParamStringLengths[param];
+		const proxy = {...(profile.proxy ?? {enabled: false, hostname: '', port: 0})};
+		if (length !== undefined) {
+			const bytes = input.readBytes(Math.min(length, input.available));
+			const terminator = bytes.indexOf(0);
+			if (terminator < 0 && (param !== NetParam.Ssid || bytes.length < length)) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			const text = new TextDecoder().decode(terminator < 0 ? bytes : bytes.subarray(0, terminator));
+			if (param === NetParam.ProxyServer) {
+				const hostname = text ? normalizeProxyHostname(text) : '';
+				if (hostname === undefined || hostname.length >= length) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+				proxy.hostname = hostname;
+			} else {
+				config.wlanProfiles[0] = {...profile, [param === NetParam.Name ? 'name' : 'ssid']: text};
+				return 0;
+			}
+		} else {
+			if (param !== NetParam.UseProxy && param !== NetParam.ProxyPort) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const value = input.readUInt32();
+			if (param === NetParam.UseProxy) {
+				if (value > 1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+				proxy.enabled = value !== 0;
+			} else {
+				if (value > 0xffff) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+				proxy.port = value;
+			}
+		}
+		config.wlanProfiles[0] = {...profile, proxy};
+		return 0;
+	}
 }
 
 enum NetParam {
@@ -1787,11 +1894,19 @@ enum NetParam {
 	StaticIp = 4,
 	ManualDns = 8,
 	UseProxy = 13,
+	ProxyServer = 14,
+	ProxyPort = 15,
 	Version = 16,
 	AuthType = 18,
 	StartBrowser = 23,
 	WifiConfig = 24,
 }
+
+const netParamStringLengths: Partial<Record<NetParam, number>> = {
+	[NetParam.Name]: 64,
+	[NetParam.Ssid]: 32,
+	[NetParam.ProxyServer]: 128,
+};
 
 enum PSP_SYSTEMPARAM_ID {
 	STRING_NICKNAME = 1,

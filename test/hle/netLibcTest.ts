@@ -135,9 +135,27 @@ describe('PSP network utility exports', () => {
             assert.equal(internal(0x8E8E3AA3, 7), 0);
             assert.equal(utility(latest, result), 0);
             assert.equal(memory.lwu(result), 7);
+
+            assert.equal(internal(0x072DEBF2, 12), 0);
+            memory.getPointerStream(result, 64)!.writeStringz('Offline PSP');
+            assert.equal(internal(0xFC4516F3, 0, result), 0);
+            const exactSsid = '12345678901234567890123456789012';
+            memory.getPointerStream(result, 32)!.writeString(exactSsid);
+            assert.equal(internal(0xFC4516F3, 1, result), 0);
+            assert.equal(internal(0xFB0C4840, 0, 12), 0);
+            assert.equal(utility(get, 12, 1, result), 0);
+            assert.equal(memory.getPointerStream(result, 32)!.readString(32), exactSsid);
+            assert.equal(internal(0xFB0C4840, 12, 13), 0);
+            assert.equal(internal(0x9CE50172, 12), 0);
+            assert.equal(utility(check, 12), SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
+            assert.equal(utility(get, 13, 0, result), 0);
+            assert.equal(memory.getPointerStream(result)!.readStringz(), 'Offline PSP');
+            assert.equal(internal(0x9CE50172, 0), SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID);
+
             const user = modules.getByName('sceUtility');
             assert.ok(!user.getByNid(0x67C2105B));
             assert.ok(!user.getByNid(0x6D77B975));
+            assert.ok(!user.getByNid(0xFC4516F3));
         });
 
         it(`exports only the matching network library alias NIDs on the ${backend}`, () => {

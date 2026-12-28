@@ -4,11 +4,13 @@ import {Integer64} from "../../global/int64";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
+import {normalizeProxyHostname, type WlanProxy} from "../config";
 import {httpFieldName, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import type {MyStorage} from "../vfs/indexeddb";
+import {sceNetApctl} from "./sceNetApctl";
 import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
 
 const methods = ['GET', 'POST', 'HEAD'];
@@ -29,11 +31,8 @@ const enum HttpKind {
     Request = 0x02000000,
 }
 
-interface HttpProxy {
-    enabled: boolean;
+interface HttpProxy extends WlanProxy {
     mode: number;
-    hostname: string;
-    port: number;
 }
 
 interface HttpSettings {
@@ -69,7 +68,7 @@ interface HttpRequest extends HttpSettings {
     contentLength: Integer64;
     socket?: InetTcpClient;
     reusableOrigin?: string;
-    reusableProxy?: HttpProxy;
+    reusableProxy?: WlanProxy;
     response?: HttpResponse;
     input?: HttpInput;
     headerBlock?: number;
@@ -100,7 +99,7 @@ interface HttpMessage {
     keepAlive: boolean;
     includePrivateHeaders: boolean;
     cookieHeader?: string;
-    proxy?: HttpProxy;
+    proxy?: WlanProxy;
 }
 
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
@@ -113,7 +112,7 @@ export class sceHttp {
     private cookieJar?: SerializedCookieJar;
     private systemCookiesLoaded = false;
     private readonly objects = new Map<number, HttpObject>();
-    private idleSockets?: Map<number, {origin: string; proxy?: HttpProxy; client: InetTcpClient}>;
+    private idleSockets?: Map<number, {origin: string; proxy?: WlanProxy; client: InetTcpClient}>;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -312,7 +311,7 @@ export class sceHttp {
         const object = this.objects.get(id);
         if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
         if ((enabled !== 0 && enabled !== 1) || (mode !== 0 && mode !== 1) || port > 0xffff) return Errors.ERROR_HTTP_INVALID_PARAMETER;
-        const host = hostname ? parseProxyHost(hostname) : '';
+        const host = hostname ? normalizeProxyHostname(hostname) : '';
         if (host === undefined || (enabled && mode === 1 && (!host || !port))) return Errors.ERROR_HTTP_INVALID_PARAMETER;
         object.proxy = {enabled: enabled !== 0, mode, hostname: host, port};
         this.closeIdleSocket(id);
@@ -325,14 +324,30 @@ export class sceHttp {
         const object = this.objects.get(id);
         if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
         const configured = object.proxy;
-        const name = configured?.hostname ?? '';
+        const selected = this.proxyFor(object);
+        if (selected === null) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const endpoint = selected ?? configured;
+        const name = endpoint?.hostname ?? '';
         if (!enabled || enabled.available < 4 || !mode || mode.available < 4 || !port || port.available < 2 ||
             !hostname || length < name.length + 1 || hostname.available < length) return Errors.ERROR_HTTP_INVALID_PARAMETER;
         enabled.writeInt32(Number(configured?.enabled ?? false));
         mode.writeInt32(configured?.mode ?? 0);
         hostname.writeStringz(name);
-        port.writeUInt16(configured?.port ?? 0);
+        port.writeUInt16(endpoint?.port ?? 0);
         return 0;
+    }
+
+    private proxyFor(settings: HttpSettings): WlanProxy | null | undefined {
+        const proxy = settings.proxy;
+        if (!proxy?.enabled) return;
+        if (proxy.mode === 1) return proxy;
+        if (!this.context.netManager?.infrastructureActive) return;
+        const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl);
+        const profile = apctl?.activeProxy;
+        if (!profile?.enabled) return;
+        const hostname = normalizeProxyHostname(profile.hostname);
+        if (!hostname || !Number.isInteger(profile.port) || profile.port < 1 || profile.port > 0xffff) return null;
+        return {...profile, hostname};
     }
 
     @nativeFunction(0xC10B6BD9, 150)
@@ -367,8 +382,9 @@ export class sceHttp {
         const {socket, reusableOrigin, reusableProxy, connectionId} = request;
         const connection = this.objects.get(connectionId);
         const inet = this.context.netManager?.inet;
+        const proxy = connection?.kind === HttpKind.Connection ? this.proxyFor(connection) : undefined;
         if (!socket || !reusableOrigin || connection?.kind !== HttpKind.Connection || !connection.keepAlive ||
-            manualProxy(connection) !== reusableProxy || !response.persistent || input.eof || input.pending.length ||
+            proxy === null || !sameProxy(proxy, reusableProxy) || !response.persistent || input.eof || input.pending.length ||
             !inet?.isTcpClientIdle(socket)) {
             this.closeSocket(request, false);
             return;
@@ -468,7 +484,9 @@ export class sceHttp {
         request.networkErrno = undefined;
 
         const url = new URL(request.url);
-        const hostname = manualProxy(connection)?.hostname ?? url.hostname;
+        const proxy = this.proxyFor(connection);
+        if (proxy === null) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        const hostname = proxy?.hostname ?? url.hostname;
         const network = this.context.netManager;
         const address = resolveNumericHost(hostname);
         if (address === undefined && !network?.lan?.lease) {
@@ -584,7 +602,8 @@ export class sceHttp {
         let includePrivateHeaders = true;
         for (let hop = 0; hop <= maxRedirects; hop++) {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
-            const proxy = manualProxy(connection);
+            const proxy = this.proxyFor(connection);
+            if (proxy === null) throw Errors.ERROR_HTTP_INVALID_PARAMETER;
             const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
             const cookieHelpers = connection.cookies ? await import('../manager/http_cookies') : undefined;
             if (operation.error !== undefined) throw operation.error;
@@ -593,7 +612,7 @@ export class sceHttp {
             const idle = this.takeIdleSocket(request.connectionId);
             let client: InetTcpClient | undefined;
             if (idle) {
-                if (keepAlive && idle.origin === url.origin && idle.proxy === proxy && inet.isTcpClientIdle(idle.client)) client = idle.client;
+                if (keepAlive && idle.origin === url.origin && sameProxy(idle.proxy, proxy) && inet.isTcpClientIdle(idle.client)) client = idle.client;
                 else inet.closeTcpClient(idle.client, false);
             }
             let result;
@@ -767,14 +786,8 @@ function validFieldValue(value: string) { return !/[\x00-\x08\x0a-\x1f\x7f\u0100
 
 function canWait(thread: Thread) { return !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled; }
 
-function parseProxyHost(host: string) {
-    if (/[\s:/?#[\]@%\\]/.test(host)) return undefined;
-    return parseHttpUrl(`http://${host}/`)?.hostname;
-}
-
-function manualProxy(settings: HttpSettings) {
-    const proxy = settings.proxy;
-    return proxy?.enabled && proxy.mode === 1 ? proxy : undefined;
+function sameProxy(first: WlanProxy | undefined, second: WlanProxy | undefined) {
+    return first?.hostname === second?.hostname && first?.port === second?.port;
 }
 
 function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage) {

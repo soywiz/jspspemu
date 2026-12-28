@@ -1,7 +1,7 @@
 ﻿import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import type {WlanAccessPoint} from "../config";
+import type {WlanAccessPoint, WlanProfile} from "../config";
 import {formatIPv4} from '../manager/inet_lan';
 import {OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
@@ -20,6 +20,7 @@ export class sceNetApctl {
     private state = State.Disconnected;
     private cancelOperation?: () => void;
     private connected?: WlanAccessPoint;
+    private connectedProfile?: WlanProfile;
     private readonly knownAccessPoints = new Set<WlanAccessPoint>();
     private eventThread?: Thread;
     private readonly pendingCallbacks: Array<{address: number, args: number[]}> = [];
@@ -38,6 +39,10 @@ export class sceNetApctl {
     get connectionResult() {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
         return this.state === State.GotIp ? 0 : Errors.ERROR_NET_APCTL_NOT_CONNECTED;
+    }
+
+    get activeProxy() {
+        if (this.state === State.GotIp && this.context.netManager.lan?.lease) return this.connectedProfile?.proxy;
     }
 
     @nativeFunction(0xE2F91F9B, 150)
@@ -73,6 +78,7 @@ export class sceNetApctl {
         this.eventThread = undefined;
         if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopThread(thread);
         this.connected = undefined;
+        this.connectedProfile = undefined;
         this.context.netManager.leaveInfrastructure();
         this.state = State.Disconnected;
         this.initialized = false;
@@ -98,10 +104,10 @@ export class sceNetApctl {
         if (!this.context.netManager.wlanAvailable) return Errors.ERROR_NET_APCTL_WLAN_SWITCH_OFF;
         if (profile < 0) return Errors.ERROR_NETPARAM_BAD_CONFIG_ID;
         const config = this.context.config;
-        const ssid = config.wlanProfiles[profile];
-        if (ssid === undefined) return Errors.ERROR_NETPARAM_BAD_NETCONF;
+        const settings = config.wlanProfile(profile);
+        if (!settings) return Errors.ERROR_NETPARAM_BAD_NETCONF;
         if (this.cancelOperation || this.state !== State.Disconnected) return Errors.ERROR_NET_APCTL_BUSY;
-        const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === ssid);
+        const accessPoint = config.wlanAccessPoints.find(entry => entry.ssid === settings.ssid);
         const known = accessPoint !== undefined && this.knownAccessPoints.has(accessPoint);
         const association = accessPoint?.localNetwork ? known ? 2420000 : 2570000 : 350000;
         this.notify(State.Joining, Event.ConnectRequest);
@@ -113,6 +119,7 @@ export class sceNetApctl {
                 return;
             }
             this.connected = accessPoint;
+            this.connectedProfile = {...settings, proxy: settings.proxy && {...settings.proxy}};
             network.infrastructureActive = true;
             this.notify(State.GettingIp, Event.Established);
             if (accessPoint.localNetwork) network.joinInfrastructure(accessPoint.bssid, lease => {
@@ -158,22 +165,21 @@ export class sceNetApctl {
         if (!entry) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
         const lease = this.context.netManager.lan?.lease;
         if (code >= 8 && code <= 12 && !lease) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        const size = [64, 6, 32, 4, 4, 1, 1, 1, 16, 16, 16, 16, 16][code];
+        const size = [64, 6, 32, 4, 4, 1, 1, 1, 16, 16, 16, 16, 16, 4, 128, 2][code];
         if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
         if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         this.context.threadManager.clock.advanceMicroseconds(8.2);
+        const proxy = this.connectedProfile?.proxy;
         switch (code) {
-            case 0:
-            case 2:
+            case 0: writeInfoText(output, size, this.connectedProfile?.name ?? entry.ssid); break;
+            case 2: writeInfoText(output, size, entry.ssid); break;
             case 8:
             case 9:
             case 10:
             case 11:
             case 12: {
-                const name = new Uint8Array(size);
-                const text = code < 8 ? entry.ssid : formatIPv4([lease!.ip, lease!.mask, lease!.gateway, lease!.gateway, 0][code - 8]);
-                new TextEncoder().encodeInto(text, name);
-                output.writeBytes(name);
+                const address = [lease!.ip, lease!.mask, lease!.gateway, lease!.gateway, 0][code - 8];
+                writeInfoText(output, size, formatIPv4(address));
                 break;
             }
             case 1: output.writeBytes(entry.bssid); break;
@@ -182,6 +188,9 @@ export class sceNetApctl {
             case 5: output.writeUInt8(entry.strength); break;
             case 6: output.writeUInt8(entry.channel); break;
             case 7: output.writeUInt8(Number(this.context.config.wlanPowerSave)); break;
+            case 13: output.writeUInt32(Number(proxy?.enabled ?? false)); break;
+            case 14: writeInfoText(output, size, proxy?.hostname ?? '', size - 1); break;
+            case 15: output.writeUInt16(proxy?.port ?? 0); break;
         }
         return 0;
     }
@@ -377,6 +386,7 @@ export class sceNetApctl {
     private notify(next: State, event: Event, error = 0) {
         const previous = this.state;
         this.state = next;
+        if (next === State.Disconnected) this.connectedProfile = undefined;
         for (const {address, argument} of this.handlers.values()) {
             this.pendingCallbacks.push({address, args: [previous, next, event, error, argument]});
         }
@@ -401,6 +411,12 @@ export class sceNetApctl {
         thread.stop('Access point control terminated');
         thread.delete();
     }
+}
+
+function writeInfoText(output: Stream, size: number, text: string, textSize = size) {
+    const field = new Uint8Array(size);
+    new TextEncoder().encodeInto(text, field.subarray(0, textSize));
+    output.writeBytes(field);
 }
 
 export class sceNetApctl_lib {

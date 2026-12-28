@@ -18,6 +18,24 @@ export interface WlanAccessPoint {
 	localNetwork?: boolean;
 }
 
+export interface WlanProxy {
+	enabled: boolean;
+	hostname: string;
+	port: number;
+}
+
+export interface WlanProfile {
+	name: string;
+	ssid: string;
+	proxy?: WlanProxy;
+}
+
+export function normalizeProxyHostname(hostname: string) {
+	if (!hostname || /[\s\x00-\x1f\x7f:/?#[\]@%\\]/.test(hostname)) return undefined;
+	try { return new URL(`http://${hostname}/`).hostname; }
+	catch { return undefined; }
+}
+
 // The index is the PSP system language ID, including the two Chinese scripts.
 export const pspLanguageTags = ['ja', 'en', 'fr', 'es', 'de', 'it', 'nl', 'pt', 'ru', 'ko', 'zh-Hant', 'zh-Hans'] as const;
 
@@ -28,7 +46,7 @@ export class Config {
 	adhocChannel = 0;
 	wlanPowerSave = true;
 	wlanAccessPoints: WlanAccessPoint[] = [];
-	wlanProfiles: Record<number, string> = {};
+	wlanProfiles: Partial<Record<number, string | WlanProfile>> = {};
 	dateFormat = PspDateFormat.YYYYMMDD;
 	use12HourClock = false;
     // The host's current offset already includes any daylight saving adjustment.
@@ -40,6 +58,11 @@ export class Config {
 
 	constructor() {
 		this.language = Config.detectLanguage();
+	}
+
+	wlanProfile(id: number): WlanProfile | undefined {
+		const profile = this.wlanProfiles[id];
+		return typeof profile === 'string' ? {name: profile, ssid: profile} : profile;
 	}
 
 	static detectLanguage(preferences?: readonly string[]): PspLanguages {
