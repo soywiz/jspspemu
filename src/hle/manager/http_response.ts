@@ -62,6 +62,28 @@ async function readThrough(input: HttpInput, delimiter: number[], limit: number,
 
 function text(bytes: Uint8Array) { return Stream.fromUint8Array(bytes).readString(bytes.length); }
 
+function parseHeaderFields(lines: string[]) {
+    const fields = new Map<string, string[]>();
+    for (const line of lines) {
+        const colon = line.indexOf(':');
+        const name = line.slice(0, colon);
+        const value = line.slice(colon + 1);
+        if (colon < 1 || !httpFieldName.test(name) || /[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
+            throw Errors.ERROR_HTTP_BAD_RESPONSE;
+        }
+        const key = name.toLowerCase();
+        const values = fields.get(key) ?? [];
+        values.push(value.trim());
+        fields.set(key, values);
+    }
+    return fields;
+}
+
+export function httpHeaderFields(raw: Uint8Array) {
+    const [statusLine, ...lines] = text(raw.subarray(0, raw.length - 4)).split('\r\n');
+    return {statusLine, fields: parseHeaderFields(lines)};
+}
+
 export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive): Promise<HttpResponse> {
     for (let interim = 0; interim < 10; interim++) {
         const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive);
@@ -71,20 +93,7 @@ export async function readHttpResponse(input: HttpInput, head: boolean, receive:
         if (!status || status === 101) throw Errors.ERROR_HTTP_BAD_RESPONSE;
         if (status < 200) continue;
 
-        const fields = new Map<string, string[]>();
-        for (const line of lines) {
-            const colon = line.indexOf(':');
-            const name = line.slice(0, colon);
-            const value = line.slice(colon + 1);
-            if (colon < 1 || !httpFieldName.test(name) || /[\x00-\x08\x0a-\x1f\x7f]/.test(value)) {
-                throw Errors.ERROR_HTTP_BAD_RESPONSE;
-            }
-            const key = name.toLowerCase();
-            const values = fields.get(key) ?? [];
-            values.push(value.trim());
-            fields.set(key, values);
-        }
-
+        const fields = parseHeaderFields(lines);
         let contentLength: number | undefined;
         const lengths = fields.get('content-length')?.flatMap(value => value.split(',').map(part => part.trim()));
         const coding = fields.get('transfer-encoding')?.join(',').toLowerCase();

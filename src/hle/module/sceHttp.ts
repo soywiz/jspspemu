@@ -5,7 +5,8 @@ import {Stream} from "../../global/stream";
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from "../../global/utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
-import {httpFieldName, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
+import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
+import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
 import {I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -45,6 +46,7 @@ interface HttpSettings {
     sendTimeout?: number;
     recvTimeout?: number;
     cookies?: boolean;
+    cacheEnabled?: boolean;
     proxy?: HttpProxy;
 }
 
@@ -72,6 +74,8 @@ interface HttpRequest extends HttpSettings {
     reusableProxy?: WlanProxy;
     response?: HttpResponse;
     input?: HttpInput;
+    cached?: boolean;
+    cacheCapture?: {owner: HttpCache; capture: HttpCacheCapture};
     headerBlock?: number;
     error?: number;
     networkErrno?: number;
@@ -114,6 +118,7 @@ export class sceHttp {
     private systemCookiesLoaded = false;
     private readonly objects = new Map<number, HttpObject>();
     private idleSockets?: Map<number, {origin: string; proxy?: WlanProxy; client: InetTcpClient}>;
+    private cache?: HttpCache;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -137,6 +142,8 @@ export class sceHttp {
         }
         for (const connectionId of this.idleSockets?.keys() ?? []) this.closeIdleSocket(connectionId);
         this.objects.clear();
+        this.cache?.clear();
+        this.cache = undefined;
         cookieOperations.delete(this);
         this.cookieJar = undefined;
         this.systemCookiesLoaded = false;
@@ -234,6 +241,37 @@ export class sceHttp {
         const object = this.objects.get(id);
         if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
         object.redirect = enabled;
+        return 0;
+    }
+
+    @nativeFunction(0xA6800C34, 150)
+    @I32 sceHttpInitCache(@U32 capacity: number) {
+        if (!this.initialized) return Errors.ERROR_HTTP_NOT_INIT;
+        if (this.cache) return Errors.ERROR_HTTP_ALREADY_INIT;
+        if (!capacity) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (capacity > this.context.memory.mainRamSize) return Errors.ERROR_HTTP_NO_MEMORY;
+        this.cache = new HttpCache(capacity);
+        return 0;
+    }
+
+    @nativeFunction(0x78B54C09, 150)
+    @I32 sceHttpEndCache() {
+        if (!this.cache) return Errors.ERROR_HTTP_NOT_INIT;
+        this.cache.clear();
+        this.cache = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0x59E6D16F, 150)
+    @I32 sceHttpEnableCache(@I32 id: number) { return this.setCache(id, true); }
+
+    @nativeFunction(0xCCBD167A, 150)
+    @I32 sceHttpDisableCache(@I32 id: number) { return this.setCache(id, false); }
+
+    private setCache(id: number, enabled: boolean) {
+        const object = this.objects.get(id);
+        if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
+        object.cacheEnabled = enabled;
         return 0;
     }
 
@@ -403,7 +441,14 @@ export class sceHttp {
             operation.error = Errors.ERROR_HTTP_ABORTED;
             operation.cancelLookup?.();
         }
+        this.abortCacheCapture(request);
         this.closeSocket(request, true);
+    }
+
+    private abortCacheCapture(request: HttpRequest) {
+        const pending = request.cacheCapture;
+        pending?.owner.abort(pending.capture);
+        request.cacheCapture = undefined;
     }
 
     private disposeRequest(request: HttpRequest) {
@@ -490,11 +535,12 @@ export class sceHttp {
         const hostname = proxy?.hostname ?? url.hostname;
         const network = this.context.netManager;
         const address = resolveNumericHost(hostname);
-        if (address === undefined && !network?.lan?.lease) {
+        const mayUseCache = this.cache && connection.cacheEnabled && request.method !== 1 && !size && url.protocol === 'http:';
+        if (!mayUseCache && address === undefined && !network?.lan?.lease) {
             return hostname.startsWith('[') ? Errors.ERROR_HTTP_NETWORK : Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER;
         }
         const inet = network?.inet;
-        if (!inet || (address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
+        if (!inet || (!mayUseCache && address !== undefined && address >>> 24 !== 127 && !network.lan?.isOnNetwork(address))) {
             return Errors.ERROR_HTTP_NETWORK;
         }
         if (url.protocol === 'https:') return Errors.ERROR_HTTP_SSL;
@@ -562,12 +608,22 @@ export class sceHttp {
         if (request.method === 2) return Errors.ERROR_HTTP_READ_BY_HEAD_METHOD;
         const response = request.response!;
         if (!size || response.mode === 'complete') return 0;
+        if (request.cached) {
+            const input = request.input!;
+            const count = Math.min(input.pending.length, size);
+            output!.writeBytes(input.pending.subarray(0, count));
+            input.pending = input.pending.subarray(count);
+            if (!input.pending.length) response.mode = 'complete';
+            return count;
+        }
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const inet = this.context.netManager.inet;
         if (!inet || !request.socket) return Errors.ERROR_HTTP_NETWORK;
         return this.waitForIo(request, inet, async operation => {
             const bytes = await readHttpBody(response, request.input!, size, () => this.receive(request, inet, thread, operation));
             if (operation.error !== undefined) throw operation.error;
+            const pending = request.cacheCapture;
+            if (pending && !pending.owner.append(pending.capture, bytes, response.mode === 'complete')) request.cacheCapture = undefined;
             if (response.mode === 'complete') this.finishResponse(request, response, request.input!);
             output!.writeBytes(bytes);
             return bytes.length;
@@ -586,6 +642,7 @@ export class sceHttp {
         const completion = work(operation).catch(error => {
             const result = operation.error ?? (typeof error === 'number' ? error : Errors.ERROR_HTTP_NETWORK);
             if (request.response) request.error = result;
+            this.abortCacheCapture(request);
             this.closeSocket(request, true);
             return result;
         }).finally(() => {
@@ -610,6 +667,22 @@ export class sceHttp {
             if (operation.error !== undefined) throw operation.error;
             const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
+            const cache = connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
+            const generation = cache?.generation;
+            const cacheRequest = cache && makeCacheRequest(request, message);
+            const clock = this.context.threadManager.clock.eventMicroseconds / 1000000;
+            const cached = cacheRequest && cache?.lookup(cacheRequest, clock);
+            if (cached) {
+                const length = cached.body.length;
+                const body = method === 2 ? new Uint8Array(0) : cached.body;
+                request.cached = true;
+                request.input = {pending: body, eof: true};
+                request.response = {
+                    status: 200, headers: cached.headers, contentLength: length, persistent: false,
+                    mode: body.length ? 'fixed' : 'complete', remaining: body.length, chunkEndPending: false,
+                };
+                return 0;
+            }
             const idle = this.takeIdleSocket(request.connectionId);
             let client: InetTcpClient | undefined;
             if (idle) {
@@ -628,12 +701,22 @@ export class sceHttp {
             }
             const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
+            if (method === 1 && response.status < 400) this.invalidateCache(url, response);
             if (connection.cookies && cookieHelpers && response.setCookies?.length) {
                 this.cookieJar = cookieHelpers.receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
             }
             if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
                 request.input = input;
                 request.response = response;
+                if (method === 0 && cacheRequest && cache && this.cache === cache &&
+                    cache.generation === generation && connection.cacheEnabled) {
+                    const receivedAt = this.context.threadManager.clock.eventMicroseconds / 1000000;
+                    const capture = cache.begin(cacheRequest, response, receivedAt, this.cookieTime().getTime() / 1000);
+                    if (capture) {
+                        if (response.mode === 'complete') cache.append(capture, new Uint8Array(0), true);
+                        else request.cacheCapture = {owner: cache, capture};
+                    }
+                }
                 if (response.mode === 'complete') this.finishResponse(request, response, input);
                 return 0;
             }
@@ -649,6 +732,18 @@ export class sceHttp {
             url = next;
         }
         throw Errors.ERROR_HTTP_BAD_RESPONSE;
+    }
+
+    private invalidateCache(url: URL, response: HttpResponse) {
+        if (!this.cache) return;
+        this.cache.invalidate(cacheUrl(url));
+        const {fields} = httpHeaderFields(response.headers);
+        for (const name of ['location', 'content-location']) {
+            for (const value of fields.get(name) ?? []) {
+                const target = parseHttpUrl(value, url.href);
+                if (target?.origin === url.origin) this.cache.invalidate(cacheUrl(target));
+            }
+        }
     }
 
     private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient) {
@@ -795,6 +890,21 @@ function canWait(thread: Thread) { return !thread.state.insideInterrupt && threa
 
 function sameProxy(first: WlanProxy | undefined, second: WlanProxy | undefined) {
     return first?.hostname === second?.hostname && first?.port === second?.port;
+}
+
+function cacheUrl(url: URL) { return url.origin + url.pathname + url.search; }
+
+function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCacheRequest {
+    const {url, proxy, cookieHeader, includePrivateHeaders, keepAlive} = message;
+    const headers = new Map(request.headers);
+    for (const name of reservedHeaders) headers.delete(name);
+    if (!includePrivateHeaders) for (const name of privateHeaders) headers.delete(name);
+    if (!proxy) headers.delete('proxy-authorization');
+    if (cookieHeader && !headers.has('cookie')) headers.set('cookie', [cookieHeader]);
+    headers.set('host', [url.host]);
+    headers.set('connection', [keepAlive ? 'keep-alive' : 'close']);
+    const route = proxy ? JSON.stringify([proxy.hostname, proxy.port]) : '';
+    return {url: cacheUrl(url), route, headers};
 }
 
 function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage) {

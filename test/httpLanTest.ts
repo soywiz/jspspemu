@@ -67,7 +67,7 @@ function dnsResponse(query: Uint8Array, address: number, overTcp = false) {
 describe('PSP HTTP on the infrastructure relay', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`uses direct and proxy HTTP routes and saves cookies on the ${backend}`, async () => {
+        it(`uses direct and proxy HTTP routes, a response cache and saved cookies on the ${backend}`, async () => {
             const server = createServer();
             const requests: string[] = [];
             let serverIp = 0;
@@ -240,6 +240,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     assert.equal(inet(0x7AA671BC, socket, buffer, response.length, 0), response.length);
                 };
                 assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NOT_INIT);
+                assert.equal(http(0xA6800C34, 4096), Errors.ERROR_HTTP_NOT_INIT);
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
                 assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NO_MEMORY);
                 assert.equal(http(0xD1C8945E), 0);
@@ -258,13 +259,95 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_ALREADY_INIT);
                 let template = http(0x9B1F1F36, 0, 1, 0);
                 assert.equal(http(0x0DAFA58F, template), 0);
-                const makeRequest = (hostname: string, path = '/hello', existing?: number) => {
+                const makeRequest = (hostname: string, path = '/hello', existing?: number, method = 0) => {
                     clientFixture.memory.getPointerStream(base, 256)!.writeStringz(`http://${hostname}:8080${path}`);
                     const connection = existing ?? http(0xCDF8ECB9, template, base, 1);
-                    const request = http(0xB509B09E, connection, 0, base, 0, 0, 0);
+                    const request = http(0xB509B09E, connection, method, base, 0, 0, 0);
                     assert.ok(request >= 0x02000001 && request < 0x03000000);
                     return {connection, request};
                 };
+
+                assert.equal(http(0x78B54C09), Errors.ERROR_HTTP_NOT_INIT);
+                assert.equal(http(0xA6800C34, 0), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(http(0xA6800C34, 4096), 0);
+                assert.equal(http(0xA6800C34, 4096), Errors.ERROR_HTTP_ALREADY_INIT);
+                assert.equal(http(0x59E6D16F, template), 0);
+                const cachePath = '/cache-test';
+                const cacheRequest = (language: string, method = 0) => {
+                    const ids = makeRequest('guest.psp.test', cachePath, undefined, method);
+                    clientFixture.memory.getPointerStream(param, 32)!.writeStringz('Accept-Language');
+                    clientFixture.memory.getPointerStream(param + 32, 32)!.writeStringz(language);
+                    assert.equal(http(0x3EABA285, ids.request, param, param + 32, 0), 0);
+                    return ids;
+                };
+                const readCachedBody = async (id: number, body: string) => {
+                    for (let offset = 0; offset < body.length; offset += 2) {
+                        const length = Math.min(2, body.length - offset);
+                        http(0xEDEEB999, id, buffer, length);
+                        assert.equal(await settle(clientThread), length);
+                        assert.equal(clientFixture.memory.getPointerStream(buffer, length)!.readString(length), body.slice(offset, offset + length));
+                    }
+                    assert.equal(http(0xEDEEB999, id, buffer, 1), 0);
+                };
+                const destroyCacheRequest = ({request, connection}: {request: number; connection: number}) => {
+                    assert.equal(http(0xA5512E01, request), 0);
+                    assert.equal(http(0x5152773B, connection), 0);
+                };
+                const requestFromServer = async (ids: ReturnType<typeof cacheRequest>, body: string,
+                                                 control = 'max-age=2', method = 'GET') => {
+                    http(0xBB70706F, ids.request, 0, 0);
+                    const socket = await accept();
+                    const wire = await receive(socket);
+                    assert.ok(wire.startsWith(`${method} ${cachePath} HTTP/1.1\r\n`), wire);
+                    respond(socket, 'HTTP/1.1 200 OK\r\nConnection: close\r\nVary: Accept-Language\r\n' +
+                        `Content-Length: ${body.length}\r\nCache-Control: ${control}\r\n\r\n${body}`);
+                    assert.equal(await settle(clientThread), 0);
+                    await readCachedBody(ids.request, body);
+                    destroyCacheRequest(ids);
+                    assert.equal(inet(0x8D7284EA, socket), 0);
+                };
+                const requestFromCache = async (language: string, body: string, method = 0) => {
+                    const ids = cacheRequest(language, method);
+                    const resolved = requests.length;
+                    http(0xBB70706F, ids.request, 0, 0);
+                    assert.equal(await settle(clientThread), 0);
+                    assert.equal(requests.length, resolved);
+                    assert.equal(http(0x0282A3BD, ids.request, param), 0);
+                    assert.equal(clientFixture.memory.lwu(param), body.length);
+                    assert.equal(http(0xDB266CCF, ids.request, param, param + 4), 0);
+                    const raw = clientFixture.memory.getPointerStream(clientFixture.memory.lwu(param), clientFixture.memory.lwu(param + 4))!.readStringz();
+                    assert.ok(/\r\nage: \d+\r\n/.test(raw), raw);
+                    if (method === 2) assert.equal(http(0xEDEEB999, ids.request, buffer, 1), Errors.ERROR_HTTP_READ_BY_HEAD_METHOD);
+                    else await readCachedBody(ids.request, body);
+                    destroyCacheRequest(ids);
+                };
+                await requestFromServer(cacheRequest('en'), 'hello');
+                await requestFromCache('en', 'hello');
+                await requestFromCache('en', 'hello', 2);
+                await requestFromServer(cacheRequest('es'), 'hola');
+                await requestFromCache('es', 'hola');
+                await requestFromCache('en', 'hello');
+                await requestFromServer(cacheRequest('en', 1), '', 'no-store', 'POST');
+                await requestFromServer(cacheRequest('en'), 'fresh');
+                clock.advanceMicroseconds(3_000_000);
+                await requestFromServer(cacheRequest('en'), 'updated', 'no-store');
+                await requestFromServer(cacheRequest('en'), 'new');
+                const bypass = cacheRequest('en');
+                assert.equal(http(0xCCBD167A, bypass.request), Errors.ERROR_HTTP_INVALID_ID);
+                assert.equal(http(0xCCBD167A, bypass.connection), 0);
+                await requestFromServer(bypass, 'uncached');
+                await requestFromCache('en', 'new');
+                assert.equal(http(0x78B54C09), 0);
+                assert.equal(http(0x78B54C09), Errors.ERROR_HTTP_NOT_INIT);
+                await requestFromServer(cacheRequest('en'), 'after end');
+                assert.equal(http(0xA6800C34, 400), 0);
+                await requestFromServer(cacheRequest('en'), 'one');
+                await requestFromCache('en', 'one');
+                await requestFromServer(cacheRequest('es'), 'two');
+                await requestFromCache('es', 'two');
+                await requestFromServer(cacheRequest('en'), 'evicted');
+                assert.equal(http(0x78B54C09), 0);
+                requests.length = 0;
 
                 const {connection, request} = makeRequest('guest.psp.test');
                 http(0xBB70706F, request, 0, 0);
