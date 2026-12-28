@@ -12,9 +12,11 @@ The manual path recognizes IPv4, reverse lookups, and alias chains carried in th
 
 ## Verification
 
-- Chrome originally returned `ERROR_NETPARAM_BAD_PARAM` for field 8. The fixed build saves manual DNS through the guest JIT, reloads the document, and restores the profile through Netconf on the interpreter. The utility and APCTL report the same addresses. A guest lookup reaches the configured virtual gateway and reads its response.
+- Chrome originally returned `ERROR_NETPARAM_BAD_PARAM` for field 8. The fixed build saves manual DNS through the guest JIT, reloads the document, and restores the profile through Netconf on the interpreter. The utility and APCTL report the same addresses. A guest lookup reaches the configured virtual gateway and reads its response. The replay passes with both DHCP and static IPv4.
 - In the two-console relay fixture, both CPU engines send real DNS packets to a selected peer. The fixture checks IPv4, PTR, a compressed CNAME chain, secondary lookup after a server error or timeout, a terminal negative response, cancellation, and use of the manual peer by a guest HTTP request. Automatic lookup requests earlier in the fixture still go through the gateway.
 - Unit tests cover the DNS reply identity and bounds checks, a truncated reply, persistent server addresses, older profiles, and isolation of draft edits. Build, 1,121 unit tests, 12 web server checks, and seven PSP network captures on each of JIT, interpreter and Wasm passed. The pinned audit remains at 412 reviewed candidates, including 378 unregistered, 10 local placeholders, and 24 partial local implementations. The utility getter remains partial for other profile data, including credentials.
+- The six full JIT shards passed 810/810 on Deno 2.9.9 with macOS WebGPU. The results were 243/243, 114/114, 114/114, 113/113, 113/113, and 113/113. The source matches the HLE change published in `704c0e6b`, which is based on two additional Wasm optimization commits. All seven PSP network captures passed again with that Wasm revision.
+- A follow-up two-console probe returned a DNS datagram with the truncation flag set. The query resolved through the configured secondary, and an observer on the primary peer saw no TCP connection to port 53. This reproduces the remaining transport gap. [DNS over TCP requirements](https://www.rfc-editor.org/rfc/rfc7766.html)
 
 ## Execution metadata
 
