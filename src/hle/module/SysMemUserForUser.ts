@@ -2,8 +2,9 @@
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {MemoryAnchor} from "../manager/memory";
-import {I32, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../utils";
-import {Thread} from "../manager/thread";
+import {CPUSTATE, I32, nativeFunction, PTR, STRING, U32} from "../utils";
+import {CpuState} from "../../core/cpu/cpu_core";
+import {KDebugForKernel} from "./KDebugForKernel";
 import {SysMemForKernel} from "./SysMemForKernel";
 
 export class SysMemUserForUser {
@@ -140,10 +141,14 @@ export class SysMemUserForUser {
 	}
 
 	@nativeFunction(0x13A5ABEF, 150)
-    @VOID sceKernelPrintf(@THREAD thread: Thread, @STRING format: string) {
+    @I32 sceKernelPrintf(@CPUSTATE state: CpuState, @U32 formatAddress: number) {
+        const debug = this.context.moduleManager.findByName('KDebugForKernel')?.getInstance(KDebugForKernel);
+        const result = debug?.dispatchKprintf(state, formatAddress, true);
+        if (result !== undefined) return result;
+        const format = state.memory.getPointerStream(formatAddress)?.readStringz();
+        if (format === undefined) return 0;
         let gprIndex = 5;
-        const memory = this.context.memory;
-        let state = thread.state;
+        const memory = state.memory;
 
 		const readParam = (type:string): string => {
 			switch (type) {
@@ -155,6 +160,6 @@ export class SysMemUserForUser {
 		console.info(`sceKernelPrintf: ${format.replace(/%[dsux]/g, (data) => {
             return readParam(data);
         })}`);
-		//console.warn(this.context.memory.readStringz(thread.state.GPR5));
+		return 0;
 	}
 }
