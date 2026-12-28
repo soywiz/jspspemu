@@ -328,6 +328,7 @@ SysMemForKernel	0xF91FE6AA	Earlier ABI unverified	The firmware catalog puts thes
 SystemCtrlForKernel	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
 SystemCtrlForKernel	0x76C382FF	Reference placeholder	PPSSPP logs the LZO operation as unimplemented and returns a decode error. No pinned HLE implements the decompression.
 SystemCtrlForUser	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
+SysMemUserForUser	0xD8DE5C1E	Reference placeholder	Both pinned handlers return a fixed zero and its firmware function contract remains unknown.
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
 ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
 ThreadManForUser	0x532A522E	Different firmware library	Firmware defines _sceKernelExitThread in ThreadManForKernel. JSPspEmu has an internal return sentinel. See https://github.com/uofw/uofw/blob/master/src/kd/threadman/exports.exp.

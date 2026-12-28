@@ -13,6 +13,12 @@ export class SysMemUserForUser {
 
     private get memory() { return this.context.memoryManager; }
 
+    @nativeFunction(0x945E45DA, 600)
+    @I32 sceKernelGetNpEnv(@U32 output: number) {
+        const sysmem = this.context.moduleManager.getByName('SysMemForKernel').getInstance(SysMemForKernel)!;
+        return sysmem.sceKernelGetNpEnv(output);
+    }
+
     @nativeFunction(0x237DBD4F, 150)
     @nativeFunction(0x7158CE7E, 660)
     @I32 sceKernelAllocPartitionMemory(@I32 partitionId: number, @STRING name: string | null, @I32 anchor: MemoryAnchor,

@@ -7,6 +7,26 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP kernel utility exports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`reads the same NP environment through user and kernel SysMem imports on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const input = 0x08830000, output = input + 0x100;
+            const user = 'SysMemUserForUser', kernel = 'SysMemForKernel';
+            memory.memset(output, 0x71, 10);
+            assert.equal(call(user, 0x945E45DA, output), 0);
+            assert.equal(memory.readStringz(output), 'np');
+            assert.equal(memory.lbu(output + 9), 0x71);
+            memory.getPointerStream(input, 16)!.writeStringz('test-env-long');
+            assert.equal(call(kernel, 0xA03CB480, input), 0);
+            assert.equal(call(kernel, 0xC5A01FE3, output), 0);
+            assert.equal(memory.readStringz(output), 'test-env');
+            assert.equal(memory.lbu(output + 8), 0);
+            assert.equal(memory.lbu(output + 9), 0x71);
+            assert.equal(call(kernel, 0x60AD6915, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+            assert.equal(call(user, 0x945E45DA, output), 0);
+            assert.equal(memory.readStringz(output), 'test-env');
+            assert.equal(call(kernel, 0x7FF2F35A, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+        });
+
         it(`returns the raw DEFLATE cursor and gzip CRC on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const kernel = (nid: number, ...args: number[]) => call('UtilsForKernel', nid, ...args);

@@ -77,8 +77,30 @@ export class SysMemForKernel {
     private gameInfo?: MemoryPartition;
     private uidTypes?: KernelUidTypes;
     private rebootKernel?: {address: number, gp: number};
+    private npEnvironment = 'np';
 
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0xC5A01FE3, 600)
+    @nativeFunction(0x3125AAC7, 630)
+    @nativeFunction(0x7FF2F35A, 660)
+    @I32 sceKernelGetNpEnv(@U32 output: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(output, 9)) return Errors.ERROR_INVALID_POINTER;
+        memory.memset(output, 0, 9);
+        memory.getPointerStream(output, 9)!.writeStringz(this.npEnvironment ?? 'np');
+        return 0;
+    }
+
+    @nativeFunction(0xD391637C, 600)
+    @nativeFunction(0x60AD6915, 630)
+    @nativeFunction(0xA03CB480, 660)
+    @I32 sceKernelSetNpEnv(@U32 input: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(input, 8)) return Errors.ERROR_INVALID_POINTER;
+        this.npEnvironment = memory.getPointerStream(input, 8)!.readStringz(8);
+        return 0;
+    }
 
     @nativeFunction(0x96A3CE2C, 150)
     @I32 sceKernelSetRebootKernel(@U32 address: number, @CPUSTATE state: CpuState) {
