@@ -61,6 +61,8 @@ sceGameUpdate	0x596AD78C	Reference placeholder	PPSSPP logs an unimplemented oper
 sceGameUpdate	0x5F5D98A6	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xBB4B68DE	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xCBE69FB3	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceHprm	0x71B5FB67	Verified local behavior	Reports the virtual headphone jack state through both HPRM libraries. Guest calls verify attachment and removal independently of the wired remote and microphone.
+sceHprm	0x7E69EDA4	Verified local behavior	Reports whether headphones are connected to the virtual jack. Guest tests observe the same state through Syscon and HPRM.
 sceHprm	0xC7154136	Reference placeholder	Both pinned handlers return success without installing an accessory callback.
 sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback removal. Jpcsp leaves its corresponding removal operation inert.
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
@@ -376,11 +378,15 @@ sceSyscon	0x39456DE1	Unsupported guest subsystem	The callback depends on the PSP
 sceSyscon	0x3B657A27	Partial reference behavior	Jpcsp returns a fixed raw sensor reading of 13094. JSPspEmu has no calibrated Tachyon thermal sensor.
 sceSyscon	0x3E0C521B	Unsupported guest subsystem	The callback listens for a Syscon accelerometer event. JSPspEmu has no virtual accelerometer wired to Syscon.
 sceSyscon	0x5C4C1130	Unsupported guest subsystem	The callback depends on Bluetooth power changes. JSPspEmu has no emulated Bluetooth adapter.
-sceSyscon	0x672B79E8	Unsupported guest subsystem	The callback depends on a PSP headphone jack connection edge. JSPspEmu has no headphone jack model.
+sceSyscon	0x672B79E8	Different firmware library	The firmware exports this callback in sceSyscon_driver. The virtual headphone jack delivers connection and removal over the GPIO interrupt path in that library. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0x2D6F2728	Different firmware library	Both headphone connection queries resolve in sceSyscon_driver and report the live virtual jack. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
+sceSyscon	0xE0DDFE18	Different firmware library	The original headphone connection query resolves in sceSyscon_driver. See https://github.com/uofw/uofwinst/blob/master/SystemControl/nid_660_data.c.
 sceSyscon	0xD6C2FD5F	Different firmware library	The firmware exports this callback in sceSyscon_driver. Mounting and ejecting a virtual UMD now drive the registered guest callback in that library. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xD76A105E	Different firmware library	The firmware exports this callback in sceSyscon_driver. The virtual power switch delivers its pressed and released GPIO callbacks. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
 sceSyscon_driver	0x47C04A04	Verified local behavior	The Syscon driver versions read the virtual power switch level during both edges.
+sceSyscon_driver	0x2D6F2728	Verified local behavior	Reports the virtual headphone jack for the 6.60 export. The original E0DDFE18 export reports the same state.
+sceSyscon_driver	0x672B79E8	Verified local behavior	The original BBFB70C0 and the 6.60 callback share one slot. A guest receives both jack edges with its registered argument and GP and can remove the registration.
 sceSyscon_driver	0xD76A105E	Verified local behavior	The 6.60 driver callback delivers both switch edges through the GPIO interrupt path with its registered argument.
 sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and honor the virtual host cable's power on the PSP-2000 model. Physical charging behavior and upstream USB data transfer remain unverified.
 SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.

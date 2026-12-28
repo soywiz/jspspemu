@@ -549,6 +549,14 @@ export class Emulator {
         this.context.usb?.updateState();
     }
 
+    setHeadphoneConnection(connected: boolean) {
+        if (Boolean(this.context.headphoneConnected) === connected) return;
+        this.context.headphoneConnected = connected;
+        if (this.threadManager.running && this.moduleManager.initializedModules.includes('sceSyscon_driver')) {
+            this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.headphoneConnectionChanged(connected);
+        }
+    }
+
     private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
@@ -584,6 +592,7 @@ export class Emulator {
             this.context.setWlanProfileStore(profiles);
         }
         if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;
+        if (previous?.headphoneConnected) this.context.headphoneConnected = true;
         this.context.camera = this.camera;
         this.context.microphone = this.microphone;
         this.context.gps = this.gps;

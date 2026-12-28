@@ -5,8 +5,7 @@ import {nativeFunction, PTR, U32} from "../utils";
 export class sceHprm {
 	constructor(private context: EmulatorContext) { }
 
-    // The emulated PSP has no wired remote, headphones or headset mic.
-    // USB capture devices are enumerated separately.
+    // The virtual headphone jack has no remote control or headset microphone.
     @nativeFunction(0x208DB1BD, 150)
     @U32 sceHprmIsRemoteExist() { return 0; }
 
@@ -14,7 +13,10 @@ export class sceHprm {
     @U32 sceHprmIsMicrophoneExist() { return 0; }
 
     @nativeFunction(0x7E69EDA4, 150)
-    @U32 sceHprmIsHeadphoneExist() { return 0; }
+    @U32 sceHprmIsHeadphoneExist() { return this.sceHprmGetHpDetect(); }
+
+    @nativeFunction(0x71B5FB67, 150)
+    @U32 sceHprmGetHpDetect() { return Number(Boolean(this.context.headphoneConnected)); }
 
     @nativeFunction(0x2BCEC83E, 150)
     @U32 sceHprmPeekLatch(@U32 address: number) {

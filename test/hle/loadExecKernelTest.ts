@@ -26,6 +26,7 @@ describe('PSP kernel LoadExec', () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
+            emulator.setHeadphoneConnection(true);
             const context = emulator.context;
             const resumeScheduler = context.threadManager.pauseForSnapshot();
             try {
@@ -122,6 +123,7 @@ describe('PSP kernel LoadExec', () => {
                 assert.equal(afterBoot.call('InitForKernel', 0xA6E71B93), 0);
                 assert.equal(afterBoot.call('InitForKernel', 0x7A2333AD), apiType);
                 assert.equal(afterBoot.call('InitForKernel', 0x7233B5BC), applicationType);
+                assert.equal(afterBoot.call('sceHprm', 0x7E69EDA4), 1);
             } finally {
                 emulator.stop();
                 resumeScheduler();

@@ -13,7 +13,7 @@ import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
 type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'powerSwitchCallback' |
-    'alarmCallback' | 'umdSwitchCallback';
+    'alarmCallback' | 'umdSwitchCallback' | 'headphoneConnectCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 const enum ResetDevice { Psp = 1, Wlan = 4 }
@@ -38,6 +38,7 @@ export class sceSyscon_driver {
     private powerSwitchCallback?: SysconCallback;
     private umdSwitchCallback?: SysconCallback;
     private alarmCallback?: SysconCallback;
+    private headphoneConnectCallback?: SysconCallback;
     private memoryStickPower = 1;
     private wlanLedControl = -1;
 
@@ -259,6 +260,18 @@ export class sceSyscon_driver {
     }
 
     umdSwitchChanged(inserted: boolean) { this.scheduleStateCallback('umdSwitchCallback', Number(inserted)); }
+
+    @nativeFunction(0xE0DDFE18, 100)
+    @nativeFunction(0x2D6F2728, 660)
+    @I32 sceSysconGetHPConnect() { return Number(Boolean(this.context.headphoneConnected)); }
+
+    @nativeFunction(0xBBFB70C0, 100)
+    @nativeFunction(0x672B79E8, 660)
+    @I32 sceSysconSetHPConnectCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('headphoneConnectCallback', address, argument, state.GP);
+    }
+
+    headphoneConnectionChanged(connected: boolean) { this.scheduleStateCallback('headphoneConnectCallback', Number(connected)); }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)

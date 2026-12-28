@@ -279,6 +279,64 @@ describe('PSP motherboard models', () => {
             }
         });
 
+        it(`reports headphone jack changes through Syscon and HPRM on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Headphone jack', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const syscon = (nid: number, ...args: number[]) => call('sceSyscon_driver', nid, ...args);
+                const callback = 0x08830000, result = callback + 0x100, gp = 0x0883f000;
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 8(r5)', 'addiu r8, r8, 1', 'jr r31', 'sw r8, 8(r5)',
+                ]);
+                const checkConnection = (connected: number) => {
+                    assert.equal(syscon(0xE0DDFE18), connected);
+                    assert.equal(syscon(0x2D6F2728), connected);
+                    assert.equal(call('sceHprm', 0x7E69EDA4), connected);
+                    assert.equal(call('sceHprm', 0x71B5FB67), connected);
+                    assert.equal(call('sceHprm_driver', 0x71B5FB67), connected);
+                    assert.equal(call('sceHprm', 0x208DB1BD), 0);
+                    assert.equal(call('sceHprm', 0x219C58F1), 0);
+                };
+                const plug = (connected: boolean) => {
+                    emulator.setHeadphoneConnection(connected);
+                    checkConnection(Number(connected));
+                    clock.advanceMicroseconds(500);
+                    while (clock.runDue()) { }
+                };
+
+                emulator.setHeadphoneConnection(true);
+                checkConnection(1);
+                plug(false);
+                state.GP = gp;
+                assert.equal(syscon(0xBBFB70C0, callback, result), 0);
+                assert.equal(syscon(0x672B79E8, callback + 1, result), SceKernelErrors.ERROR_INVALID_POINTER);
+                state.GP = 0;
+                assert.equal(memory.lwu(result + 8), 0);
+                plug(true);
+                assert.equal(memory.lwu(result), 1);
+                assert.equal(memory.lwu(result + 4), gp);
+                assert.equal(memory.lwu(result + 8), 1);
+                plug(true);
+                assert.equal(memory.lwu(result + 8), 1);
+                plug(false);
+                assert.equal(memory.lwu(result), 0);
+                assert.equal(memory.lwu(result + 8), 2);
+                assert.equal(syscon(0x672B79E8, 0, 0), 0);
+                plug(true);
+                assert.equal(memory.lwu(result + 8), 2);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`applies Syscon WLAN changes to the radio and guest callbacks on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;

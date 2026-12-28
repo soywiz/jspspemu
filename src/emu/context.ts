@@ -210,6 +210,7 @@ export class EmulatorContext {
     microphone?: MicrophonePort;
     gps?: GpsPort;
     usbHostConnection = {connected: false, powered: false};
+    headphoneConnected = false;
     powerSwitchPressed = false;
     umdMedia?: {inserted: boolean};
     usb?: sceUsb;
