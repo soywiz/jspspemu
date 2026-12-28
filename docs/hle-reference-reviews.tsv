@@ -497,7 +497,22 @@ sceReg	0x39461B4D	Verified local behavior	An open registry commits the entire pr
 sceReg	0x5FD4764A	Verified local behavior	The existing alternate NID and the firmware driver import flush the same registry profile.
 sceReg_driver	0x5FD4764A	Verified local behavior	The 6.60 driver export commits the entire profile and the guest fixture verifies it after reopening the database.
 sceReg_driver	0xD743A608	Verified local behavior	The 6.60 driver export shares the category store and preserves scope across a fresh guest launch.
-sceUmdUser	0x20628E6F	Partial local behavior	The virtual drive reports its healthy default status. It has no latched UMD fault state or associated error callback.
+sceUmdUser	0x20628E6F	Verified local behavior	Reads the latest MediaMan activation or deactivation result and applies the firmware's seven legacy errno mappings when the guest has no compiled SDK version. Guest tests exercise callback faults, a removed ISO and state restore.
+sceUmd	0x040A7090	Verified local behavior	Applies the seven legacy errno translations to guests with no compiled SDK version. The raw driver's error stays unchanged and modern titles receive the original code.
+sceUmd	0x07E98AF8	Verified local behavior	The 6.60 setter writes the error shared by the kernel raw query and the user's SDK-sensitive query.
+sceUmd	0x086DDC0D	Verified local behavior	The original activation hook import sets the callback used by both activation libraries, including its guest GP and common argument.
+sceUmd	0x2D81508D	Verified local behavior	The original deactivation hook import sets the callback used by both deactivation libraries, including its guest GP and common argument.
+sceUmd	0x319ED97C	Verified local behavior	The original unregistration clears the activation hook. A following activation reports no medium through the error query and no longer enters the handler.
+sceUmd	0x666580EA	Verified local behavior	The 6.60 raw query reads the shared MediaMan error before the user SDK conversion.
+sceUmd	0x71F81482	Verified local behavior	The original raw query reads the same MediaMan error as the 6.60 driver export.
+sceUmd	0x72B1C5B5	Verified local behavior	The 6.60 activation unregistration clears the same guest callback as the original import.
+sceUmd	0x99CA645A	Verified local behavior	The 6.60 deactivation unregistration clears the same guest callback as the original import.
+sceUmd	0x9B0F59CE	Verified local behavior	The 6.60 activation hook alias captures the guest callback and its GP. Activation stores the result for both kernel and user queries.
+sceUmd	0x9B22AED7	Verified local behavior	The original setter writes the same shared error as the 6.60 export.
+sceUmd	0xBBB5F05C	Verified local behavior	The original unregistration clears the deactivation hook. The guest verifies no invocation after removal.
+sceUmd	0xC6183D47	Verified local behavior	The kernel activation import aliases the user operation and invokes the registered drive callback through the same mounted UMD state.
+sceUmd	0xD1C80E51	Verified local behavior	The 6.60 deactivation alias captures the callback and guest GP. The callback's result remains available through the status queries after the syscall returns.
+sceUmd	0xE83742BA	Verified local behavior	The kernel deactivation import aliases the user operation and shares the callback result and mounted drive state.
 sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
 sceUtility	0x16D02AF0	Partial local behavior	The NP sign-in dialog checks header sizes and reports unavailable. No authentication dialog or account session starts.
 sceUtility	0x7853182D	Local placeholder	The Game Sharing dialog update always rejects the inactive type. No game transfer dialog is active.

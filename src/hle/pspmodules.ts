@@ -217,6 +217,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceSuspendForKernel);
 	manager.registerModule(sceSuspendForUser);
 	manager.registerModule(sceUmdUser);
+	manager.registerReexports('sceUmd', 'sceUmdUser', [0xC6183D47, 0xE83742BA]);
 	manager.registerModule(sceUtility);
 	manager.registerModule(sceVaudio);
 	manager.registerAlias('sceVaudio_driver', 'sceVaudio');

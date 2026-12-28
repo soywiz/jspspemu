@@ -120,6 +120,92 @@ describe('PSP peripheral and system dialog imports', () => {
 describe('sceUmdUser', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`latches drive callback results and maps the older UMD errors on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const {call, memory, state} = syscallFixture(interpreted, context);
+                const user = (nid: number, ...args: number[]) => call('sceUmdUser', nid, ...args);
+                const kernel = (nid: number, ...args: number[]) => call('sceUmd', nid, ...args);
+                const hook = 0x08830000, activate = hook + 0x40, deactivate = activate + 0x20, drive = deactivate + 0x20;
+                memory.getPointerStream(drive, 8)!.writeStringz('disc0:');
+                new MipsAssembler().assembleToMemory(memory, hook, [
+                    'sw r4, 0(r5)', 'sw r28, 4(r5)', 'lw r8, 12(r5)', 'addiu r8, r8, 1',
+                    'sw r8, 12(r5)', 'jr r31', 'lw r2, 8(r5)',
+                ]);
+                assert.equal(user(0x20628E6F), 0);
+                assert.equal(kernel(0x9B22AED7, 0x80010087), 0);
+                assert.equal(kernel(0x71F81482), 0x80010087);
+                assert.equal(user(0x20628E6F), 0x8001007B);
+                assert.equal(kernel(0x07E98AF8, 0x8001B006), 0);
+                assert.equal(kernel(0x666580EA), 0x8001B006);
+                assert.equal(user(0x20628E6F), 0x8001007C);
+                for (const [current, legacy] of [
+                    [0x8001005B, 0x80010024], [0x80010070, 0x80010062], [0x80010071, 0x80010067],
+                    [0x80010074, 0x8001006E], [0x80010086, 0x8001B000], [0x80010087, 0x8001007B],
+                    [0x8001B006, 0x8001007C], [0x80210003, 0x80210003], [0, 0],
+                ]) assert.equal(kernel(0x040A7090, current), legacy);
+                context.compiledSdkVersion = 0x06060110;
+                assert.equal(user(0x20628E6F), 0x8001B006);
+                assert.equal(kernel(0x040A7090, 0x80010070), 0x80010070);
+
+                state.GP = 0x08838000;
+                assert.equal(kernel(0x086DDC0D, hook, activate), 0);
+                assert.equal(kernel(0x9B0F59CE, hook, activate), 0);
+                state.GP = 0x08839000;
+                assert.equal(kernel(0xD1C80E51, hook, deactivate), 0);
+                assert.equal(kernel(0x2D81508D, hook, deactivate), 0);
+                state.GP = 0x0883A000;
+                memory.sw(deactivate + 8, 0x80210005);
+                assert.equal(user(0xE83742BA, 1, drive), 0);
+                assert.equal(memory.lwu(deactivate), 1);
+                assert.equal(memory.lwu(deactivate + 4), 0x08839000);
+                assert.equal(state.GP, 0x0883A000);
+                assert.equal(user(0x20628E6F), 0x80210005);
+                assert.equal(user(0x6B4A146C), 0x32);
+                memory.sw(deactivate + 8, 0);
+                assert.equal(kernel(0xE83742BA, 1, drive), 0);
+                assert.equal(user(0x20628E6F), 0);
+                assert.equal(user(0x6B4A146C), 0x12);
+
+                memory.sw(activate + 8, 0x80010070);
+                context.compiledSdkVersion = 0;
+                assert.equal(user(0xC6183D47, 2, drive), 0);
+                assert.equal(memory.lwu(activate), 2);
+                assert.equal(memory.lwu(activate + 4), 0x08838000);
+                assert.equal(state.GP, 0x0883A000);
+                assert.equal(kernel(0x666580EA), 0x80010070);
+                assert.equal(user(0x20628E6F), 0x80010062);
+                assert.equal(user(0x6B4A146C), 0x12);
+                assert.equal(user(0xC6183D47, 3, drive), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+                assert.equal(kernel(0x666580EA), 0x80010070);
+                assert.equal(memory.lwu(activate + 12), 1);
+
+                memory.sw(activate + 8, 0);
+                assert.equal(kernel(0xC6183D47, 1, drive), 0);
+                assert.equal(user(0x20628E6F), 0);
+                assert.equal(user(0x6B4A146C), 0x32);
+                kernel(0x319ED97C);
+                assert.equal(user(0xC6183D47, 1, drive), 0);
+                assert.equal(user(0x20628E6F), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(memory.lwu(activate + 12), 2);
+                kernel(0xBBB5F05C);
+                assert.equal(user(0xE83742BA, 1, drive), 0);
+                assert.equal(kernel(0x666580EA), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(memory.lwu(deactivate + 12), 2);
+                assert.equal(kernel(0x9B0F59CE, hook, activate), 0);
+                kernel(0x72B1C5B5);
+                assert.equal(kernel(0xC6183D47, 1, drive), 0);
+                assert.equal(memory.lwu(activate + 12), 2);
+                assert.equal(kernel(0xD1C80E51, hook, deactivate), 0);
+                kernel(0x99CA645A);
+                assert.equal(kernel(0xE83742BA, 1, drive), 0);
+                assert.equal(memory.lwu(deactivate + 12), 2);
+            } finally { emulator.stop(); }
+        });
+
         it(`reports tray edges, wakes drive waiters, and retires the ejected disc on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/samples/cube.iso');
             const source = new MemoryAsyncStream(image);
@@ -195,6 +281,7 @@ describe('sceUmdUser', () => {
                 assert.ok(file > 0 && file < 0x80000000 && raw > 0 && raw < 0x80000000);
                 assert.equal(await io(0x6A638D83, file, output, 1), 1);
                 assert.equal(memory.lbu(output), originalByte);
+                assert.equal(umd(0x20628E6F), 0);
                 await emulator.saveState();
 
                 const readingCall = syscallFixture(interpreted, context, reader.state).call;
@@ -221,6 +308,7 @@ describe('sceUmdUser', () => {
                 assert.equal(await io(0x6A638D83, file, output, 1), SceKernelErrors.ERROR_UMD_NO_DISC);
                 assert.equal(await io(0x6A638D83, raw, output, 1), SceKernelErrors.ERROR_UMD_NO_DISC);
                 assert.equal(memory.lbu(output), 0xcc);
+                assert.equal(umd(0x20628E6F), 0);
 
                 waitingCall('sceUmdUser', 0x8EF08FCE, 0x20);
                 assert.ok(waiter.waitingPromise);
@@ -239,10 +327,16 @@ describe('sceUmdUser', () => {
                 while (threadManager.clock.runDue()) { }
                 assert.equal(syscon(readSwitch), 0);
                 assert.equal(memory.lwu(gpio + 8), 3);
+                const drive = output + 32;
+                memory.getPointerStream(drive, 8)!.writeStringz('disc0:');
+                assert.equal(umd(0xC6183D47, 1, drive), 0);
+                assert.equal(umd(0x20628E6F), SceKernelErrors.ERROR_UMD_NO_DISC);
+                assert.equal(call('sceUmd', 0x666580EA), SceKernelErrors.ERROR_UMD_NO_DISC);
 
                 await emulator.loadState();
                 assert.equal(syscon(readSwitch), 1);
                 assert.equal(umd(0x46EBB729), 1);
+                assert.equal(umd(0x20628E6F), 0);
                 assert.equal(await io(0x6A638D83, file, output, 1), 1);
                 assert.equal(memory.lbu(output), new Uint8Array(image)[markerOffset + 1]);
             } finally {
@@ -271,7 +365,7 @@ describe('sceUmdUser', () => {
             assert.equal(umd.sceUmdGetDriveStat(), 0x32);
         }
         permit.call(context, state);
-        assert.equal(umd.sceUmdDeactivate(1, 0), 0);
+        assert.equal(umd.sceUmdDeactivate(state, 1, 0), 0);
         prohibit.call(context, state);
         assert.equal(state.V0 >>> 0, SceKernelErrors.ERROR_UMD_NOT_READY);
         assert.equal(umd.replacementAllowed, true);
@@ -284,14 +378,15 @@ describe('sceUmdUser', () => {
         const drive = 0x08810000;
         context.memory.getPointerStream(drive, 7)!.writeStringz('disc0:');
         const umd = new sceUmdUser(context);
+        const state = new CpuState(context.memory, new SyscallManager(context), new CpuConfig());
 
-        assert.equal(umd.sceUmdActivate(1, drive), 0);
-        assert.equal(umd.sceUmdDeactivate(2, drive), 0);
+        assert.equal(umd.sceUmdActivate(state, 1, drive), 0);
+        assert.equal(umd.sceUmdDeactivate(state, 2, drive), 0);
         assert.equal(umd.sceUmdGetDriveStat(), 0x32);
 
-        assert.equal(umd.sceUmdDeactivate(1, drive), 0);
+        assert.equal(umd.sceUmdDeactivate(state, 1, drive), 0);
         assert.equal(umd.sceUmdGetDriveStat(), 0x12);
-        assert.equal(umd.sceUmdDeactivate(2, drive), 0);
+        assert.equal(umd.sceUmdDeactivate(state, 2, drive), 0);
         assert.equal(umd.sceUmdGetDriveStat(), 0x12);
     });
 });
