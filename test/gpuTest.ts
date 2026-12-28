@@ -3294,6 +3294,48 @@ describe('gpu', () => {
         });
     });
 
+    it('classifies depth-clamped sprites inside the guard band without a precise transform', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.CLIPENABLE] = 1;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTZ1] = state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state), matrix = mat4.create();
+        // The first sprite lies outside the right plane. The second crosses it.
+        const endpoints = Float32Array.of(1.5, 0, 0, 2, 0.5, 0, 1.5, 0, 0, 0, 0.5, 0);
+        const indices = Uint32Array.of(3, 0, 2, 3, 2, 1, 7, 4, 6, 7, 6, 5);
+        const input = new Uint8Array(endpoints.buffer);
+        const clip = () => clipPrimitives(state, matrix, format, input, PrimitiveType.Sprites, indices);
+        let transforms = 0;
+        const exponents = new Proxy(Float64Array, {construct(target, args, newTarget) {
+            if (args[0] === 16) transforms++;
+            return Reflect.construct(target, args, newTarget);
+        }});
+        Object_definePropertyTemporarilly(globalThis, 'Float64Array', {configurable: true, value: exponents}, () => {
+            assert.equal(clip()?.indices.join(), '7,4,6,7,6,5');
+            assert.equal(transforms, 0);
+
+            endpoints[6] = 1;
+            assert.equal(clip()?.indices.join(), '7,4,6,7,6,5');
+            assert.equal(transforms, 1);
+
+            // A sprite endpoint past the near plane still counts for screen range.
+            endpoints[6] = 100;
+            endpoints[8] = -2;
+            assert.equal(clip()?.indices.length, 0);
+            assert.equal(transforms, 2);
+
+            state.data[GpuOpCodes.CLIPENABLE] = 0;
+            endpoints[6] = 1.5;
+            endpoints[8] = 0;
+            assert.equal(clip()?.indices.join(), '7,4,6,7,6,5');
+            assert.equal(transforms, 3);
+        });
+    });
+
     it('classifies side planes without depth clamping but still rejects vertices outside the depth or screen range', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;

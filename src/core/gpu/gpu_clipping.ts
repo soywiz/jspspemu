@@ -186,9 +186,11 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         (depthClamp || (viewport.z >= Math.abs(viewport.depth) && viewport.z + Math.abs(viewport.depth) <= 65535));
     // Stay inside the GE guard band even when a point is outside the frustum.
     // Reserve a pixel for fixed-point rounding plus 1% for the reciprocal.
-    const guard = !sprites ? 0.99 * Math.min(
+    // A sprite endpoint past the near plane still needs an in-range screen
+    // position. With depth clamping, the guard bound can prove its XY range.
+    const guard = sprites && (!depthClamp || trackNear) ? 0 : 0.99 * Math.min(
         (Math.min(viewport.x, guardBandLimit - viewport.x) - 1) / Math.abs(viewport.width),
-        (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height)) : 0;
+        (Math.min(viewport.y, guardBandLimit - viewport.y) - 1) / Math.abs(viewport.height));
     const linear = maxLinearRowSum(matrix), translation = maxTranslation(matrix);
     let firstUnchecked = 0;
     const vertexCount = Math.floor(input.length / vertex.size);
