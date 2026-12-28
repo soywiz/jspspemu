@@ -1,3 +1,4 @@
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -6,6 +7,51 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP power idle timers', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`delivers AC and battery status through guest power callbacks on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const thread = emulator.context.threadManager.create('Power callback fixture', 0, 0x20, 0x2000);
+                const {call, memory} = syscallFixture(interpreted, emulator.context, thread.state);
+                const code = 0x08830000, record = code + 32, name = record + 32;
+                [0xacc40000, 0xacc50004, 0x00001021, 0x03e00008, 0].forEach((word, index) => memory.sw(code + index * 4, word));
+                memory.getPointerStream(name, 16)!.writeStringz('battery status');
+                const battery = (charging: boolean, level: number, lifetime = 3600) =>
+                    emulator.setBatteryInfo({charging, level, lifetime});
+                const kernel = (nid: number, ...args: number[]) => call('ThreadManForUser', nid, ...args);
+                const expectCallback = (count: number, flags: number) => {
+                    assert.equal(kernel(0x349D6D6C), 1);
+                    assert.ok(thread.inCallback);
+                    for (let step = 0; step < 4 && thread.inCallback; step++) CpuExecutor.executeAtPCAsync(thread.state);
+                    assert.ok(!thread.inCallback);
+                    assert.equal(memory.lwu(record), count);
+                    assert.equal(memory.lwu(record + 4), flags);
+                };
+                battery(true, 0.97);
+                const callback = kernel(0xE81CAF8F, name, code, record);
+                assert.ok(callback > 0);
+                assert.equal(call('scePower', 0x04B7766E, -1, callback), 0);
+                expectCallback(1, 0x10e1);
+                battery(false, 0.97);
+                expectCallback(1, 0xe1);
+                assert.equal(call('scePower', 0xB4432BC8), 0);
+                battery(false, 0.975, 3400);
+                assert.equal(kernel(0x349D6D6C), 0);
+                battery(false, 0.1);
+                expectCallback(1, 0x18a);
+                battery(false, 0.09);
+                battery(false, 0.08);
+                expectCallback(2, 0x188);
+                battery(true, 0.14);
+                expectCallback(1, 0x108e);
+                assert.equal(call('scePower_driver', 0x67492C52), 0x80);
+                assert.equal(call('scePower', 0xDB9D28DD, 0), 0);
+                battery(false, 0.14);
+                assert.equal(kernel(0x349D6D6C), 0);
+            } finally { emulator.stop(); }
+        });
+
         it(`keeps separate nested user and kernel power locks on the ${backend}`, () => {
             const {call} = syscallFixture(interpreted);
             const power = (nid: number, type = 0) => call('scePower', nid, type);

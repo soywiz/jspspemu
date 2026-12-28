@@ -22,6 +22,7 @@ const IDLE_SLOTS = 8;
 const VBLANK_POWER_SUBINTERRUPT = 26;
 const IDLE_IGNORE_AC = 0x100;
 const IDLE_IGNORE_TICK = 0x200;
+const SYSCON_BATTERY_CHARGING = 0x80;
 const DEFAULT_IDLE_ENABLED = (1 << IDLE_SLOTS) - 1;
 const enum IdlePhase { Registered, Counting, Expired }
 type PowerLockOwner = 'user' | 'kernel';
@@ -192,9 +193,23 @@ export class scePower {
         if (index < 0) return SceKernelErrors.PSP_POWER_ERROR_SLOTS_FULL;
         if (this.callbackSlots[index]) return SceKernelErrors.PSP_POWER_ERROR_TAKEN_SLOT;
         this.callbackSlots[index] = callbackId;
-        const flags = PowerFlagsSet.BatteryExists | (this.scePowerIsPowerOnline() ? PowerFlagsSet.AcPower : 0);
-        this.context.callbackManager.notify(callbackId, flags | (this.scePowerGetBatteryLifePercent() & PowerFlagsSet.BatteryPower));
+        this.context.callbackManager.notify(callbackId, this.batteryCallbackFlags());
         return slotIndex === -1 ? index : 0;
+    }
+
+    private batteryCallbackFlags() {
+        const {battery} = this.context;
+        return PowerFlagsSet.BatteryExists |
+            (battery.charging ? PowerFlagsSet.AcPower : 0) |
+            (battery.isLowBattery ? PowerFlagsSet.BatteryLow : 0) |
+            (battery.percent & PowerFlagsSet.BatteryPower);
+    }
+
+    batteryChanged() {
+        const flags = this.batteryCallbackFlags();
+        for (const id of this.callbackSlots) {
+            if (id) this.context.callbackManager.notify(id, flags);
+        }
     }
 
     @nativeFunction(0xDB9D28DD, 150)
@@ -348,8 +363,10 @@ export class scePower {
 
 	@nativeFunction(0xB4432BC8, 150)
     @I32 scePowerGetBatteryChargingStatus() {
-		return PowerFlagsSet.BatteryExists | PowerFlagsSet.AcPower | PowerFlagsSet.BatteryPower;
-	}
+        const {battery} = this.context;
+        // The AC path exposes the Syscon bit. USB charging uses the status enum.
+        return battery.charging ? SYSCON_BATTERY_CHARGING : battery.chargingType;
+    }
 }
 
 export class scePower_driver {
@@ -362,6 +379,9 @@ export class scePower_driver {
 
     @nativeFunction(0xC3024FE6, 150)
     @I32 scePowerUnlockForKernel(@I32 type: number) { return this.power.changePowerLock(type, 'kernel', -1); }
+
+    @nativeFunction(0x67492C52, 150)
+    @I32 scePowerGetBatteryChargingStatus() { return this.power.scePowerGetBatteryChargingStatus(); }
 
     @nativeFunction(0x1BA2FCAE, 150)
     @I32 scePowerSetIdleCallback(@CPUSTATE state: CpuState, @I32 slot: number, @U32 attr: number, @I64 due: Integer64,

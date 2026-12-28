@@ -53,6 +53,7 @@ import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
 import {Interop} from "../hle/manager/interop";
 import {sceSyscon_driver} from '../hle/module/sceSyscon';
+import {scePower} from '../hle/module/scePower';
 import {memoryStickDirectories, type SaveMirror, StorageVfs} from "../hle/vfs/vfs_storage";
 import {EmulatorVfs} from "../hle/vfs/vfs_emulator";
 import {MemoryStickStorageVfs, MemoryStickVfs} from "../hle/vfs/vfs_ms";
@@ -416,13 +417,17 @@ export class Emulator {
         const {battery} = this;
         const acChanged = battery.charging !== info.charging;
         const wasLow = battery.isLowBattery;
+        const previousPercent = battery.percent;
         battery.charging = info.charging;
         battery.level = info.level;
         battery.lifetime = info.lifetime;
         const lowChanged = battery.isLowBattery !== wasLow;
-        if (!(acChanged || lowChanged) || !this.threadManager?.running ||
-            !this.moduleManager.initializedModules.includes('sceSyscon_driver')) return;
-        this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
+        if (!this.threadManager?.running || !(acChanged || lowChanged || previousPercent !== battery.percent)) return;
+        const modules = this.moduleManager.initializedModules;
+        if ((acChanged || lowChanged) && modules.includes('sceSyscon_driver')) {
+            this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.batteryChanged(acChanged, lowChanged);
+        }
+        if (modules.includes('scePower')) this.moduleManager.getByName('scePower').getInstance(scePower)!.batteryChanged();
     }
 
     setUsbHostConnection(connected: boolean, powered = connected) {

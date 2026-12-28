@@ -50,6 +50,7 @@ describe('USB camera', () => {
                     assert.equal(charging(), 0);
                     emulator.setUsbHostConnection(true);
                     assert.equal(charging(), Number(slim));
+                    assert.equal(call('scePower', 0xB4432BC8), Number(slim));
                     assert.equal(call('scePower', 0x87440F5E), 0);
                     assert.equal(usb(0x586DB82C, product), 0);
                     assert.equal(charging(), 0);

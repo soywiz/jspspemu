@@ -206,9 +206,11 @@ sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success with
 sceOpenPSID	0xE27CE4CB	Different firmware library	The caller-supplied signature verification export resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
 sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
+scePower	0x04B7766E	Partial local behavior	Registered callbacks receive AC, low-battery, and percent changes with guest callback counts. Hardware sleep and wake notifications remain pending.
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0x7FA406DD	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0xAC32C9CC	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+scePower	0xB4432BC8	Partial local behavior	The status export returns the Syscon AC bit or the USB charging enum according to the simulated power source. Charging prohibition and battery-detection states remain unverified.
 scePower	0xCA3D34C1	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
 scePower	0xD6D016EF	Partial local behavior	User power locks share a nested count with sceSuspendForUser. Deferred hardware power-switch requests remain unavailable.
 scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
