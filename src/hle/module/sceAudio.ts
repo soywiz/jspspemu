@@ -57,6 +57,7 @@ export class sceAudio {
 	private channels: Channel[] = [];
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
+	private pcmMixerShift = 8;
 	private inputInitialized = false;
 	private inputSamples = 0;
 	private inputCapture: PromiseFast<number> | null = null;
@@ -114,6 +115,12 @@ export class sceAudio {
 		const audio = this.context.audio;
 		if (frequency !== audio.outputFrequency) this.mixerPhase = this.context.threadManager.clock.microseconds;
 		audio.outputFrequency = frequency;
+		return 0;
+	}
+
+	setPcmMixerVolumeOffset(offset: number) {
+		// The firmware adds eight and uses the low five bits as an arithmetic shift.
+		this.pcmMixerShift = (offset + 8) & 31;
 		return 0;
 	}
 
@@ -278,8 +285,22 @@ export class sceAudio {
 		this.mixerBusyUntil = Math.max(this.mixerBusyUntil, channel.bufferEnd + mixerBlockTime);
 		const driver = this.startChannel(channel);
 		driver.frequency = frequency;
-		void driver.playAsync(channel.numberOfChannels, buffer.slice().readInt16Array(samples),
-			MathUtils.clamp01(channel.leftVolume / 32768), MathUtils.clamp01(channel.rightVolume / 32768));
+		const pcm = buffer.slice().readInt16Array(samples);
+		const shift = this.pcmMixerShift ?? 8;
+		const channels = channel.numberOfChannels;
+		if (shift === 8) {
+			void driver.playAsync(channels, pcm,
+				MathUtils.clamp01(channel.leftVolume / 32768), MathUtils.clamp01(channel.rightVolume / 32768));
+		} else {
+			const stereo = new Int16Array(count * 2);
+			for (let frame = 0, sample = 0; frame < count; frame++, sample += channels) {
+				const left = (pcm[sample] * channel.leftVolume) >> 7;
+				const right = (pcm[sample + channels - 1] * channel.rightVolume) >> 7;
+				stereo[frame * 2] = MathUtils.clamp(left >> shift, -32768, 32767);
+				stereo[frame * 2 + 1] = MathUtils.clamp(right >> shift, -32768, 32767);
+			}
+			void driver.playAsync(2, stereo, 1, 1);
+		}
 		return count;
 	}
 
@@ -442,6 +463,17 @@ export class sceAudio {
 		if (!blocking) return count;
 		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO,
 			sceAudio.cancelInput({module: this, cancel, finish}));
+	}
+}
+
+export class sceAudio_driver {
+	constructor(private context: EmulatorContext) {}
+
+	@nativeFunction(0x927AC32B, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0xF86DFDD6, 660, {disableInsideInterrupt: true})
+	@I32 sceAudioSetVolumeOffset(@I32 offset: number) {
+		const audio = this.context.moduleManager.getByName('sceAudio').getInstance(sceAudio)!;
+		return audio.setPcmMixerVolumeOffset(offset);
 	}
 }
 

@@ -4,6 +4,89 @@ import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
+describe('PSP PCM mixer volume offset', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`applies the driver shift to ordinary PCM on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('PCM volume offset', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const audio = (nid: number, ...args: number[]) => fixture.call('sceAudio', nid, ...args);
+                const offset = (nid: number, value: number) => fixture.call('sceAudio_driver', nid, value);
+                const legacy = 0x927AC32B, modern = 0xF86DFDD6;
+                const buffer = 0x08830000;
+                let playback: {channels: number, samples: Int16Array, left: number, right: number} | undefined;
+                emulator.audio.onPlayDataAsync.add((_id, channels, samples, left, right) => {
+                    playback = {channels, samples: samples.slice(), left, right};
+                    return Promise.resolve(0);
+                });
+                const play = (nid: number, ...args: number[]) => {
+                    playback = undefined;
+                    assert.equal(audio(nid, ...args), 64);
+                    assert.ok(playback !== undefined);
+                    clock.advanceMicroseconds(3000);
+                    while (clock.runDue()) {}
+                    return playback!;
+                };
+                const expectStereo = (left: number, right: number) => {
+                    const pcm = play(0xE2D56B2D, 0, 0x8000, 0x4000, buffer);
+                    assert.equal(pcm.channels, 2);
+                    assert.equal(pcm.left, 1);
+                    assert.equal(pcm.right, 1);
+                    assert.equal(pcm.samples.length, 128);
+                    assert.equal(pcm.samples[0], left);
+                    assert.equal(pcm.samples[1], right);
+                };
+
+                assert.equal(audio(0x5EC81C55, 0, 64, 0), 0);
+                memory.sh(buffer, 16000);
+                memory.sh(buffer + 2, -12001);
+                assert.equal(play(0xE2D56B2D, 0, 0x8000, 0x4000, buffer).right, 0.5);
+                assert.equal(offset(legacy, 1), 0);
+                expectStereo(8000, -3001);
+                assert.ok(!fixture.modules.getByName('sceAudio').getByNid(legacy));
+                assert.ok(!fixture.modules.getByName('sceAudio').getByNid(modern));
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(offset(modern, -1), 0);
+                expectStereo(32000, -12001);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                expectStereo(8000, -3001);
+
+                assert.equal(offset(modern, -1), 0);
+                memory.sh(buffer, 25000);
+                memory.sh(buffer + 2, -30000);
+                expectStereo(32767, -30000);
+                const negative = play(0x8C1009B2, 0, 0x8000, buffer);
+                assert.equal(negative.samples[1], -32768);
+                assert.equal(memory.lh(buffer + 2), -30000);
+
+                assert.equal(audio(0x95FD0C2D, 0, 0x10), 0);
+                assert.equal(offset(legacy, 1), 0);
+                expectStereo(12500, 6250);
+                assert.equal(audio(0x01562BA3, 64), 0);
+                const src = play(0x2D53F36E, 0x8000, buffer);
+                assert.equal(src.samples[0], 25000);
+                assert.equal(src.samples[1], -30000);
+                assert.equal(offset(modern, 0), 0);
+                assert.equal(play(0xE2D56B2D, 0, 0x8000, 0x4000, buffer).channels, 1);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
+
 describe('PSP Vaudio automatic level control', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
         it(`normalizes accepted Vaudio PCM through both firmware libraries on the ${backend}`, () => {

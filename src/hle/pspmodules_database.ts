@@ -20,7 +20,10 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0xC74F04B7": "sceAtaExecPacketCmd",
         "0xD1E6E175": "sceAtaEnableClkIo"
     },
-    "sceAudio_driver": {},
+    "sceAudio_driver": {
+        "0x927AC32B": "sceAudioSetVolumeOffset",
+        "0xF86DFDD6": "sceAudioSetVolumeOffset"
+    },
     "sceAudio": {
         "0x01562BA3": "sceAudioOutput2Reserve",
         "0x086E5895": "sceAudioInputBlocking",
