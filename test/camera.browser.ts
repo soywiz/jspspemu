@@ -18,6 +18,10 @@ export async function checkCamera() {
         ctx.fillRect(0, 0, 640, 480);
         ctx.fillStyle = '#00aa88';
         ctx.fillRect(120, 120, 100, 100);
+        ctx.fillStyle = '#787878';
+        ctx.fillRect(280, 235, 40, 20);
+        ctx.fillStyle = '#909090';
+        ctx.fillRect(320, 235, 40, 20);
     };
     let failed = 0, calls = 0;
     const frames: CameraInput[] = [];
@@ -99,6 +103,23 @@ export async function checkCamera() {
             const [r, g, b] = decoded.getImageData(20, 20, 1, 1).data;
             check(passes(r, g, b), `${label} must change the JPEG pixels (${r}, ${g}, ${b})`);
         }
+
+        const edgeContrast = async (token: number, sharpness: number) => {
+            camera.configure({token, format: {...format, image: {...defaults, sharpness}}});
+            for (let i = 0; i < 50 && !frames.some(frame => frame.token === token && frame.jpeg); i++) await delay(40);
+            const frame = frames.find(candidate => candidate.token === token && candidate.jpeg);
+            check(frame?.jpeg, 'Sharpness must produce a JPEG');
+            const bitmap = await createImageBitmap(new Blob([frame!.jpeg! as Uint8Array<ArrayBuffer>]));
+            decoded.drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const edge = decoded.getImageData(232, 139, 16, 1).data;
+            let peak = 0;
+            for (let i = 4; i < edge.length; i += 4) peak = Math.max(peak, edge[i] - edge[i - 4]);
+            return peak;
+        };
+        const originalEdge = await edgeContrast(20, 0);
+        const sharpenedEdge = await edgeContrast(21, 255);
+        check(sharpenedEdge > originalEdge + 5, `Sharpness must increase edge contrast (${originalEdge} to ${sharpenedEdge})`);
 
         camera.configure();
         const count = frames.length;

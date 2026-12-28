@@ -2,6 +2,7 @@ export interface CameraImageControls {
     brightness: number;
     contrast: number;
     saturation: number;
+    sharpness?: number;
     effectMode: number;
     evLevel?: number;
 }

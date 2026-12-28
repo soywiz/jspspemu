@@ -133,7 +133,9 @@ const busy = 0x80243909;
 const tooSmall = 0x8024390A;
 const notPending = 0x8024390C;
 const noFrame = 0x8024390E;
-const defaultImageControls: CameraImageControls = {brightness: 128, contrast: 64, saturation: 125, effectMode: 0};
+const noCallback = 0x8024390F;
+const callbackAlreadyRegistered = 0x80243910;
+const defaultImageControls: CameraImageControls = {brightness: 128, contrast: 64, saturation: 125, sharpness: 0, effectMode: 0};
 
 interface VideoRead { address: number; size: number; }
 interface StillRead extends VideoRead { started: boolean; format: CameraFormat; result?: number; cancelDelay?: () => void; }
@@ -156,6 +158,8 @@ export class sceUsbCam {
     private streaming = false;
     private format?: CameraFormat;
     private reverseMode = 0;
+    private autoImageReverse = false;
+    private lensCallback?: number;
     private zoom = 10;
     private imageControls?: CameraImageControls;
     private videoRead?: VideoRead;
@@ -222,6 +226,7 @@ export class sceUsbCam {
             saturation: memory.lwu(levels) & 0xff,
             brightness: memory.lwu(levels + 4) & 0xff,
             contrast: memory.lwu(levels + 8) & 0xff,
+            sharpness: memory.lwu(levels + 12) & 0xff,
             effectMode: Math.min(memory.lwu(effect), 6),
             evLevel: Math.min(memory.lwu(exposure), 16),
         };
@@ -259,12 +264,36 @@ export class sceUsbCam {
 
     @nativeFunction(0xF93C4669, 271)
     @I32 sceUsbCamAutoImageReverseSW(@I32 enabled: number) {
-        // The host supplies an upright image from a fixed, outward-facing lens.
+        this.autoImageReverse = enabled !== 0;
         return 0;
     }
 
+    @nativeFunction(0x11A1F128, 271)
+    @I32 sceUsbCamGetAutoImageReverseState() { return Number(!!this.autoImageReverse); }
+
+    @nativeFunction(0x00631D06, 271)
+    @I32 sceUsbCamGetCameraVersion() { return 1; } // The virtual camera uses the older frame transport.
+
     @nativeFunction(0x4C34F553, 271)
     @I32 sceUsbCamGetLensDirection() { return 0; }
+
+    @nativeFunction(0xD293A100, 271)
+    @I32 sceUsbCamRegisterLensRotationCallback(@U32 callback: number) {
+        if (!this.context.callbackManager.get(callback)) return outOfRange;
+        if (this.lensCallback !== undefined) {
+            this.lensCallback = undefined;
+            return callbackAlreadyRegistered;
+        }
+        this.lensCallback = callback;
+        return 0;
+    }
+
+    @nativeFunction(0x41EE8797, 271)
+    @I32 sceUsbCamUnregisterLensRotationCallback() {
+        const callback = this.lensCallback;
+        this.lensCallback = undefined;
+        return callback ?? noCallback;
+    }
 
     @nativeFunction(0x951BEDF5, 271)
     @I32 sceUsbCamSetReverseMode(@U32 flags: number) {
@@ -316,6 +345,12 @@ export class sceUsbCam {
 
     @nativeFunction(0x383E9FA8, 271)
     @I32 sceUsbCamGetSaturation(@U32 output: number) { return this.getImageControl('saturation', output); }
+
+    @nativeFunction(0x622F83CC, 271)
+    @I32 sceUsbCamSetSharpness(@U32 value: number) { return this.setImageControl('sharpness', value); }
+
+    @nativeFunction(0xFDB68C23, 271)
+    @I32 sceUsbCamGetSharpness(@U32 output: number) { return this.getImageControl('sharpness', output); }
 
     @nativeFunction(0x1D686870, 271)
     @I32 sceUsbCamSetEvLevel(@U32 value: number) {

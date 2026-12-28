@@ -16,32 +16,51 @@ function applyImageControls(canvas: CanvasRenderingContext2D, width: number, hei
     const saturation = image.saturation / 125;
     const exposure = 2 ** (exposureStops[image.evLevel ?? 8] ?? 0);
     const effect = image.effectMode;
-    if (!brightness && contrast === 1 && saturation === 1 && exposure === 1 && !effect) return;
+    const sharpness = (image.sharpness ?? 0) * 2 / 255;
+    const adjustColor = brightness !== 0 || contrast !== 1 || saturation !== 1 || exposure !== 1 || effect !== 0;
+    if (!adjustColor && !sharpness) return;
 
     const pixels = canvas.getImageData(0, 0, width, height);
-    const rgba = pixels.data;
-    const tint = effectTints[effect - 2];
-    const gain = contrast * exposure;
-    const offset = (128 - 128 * contrast + brightness) * exposure;
-    for (let pixel = 0; pixel < rgba.length; pixel += 4) {
-        const red = rgba[pixel], green = rgba[pixel + 1], blue = rgba[pixel + 2];
-        const gray = .299 * red + .587 * green + .114 * blue;
-        const tone = gray * (1 - saturation) * gain + offset;
-        rgba[pixel] = red * saturation * gain + tone;
-        rgba[pixel + 1] = green * saturation * gain + tone;
-        rgba[pixel + 2] = blue * saturation * gain + tone;
-        if (effect === 1) {
-            rgba[pixel] = 255 - rgba[pixel];
-            rgba[pixel + 1] = 255 - rgba[pixel + 1];
-            rgba[pixel + 2] = 255 - rgba[pixel + 2];
-        } else if (tint) {
-            const luminance = .299 * rgba[pixel] + .587 * rgba[pixel + 1] + .114 * rgba[pixel + 2];
-            rgba[pixel] = luminance * tint[0];
-            rgba[pixel + 1] = luminance * tint[1];
-            rgba[pixel + 2] = luminance * tint[2];
+    if (adjustColor) {
+        const rgba = pixels.data;
+        const tint = effectTints[effect - 2];
+        const gain = contrast * exposure;
+        const offset = (128 - 128 * contrast + brightness) * exposure;
+        for (let pixel = 0; pixel < rgba.length; pixel += 4) {
+            const red = rgba[pixel], green = rgba[pixel + 1], blue = rgba[pixel + 2];
+            const gray = .299 * red + .587 * green + .114 * blue;
+            const tone = gray * (1 - saturation) * gain + offset;
+            rgba[pixel] = red * saturation * gain + tone;
+            rgba[pixel + 1] = green * saturation * gain + tone;
+            rgba[pixel + 2] = blue * saturation * gain + tone;
+            if (effect === 1) {
+                rgba[pixel] = 255 - rgba[pixel];
+                rgba[pixel + 1] = 255 - rgba[pixel + 1];
+                rgba[pixel + 2] = 255 - rgba[pixel + 2];
+            } else if (tint) {
+                const luminance = .299 * rgba[pixel] + .587 * rgba[pixel + 1] + .114 * rgba[pixel + 2];
+                rgba[pixel] = luminance * tint[0];
+                rgba[pixel + 1] = luminance * tint[1];
+                rgba[pixel + 2] = luminance * tint[2];
+            }
         }
     }
+    if (sharpness) sharpenImage(pixels, sharpness);
     canvas.putImageData(pixels, 0, 0);
+}
+
+function sharpenImage({data, width, height}: ImageData, strength: number) {
+    const source = data.slice();
+    const stride = width * 4;
+    for (let y = 1; y < height - 1; y++) {
+        for (let x = 1; x < width - 1; x++) {
+            const pixel = y * stride + x * 4;
+            for (let channel = pixel; channel < pixel + 3; channel++) {
+                const surrounding = (source[channel - 4] + source[channel + 4] + source[channel - stride] + source[channel + stride]) / 4;
+                data[channel] = source[channel] + strength * (source[channel] - surrounding);
+            }
+        }
+    }
 }
 
 // The game can expose the camera button. Only an explicit user gesture starts capture.

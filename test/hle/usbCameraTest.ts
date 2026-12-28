@@ -89,6 +89,7 @@ describe('USB camera', () => {
                     [0x4F3D84D5, 0x70F522C5, 'brightness', 144, 256, 0x80243906],
                     [0x09C26C7E, 0xA063A957, 'contrast', 75, 256, 0x80243906],
                     [0x6E205974, 0x383E9FA8, 'saturation', 18, 256, 0x80243906],
+                    [0x622F83CC, 0xFDB68C23, 'sharpness', 153, 256, 0x80243906],
                     [0x1D686870, 0x2BCD50C0, 'evLevel', 12, 17, 0x80243905],
                     [0xD4876173, 0x994471E0, 'effectMode', 4, undefined, undefined],
                 ] as const;
@@ -111,14 +112,46 @@ describe('USB camera', () => {
                 assert.equal(lastRequest?.format?.image?.effectMode, 6);
 
                 const extended = memory.getPointerU32Array(params, 100);
-                extended.set([100, 0, 3, 6, 0, 0, 0, 80, 145, 83]);
+                extended.set([100, 0, 3, 6, 0, 0, 0, 80, 145, 83, 35]);
                 extended[16] = 3;
                 extended[22] = 16384;
                 extended[24] = 4;
                 assert.equal(camera(0xCFE9E999, params, 0, 0), 0);
                 const applied = lastRequest?.format?.image;
-                assert.equal([applied?.brightness, applied?.contrast, applied?.saturation, applied?.effectMode, applied?.evLevel].join(),
-                    '145,83,80,3,4');
+                assert.equal([applied?.brightness, applied?.contrast, applied?.saturation, applied?.sharpness,
+                    applied?.effectMode, applied?.evLevel].join(), '145,83,80,35,3,4');
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`exposes the fixed lens and callback registration lifecycle on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const {state} = threadManager.create('Camera lens callback', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, state);
+                const camera = (nid: number, ...args: number[]) => call('sceUsbCam', nid, ...args);
+                const name = 0x08830000;
+                memory.getPointerStream(name, 32)!.writeStringz('psp lens');
+                const callback = call('ThreadManForUser', 0xE81CAF8F, name, name + 32, 0);
+                assert.ok(callback > 0);
+                assert.equal(camera(0x00631D06), 1);
+                assert.equal(camera(0x4C34F553), 0);
+                assert.equal(camera(0x11A1F128), 0);
+                assert.equal(camera(0xF93C4669, 1), 0);
+                assert.equal(camera(0x11A1F128), 1);
+                assert.equal(camera(0xF93C4669, 0), 0);
+                assert.equal(camera(0x11A1F128), 0);
+                assert.equal(camera(0x41EE8797), 0x8024390f);
+                assert.equal(camera(0xD293A100, 0), 0x80243905);
+                assert.equal(camera(0xD293A100, callback), 0);
+                assert.equal(camera(0x41EE8797), callback);
+                assert.equal(camera(0xD293A100, callback), 0);
+                assert.equal(camera(0xD293A100, callback), 0x80243910);
+                assert.equal(camera(0x41EE8797), 0x8024390f);
             } finally {
                 emulator.stop();
             }
