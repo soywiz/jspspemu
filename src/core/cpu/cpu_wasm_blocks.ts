@@ -598,31 +598,43 @@ class BlockEmitter {
         return code;
     }
 
-    private quadTransform(di: DecodedInstruction, fallback: number[]) {
+    private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize, columns = 1) {
         const {VD, VS, VT} = di.instruction;
-        const size = VectorSize.Quad;
-        const matrix = getMatrixRegs(VS, size), input = getVectorRegs(VT, size), output = getVectorRegs(VD, size);
+        const matrix = getMatrixRegs(VS, size);
+        const input = columns === 1 ? getVectorRegs(VT, size) : getMatrixRegs(VT, size);
+        const output = columns === 1 ? getVectorRegs(VD, size) : getMatrixRegs(VD, size);
         const firstInput = 4, firstResult = firstInput + size;
-        this.floatLocals = 2 * size;
+        const firstMatrix = firstResult + output.length;
+        const cacheMatrix = columns > 1;
+        this.floatLocals = Math.max(this.floatLocals, firstMatrix - firstInput + (cacheMatrix ? matrix.length : 0));
         const code: number[] = [];
-        for (let lane = 0; lane < size; lane++) code.push(...this.vectorOperand(input[lane]), ...put(firstInput + lane));
-        for (let row = 0; row < size; row++) {
+        if (cacheMatrix) {
+            for (let i = 0; i < matrix.length; i++) code.push(...this.vectorOperand(matrix[i]), ...put(firstMatrix + i));
+        }
+        for (let column = 0; column < columns; column++) {
             for (let lane = 0; lane < size; lane++) {
-                code.push(...this.vectorOperand(matrix[row * size + lane]), ...get(firstInput + lane), Op.F64Mul);
-                if (lane) code.push(Op.F64Add);
+                code.push(...this.vectorOperand(input[column * size + lane]), ...put(firstInput + lane));
             }
-            code.push(...put(firstResult + row));
+            for (let row = 0; row < size; row++) {
+                for (let lane = 0; lane < size; lane++) {
+                    const element = row * size + lane;
+                    const left = cacheMatrix ? get(firstMatrix + element) : this.vectorOperand(matrix[element]);
+                    code.push(...left, ...get(firstInput + lane), Op.F64Mul);
+                    if (lane) code.push(Op.F64Add);
+                }
+                code.push(...put(firstResult + column * size + row));
+            }
         }
         // Validate every dot before overwriting either input. The fast JS
-        // transform accepts exact zero and normalizes it to positive zero.
-        for (let row = 0; row < size; row++) {
-            const result = get(firstResult + row);
+        // matrix operations accept exact zero and normalize it to positive zero.
+        for (let i = 0; i < output.length; i++) {
+            const result = get(firstResult + i);
             code.push(...result, ...normalDotResult, ...result, ...f64Zero, Op.F64Eq, Op.Or);
-            if (row) code.push(Op.And);
+            if (i) code.push(Op.And);
         }
         code.push(Op.If, voidType);
-        for (let row = 0; row < size; row++) {
-            code.push(...this.write(vfpuBase + output[row], [...get(firstResult + row), ...f64Zero, Op.F64Add, Op.F32DemoteF64], Op.F32Store));
+        for (let i = 0; i < output.length; i++) {
+            code.push(...this.write(vfpuBase + output[i], [...get(firstResult + i), ...f64Zero, Op.F64Add, Op.F32DemoteF64], Op.F32Store));
         }
         code.push(Op.Else, ...fallback, Op.End);
         return code;
@@ -701,9 +713,15 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
                 case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
-                case 'vtfm4':
+                case 'vtfm3': case 'vtfm4': {
+                    const size = op === 'vtfm3' ? VectorSize.Triple : VectorSize.Quad;
+                    if (di.instruction.ONE_TWO !== size) return fallback;
+                    fast = this.matrixProduct(di, fallback, size);
+                    break;
+                }
+                case 'vmmul':
                     if (di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
-                    fast = this.quadTransform(di, fallback);
+                    fast = this.matrixProduct(di, fallback, VectorSize.Quad, VectorSize.Quad);
                     break;
                 case 'vs2i':
                     if (di.instruction.ONE_TWO > VectorSize.Pair) return fallback;
@@ -865,7 +883,7 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
-                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm4': case 'vrot': prefixesClear = true; break;
+                case 'vdot': case 'vhdp': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul': case 'vrot': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;

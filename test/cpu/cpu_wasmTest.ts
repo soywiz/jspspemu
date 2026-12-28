@@ -569,6 +569,54 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    it('links quad matrix products and triple transforms with aliased registers', async () => {
+        const words = [
+            0xf004a484, // vmmul.q M100, E100, M100
+            0xf1088808, // vtfm3.t C200, M200, C200
+            0x03e00008, // jr ra
+            0xf18c8c8c, // vtfm4.q C300, M300, C300
+        ];
+        const {state} = setup(words);
+        const reset = (masked: boolean, exceptional: boolean) => {
+            state.setPC(entry);
+            state.eatPrefixes();
+            for (let lane = 0; lane < state.vfpr.length; lane++) state.vfpr[lane] = (lane % 19 - 8) / 4;
+            state.vfpr_i[4] = 0x80000001;
+            if (masked) state.setVpfxd(1 << 8);
+            if (exceptional) {
+                state.vfpr[100] = Infinity;
+                state.vfpr[72] = NaN;
+            }
+        };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+        const code = state.getFunction(entry);
+        reset(false, false);
+        code.execute(state);
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const [masked, exceptional] of [[false, false], [true, false], [false, true]]) {
+            reset(masked, exceptional);
+            code.execute(state);
+            const expected = snapshot();
+            reset(masked, exceptional);
+            const multiply = state.vfpuMatrixMultiply.bind(state), transform = state.vfpuTransformVector.bind(state);
+            const calls: string[] = [];
+            Object_definePropertyTemporarilly(state, 'vfpuMatrixMultiply', {
+                configurable: true, value: (...args: Parameters<typeof multiply>) => {
+                    calls.push('multiply');
+                    multiply(...args);
+                },
+            }, () => Object_definePropertyTemporarilly(state, 'vfpuTransformVector', {
+                configurable: true, value: (...args: Parameters<typeof transform>) => {
+                    calls.push('transform ' + args[3]);
+                    transform(...args);
+                },
+            }, () => assert.ok(blocks.execute(state, words.length))));
+            assert.equal(snapshot(), expected);
+            assert.equal(calls.join(), exceptional ? 'multiply,transform 3' : masked ? 'multiply' : '');
+        }
+    });
+
     it('inlines moves after prefix consumption and preserves overlapping lanes and the unpack latch', async () => {
         const words = [
             0xd0008884, // vmov.q C100, C200 with a mask inherited at block entry
