@@ -1,0 +1,93 @@
+import {decode} from 'jpeg-js';
+import {Emulator} from '../../src/emu/emulator';
+import {zlib_inflate} from '../../src/format/zlib';
+import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {StorageVfs} from '../../src/hle/vfs/vfs_storage';
+import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
+
+describe('PSP screenshot utility', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`writes PNG and JPEG from a PSP framebuffer to Memory Stick on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {fileManager, threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('screenshot utility', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const utility = async (nid: number, ...args: number[]) => {
+                    call('sceUtility', nid, ...args);
+                    const wait = thread.waitingPromise;
+                    if (wait) await new Promise((resolve, reject) => wait.thenFast(resolve, reject));
+                    return thread.state.V0 >>> 0;
+                };
+                const card = new StorageVfs(`screenshot-${backend}`, ['PSP']);
+                fileManager.mount('ms0', card);
+                const address = 0x08830000, framebuffer = 0x04000000;
+                const params = memory.getPointerStream(address, 0x3a4)!;
+                params.writeUInt32(0x3a4);
+                params.sliceFrom(0x30).writeUInt32(1);
+                params.sliceFrom(0x38).writeUInt32(1).writeUInt32(90).writeUInt32(framebuffer)
+                    .writeUInt32(4).writeUInt32(0).writeUInt32(1).writeUInt32(1).writeUInt32(2).writeUInt32(2);
+                params.sliceFrom(0x5c).writeStringz('TEST00001');
+                params.sliceFrom(0x68).writeStringz('capture');
+                params.sliceFrom(0x128).writeUInt32(1);
+                memory.sh(framebuffer + 10, 0x001f);
+                memory.sh(framebuffer + 12, 0x07e0);
+                memory.sh(framebuffer + 18, 0xf800);
+                memory.sh(framebuffer + 20, 0xffff);
+
+                const status = () => utility(0xD81957B7);
+                const screenshot = async (result = 0) => {
+                    assert.equal(await utility(0x0251B134, address), 0);
+                    assert.equal(await status(), 1);
+                    assert.equal(await utility(0xF9E0008C), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
+                    threadManager.clock.advanceMicroseconds(250000);
+                    assert.equal(await status(), 2);
+                    assert.equal(await utility(0xAB083EA9, 1), 0);
+                    assert.equal(await status(), 3);
+                    assert.equal(memory.lwu(address + 0x1c), result);
+                    assert.equal(memory.lwu(address + 0x34), 1);
+                    assert.equal(await utility(0xF9E0008C), 0);
+                    assert.equal(await status(), 4);
+                    threadManager.clock.advanceMicroseconds(50000);
+                    assert.equal(await status(), 0);
+                };
+                assert.equal(await status(), SceKernelErrors.ERROR_UTILITY_WRONG_TYPE);
+                await screenshot();
+                await screenshot();
+                const directory = 'PSP/SCREENSHOT/TEST00001';
+                for (const suffix of ['0001', '0002']) {
+                    const png = await card.readAllAsync(`${directory}/capture_${suffix}.png`);
+                    const view = new DataView(png);
+                    assert.equal(view.getUint32(0), 0x89504e47);
+                    assert.equal(view.getUint32(16), 2);
+                    assert.equal(view.getUint32(20), 2);
+                    assert.equal(view.getUint32(37), 0x49444154);
+                    const rows = zlib_inflate(new Uint8Array(png, 41, view.getUint32(33)), 18);
+                    assert.equal(rows.join(), '0,255,0,0,255,0,255,0,255,0,0,0,255,255,255,255,255,255');
+                }
+
+                params.sliceFrom(0x38).writeUInt32(2);
+                params.sliceFrom(0x128).writeUInt32(0);
+                await screenshot();
+                const image = decode(new Uint8Array(await card.readAllAsync(`${directory}/capture.jpeg`)));
+                assert.equal(image.width, 2);
+                assert.equal(image.height, 2);
+                assert.ok(image.data[0] > image.data[1] && image.data[0] > image.data[2]);
+                assert.ok(image.data[6] < image.data[5]);
+                emulator.context.config.memoryStickInserted = false;
+                await screenshot(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
+                emulator.context.config.memoryStickInserted = true;
+                memory.sw(address + 0x40, 0);
+                await screenshot(SceKernelErrors.ERROR_SCREENSHOT_INVALID_FRAMEBUFFER);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+});

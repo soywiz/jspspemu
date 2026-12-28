@@ -24,6 +24,7 @@ import {normalizeOskText} from "../osk";
 import {GameDataInstall, validGameInstallName} from "./gameDataInstall";
 import {sceNetAdhocctl} from "./sceNetAdhocctl";
 import {sceNetApctl} from "./sceNetApctl";
+import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataSystemFiles = new Set(['PARAM.SFO', 'ICON0.PNG', 'ICON1.PMF', 'PIC1.PNG', 'SND0.AT3']);
@@ -51,6 +52,7 @@ export class sceUtility {
     // Keep host requests outside snapshots. A restored dialog opens again on its next update.
     private static readonly pendingPickers = new WeakSet<SavedataDialog>();
     private static readonly pendingKeyboards = new WeakSet<OskDialog>();
+    private static readonly pendingScreenshots = new WeakSet<ScreenshotDialog>();
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
     ) => {
@@ -126,6 +128,7 @@ export class sceUtility {
 	private savedata?: SavedataDialog;
     private gameInstall?: GameDataInstall;
     private netconf?: NetconfDialog;
+    private screenshot?: ScreenshotDialog;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
 	private latestNetParamId?: number;
@@ -177,7 +180,9 @@ export class sceUtility {
         return 0;
     }
 
-    private get dialogBusy() { return this.message || this.savedata || this.osk || this.gameInstall?.active || this.activeNetconf(); }
+    private get dialogBusy() {
+        return this.message || this.savedata || this.osk || this.gameInstall?.active || this.activeNetconf() || this.activeScreenshot();
+    }
 
     // Validate the request headers for dialogs without a host implementation.
     private startUnavailableDialog(pointer: Stream | null, validSizes: readonly number[]) {
@@ -400,7 +405,61 @@ export class sceUtility {
 
     @nativeFunction(0x0251B134, 150)
     @U32 sceUtilityScreenshotInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x1b4, 0x3a0, 0x3a4]);
+        const error = this.validateDialogRequest(pointer, [0x1b4, 0x3a0, 0x3a4]);
+        if (error || !pointer) return error;
+        if (pointer.sliceFrom(0x30).readUInt32() !== 1) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        pointer.sliceFrom(0x34).writeUInt32(0);
+        this.dialogType = DialogType.Screenshot;
+        this.screenshot = {pointer, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
+        return 0;
+    }
+
+    private activeScreenshot() {
+        const dialog = this.screenshot;
+        if (!dialog) return;
+        if (this.context.threadManager.clock.microseconds >= dialog.transition) {
+            if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+            if (dialog.status === DialogStepEnum.SHUTDOWN) this.screenshot = undefined;
+        }
+        return this.screenshot;
+    }
+
+    @nativeFunction(0xD81957B7, 150)
+    @U32 sceUtilityScreenshotGetStatus() {
+        if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeScreenshot()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0xAB083EA9, 150, {disableInsideInterrupt: true})
+    @U32 sceUtilityScreenshotUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeScreenshot();
+        if (dialog?.status !== DialogStepEnum.PROCESSING || sceUtility.pendingScreenshots.has(dialog)) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        }
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const finish = (result: number) => {
+            dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
+            dialog.pointer.sliceFrom(0x34).writeUInt32(1);
+            dialog.status = DialogStepEnum.SUCCESS;
+            sceUtility.pendingScreenshots.delete(dialog);
+            return 0;
+        };
+        if (!this.context.config.memoryStickInserted) return finish(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
+        const frame = readScreenshot(this.context.memory, dialog.pointer);
+        if (typeof frame === 'number') return finish(frame);
+        sceUtility.pendingScreenshots.add(dialog);
+        return writeScreenshot(this.context.fileManager, frame).then(finish, () => finish(SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE));
+    }
+
+    @nativeFunction(0xF9E0008C, 150)
+    @U32 sceUtilityScreenshotShutdownStart() {
+        if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeScreenshot();
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 2000;
+        return 0;
     }
 
     @nativeFunction(0x24AC31EB, 150)
@@ -466,7 +525,6 @@ export class sceUtility {
     }
 
     @nativeFunction(0x86ABDB1B, 150) // sceUtilityNpSigninGetStatus
-    @nativeFunction(0xD81957B7, 150) // sceUtilityScreenshotGetStatus
     @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
     @nativeFunction(0xBDA7D894, 150) // sceUtilityHtmlViewerGetStatus
     @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
@@ -1682,7 +1740,13 @@ enum DialogStepEnum {
 	SHUTDOWN = 4,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall, Netconf }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot }
+
+interface ScreenshotDialog {
+    pointer: Stream;
+    status: DialogStepEnum;
+    transition: number;
+}
 
 enum NetconfAction { ConnectAccessPoint, ShowAccessPointStatus, ConnectAdhoc, ConnectLastAccessPoint, CreateAdhoc, JoinAdhoc }
 

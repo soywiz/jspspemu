@@ -55,6 +55,7 @@ import './hle/vfsTest';
 import './hle/cloudStorageTest';
 import './hle/savedataTest';
 import './hle/gameDataInstallTest';
+import './hle/utilityScreenshotTest';
 import './hle/threadTest';
 import './hle/umdTest';
 import './hle/usbCameraTest';
