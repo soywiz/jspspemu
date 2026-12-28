@@ -1321,6 +1321,16 @@ export class CpuState extends Instruction {
         return this.throwEndCycles(true);
     }
 
+    static createSyscallStub(register: number, syscallId: number): ICpuFunction {
+        return state => {
+            state.checkCompiledCycles(state.kernelClock, 0,
+                !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
+            state.PC = (register ? state.gpr[register] : 0) & ~3;
+            state.jumpCall = null;
+            state.syscall(syscallId);
+        };
+    }
+
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);
@@ -3019,7 +3029,7 @@ export class InstructionCache {
         });
         if (DEBUG_FUNCGEN) {
             console.log(result.info);
-            console.log(result.code.code);
+            console.log(result.code.code.toString(), result.code.args);
         }
         this.config?.compilation.javascript.record(performance.now() - start);
         return result.func;
@@ -3041,7 +3051,7 @@ class FunctionGeneratorResult {
 }
 
 class FunctionCode {
-	constructor(public code: string, public args: any, public loops?: readonly WasmLoop[]) { }
+	constructor(public code: string | ICpuFunction, public args: any, public loops?: readonly WasmLoop[]) { }
 }
 
 export class FunctionGenerator {
@@ -3110,7 +3120,8 @@ export class FunctionGenerator {
         const code = this.getFunctionCode(info, level);
         try {
             const startHex = addressToHex(info.start);
-            const func = new Function('args', 'state', 'clock', `"use strict"; ${code.code}`).bind(undefined, code.args) as ICpuFunction;
+            const func = typeof code.code === 'function' ? code.code :
+                new Function('args', 'state', 'clock', `"use strict"; ${code.code}`).bind(undefined, code.args) as ICpuFunction;
             Object.defineProperty(func, 'name', {value: `func_${startHex}`, configurable: true});
             const result = new FunctionGeneratorResult(func, code, info);
             const elapsed = performance.now() - start;
@@ -3204,6 +3215,14 @@ export class FunctionGenerator {
     }
 
 	getFunctionCode(info: FunctionInfo, level:number): FunctionCode {
+        const instructions = info.instructions;
+        if (instructions.length === 2 && instructions[0].type.name === 'jr' && instructions[1].type.isSyscall) {
+            const syscallId = instructions[1].instruction.vsyscall;
+            const register = instructions[0].instruction.rs;
+            const args = DEBUG_FUNCGEN && {register, syscallId, name: this.syscallManager.getName(syscallId)};
+            return new FunctionCode(CpuState.createSyscallStub(register, syscallId), args);
+        }
+
         const args: any = {};
         // Ordinary entries already check the guest clock at their first label.
         const checkEntry = 'state.checkCycles(0);';
@@ -3229,20 +3248,7 @@ export class FunctionGenerator {
         const labels: NumberDictionary<ANodeStmLabel> = {};
         for (let labelPC in info.labels) labels[labelPC] = ast.label(<number><any>labelPC);
 
-        const instructions = info.instructions;
         let loops: WasmLoop[] | undefined;
-        if (instructions.length === 2 && instructions[0].type.name === 'jr' && instructions[1].type.isSyscall) {
-            const syscallId = instructions[1].instruction.vsyscall;
-            const register = instructions[0].instruction.rs;
-            const target = register ? `${CpuState.GPR_access('state', register)} & ~3` : '0';
-            return new FunctionCode(`
-                /* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
-                state.checkCompiledCycles(state.kernelClock, 0, !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
-                ${state_PC} = ${target}; ${state_jumpCall} = null;
-                state.syscall(${syscallId});
-                return;
-            `, args);
-        }
 
 		let cycles = 0;
 

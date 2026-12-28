@@ -328,11 +328,18 @@ describe('Dynarec regions', () => {
         assert.equal(state.getFunction(other), otherEntry);
     });
 
-    it('dispatches a syscall in a JR delay slot with the aligned register target', () => {
-        const target = 0x300;
-        for (const register of [8, 31]) {
+    it('runs a JR syscall stub without compiling a function and aligns its return target', () => {
+        let compiled = 0;
+        const FunctionWithTrace = new Proxy(Function, {
+            construct(factory, args) {
+                if (args[0] === 'args') compiled++;
+                return Reflect.construct(factory, args);
+            },
+        });
+        for (const register of [0, 8, 31]) {
+            const target = register ? 0x300 : 0;
             const state = cpu();
-            let syscallPC = 0;
+            let syscallPC = -1;
             const native = Object.assign(new NativeFunction(), {call: () => { syscallPC = state.PC; }});
             const id = state.syscallManager.register(native);
             state.setGPR(register, target | 3);
@@ -340,12 +347,15 @@ describe('Dynarec regions', () => {
             state.memory.sw(entry + 4, (id << 6) | 12);
             state.jumpCall = state.getFunction(0x400);
 
-            state.getFunction(entry).execute(state);
+            Object_definePropertyTemporarilly(globalThis, 'Function', {
+                configurable: true, value: FunctionWithTrace,
+            }, () => state.getFunction(entry).execute(state));
 
             assert.equal(syscallPC, target);
             assert.equal(state.PC, target);
             assert.equal(state.jumpCall, null);
         }
+        assert.equal(compiled, 0);
     });
 
     it('polls a due timer at an import stub before invoking the syscall or changing registers', () => {
