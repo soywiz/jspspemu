@@ -61,5 +61,52 @@ describe('PSP standard output message pipes', () => {
                 resumeScheduler();
             }
         });
+
+        it(`formats kernel stdout and routes it to the registered pipe on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            const {context} = emulator;
+            const resumeScheduler = context.threadManager.pauseForSnapshot();
+            try {
+                const writer = context.threadManager.create('Kernel printf', 0, 0x20, 0x2000);
+                const reader = context.threadManager.create('Kernel printf reader', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, context, writer.state);
+                const peer = syscallFixture(interpreted, context, reader.state).call;
+                const library = 'StdioForKernel', print = 0xCAB439DF;
+                const format = 0x08830000, source = format + 0x100, output = source + 0x100;
+                const hostOutput: string[] = [];
+                context.onStdout.add(value => hostOutput.push(value));
+                memory.getPointerStream(source)!.writeStringz('text');
+                memory.getPointerStream(format)!.writeStringz('%s:%04x:%d,%d,%d,%d,%d,%d\n');
+                const message = 'text:002a:-1,2,3,4,5,6\n';
+
+                assert.equal(call(library, 0xA6BAB2E9), 1);
+                assert.equal(call(library, print, 0), 0xffffffff);
+                state.SP -= 16;
+                memory.sw(state.SP, 6);
+                assert.equal(call(library, print, format, source, 0x2a, -1, 2, 3, 4, 5), message.length);
+                assert.equal(hostOutput.join(''), message.replace('\n', '\r\n'));
+
+                memory.getPointerStream(format)!.writeStringz('%s\n');
+                for (const capacity of [4, 0]) {
+                    const pipe = call('ThreadManForUser', 0x7C0DC2A0, source, 2, 0, capacity);
+                    assert.equal(call('StdioForUser', 0x432D8F5C, pipe), 0);
+                    call(library, print, format, source);
+                    assert.ok(writer.waitingPromise);
+                    assert.equal(peer('ThreadManForUser', 0xDF52098F, pipe, output, 4, 0, 0), 0);
+                    assert.equal(memory.getPointerStream(output, 4)!.readString(4), 'text');
+                    assert.equal(peer('ThreadManForUser', 0xDF52098F, pipe, output, 2, 0, 0), 0);
+                    assert.equal(memory.getPointerStream(output, 2)!.readString(2), '\r\n');
+                    assert.equal(writer.waitingPromise, null);
+                    assert.equal(writer.state.V0, 5);
+                    assert.equal(hostOutput.length, 1);
+                    assert.equal(call('ThreadManForUser', 0xF0B7DA1C, pipe), 0);
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
     }
 });

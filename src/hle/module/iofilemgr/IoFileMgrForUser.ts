@@ -298,6 +298,18 @@ export class IoFileMgrForUser {
         return 0;
     }
 
+    writeFormattedStdout(thread: Thread, text: string, count: number) {
+        if (!count) return 0;
+        const pipe = this.stdioPipes?.get(IoFileMgrForUser.STDOUT_ID);
+        if (pipe !== undefined) {
+            const bytes = Uint8Array.from(text, char => char.charCodeAt(0));
+            return this.context.threadManager.messagePipes.writeGeneratedStream(thread, pipe, bytes, count);
+        }
+        log.debug('STD[1]', text);
+        this.context.onStdout.dispatch(text);
+        return count;
+    }
+
     @nativeFunction(0x08BD7374, 150, {disableInsideInterrupt: true})
     @U32 sceIoGetDevType(@I32 id: number) {
         const file = this.fileUids.get(id);

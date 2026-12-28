@@ -27,12 +27,17 @@ class Transfer {
     transferred = 0;
 
     constructor(readonly address: number, readonly size: number, readonly partial: boolean,
-                private output: Stream | null, readonly streaming = false) { }
+                private output: Stream | null, readonly streaming = false,
+                readonly source?: Uint8Array, private readonly resultOnCompletion?: number) { }
 
     get cursor() { return this.address + this.transferred; }
     get remaining() { return this.size - this.transferred; }
     get complete() { return !this.remaining || (this.partial && this.transferred > 0); }
-    get result() { return this.streaming ? this.transferred : 0; }
+    get result() { return this.streaming ? (this.resultOnCompletion ?? this.transferred) : 0; }
+
+    view(memory: Memory, size: number) {
+        return this.source?.subarray(this.transferred, this.transferred + size) ?? memory.getPointerU8Array(this.cursor, size);
+    }
 
     writeCount() {
         if (this.output && this.output.available >= 4) this.output.slice().writeUInt32(this.transferred);
@@ -68,7 +73,7 @@ class MessagePipe {
         if (!count) return;
         const offset = sending ? (this.head + this.buffered) % this.capacity : this.head;
         const first = Math.min(count, this.capacity - offset);
-        const guest = this.memory.getPointerU8Array(transfer.cursor, count);
+        const guest = transfer.view(this.memory, count);
         if (sending) {
             this.bytes.set(guest.subarray(0, first), offset);
             this.bytes.set(guest.subarray(first), 0);
@@ -125,7 +130,8 @@ class MessagePipe {
             const count = Math.min(transfer.remaining, other.remaining);
             const source = sending ? transfer : other;
             const destination = sending ? other : transfer;
-            this.memory.copy(source.cursor, destination.cursor, count);
+            if (source.source) this.memory.writeUint8Array(destination.cursor, source.view(this.memory, count));
+            else this.memory.copy(source.cursor, destination.cursor, count);
             transfer.transferred += count;
             other.transferred += count;
             other.writeCount();
@@ -203,13 +209,21 @@ export class MessagePipeManager {
     has(id: number) { return this.pipes.has(id); }
 
     writeStream(thread: Thread, id: number, address: number, size: number) {
+        return this.writeStreamingTransfer(thread, id, new Transfer(address, size, false, null, true));
+    }
+
+    writeGeneratedStream(thread: Thread, id: number, bytes: Uint8Array, result: number) {
+        return this.writeStreamingTransfer(thread, id, new Transfer(0, bytes.length, false, null, true, bytes, result));
+    }
+
+    private writeStreamingTransfer(thread: Thread, id: number, transfer: Transfer) {
         const pipe = this.pipes.get(id);
         if (!pipe) return Errors.ERROR_KERNEL_NOT_FOUND_MESSAGE_PIPE;
-        if (!this.memory.isValidRange(address, size)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (!transfer.source && !this.memory.isValidRange(transfer.address, transfer.size)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         if (thread.state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !thread.state.IC) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         thread.manager.clock.advance(2400);
-        return pipe.transfer(thread, new Transfer(address, size, false, null, true), true, null, AcceptCallbacks.NO);
+        return pipe.transfer(thread, transfer, true, null, AcceptCallbacks.NO);
     }
 
     create(name: string | null, partition: number, attributes: number, size: number, thread: Thread) {

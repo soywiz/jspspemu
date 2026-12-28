@@ -211,6 +211,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule({sceMeVideo_driver, sceVideocodec});
 	manager.registerModule(sceWlanDrv);
 	manager.registerModule(StdioForUser);
+	manager.registerReexports('StdioForKernel', 'StdioForUser', [0xA6BAB2E9]);
 	manager.registerModule(SysclibForKernel);
 	manager.registerModule(SysclibForUser);
 	manager.registerModule(SysMemUserForUser);
