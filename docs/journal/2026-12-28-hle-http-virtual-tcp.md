@@ -12,6 +12,7 @@ The new redirect imports enable or disable following a `Location` on the templat
 - Two isolated emulators exchanged HTTP over the real local WebSocket relay on JIT and interpreter. The test resolver returned the other console's virtual IPv4 address. A separate name resolved outside the virtual subnet and the TCP connection was rejected.
 - Before integration with concurrent `main` changes, build, 1,106 unit tests, and 12 web server checks passed. The first directed JIT run passed `net/http/http`, `net/http/ids`, and `net/inet/offline`. The `net/inet/tcp/tcp` selector named a nonexistent fixture. The catalog lists that test as `net/inet/tcp`.
 - After integrating the concurrent GPU and portable save-state changes through `628d77f5`, build, 1,109 unit tests, 12 server tests, and both relay cases on Deno passed. With the corrected selector, all four original HTTP and TCP fixtures passed on JIT, interpreter, and Wasm. The next concurrent `main` change, `0dcfe7d9`, added a journal entry only.
+- The complete integration suite passed 810/810 on Deno 2.9.9 with macOS WebGPU. The six shards passed 243/243, 114/114, 114/114, 113/113, 113/113, and 113/113. The first shard includes both new relay cases.
 - The pinned audit reports 417 pending pairs, with 387 unregistered, 10 local placeholders, and 20 partial local implementations. The three newly registered requests for redirect control and cancellation have guest tests. `sceHttpSendRequest` remains partial because HTTPS, proxies, and persistent connections are unverified.
 
 ## Execution metadata
