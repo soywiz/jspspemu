@@ -7,6 +7,7 @@ import {registerStateCallback} from '../../global/state_callback';
 import type {Stream} from '../../global/stream';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {CPUSTATE, I32, I64, nativeFunction, PTR, U32, VOID} from '../utils';
+import {sceLed_driver} from './sceLed';
 import {sceNetApctl} from './sceNetApctl';
 import {sceRtc} from './sceRtc';
 
@@ -37,6 +38,17 @@ export class sceSyscon_driver {
     constructor(private context: EmulatorContext) { }
 
     private get rtc() { return this.context.moduleManager.getByName('sceRtc').getInstance(sceRtc)!; }
+
+    @nativeFunction(0x18BFBE65, 150)
+    @I32 sceSysconCtrlLED(@U32 indicator: number, @U32 powered: number) {
+        if (indicator > 3) return SceKernelErrors.ERROR_INVALID_INDEX;
+        if (indicator === 3 && pspModelForMemory(this.context.memory).pommel < 0x300) {
+            return SceKernelErrors.ERROR_NOT_SUPPORTED;
+        }
+        const led = this.context.moduleManager.getByName('sceLed_driver').getInstance(sceLed_driver)!;
+        led.setIndicatorPower(indicator, powered !== 0);
+        return 0;
+    }
 
     @nativeFunction(0xEA5B9823, 100)
     @nativeFunction(0x8AE7E22C, 370)

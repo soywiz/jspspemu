@@ -28,9 +28,23 @@ export class sceLed_driver {
         mode: LedMode.Off, onFrames: 0, offFrames: 1, phase: 0, remaining: -1, finalOn: false,
         cursor: 0, savedCursor: 0, delay: 0, sequenceOn: false, repeats: [],
     }));
+    private enabledOutputs = 7;
+    private gpioOutputs = 0;
 
     constructor(private context: EmulatorContext) {
         context.display.vblank.add(sceLed_driver.advance(this));
+    }
+
+    setIndicatorPower(index: number, powered: boolean) {
+        const enabled = this.enabledOutputs ?? 7;
+        const bit = 1 << index;
+        this.enabledOutputs = powered ? enabled | bit : enabled & ~bit;
+        this.publishOutputs();
+    }
+
+    private publishOutputs() {
+        const gpio = this.gpioOutputs ?? (this.context.ledState & 3);
+        this.context.ledState = (gpio | 4) & (this.enabledOutputs ?? 7);
     }
 
     @nativeFunction(0xEA24BE03, 150)
@@ -84,7 +98,8 @@ export class sceLed_driver {
             channel.phase = channel.phase + 1 < period ? channel.phase + 1 : 0;
             if (channel.phase < channel.onFrames) output |= 1 << index;
         }
-        this.context.ledState = output;
+        this.gpioOutputs = output;
+        this.publishOutputs();
     }
 
     private runSequence(channel: LedChannel) {

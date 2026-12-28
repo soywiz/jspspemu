@@ -341,6 +341,7 @@ UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit
 UtilsForUser	0x80001C4C	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves both handlers null.
 sceDdrdb	0xF013F8BF	Reference placeholder	Both pinned handlers return success without verifying the provided signature.
 sceLed	0xEA24BE03	Different firmware library	The firmware export resolves in sceLed_driver. The virtual indicators now run fixed, blink, and selective sequence modes at guest VBlank. See https://pspdev.github.io/psplibdoc/modules/led.prx_sceLed_driver.html.
+sceSyscon	0x18BFBE65	Different firmware library	The firmware export resolves in sceSyscon_driver. The virtual Syscon enables or disables the indicator circuits while the GPIO sequence continues. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceLibFont	0x2F67356A	Reference placeholder	PPSSPP logs an unimplemented memory size query. Jpcsp marks the function unimplemented.
 sceLibFttt	0x2F67356A	Reference placeholder	PPSSPP reuses the unimplemented sceLibFont memory size query in this library.
 sceMpeg	0x11CAB459	Firmware ABI unverified	Jpcsp writes two fixed values to outputs whose purpose remains unspecified. PPSSPP has no handler.

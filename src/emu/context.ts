@@ -177,8 +177,8 @@ export class EmulatorContext {
     // Virtual development-kit switches and LEDs exposed through UtilsForUser.
     debugSwitches = 0;
     debugLeds = 0;
-    // Bits 0 and 1 report the Memory Stick and WLAN indicator outputs.
-    ledState = 0;
+    // Bits 0, 1, and 2 report the Memory Stick, WLAN, and power indicators.
+    ledState = 4;
     jpeg?: sceJpeg;
     camera?: CameraPort;
     microphone?: MicrophonePort;
