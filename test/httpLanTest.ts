@@ -155,7 +155,9 @@ describe('PSP HTTP on the infrastructure relay', () => {
                     assert.equal(memory.lbu(param + 16), 0xA5);
                     return memory.getPointerStream(param, 16)!.readStringz();
                 };
-                for (const [field, value] of [[0, 'Proxy profile'], [1, 'PSP LAN'], [14, 'guest.psp.test']] as const) {
+                for (const [field, value] of [
+                    [0, 'Proxy profile'], [1, 'PSP LAN'], [11, 'psp'], [12, 'caf\xe9:guest'], [14, 'guest.psp.test'],
+                ] as const) {
                     clientFixture.memory.getPointerStream(param, 128)!.writeStringz(value);
                     assert.equal(profile(0xFC4516F3, field, param), 0);
                 }
@@ -244,6 +246,7 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 };
                 assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NOT_INIT);
                 assert.equal(http(0xA6800C34, 4096), Errors.ERROR_HTTP_NOT_INIT);
+                assert.equal(http(0xCDB0DC58), Errors.ERROR_HTTP_NOT_INIT);
                 assert.equal(http(0xAB1ABE07, 0x10000), 0);
                 assert.equal(http(0xF1657B22), Errors.ERROR_HTTP_NO_MEMORY);
                 assert.equal(http(0xD1C8945E), 0);
@@ -453,6 +456,115 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 http(0xBB70706F, withoutAuto, 0, 0);
                 assert.equal(await settle(clientThread), Errors.ERROR_NET_RESOLVER_INVALID_HOST);
                 assert.equal(requests[requests.length - 1], 'via-auto.psp.test');
+
+                assert.equal(http(0xF0F46C62, automatic, 1, 0, 0, 0), 0);
+                assert.equal(http(0xA6800C34, 4096), 0);
+                const proxyAuthHeader = (header: string) => /\r\nproxy-authorization: ([^\r\n]*)\r\n/i.exec(header)?.[1];
+                const challenge = (scheme: string) => 'HTTP/1.1 407 Proxy Authentication Required\r\n' +
+                    `Proxy-Authenticate: ${scheme}\r\nSet-Cookie: proxy=discard; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`;
+                const basic = 'Basic realm="PSP LAN"';
+                const readProxyRequest = async (socket: number, body: string) => {
+                    let message = await receive(socket);
+                    let headerEnd = message.indexOf('\r\n\r\n');
+                    while (headerEnd < 0 || message.length < headerEnd + 4 + body.length) {
+                        message += await receive(socket);
+                        headerEnd = message.indexOf('\r\n\r\n');
+                    }
+                    assert.equal(message.slice(headerEnd + 4), body);
+                    return message.slice(0, headerEnd + 4);
+                };
+                const startProxyRequest = async (id: number, explicit?: string, body = '') => {
+                    if (explicit) {
+                        clientFixture.memory.getPointerStream(param, 32)!.writeStringz('Proxy-Authorization');
+                        clientFixture.memory.getPointerStream(param + 32, 32)!.writeStringz(explicit);
+                        assert.equal(http(0x3EABA285, id, param, param + 32, 0), 0);
+                    }
+                    if (body) clientFixture.memory.getPointerStream(buffer, body.length)!.writeString(body);
+                    http(0xBB70706F, id, body ? buffer : 0, body.length);
+                    const socket = await accept();
+                    const header = await readProxyRequest(socket, body);
+                    assert.equal(proxyAuthHeader(header), explicit);
+                    assert.ok(!header.includes('proxy=discard'));
+                    return socket;
+                };
+                const checkStatus = async (id: number, status: number) => {
+                    assert.equal(await settle(clientThread), 0);
+                    assert.equal(http(0x4CC7D78F, id, param), 0);
+                    assert.equal(clientFixture.memory.lwu(param), status);
+                };
+                const cacheReply = (body: string) => 'HTTP/1.1 200 OK\r\nCache-Control: max-age=60\r\n' +
+                    `Content-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`;
+
+                const publicResponse = makeRequest('via-auto.psp.test', '/proxy-cache', automatic).request;
+                const publicPeer = await startProxyRequest(publicResponse);
+                respond(publicPeer, cacheReply('public'));
+                await checkStatus(publicResponse, 200);
+                await readCachedBody(publicResponse, 'public');
+                assert.equal(inet(0x8D7284EA, publicPeer), 0);
+
+                const expectNoRetry = async (path: string, response: string, status: number, explicit?: string) => {
+                    const id = makeRequest('via-auto.psp.test', path, automatic).request;
+                    const socket = await startProxyRequest(id, explicit);
+                    respond(socket, response);
+                    await checkStatus(id, status);
+                    assert.equal(inet(0x8D7284EA, socket), 0);
+                };
+                await expectNoRetry('/proxy-default', challenge(basic), 407);
+                assert.equal(http(0xCDB0DC58), 0);
+                await expectNoRetry('/proxy-digest', challenge('Digest realm="text, Basic realm=ignored", nonce="test"'), 407);
+                await expectNoRetry('/proxy-explicit', challenge(basic), 407, 'Basic guest');
+                await expectNoRetry('/origin-auth', 'HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: ' + basic +
+                    '\r\nContent-Length: 0\r\nConnection: close\r\n\r\n', 401);
+                clientFixture.memory.getPointerStream(param, 64)!.writeStringz('guest.psp.test');
+                assert.equal(http(0xF0F46C62, automatic, 1, 1, param, 8080), 0);
+                await expectNoRetry('/same-endpoint-manual', challenge(basic), 407);
+                assert.equal(http(0xF0F46C62, automatic, 1, 0, 0, 0), 0);
+
+                const challengeRequest = async (path: string, body = '') => {
+                    const id = makeRequest('via-auto.psp.test', path, automatic, body ? 1 : 0).request;
+                    const first = await startProxyRequest(id, undefined, body);
+                    const lookups = requests.length;
+                    respond(first, challenge('Digest realm="other, proxy", nonce="test", bAsIc realm="PSP LAN"'));
+                    const second = await accept();
+                    const retry = await readProxyRequest(second, body);
+                    assert.ok(retry.startsWith(`${body ? 'POST' : 'GET'} http://via-auto.psp.test:8080${path} HTTP/1.1\r\n`));
+                    assert.equal(proxyAuthHeader(retry), `Basic ${btoa('psp:caf\xe9:guest')}`);
+                    assert.ok(!/\r\nauthorization:/i.test(retry));
+                    assert.equal(requests.length, lookups);
+                    assert.equal(inet(0x8D7284EA, first), 0);
+                    return {id, socket: second};
+                };
+                const authenticated = await challengeRequest('/proxy-cache');
+                respond(authenticated.socket, cacheReply('private'));
+                await checkStatus(authenticated.id, 200);
+                await readCachedBody(authenticated.id, 'private');
+                assert.equal(inet(0x8D7284EA, authenticated.socket), 0);
+                const rejected = await challengeRequest('/proxy-rejected');
+                respond(rejected.socket, challenge(basic));
+                await checkStatus(rejected.id, 407);
+                assert.equal(inet(0x8D7284EA, rejected.socket), 0);
+
+                assert.equal(http(0x0809C831, automatic), 0);
+                const upload = await challengeRequest('/proxy-upload', 'same guest upload');
+                respond(upload.socket, 'HTTP/1.1 303 See Other\r\nLocation: http://redirected.psp.test:8080/receipt\r\n' +
+                    'Content-Length: 0\r\nConnection: close\r\n\r\n');
+                const redirected = await accept();
+                const receipt = await readProxyRequest(redirected, '');
+                assert.ok(receipt.startsWith('GET http://redirected.psp.test:8080/receipt HTTP/1.1\r\n'));
+                assert.equal(proxyAuthHeader(receipt), undefined);
+                respond(redirected, close);
+                await checkStatus(upload.id, 204);
+                assert.equal(inet(0x8D7284EA, upload.socket), 0);
+                assert.equal(inet(0x8D7284EA, redirected), 0);
+
+                assert.equal(http(0x951D310E), 0);
+                await expectNoRetry('/proxy-disabled', challenge(basic), 407);
+                const cachedPublic = makeRequest('via-auto.psp.test', '/proxy-cache', automatic).request;
+                http(0xBB70706F, cachedPublic, 0, 0);
+                await checkStatus(cachedPublic, 200);
+                await readCachedBody(cachedPublic, 'public');
+                assert.equal(http(0x78B54C09), 0);
+
                 assert.equal(profile(0x61D0686E, 4), 0);
                 assert.equal(utility(0x5EEE6548, 4), Errors.ERROR_NETPARAM_BAD_NETCONF);
 

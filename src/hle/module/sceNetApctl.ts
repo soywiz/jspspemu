@@ -44,8 +44,8 @@ export class sceNetApctl {
         return this.state === State.GotIp ? 0 : Errors.ERROR_NET_APCTL_NOT_CONNECTED;
     }
 
-    get activeProxy() {
-        if (this.state === State.GotIp && this.context.netManager.lan?.lease) return this.connectedProfile?.proxy;
+    get activeProxyProfile(): Pick<WlanProfile, 'proxy' | 'proxyCredentials'> | undefined {
+        if (this.state === State.GotIp && this.context.netManager.lan?.lease) return this.connectedProfile;
     }
 
     get manualDnsServers() {

@@ -107,6 +107,11 @@ interface HttpMessage {
     proxy?: WlanProxy;
 }
 
+interface HttpProxyAuthentication {
+    authorization: string;
+    active: () => boolean;
+}
+
 // Active host promises are cancelled on teardown. Between calls the response and its virtual socket are guest state.
 const operations = new WeakMap<HttpRequest, HttpOperation>();
 const cookieOperations = new WeakMap<sceHttp, object>();
@@ -116,6 +121,7 @@ export class sceHttp {
     private poolSize?: number;
     private cookieJar?: SerializedCookieJar;
     private systemCookiesLoaded = false;
+    private proxyAuthEnabled = false;
     private readonly objects = new Map<number, HttpObject>();
     private idleSockets?: Map<number, {origin: string; proxy?: WlanProxy; client: InetTcpClient}>;
     private cache?: HttpCache;
@@ -147,6 +153,7 @@ export class sceHttp {
         cookieOperations.delete(this);
         this.cookieJar = undefined;
         this.systemCookiesLoaded = false;
+        this.proxyAuthEnabled = false;
         this.poolSize = undefined;
         this.initialized = false;
     }
@@ -376,17 +383,50 @@ export class sceHttp {
         return 0;
     }
 
+    @nativeFunction(0xCDB0DC58, 300)
+    @I32 sceHttpEnableProxyAuth() { return this.setProxyAuth(true); }
+
+    @nativeFunction(0x951D310E, 300)
+    @I32 sceHttpDisableProxyAuth() { return this.setProxyAuth(false); }
+
+    private setProxyAuth(enabled: boolean) {
+        if (!this.initialized) return Errors.ERROR_HTTP_NOT_INIT;
+        this.proxyAuthEnabled = enabled;
+        return 0;
+    }
+
+    private activeProxyProfile() {
+        if (!this.context.netManager?.infrastructureActive) return;
+        return this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)?.activeProxyProfile;
+    }
+
     private proxyFor(settings: HttpSettings): WlanProxy | null | undefined {
         const proxy = settings.proxy;
         if (!proxy?.enabled) return;
         if (proxy.mode === 1) return proxy;
-        if (!this.context.netManager?.infrastructureActive) return;
-        const apctl = this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl);
-        const profile = apctl?.activeProxy;
-        if (!profile?.enabled) return;
-        const hostname = normalizeProxyHostname(profile.hostname);
-        if (!hostname || !Number.isInteger(profile.port) || profile.port < 1 || profile.port > 0xffff) return null;
-        return {...profile, hostname};
+        const endpoint = this.activeProxyProfile()?.proxy;
+        if (!endpoint?.enabled) return;
+        const hostname = normalizeProxyHostname(endpoint.hostname);
+        if (!hostname || !Number.isInteger(endpoint.port) || endpoint.port < 1 || endpoint.port > 0xffff) return null;
+        return {...endpoint, hostname};
+    }
+
+    private proxyAuthentication(connection: HttpConnection, request: HttpRequest, message: HttpMessage): HttpProxyAuthentication | undefined {
+        const settings = connection.proxy;
+        const hasGuestHeader = () => message.includePrivateHeaders && request.headers.has('proxy-authorization');
+        if (!this.proxyAuthEnabled || !message.proxy || settings?.mode !== 0 || hasGuestHeader()) return;
+        const profile = this.activeProxyProfile();
+        const lease = this.context.netManager.lan?.lease;
+        const username = profile?.proxyCredentials?.username;
+        const password = profile?.proxyCredentials?.password;
+        const isControl = (byte: number) => byte < 0x20 || byte === 0x7f;
+        if (!lease || !username?.length || username.includes(0x3a) || username.some(isControl) || password?.some(isControl)) return;
+        const bytes = Uint8Array.of(...username, 0x3a, ...(password ?? []));
+        return {
+            authorization: `Basic ${Stream.fromUint8Array(bytes).toBase64()}`,
+            active: () => this.proxyAuthEnabled && connection.proxy === settings && !hasGuestHeader() &&
+                this.context.netManager.lan?.lease === lease && this.activeProxyProfile() === profile,
+        };
     }
 
     @nativeFunction(0xC10B6BD9, 150)
@@ -660,14 +700,16 @@ export class sceHttp {
         let includePrivateHeaders = true;
         for (let hop = 0; hop <= maxRedirects; hop++) {
             if (url.protocol !== 'http:') throw Errors.ERROR_HTTP_SSL;
+            const cookieHelpers = connection.cookies ? await import('../manager/http_cookies') : undefined;
+            if (operation.error !== undefined) throw operation.error;
             const proxy = this.proxyFor(connection);
             if (proxy === null) throw Errors.ERROR_HTTP_INVALID_PARAMETER;
             const keepAlive = connection.keepAlive && (!proxy || request.version !== 0);
-            const cookieHelpers = connection.cookies ? await import('../manager/http_cookies') : undefined;
-            if (operation.error !== undefined) throw operation.error;
             const cookieHeader = cookieHelpers?.httpCookieHeader(this.cookieJar, url, this.cookieTime());
             const message = {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy};
-            const cache = connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
+            const auth = this.proxyAuthentication(connection, request, message);
+            // An authenticated representation must never enter or be served from the public response cache.
+            const cache = !auth && connection.cacheEnabled && method !== 1 && !payload && !url.username && !url.password ? this.cache : undefined;
             const generation = cache?.generation;
             const cacheRequest = cache && makeCacheRequest(request, message);
             const clock = this.context.threadManager.clock.eventMicroseconds / 1000000;
@@ -699,10 +741,19 @@ export class sceHttp {
                 operation.networkErrno = undefined;
                 result = await this.sendMessage(exchange, message);
             }
+            if (operation.error !== undefined) throw operation.error;
+            const peer = request.socket?.socket.peer;
+            if (auth?.active() && peer && peer.port === proxy?.port && result.response.status === 407 &&
+                offersBasicProxyAuth(result.response)) {
+                this.closeSocket(request, result.response.mode !== 'complete');
+                operation.networkErrno = undefined;
+                // Retry the challenged TCP peer without another hostname lookup.
+                result = await this.sendMessage(exchange, message, undefined, {auth, ip: peer.ip});
+            }
             const {response, input} = result;
             if (operation.error !== undefined) throw operation.error;
             if (method === 1 && response.status < 400) this.invalidateCache(url, response);
-            if (connection.cookies && cookieHelpers && response.setCookies?.length) {
+            if (connection.cookies && cookieHelpers && response.setCookies?.length && !(proxy && response.status === 407)) {
                 this.cookieJar = cookieHelpers.receiveHttpCookies(this.cookieJar, url, response.setCookies, this.cookieTime());
             }
             if (!connection.redirect || !redirectStatuses.has(response.status) || !response.location) {
@@ -746,7 +797,8 @@ export class sceHttp {
         }
     }
 
-    private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient) {
+    private async sendMessage({request, inet, thread, operation}: HttpExchange, message: HttpMessage, client?: InetTcpClient,
+        retry?: {auth: HttpProxyAuthentication; ip: number}) {
         const {url, method, payload, keepAlive, proxy} = message;
         const sendTimeout = request.sendTimeout || defaultSendTimeout;
         const receiveTimeout = request.recvTimeout || defaultReceiveTimeout;
@@ -756,7 +808,7 @@ export class sceHttp {
             request.socket = client;
             inet.setTcpClientTimeouts(client, sendTimeout, receiveTimeout);
         } else {
-            const ip = await this.resolveHost(request, proxy?.hostname ?? url.hostname, thread, operation);
+            const ip = retry?.ip ?? await this.resolveHost(request, proxy?.hostname ?? url.hostname, thread, operation);
             if (operation.error !== undefined) throw operation.error;
             client = inet.openTcpClient(thread, sendTimeout, receiveTimeout);
             if (!client) {
@@ -769,7 +821,8 @@ export class sceHttp {
             const port = proxy?.port ?? (url.port ? Number(url.port) : 80);
             await this.socketResult(inet.connectTcpClient(client, ip, port, timeout, thread), inet, thread, operation, deadline);
         }
-        await this.send(client, Stream.fromUint8Array(encodeRequest(request, message)), inet, thread, operation);
+        if (retry && !retry.auth.active()) throw Errors.ERROR_HTTP_ABORTED;
+        await this.send(client, Stream.fromUint8Array(encodeRequest(request, message, retry?.auth.authorization)), inet, thread, operation);
         if (payload?.length) await this.send(client, Stream.fromUint8Array(payload), inet, thread, operation);
 
         const input: HttpInput = {pending: new Uint8Array(0), eof: false};
@@ -894,6 +947,28 @@ function sameProxy(first: WlanProxy | undefined, second: WlanProxy | undefined) 
 
 function cacheUrl(url: URL) { return url.origin + url.pathname + url.search; }
 
+function offersBasicProxyAuth(response: HttpResponse) {
+    const challenges = httpHeaderFields(response.headers).fields.get('proxy-authenticate') ?? [];
+    const parameter = /^([^\s=]+)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\s,]+)$/;
+    for (const challenge of challenges) {
+        let basic = false;
+        // Quoted values may contain commas. A bare auth parameter continues the previous scheme.
+        const parts = /(?:[^",]|"(?:[^"\\]|\\.)*")+(?:,|$)|,/gy;
+        for (let part = parts.exec(challenge); part; part = parts.exec(challenge)) {
+            const field = part[0].replace(/,$/, '').trim();
+            if (!field) continue;
+            let match = parameter.exec(field);
+            if (!match) {
+                const start = /^Basic +(.+)$/i.exec(field);
+                match = start && parameter.exec(start[1]);
+                basic = !!match;
+            }
+            if (basic && match?.[1].toLowerCase() === 'realm' && (match[2].startsWith('"') || httpFieldName.test(match[2]))) return true;
+        }
+    }
+    return false;
+}
+
 function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCacheRequest {
     const {url, proxy, cookieHeader, includePrivateHeaders, keepAlive} = message;
     const headers = new Map(request.headers);
@@ -907,7 +982,8 @@ function makeCacheRequest(request: HttpRequest, message: HttpMessage): HttpCache
     return {url: cacheUrl(url), route, headers};
 }
 
-function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage) {
+function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, includePrivateHeaders, cookieHeader, proxy}: HttpMessage,
+    proxyAuthorization?: string) {
     const version = request.version === 0 ? '1.0' : '1.1';
     const connection = keepAlive ? 'keep-alive' : 'close';
     const target = `${proxy ? url.origin : ''}${url.pathname}${url.search}`;
@@ -920,6 +996,7 @@ function encodeRequest(request: HttpRequest, {url, method, payload, keepAlive, i
     if (cookieHeader && validFieldValue(cookieHeader) && (!includePrivateHeaders || !request.headers.has('cookie'))) {
         header += `Cookie: ${cookieHeader}\r\n`;
     }
+    if (proxy && proxyAuthorization) header += `Proxy-Authorization: ${proxyAuthorization}\r\n`;
     const size = payload?.length ?? 0;
     if (size || method === 1) header += `Content-Length: ${size}\r\n`;
     header += '\r\n';
