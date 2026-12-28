@@ -28,12 +28,20 @@ InterruptManagerForKernel	0xD13BDE95	Different firmware library	The operation re
 InterruptManagerForKernel	0xDC692EE3	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xFA835CDE	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 IoFileMgrForUser	0x13370001	Emulator internal helper	PPSSPP installs __IoAsyncFinish as a synthetic callback sentinel.
+KDebugForKernel	0x7CEB2C09	Reference placeholder	Both pinned references omit debug formatter registration. uOFW defines a callback and work-buffer ABI.
 LoadExecForKernel	0x00745486	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 LoadExecForKernel	0x7CABED9B	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 ModuleMgrForUser	0x22BDBEFF	Different firmware library	The uOFW modulemgr export table places QueryModuleInfo and LoadModuleForLoadExecVSHDisc under ModuleMgrForKernel for these NIDs.
 ModuleMgrForUser	0xCE0A74A5	Different firmware library	The uOFW modulemgr export table places QueryModuleInfo and LoadModuleForLoadExecVSHDisc under ModuleMgrForKernel for these NIDs.
+mp4msv	0x3C2183C7	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 20-byte configuration and performs only general MP4 initialization.
+mp4msv	0x9CA13D1A	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 68-byte configuration and performs only general MP4 initialization.
+sceATRAC3plus_Library	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.
+sceATRAC3plus_Library	0xD5C28CC0	Reference placeholder	Both references return success without releasing ATRAC resources. PPSSPP describes the firmware call as releasing the entry's EDRAM lease.
+sceAtrac3plus	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.
+sceAtrac3plus	0xD5C28CC0	Reference placeholder	Both references return success without releasing ATRAC resources. PPSSPP describes the firmware call as releasing the entry's EDRAM lease.
 sceAudio	0x210567F7	Reference placeholder	Both references return success without an audio lifecycle operation.
 sceAudio	0x80F1F7E0	Reference placeholder	Both references return success without an audio lifecycle operation.
+sceAudio	0x927AC32B	Reference placeholder	Both references leave the volume offset unapplied.
 sceCcc	0x67BF0D19	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
 sceCcc	0x76E33E9C	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
 sceCcc	0x90521AC5	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
@@ -48,6 +56,10 @@ sceCodec	0x376399B6	Different firmware library	The clock output operation resolv
 sceDmacplus	0x282CA0D7	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceDmacplus	0x3438DA0B	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceHeap	0x2A0C2009	Reference placeholder	PPSSPP mallinfo leaves the guest statistics buffer unpopulated.
+sceHprm	0xC7154136	Reference placeholder	Both pinned handlers return success without installing an accessory callback.
+sceHprm	0xFD7DE6CD	Reference placeholder	PPSSPP logs an unimplemented callback removal. Jpcsp leaves its corresponding removal operation inert.
+sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
+sceHprm_driver	0xDC895B2B	Reference placeholder	Both pinned handlers change no remote controller state.
 sceHttp	0x0809C831	Transport unavailable	The reference behavior requires redirects or a live request. JSPspEmu has no infrastructure HTTP transport.
 sceHttp	0x0B12ABFB	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
 sceHttp	0x0DAFA58F	Reference placeholder	PPSSPP leaves the connection settings unchanged. The Jpcsp implementations are marked unimplemented.
@@ -174,12 +186,15 @@ sceNpService	0xA670D3A3	Reference placeholder	PPSSPP logs unimplemented operatio
 sceNpService	0xBE22EEA3	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceNpService	0xC76F55ED	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceOpenPSID	0x19D579F0	Different firmware library	This export resolves in sceOpenPSID_driver, as documented by the firmware export catalog.
+sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success without supplying a product code.
 sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
 sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
 scePower	0x2B7C7CF4	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0x7FA406DD	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0xAC32C9CC	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
 scePower	0xDB62C9CF	Transition semantics unverified	Both references omit working standby and suspend transitions. The old branch used host timers.
+sceSasCore	0xA232CBE6	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no triangle waveform.
+sceSasCore	0xD5EBBBCD	Reference placeholder	PPSSPP logs an unimplemented voice waveform. Jpcsp validates the voice but generates no steep waveform.
 scePsmfPlayer	0x05B193B7	Emulator internal helper	The PPSSPP table identifies this as its private player-finish function.
 sceSuspendForKernel	0x090CCB3F	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
 sceSuspendForKernel	0x3AEE7261	Power lock and idle semantics unmodeled	User-library return values are covered by power/power. The lock and idle side effects are unverified.
@@ -210,11 +225,16 @@ sceSysreg_driver	0x923509A1	Reference placeholder	PPSSPP names the popsman impor
 sceSysreg_driver	0x9EBB3C43	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
 sceSysreg_driver	0xC36775AD	Reference placeholder	PPSSPP names the popsman import but logs the operation as unimplemented.
 sceUsb	0x4E537366	Reference placeholder	Both references leave the driver-list output unpopulated.
+sceUsb	0x8BFC3DE8	Firmware ABI unverified	PPSSPP leaves a one-argument call inert. Jpcsp guesses a three-argument callback registration. The firmware signature has not been established.
+sceUsbAcc	0x0CD7D4AA	Reference placeholder	PPSSPP returns success without device information. Jpcsp clears eight bytes of an unknown structure.
+sceUsbAcc	0x79A1C743	Reference placeholder	Both references return success without a verified accessory state.
 sceUsbCam	0x1E958148	Partial reference behavior	PPSSPP dispatches named controls and returns zero for unspecified commands. See sceUsbCam.cpp for the known command formats.
 sceUsbCam	0x6784E6A8	Partial reference behavior	PPSSPP stores and reports the filter setting. Frequency compensation is not available in the virtual camera capture path.
 sceUsbCam	0xAA7D94BA	Partial reference behavior	PPSSPP stores and reports the filter setting. Frequency compensation is not available in the virtual camera capture path.
+sceUsbGps	0x54D26AA4	Reference placeholder	PPSSPP leaves the destination unchanged. Jpcsp writes zero without modeling an initial position record.
 sceUsbMic	0x45310F07	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbMic	0xB8E536EB	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
+sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented USB mass storage capacity call and changes no state.
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x0940A1B9	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
 sceUtility	0x094198B8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
@@ -276,6 +296,9 @@ sceWlan	0x93440B11	Reference library naming disagreement	PPSSPP and the firmware
 sceWlan	0xD7763699	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 SysMemForKernel	0xC2460DD5	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SysMemForKernel	0xF91FE6AA	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
+SystemCtrlForKernel	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
+SystemCtrlForKernel	0x76C382FF	Reference placeholder	PPSSPP logs the LZO operation as unimplemented and returns a decode error. No pinned HLE implements the decompression.
+SystemCtrlForUser	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
 ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
 ThreadManForUser	0x532A522E	Different firmware library	Firmware defines _sceKernelExitThread in ThreadManForKernel. JSPspEmu has an internal return sentinel. See https://github.com/uofw/uofw/blob/master/src/kd/threadman/exports.exp.
