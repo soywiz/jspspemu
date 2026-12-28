@@ -1478,11 +1478,95 @@ describe('shared worker CPU blocks', () => {
         const blocks = state.icache.blocks!;
         await blocks.flush();
         reset();
-        assert.equal(blocks.execute(state, words.length), true);
+        const compare = state.vfpuCompareRegisters.bind(state);
+        let comparisons = 0;
+        Object_definePropertyTemporarilly(state, 'vfpuCompareRegisters', {
+            configurable: true, value: (...args: Parameters<CpuState['vfpuCompareRegisters']>) => {
+                comparisons++;
+                compare(...args);
+            },
+        }, () => assert.equal(blocks.execute(state, words.length), true));
+        assert.equal(comparisons, 1); // TR retains the interpreter helper.
         assert.equal(state.PC, state.RA);
         assert.equal(state.getGPR(6), 0);
         assert.equal(state.getGPR(7), 0x11);
         assert.equal(state.getGPR(8), 0x37);
+        assert.equal(state.vfpr_i.join(), expected);
+    });
+
+    it('publishes the last VFPU comparison when it executes in a return delay slot', async () => {
+        const words = [
+            0x6c048003, // vcmp.t LE, C000, C100
+            0x03e00008, // jr ra
+            0x6c048005, // vcmp.t NE, C000, C100
+        ];
+        const {state} = setup(words);
+        state.RA = entry + 12;
+        const reset = (prefixed: boolean) => {
+            state.setPC(entry);
+            state.vfpr.fill(1);
+            state.vfpr[0] = 0;
+            state.vfpr[32] = 2;
+            state.vfpr_i[64] = 0x7f800001;
+            state.writeVfpuControl(VFPU_CTRL.CC, 0x28);
+            if (prefixed) state.setVpfxs(0xe1);
+        };
+        const condition = () => [
+            state.readVfpuControl(VFPU_CTRL.CC, state.RA),
+            state.readVfpuControl(VFPU_CTRL.CC, state.RA + 4),
+            state.getVfrCc(1, state.RA),
+            state.hasVfpuPrefix,
+        ].join();
+        const expected = [false, true].map(prefixed => {
+            reset(prefixed);
+            state.getFunction(entry).execute(state);
+            return condition();
+        });
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        for (const [index, prefixed] of [false, true].entries()) {
+            reset(prefixed);
+            const compare = state.vfpuCompareRegisters.bind(state);
+            let comparisons = 0;
+            Object_definePropertyTemporarilly(state, 'vfpuCompareRegisters', {
+                configurable: true, value: (...args: Parameters<CpuState['vfpuCompareRegisters']>) => {
+                    comparisons++;
+                    compare(...args);
+                },
+            }, () => assert.equal(blocks.execute(state, words.length), true));
+            assert.equal(comparisons, Number(prefixed));
+            assert.equal(state.PC, state.RA);
+            assert.equal(condition(), expected[index]);
+        }
+    });
+
+    it('passes a linked comparison to a conditional vector move with a destination prefix', async () => {
+        const words = [
+            0x6c048083, // vcmp.q LE, C000, C100
+            0xde000400, // vpfxd [, , M, ]
+            0xd2a68088, // vcmovt.q C200, C000, 6
+            0x03e00008, 0,
+        ];
+        const {state} = setup(words);
+        const reset = () => {
+            state.setPC(entry);
+            state.writeVfpuControl(VFPU_CTRL.CC, 0);
+            for (let lane = 0; lane < 4; lane++) {
+                state.vfpr[lane * 32] = lane & 1 ? 2 : 0;
+                state.vfpr[lane * 32 + 4] = 1;
+                state.vfpr[lane * 32 + 8] = 7;
+            }
+        };
+        reset();
+        state.getFunction(entry).execute(state);
+        const expected = state.vfpr_i.join();
+        const blocks = state.icache.blocks!;
+        await blocks.flush();
+        reset();
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.vfpr[8], 0);
+        assert.equal(state.vfpr[72], 7);
+        assert.equal(state.hasVfpuPrefix, false);
         assert.equal(state.vfpr_i.join(), expected);
     });
 

@@ -743,11 +743,16 @@ export class CpuState extends Instruction {
     }
 
     private writeVfpuCondition(cc: number, lanes: number, pc: number) {
+        const previous = this.vfprc[VFPU_CTRL.CC];
+        this.setVfpuComparison((previous & ~(lanes | 0x30)) | cc | (cc ? 0x10 : 0) | (cc === lanes ? 0x20 : 0), previous, pc);
+    }
+
+    setVfpuComparison(condition: number, previous: number, pc: number) {
         // vcmp forwards its result to branches immediately. A following mfvc reads the pre-compare value.
-        const previous = this.vfpuReadPreviousCc = this.vfprc[VFPU_CTRL.CC];
+        this.vfpuReadPreviousCc = previous;
         this.vfpuReadHazardPc = pc + 4;
         this.vfpuBranchWritePc = -1;
-        this.vfprc[VFPU_CTRL.CC] = (previous & ~(lanes | 0x30)) | cc | (cc ? 0x10 : 0) | (cc === lanes ? 0x20 : 0);
+        this.vfprc[VFPU_CTRL.CC] = condition;
     }
 
     nPC: number = 4;

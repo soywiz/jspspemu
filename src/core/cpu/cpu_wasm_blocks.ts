@@ -1,6 +1,6 @@
 import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength} from '../memory';
-import {type CpuState, type FunctionInfo, VFPU_CTRL} from './cpu_core';
+import {type CpuState, type FunctionInfo, VCondition, VFPU_CTRL} from './cpu_core';
 import {type DecodedInstruction, Instruction} from './cpu_instruction';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuHalfToFloatBits,
     VfpuMathOperation, vfpuPrefixConstant} from './cpu_vfpu';
@@ -13,7 +13,9 @@ const useScalarHelper = remaining + 1;
 const useVectorHelper = useScalarHelper + 1;
 const vfpuBase = useVectorHelper + 1;
 const sourceLatch = vfpuBase + 128;
-const scratchWords = sourceLatch + 4;
+const pendingComparePc = sourceLatch + 4;
+const previousVectorCondition = pendingComparePc + 1;
+const scratchWords = previousVectorCondition + 1;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
@@ -39,6 +41,11 @@ const compares: Record<string, Op[]> = {
     // Negate the ordered comparison so NaNs also set the condition bit.
     'c.ult.s': [Op.F32Ge, Op.Eqz], 'c.nge.s': [Op.F32Ge, Op.Eqz],
     'c.ule.s': [Op.F32Gt, Op.Eqz], 'c.ngt.s': [Op.F32Gt, Op.Eqz],
+};
+const vectorComparisons: Partial<Record<VCondition, Op>> = {
+    [VCondition.EQ]: Op.F32Eq, [VCondition.NE]: Op.F32Ne,
+    [VCondition.LT]: Op.F32Lt, [VCondition.LE]: Op.F32Le,
+    [VCondition.GE]: Op.F32Ge, [VCondition.GT]: Op.F32Gt,
 };
 const loads: Record<string, Op> = {
     lw: Op.Load, lwc1: Op.Load, lwl: Op.Load, lwr: Op.Load, lh: Op.Load16S, lhu: Op.Load16U, lb: Op.Load8S, lbu: Op.Load8U,
@@ -128,6 +135,8 @@ const vectors = {
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
+const conditionalMoveTrue = vectorIndex.get('vcmovt');
+const conditionalMoveFalse = vectorIndex.get('vcmovf');
 
 function transfer(kind: Transfer, operand: number, index: number[]) {
     return [...constant(kind), ...constant(operand), ...index, Op.Call, 2];
@@ -509,6 +518,34 @@ class BlockEmitter {
         return code;
     }
 
+    private vectorCompare(di: DecodedInstruction, prefixesClear: boolean | undefined) {
+        const {IMM4, VS, VT, ONE_TWO: size, IDATA} = di.instruction;
+        const fallback = transfer(Transfer.Compare, di.PC, constant(IDATA));
+        const compare = vectorComparisons[IMM4 as VCondition];
+        if (compare === undefined || prefixesClear === false) return fallback;
+
+        const source = getVectorRegs(VS, size), target = getVectorRegs(VT, size);
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            code.push(...this.vectorFloat(source[lane]), ...this.vectorFloat(target[lane]), compare);
+            if (lane) code.push(...constant(lane), Op.Shl, Op.Or);
+        }
+        const lanes = (1 << size) - 1;
+        // Keep the new condition available to linked code. Publish the last
+        // compare and its read hazard before any JavaScript observer needs them.
+        code.push(...put(2),
+            ...this.write(previousVectorCondition, this.read(vectorCondition)),
+            ...this.write(vectorCondition, [
+                ...this.read(vectorCondition), ...constant(~(lanes | 0x30)), Op.And,
+                ...get(2), Op.Or,
+                ...get(2), ...constant(0), Op.Ne, ...constant(4), Op.Shl, Op.Or,
+                ...get(2), ...constant(lanes), Op.Eq, ...constant(5), Op.Shl, Op.Or,
+            ]),
+            ...this.write(pendingComparePc, constant(di.PC)));
+        if (prefixesClear) return code;
+        return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...code, Op.End];
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
@@ -564,7 +601,7 @@ class BlockEmitter {
             // VFPU operations have already completed. Keep the instruction
             // in the cycle count and the PC gap between VCMP and MFVC.
             case 'vnop': case 'vsync': case 'vflush': return [];
-            case 'vcmp': return transfer(Transfer.Compare, di.PC, constant(di.instruction.IDATA));
+            case 'vcmp': return this.vectorCompare(di, prefixesClear);
             case 'mfvc':
                 if (!rt || di.instruction.IMM7 >= VFPU_CTRL.MAX) return [];
                 // VCMP updates the branch condition immediately, but the next
@@ -700,7 +737,7 @@ class BlockEmitter {
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vmin': case 'vmax':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id':
-                case 'vdot': case 'vhdp': prefixesClear = true; break;
+                case 'vdot': case 'vhdp': case 'vcmp': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
@@ -804,7 +841,7 @@ export class WasmBlockCache {
             gpr: this.gpr, gpr_f: new Float32Array(ram.buffer, this.gpr.byteOffset, 32),
             fpr_i: this.fpr, fpr: floats,
             vfpr_i: vectorBits, vfpr: new Float32Array(ram.buffer, vectorBits.byteOffset, vectorBits.length),
-            vfpuSourceLatch: this.registers.subarray(sourceLatch),
+            vfpuSourceLatch: this.registers.subarray(sourceLatch, pendingComparePc),
         };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
@@ -846,6 +883,7 @@ export class WasmBlockCache {
                         break;
                     case Transfer.Cache: state.cache(value, reg, 0); break;
                     case Transfer.Compare:
+                        this.publishVectorComparison(state);
                         vector.IDATA = value;
                         // A branch sees the new CC immediately. MFVC must still use
                         // the original PC to observe the one-instruction read hazard.
@@ -854,6 +892,7 @@ export class WasmBlockCache {
                         this.registers[useVectorHelper] = 0;
                         break;
                     case Transfer.ReadControl:
+                        this.publishVectorComparison(state);
                         vector.IDATA = value;
                         this.gpr[vector.rt] = state.readVfpuControl(vector.IMM7, reg);
                         break;
@@ -863,6 +902,7 @@ export class WasmBlockCache {
                         this.registers[useVectorHelper] = 0;
                         break;
                     case Transfer.Vector:
+                        if (reg === conditionalMoveTrue || reg === conditionalMoveFalse) this.publishVectorComparison(state);
                         vector.IDATA = value;
                         vectorHandlers[reg](state, vector);
                         // Prefix writes also go through this import, including
@@ -1001,6 +1041,13 @@ export class WasmBlockCache {
         }
     }
 
+    private publishVectorComparison(state: CpuState) {
+        const registers = this.registers, pc = registers[pendingComparePc];
+        if (!pc) return;
+        state.setVfpuComparison(registers[vectorCondition], registers[previousVectorCondition], pc);
+        registers[pendingComparePc] = 0;
+    }
+
     execute(state: CpuState, budget: number): boolean {
         const pc = state.PC;
         if (this.disabled || !pc || budget < 1) return false;
@@ -1017,7 +1064,12 @@ export class WasmBlockCache {
         r[useScalarHelper] = +!state.fastScalar;
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
-        const next = this.run(pc, budget);
+        let next: number;
+        try {
+            next = this.run(pc, budget);
+        } finally {
+            this.publishVectorComparison(state);
+        }
         const elapsed = budget - r[remaining];
         if (!elapsed) return false;
         state.LO = r[lo];
