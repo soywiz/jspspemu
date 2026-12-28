@@ -2,11 +2,13 @@ import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager
 import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
-import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation} from '../../src/core/cpu/cpu_vfpu';
+import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation, vfpuTrigBits,
+    VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
+import {MathFloat} from '../../src/global/math';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 
@@ -1556,6 +1558,70 @@ describe('shared worker CPU blocks', () => {
                     }
                 }
             });
+        });
+    }
+
+    for (const shared of [true, false]) {
+        it(`matches sine and cosine tables in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            if (shared) config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const source = getVectorRegs(4, VectorSize.Quad);
+            const operations = [
+                {word: 0xd0128488, kind: VfpuTrigOperation.Sine, target: getVectorRegs(8, VectorSize.Quad)},
+                {word: 0xd013848c, kind: VfpuTrigOperation.Cosine, target: getVectorRegs(12, VectorSize.Quad)},
+                {word: 0xd01a8484, kind: VfpuTrigOperation.NegativeSine, target: source},
+            ];
+            const words = [operations[0].word, operations[1].word, 0x03e00008, operations[2].word];
+            words.forEach((word, i) => memory.sw(entry + i * 4, word));
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            const bits = MathFloat.reinterpretFloatAsInt;
+            const inputs = [
+                [0, 0x80000000, 0x007fffff, 0x80800000],
+                [0x7f800000, 0xff800000, 0x7fc00000, 0xff800001],
+                [bits(1), bits(-1), bits(2), bits(-2)],
+                [bits(3), bits(-3), bits(4), bits(-4)],
+            ];
+            for (let segment = 0; segment < 128; segment++) {
+                const start = segment * 65536;
+                inputs.push([start, start + 1, start + 0x927c, start + 0xffff]
+                    .map((index, lane) => bits((1 - index / 0x800000) * (lane & 1 ? -1 : 1))));
+            }
+            for (let exponent = 0; exponent < 255; exponent++) {
+                inputs.push([0, 0x7fffff, 0x805abc12, 0x80324fed].map(fraction => (exponent << 23) | fraction));
+            }
+            Object_definePropertyTemporarilly(state, 'vfpuUnaryMath', {
+                configurable: true, value: () => { throw new Error('Unprefixed trig called the host helper'); },
+            }, () => {
+                for (const input of inputs) {
+                    state.setPC(entry);
+                    source.forEach((reg, i) => state.vfpr_i[reg] = input[i]);
+                    assert.ok(blocks.execute(state, words.length));
+                    assert.equal(state.PC, state.RA);
+                    for (const {kind, target} of operations) {
+                        assert.equal(target.map(reg => state.vfpr_i[reg]).join(),
+                            input.map(word => vfpuTrigBits(word, kind)).join());
+                    }
+                }
+            });
+
+            state.setPC(entry);
+            state.vfpr.fill(0.5);
+            state.setVpfxs((1 << 16) | 0xe4);
+            state.setVpfxd(1 << 8);
+            const reference = new CpuState(memory, new SyscallManager({}), config);
+            reference.copyRegistersFrom(state);
+            for (const word of words) interpretCpuInstruction(reference);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+            assert.equal(state.vfprc.join(), reference.vfprc.join());
         });
     }
 
