@@ -1049,8 +1049,8 @@ class FastMemory extends Memory {
     enableWasmMemory(preserve = true) {
         if (this.#triedWasmMemory || typeof WebAssembly === 'undefined' || !(this.buffer instanceof ArrayBuffer)) return;
         this.#triedWasmMemory = true;
-        // Keep the register scratch space and cache metadata before PSP memory.
-        const pages = Math.ceil(this.size / guestMemoryBase) + 1;
+        // Leave space for the block dispatcher's registers after guest memory.
+        const pages = Math.ceil((this.size + 4096) / guestMemoryBase) + 1;
         let memory: WebAssembly.Memory;
         try {
             memory = new WebAssembly.Memory({initial: pages, maximum: pages});

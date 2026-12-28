@@ -1184,7 +1184,8 @@ export class CpuState extends Instruction {
     }
 
     get canRunWasmBlocks() {
-        return this.config.vfpuPrecision === 'fast' && this.memory.coherentRam && this.delaySlot === DelaySlot.None &&
+        return ((this.config.vfpuPrecision === 'fast' && this.memory.coherentRam) || this.icache.blocks?.usesMemoryBus === true) &&
+            this.delaySlot === DelaySlot.None &&
             (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) === -1;
     }
 
@@ -3032,7 +3033,7 @@ export class InstructionCache {
     prepareWasmBlocks() {
         if (!this.triedBlocks) {
             this.triedBlocks = true;
-            const ram = workerWasmMemory(this.memory);
+            const ram = workerWasmMemory(this.memory) ?? (this.config?.backend === 'wasm' ? this.memory.wasmLayout?.memory : undefined);
             if (ram && this.config && !this.config.interpreted) {
                 try { this.blocks = new WasmBlockCache(this.memory, ram, this.config.backend === 'wasm'); }
                 catch { this.config.compilation.wasmFailures++; }
@@ -3060,7 +3061,7 @@ export class InstructionCache {
 
     private create(address: number, level: number): ICpuFunction {
         const start = performance.now();
-        const blocks = this.prepareWasmBlocks();
+        const blocks = workerWasmMemory(this.memory) ? this.prepareWasmBlocks() : undefined;
         const result = this.functionGenerator.create(address, level);
         blocks?.add(result.info);
         this.trackRegion(result.info, result.code.loops);

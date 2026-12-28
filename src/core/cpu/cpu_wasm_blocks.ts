@@ -234,7 +234,7 @@ class BlockEmitter {
     private readonly firstFloatLocal: number;
     private floatLocals = 2;
     constructor(scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
-                private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean) {
+                private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean) {
         this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -285,13 +285,16 @@ class BlockEmitter {
         const index = rt + (name.endsWith('c1') ? 32 : 0);
         const align = op === Op.Load || op === Op.Store ? 2 :
             op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
-        const direct = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : []), Op.LocalTee, 2, ...this.ramLimit];
+        const address = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : [])];
+        const direct = this.shared ? [...address, Op.LocalTee, 2, ...this.ramLimit] : undefined;
         const physical = [...get(2), ...constant(Memory.MASK & (-1 << align)), Op.And];
         const offset = unsignedLeb(guestMemoryBase);
         if (loads[name]) {
             const merge = name === 'lwl' || name === 'lwr';
-            const word = [...direct, Op.If, i32, ...physical, op, align, ...offset,
-                Op.Else, ...get(2), ...(merge ? [...constant(-4), Op.And] : []), ...constant(op), Op.Call, 0, Op.End];
+            const busAddress = direct ? get(2) : merge ? [...address, Op.LocalTee, 2] : address;
+            const busRead = [...busAddress, ...(merge ? [...constant(-4), Op.And] : []), ...constant(op), Op.Call, 0];
+            const word = direct ? [...direct, Op.If, i32, ...physical, op, align, ...offset,
+                Op.Else, ...busRead, Op.End] : busRead;
             if (!merge) return this.write(index, word);
             // Merge only the selected bytes of the aligned word into rt. The
             // shift uses the original address, including on the VRAM path.
@@ -300,6 +303,7 @@ class BlockEmitter {
                 ...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
                 ...this.read(rt), ...constant(-1), ...get(2), shift, ...constant(-1), Op.Xor, Op.And, Op.Or]);
         }
+        if (!direct) return [...address, ...this.read(index), ...constant(op), Op.Call, 1];
         const store = [...get(2), ...this.read(index), ...constant(op), Op.Call, 1];
         return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
             Op.Else, ...(op === Op.Store ? this.storeVramWord(index) : store), Op.End];
@@ -419,6 +423,7 @@ class BlockEmitter {
         const kind = quad ? (load ? Transfer.LoadQuad : Transfer.StoreQuad) :
             (load ? Transfer.LoadScalar : Transfer.StoreScalar);
         const reg = quad ? VT5_1 : VT5_2;
+        if (!this.shared) return transfer(kind, reg, [...this.read(rs), ...constant(IMM14 * 4), Op.Add]);
         const lanes = getVectorRegs(reg, quad ? VectorSize.Quad : VectorSize.Single);
         // Physical RAM ends on a quad boundary. One aligned range check
         // covers all lanes, including a transposed row. Keep raw NaN bits.
@@ -930,20 +935,33 @@ class BlockEmitter {
         ];
     }
 
+    private writeInteger(code: number[], register: number, left: number[], right: number[], op: Op) {
+        if (register) code.push(Op.Const, 0, ...left, ...right, op, Op.Store, 2, ...this.offsets[register]);
+        else code.push(...left, ...right, op, Op.Drop);
+    }
+
+    private emitInteger(di: DecodedInstruction, code: number[]) {
+        const {instruction} = di;
+        if (!instruction.IDATA) return true;
+        const op = di.type.name;
+        if (registerBinary[op]) {
+            this.writeInteger(code, instruction.rd, this.read(instruction.rs), this.read(instruction.rt), registerBinary[op]);
+        } else if (immediateBinary[op]) {
+            const unsigned = op === 'andi' || op === 'ori' || op === 'xori';
+            this.writeInteger(code, instruction.rt, this.read(instruction.rs),
+                constant(unsigned ? instruction.u_imm16 : instruction.imm16), immediateBinary[op]);
+        } else if (immediateShift[op]) {
+            this.writeInteger(code, instruction.rd, this.read(instruction.rt), constant(instruction.fd), immediateShift[op]);
+        } else if (op === 'sllv' || op === 'srlv' || op === 'srav' || op === 'rotrv') {
+            this.writeInteger(code, instruction.rd, this.read(instruction.rt), this.read(instruction.rs), immediateShift[op.slice(0, -1)]);
+        } else return false;
+        return true;
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
         const op = di.type.name;
-        if (!di.instruction.IDATA) return [];
-        if (registerBinary[op]) return this.write(rd, [...this.read(rs), ...this.read(rt), registerBinary[op]]);
-        if (immediateBinary[op]) {
-            const unsigned = op === 'andi' || op === 'ori' || op === 'xori';
-            return this.write(rt, [...this.read(rs), ...constant(unsigned ? u_imm16 : imm16), immediateBinary[op]]);
-        }
-        if (immediateShift[op]) return this.write(rd, [...this.read(rt), ...constant(fd), immediateShift[op]]);
-        if (op === 'sllv' || op === 'srlv' || op === 'srav' || op === 'rotrv') {
-            return this.write(rd, [...this.read(rt), ...this.read(rs), immediateShift[op.slice(0, -1)]]);
-        }
         if (loads[op] || stores[op]) return this.access(di, loads[op] || stores[op]);
         // Native f32 cannot honor directed rounding, flush or exception enables.
         // CTC1 ends a block, so the choice holds across links and delay slots.
@@ -964,7 +982,7 @@ class BlockEmitter {
         const vector = vectorIndex.get(op);
         if (vector !== undefined) {
             const fallback = transfer(Transfer.Vector, vector, constant(di.instruction.IDATA));
-            if (prefixesClear === false) return fallback;
+            if (!this.shared || prefixesClear === false) return fallback;
             let fast: number[];
             switch (op) {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
@@ -1007,7 +1025,7 @@ class BlockEmitter {
             // VFPU operations have already completed. Keep the instruction
             // in the cycle count and the PC gap between VCMP and MFVC.
             case 'vnop': case 'vsync': case 'vflush': return [];
-            case 'vcmp': return this.vectorCompare(di, prefixesClear);
+            case 'vcmp': return this.vectorCompare(di, this.shared ? prefixesClear : false);
             case 'mfvc':
                 if (!rt || di.instruction.IMM7 >= VFPU_CTRL.MAX) return [];
                 // VCMP updates the branch condition immediately, but the next
@@ -1126,8 +1144,9 @@ class BlockEmitter {
             if (di.type.hasDelayedBranch) {
                 const slot = instructions[j + 1];
                 syscall = this.compileSyscalls && di.type.name === 'jr' && !!slot?.type.isSyscall;
+                const integer: number[] = [];
                 const delay = syscall ? this.write(pendingSyscall, constant(slot.instruction.IDATA)) :
-                    slot && this.instruction(slot, undefined, undefined, prefixesClear);
+                    slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
                 if (delay) target = this.branch(di, delay, body);
                 else if (slot?.type.name === 'break') target = this.branchWithBreak(di, count, body);
                 if (target) count += 2;
@@ -1140,7 +1159,11 @@ class BlockEmitter {
                 count++;
                 break;
             }
-            const accessRun = di.type.name === 'lh' || di.type.name === 'lhu'
+            if (this.emitInteger(di, body)) {
+                count++;
+                continue;
+            }
+            const accessRun = !this.shared ? undefined : di.type.name === 'lh' || di.type.name === 'lhu'
                 ? this.halfwordLoadRun(instructions, j, 64 - count)
                 : isWordAccess(di.type.name) ? this.wordAccessRun(instructions, j, 64 - count) : undefined;
             if (accessRun) {
@@ -1149,7 +1172,7 @@ class BlockEmitter {
                 j += accessRun.count - 1;
                 continue;
             }
-            if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
+            if (this.shared && prefixesClear !== false && vectorPrefix.has(di.type.name)) {
                 let end = j + 1;
                 while (end - j < 3 && instructions[end] && vectorPrefix.has(instructions[end].type.name)) end++;
                 const op = instructions[end];
@@ -1164,7 +1187,7 @@ class BlockEmitter {
                     continue;
                 }
             }
-            if (di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
+            if (this.shared && di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
                 body.push(...transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA)));
                 prefixesClear = true;
                 count += 4;
@@ -1214,7 +1237,7 @@ class BlockEmitter {
     }
 }
 
-function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link = false) {
+function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, blocks: Block[], link = false) {
     // Link only blocks compiled together and invalidated as one region. Every
     // other destination returns to the dispatcher for its current mapping.
     const local = new Map<number, number>();
@@ -1232,7 +1255,7 @@ function moduleBytes(pages: number, emitter: BlockEmitter, blocks: Block[], link
         ...section(2, [5, ...field('env'), ...field('load'), 0, 1, ...field('env'), ...field('store'), 0, 2,
             ...field('env'), ...field('transfer'), 0, 2,
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
-            ...field('env'), ...field('ram'), 2, 3, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
+            ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
         ...section(3, [...unsignedLeb(code.length), ...code.map(() => blocks.length ? 0 : 3)]),
         ...(blocks.length ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(index + 3)])]) :
@@ -1267,7 +1290,8 @@ export class WasmBlockCache {
     private readonly emitter: BlockEmitter;
     private readonly imports: WebAssembly.Imports;
     private readonly registers: Int32Array;
-    private readonly vramPages: Int32Array;
+    private readonly vramPages?: Int32Array;
+    readonly usesMemoryBus: boolean;
     private readonly gpr: Int32Array;
     private readonly fpr: Int32Array;
     private readonly views;
@@ -1280,6 +1304,7 @@ export class WasmBlockCache {
 
     constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false) {
         this.pages = ram.buffer.byteLength / 65536;
+        this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
         const scratch = savedBufferLength(ram.buffer);
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
@@ -1294,8 +1319,9 @@ export class WasmBlockCache {
         };
         const scalar = new Instruction(0, 0);
         const vector = new Instruction(0, 0);
-        this.vramPages = workerVramPages(memory)!;
-        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages.byteOffset, supportsWasmSimd(), compileSyscalls);
+        this.vramPages = workerVramPages(memory);
+        this.emitter = new BlockEmitter(scratch, memory.mainRamSize, this.vramPages?.byteOffset ?? 0,
+            supportsWasmSimd(), compileSyscalls, !this.usesMemoryBus);
         this.imports = {env: {
             ram, table: this.table,
             // Scalar conversions must update FCR31 even when normal
@@ -1394,7 +1420,7 @@ export class WasmBlockCache {
                 else memory.sb(address, value);
             },
         }};
-        const module = new WebAssembly.Module(moduleBytes(this.pages, this.emitter, []));
+        const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
         this.run = new WebAssembly.Instance(module, this.imports).exports.run as typeof this.run;
     }
 
@@ -1427,7 +1453,7 @@ export class WasmBlockCache {
         this.pendingSlots.clear();
         try {
             while (blocks.length) {
-                const module = await WebAssembly.compile(moduleBytes(this.pages, this.emitter, blocks, this.link));
+                const module = await WebAssembly.compile(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, blocks, this.link));
                 if (this.disabled) return;
                 // Instantiation writes the whole table segment. A guest CACHE
                 // may have replaced just one region while compilation ran.
@@ -1546,7 +1572,7 @@ export class WasmBlockCache {
         r[cc] = +state.fcr31_cc;
         r[useScalarHelper] = +!state.fastScalar;
         r[useVectorHelper] = +state.hasVfpuPrefix;
-        r[useVramStores] = +this.memory.canStoreVramWithPages(this.vramPages);
+        r[useVramStores] = +(this.vramPages !== undefined && this.memory.canStoreVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         r[pendingSyscall] = 0;
         let next: number;

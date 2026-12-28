@@ -57,8 +57,9 @@ describe('shared worker CPU blocks', () => {
         run(11);
     });
 
-    it('can execute Wasm-mode callbacks without shared Wasm memory', () => {
+    it('can execute Wasm-mode callbacks when no Wasm allocation is available', () => {
         const memory = new TestMemory(entry + 0x100);
+        memory.enableWasmMemory = () => {};
         const config = new CpuConfig();
         config.backend = 'wasm';
         const state = new CpuState(memory, new SyscallManager({}), config);
@@ -74,6 +75,45 @@ describe('shared worker CPU blocks', () => {
         CpuExecutor.executeAtPCAsync(state);
         assert.equal(state.V0, 12);
         assert.equal(state.icache.blocks, undefined);
+        assert.equal(config.compilation.javascript.count, 0);
+    });
+
+    it('executes headless Wasm blocks with an unshared allocation and the PSP data cache', async () => {
+        const memory = new TestMemory(entry + 0xc000); // The guest allocation ends on a Wasm page boundary.
+        const config = new CpuConfig();
+        config.backend = 'wasm';
+        const state = new CpuState(memory, new SyscallManager({}), config);
+        memory.setDataCacheEnabled(true);
+        const words = [
+            0x8c820000, // lw v0, 0(a0)
+            0x24420005, // addiu v0, v0, 5
+            0x03e00008, // jr ra
+            0xac820004, // sw v0, 4(a0)
+        ];
+        words.forEach((word, i) => memory.sw((entry + i * 4) | 0x40000000, word));
+        const input = entry + 0x100;
+        const uncached = input | 0x40000000;
+        memory.sw(uncached, 7);
+        memory.sw(input, 10);
+        state.setGPR(4, input);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        state.setPC(entry);
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.V0, 15);
+        const blocks = state.icache.blocks;
+        if (!blocks) throw new Error('The headless dispatcher did not create a Wasm block cache');
+        assert.ok(blocks.usesMemoryBus);
+        await blocks.flush();
+
+        memory.sw(input, 20);
+        state.setPC(entry);
+        assert.ok(blocks.execute(state));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.V0, 25);
+        assert.equal(memory.lw(input + 4), 25);
+        assert.equal(memory.lw(uncached), 7);
+        assert.equal(memory.lw(uncached + 4), 0);
+        assert.equal(config.vfpuPrecision, 'accurate');
         assert.equal(config.compilation.javascript.count, 0);
     });
 
