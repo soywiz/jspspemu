@@ -200,6 +200,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceRtc);
     manager.registerAlias('sceRtc_driver', 'sceRtc');
 	manager.registerModule(sceSasCore);
+	manager.registerReexports('sceMeWrapper_driver', 'sceMeCore_driver', [0x635397BB, 0xFA398D71]);
 	manager.registerModule(sceSfmt19937);
 	manager.registerModule(sceSha1);
 	manager.registerModule(sceSha256);

@@ -156,6 +156,14 @@ export class sceSasCore {
 		return thread.delay(microseconds, AcceptCallbacks.NO);
 	}
 
+	mixMediaEngineGrain(core: number, output: number, withMix: boolean, left: number, right: number, thread: Thread) {
+		const {memory} = this.context;
+		if (this.core.grainSamples === 0) return SceKernelErrors.ERROR_SAS_NOT_INIT;
+		if ((core & 63) !== 0 || !memory.isValidRange(core, 4)) return SceKernelErrors.ERROR_SAS_INVALID_ADDRESS;
+		if (!memory.isValidRange(output, this.core.outputBytes)) return SceKernelErrors.ERROR_SAS_INVALID_PARAMETER;
+		return this.mixGrain(memory.getPointerStream(output, this.core.outputBytes)!, left, right, thread, withMix);
+	}
+
 	@nativeFunction(0x68A46B95, 150)
     @U32 __sceSasGetEndFlag(@I32 sasCorePointer: number) {
 		return this.core.endFlags;
@@ -347,6 +355,37 @@ export class sceSasCore {
 		for (const rate of envelope.rates) output.writeInt32(rate);
 		output.writeInt32(envelope.sustainLevel);
 		for (const curve of envelope.curves) output.writeInt8(curve);
+	}
+}
+
+export class sceMeCore_driver {
+	constructor(private readonly context: EmulatorContext) { }
+
+	@nativeFunction(0x3D5F109C, 103)
+	@nativeFunction(0xD1EA3DFD, 103)
+	@nativeFunction(0xC999C966, 370)
+	@nativeFunction(0x4207FF43, 370)
+	@nativeFunction(0x6CE1B08B, 380)
+	@nativeFunction(0xC6A460C4, 380)
+	@nativeFunction(0x3C96F3AC, 395)
+	@nativeFunction(0x3282188D, 395)
+	@nativeFunction(0x512C1C4F, 420)
+	@nativeFunction(0x1042BB35, 420)
+	@nativeFunction(0xF702E73A, 500)
+	@nativeFunction(0x278F2C25, 500)
+	@nativeFunction(0x08921847, 570)
+	@nativeFunction(0x895B7F28, 570)
+	@nativeFunction(0xD0DB8EC8, 600)
+	@nativeFunction(0x1CAA901D, 600)
+	@nativeFunction(0xCDE4B1BD, 630)
+	@nativeFunction(0xBB0481ED, 630)
+	@nativeFunction(0xFA398D71, 660)
+	@nativeFunction(0x635397BB, 660)
+	@I32 sceMeCoreCommand(@U32 command: number, @U32 core: number, @U32 output: number,
+		@U32 _unused: number, @I32 leftVolume: number, @I32 rightVolume: number, @THREAD thread: Thread) {
+		if (command !== 0x100 && command !== 0x101) return SceKernelErrors.ERROR_INVALID_MODE;
+		const sas = this.context.moduleManager.getByName('sceSasCore').getInstance(sceSasCore)!;
+		return sas.mixMediaEngineGrain(core, output, command === 0x101, leftVolume, rightVolume, thread);
 	}
 }
 

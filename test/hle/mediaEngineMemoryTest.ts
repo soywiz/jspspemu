@@ -7,6 +7,48 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP Media Engine memory', () => {
+    for (const interpreted of [false, true]) {
+        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+        it(`mixes SAS grains through Media Engine command imports on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.interpreted = interpreted;
+            emulator.start();
+            try {
+                const {threadManager} = emulator.context;
+                const thread = threadManager.create('Media Engine SAS', 0, 0x20, 0x2000);
+                const {call, memory, state} = syscallFixture(interpreted, emulator.context, thread.state);
+                const driver = 'sceMeCore_driver', wrapper = 'sceMeWrapper_driver';
+                const core = 0x08830000, audio = core + 0x1000, grains = 64;
+                const mix = async (library: string, nid: number, command: number, output: number, left = 0, right = 0) => {
+                    call(library, nid, command, core, output, 0, left, right);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return state.V0 >>> 0;
+                };
+                assert.equal(await mix(driver, 0x635397BB, 0x100, audio), SceKernelErrors.ERROR_SAS_NOT_INIT);
+                assert.equal(call('sceSasCore', 0x42778A9F, core, grains, 32, 0, 44100), 0);
+                memory.memset(audio - 1, 0x7d, grains * 4 + 2);
+                assert.equal(await mix(driver, 0x635397BB, 0x100, audio), 0);
+                assert.ok(memory.readBytes(audio, grains * 4).every(byte => byte === 0));
+                assert.equal(memory.lbu(audio - 1), 0x7d);
+                assert.equal(memory.lbu(audio + grains * 4), 0x7d);
+                for (let index = 0; index < grains; index++) {
+                    memory.sh(audio + index * 4, 1234);
+                    memory.sh(audio + index * 4 + 2, -2346);
+                }
+                assert.equal(await mix(wrapper, 0xFA398D71, 0x101, audio, 0x800, 0x1000), 0);
+                for (let index = 0; index < grains; index++) {
+                    assert.equal(memory.lh(audio + index * 4), 617);
+                    assert.equal(memory.lh(audio + index * 4 + 2), -2346);
+                }
+                assert.equal(memory.lbu(audio + grains * 4), 0x7d);
+                assert.equal(await mix(driver, 0xFA398D71, 0x100, 0), SceKernelErrors.ERROR_SAS_INVALID_PARAMETER);
+                assert.equal(await mix(driver, 0xFA398D71, 0x7fff, audio), SceKernelErrors.ERROR_INVALID_MODE);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     it('links the allocator imports and clears only the requested bytes in Media Engine RAM', () => {
         const emulator = new Emulator();
         emulator.start();
