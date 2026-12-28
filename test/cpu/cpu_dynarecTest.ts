@@ -2,7 +2,7 @@ import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {CpuDataCache, DataCacheOperation} from '../../src/core/cpu_data_cache';
 import {Memory, TestMemory} from '../../src/core/memory';
-import {CpuBreakException} from '../../src/global/utils';
+import {CpuBreakException, InterruptBreakException} from '../../src/global/utils';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {UtilsForUser} from '../../src/hle/module/UtilsForUser';
 import {UtilsForKernel} from '../../src/hle/module/UtilsForKernel';
@@ -20,6 +20,22 @@ describe('Dynarec regions', () => {
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         return state;
     }
+
+    it('reuses distinct scheduler and interrupt signals with their original meanings', async () => {
+        const state = cpu();
+        const yieldThread = () => assert.catchExceptionAsync(() => state.throwEndCycles());
+        const resumeThread = () => assert.catchExceptionAsync(() => state.throwEndCycles(true));
+        const returnFromInterrupt = () => assert.catchExceptionAsync(() => state.throwInterruptBreakException());
+        const yielded = await yieldThread(), resumed = await resumeThread(), interrupted = await returnFromInterrupt();
+        assert.ok(CpuBreakException.is(yielded));
+        assert.ok(CpuBreakException.is(resumed));
+        assert.ok(InterruptBreakException.is(interrupted));
+        assert.equal(yielded.resumeCurrentThread, false);
+        assert.equal(resumed.resumeCurrentThread, true);
+        assert.equal(await yieldThread(), yielded);
+        assert.equal(await resumeThread(), resumed);
+        assert.equal(await returnFromInterrupt(), interrupted);
+    });
 
     it('compiles a named region directly and binds its guest jump targets', () => {
         const state = cpu(), target = 0x300;

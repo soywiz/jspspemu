@@ -330,6 +330,11 @@ const initialVfpuControl = [
 
 // noinspection JSUnusedGlobalSymbols
 export class CpuState extends Instruction {
+    // These exceptions only unwind guest execution back to the scheduler.
+    private static readonly interruptReturn = Object.freeze(new InterruptBreakException());
+    private static readonly yieldThread = Object.freeze(new CpuBreakException());
+    private static readonly resumeThread = Object.freeze(new CpuBreakException(true));
+
 	static lastId:number = 0;
 	id = CpuState.lastId++;
 
@@ -358,7 +363,7 @@ export class CpuState extends Instruction {
 	}
 
 	throwInterruptBreakException(): never {
-	    throw new InterruptBreakException()
+	    throw CpuState.interruptReturn;
     }
 
     throwCpuBreakException(): never {
@@ -366,7 +371,7 @@ export class CpuState extends Instruction {
     }
 
     throwEndCycles(resumeCurrentThread = false): never {
-        throw new CpuBreakException(resumeCurrentThread)
+        throw resumeCurrentThread ? CpuState.resumeThread : CpuState.yieldThread;
     }
 
     returnFromCallback(): never {
