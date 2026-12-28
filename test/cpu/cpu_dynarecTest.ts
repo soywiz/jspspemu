@@ -328,6 +328,26 @@ describe('Dynarec regions', () => {
         assert.equal(state.getFunction(other), otherEntry);
     });
 
+    it('dispatches a syscall in a JR delay slot with the aligned register target', () => {
+        const target = 0x300;
+        for (const register of [8, 31]) {
+            const state = cpu();
+            let syscallPC = 0;
+            const native = Object.assign(new NativeFunction(), {call: () => { syscallPC = state.PC; }});
+            const id = state.syscallManager.register(native);
+            state.setGPR(register, target | 3);
+            state.memory.sw(entry, (register << 21) | 8);
+            state.memory.sw(entry + 4, (id << 6) | 12);
+            state.jumpCall = state.getFunction(0x400);
+
+            state.getFunction(entry).execute(state);
+
+            assert.equal(syscallPC, target);
+            assert.equal(state.PC, target);
+            assert.equal(state.jumpCall, null);
+        }
+    });
+
     it('recompiles a replaced import when a kernel alias is invalidated', () => {
         const kernelEntry = 0x88000100;
         const physicalEntry = kernelEntry & Memory.MASK;

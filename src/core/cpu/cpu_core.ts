@@ -3185,10 +3185,12 @@ export class FunctionGenerator {
         let loops: WasmLoop[] | undefined;
         if (instructions.length === 2 && instructions[0].type.name === 'jr' && instructions[1].type.isSyscall) {
             const syscallId = instructions[1].instruction.vsyscall;
+            const register = instructions[0].instruction.rs;
+            const target = register ? `${CpuState.GPR_access('state', register)} & ~3` : '0';
             return new FunctionCode(`
                 /* ${this.syscallManager.getName(syscallId)} at ${addressToHex(info.start)} */
                 ${checkEntry}
-                ${state_PC} = ${state_RA}; ${state_jumpCall} = null;
+                ${state_PC} = ${target}; ${state_jumpCall} = null;
                 state.syscall(${syscallId});
                 return;
             `, args);
