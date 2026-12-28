@@ -11,6 +11,9 @@ importers:
       '@enaium/openh264-kmp':
         specifier: 1.0.1-fixed.2.7.0
         version: 1.0.1-fixed.2.7.0
+      '@noble/hashes':
+        specifier: 2.4.0
+        version: 2.4.0
       '@swf2es/native':
         specifier: 0.1.55
         version: 0.1.55

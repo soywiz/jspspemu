@@ -22,6 +22,31 @@ describe('PSP digest and SFMT libraries', () => {
             assert.equal(hex(20), 'a9993e364706816aba3e25717850c26c9cd0d89d');
         });
 
+        it(`writes SHA-256 digests through the firmware import on the ${backend}`, () => {
+            const {memory, call} = syscallFixture(interpreted);
+            const input = 0x08820001, output = 0x08820201;
+            const digest = (address: number, size: number, destination: number) => call('sceSha256', 0x318A350C, address, size, destination);
+            const hex = (address: number) => Buffer.from(memory.readBytes(address, 32)).toString('hex');
+            const message = new TextEncoder().encode('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq');
+            const empty = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+            const expected = '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1';
+            memory.writeUint8Array(input, message);
+            memory.memset(output - 1, 0x5a, 34);
+            assert.equal(digest(input, 0, output), 0);
+            assert.equal(hex(output), empty);
+            assert.equal(digest(input, -1, output), 0xffffffff);
+            assert.equal(digest(0, 0, output), 0xffffffff);
+            assert.equal(digest(0x00013ff0, message.length, output), 0xffffffff);
+            assert.equal(hex(output), empty);
+            assert.equal(digest(input, message.length, 0x00013ff0), 0xffffffff);
+            assert.equal(digest(input, message.length, output), 0);
+            assert.equal(hex(output), expected);
+            assert.equal(memory.lbu(output - 1), 0x5a);
+            assert.equal(memory.lbu(output + 32), 0x5a);
+            assert.equal(digest(input, message.length, input), 0);
+            assert.equal(hex(input), expected);
+        });
+
         it(`matches PPSSPP SFMT scalar and bulk vectors on the ${backend}`, () => {
             const {memory, state, call} = syscallFixture(interpreted);
             const work = 0x08820000, output = 0x08822000, seeds = 0x08824000;

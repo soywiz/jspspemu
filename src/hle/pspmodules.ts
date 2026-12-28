@@ -65,6 +65,7 @@ import * as sceRtc from './module/sceRtc';
 import * as sceSasCore from './module/sceSasCore';
 import * as sceSfmt19937 from './module/sceSfmt19937';
 import * as sceSha1 from './module/sceSha1';
+import * as sceSha256 from './module/sceSha256';
 import * as sceSsl from './module/sceSsl';
 import * as sceSuspendForKernel from './module/sceSuspendForKernel';
 import * as sceSuspendForUser from './module/sceSuspendForUser';
@@ -193,6 +194,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceSasCore);
 	manager.registerModule(sceSfmt19937);
 	manager.registerModule(sceSha1);
+	manager.registerModule(sceSha256);
 	manager.registerModule(sceSsl);
 	manager.registerModule(sceSuspendForKernel);
 	manager.registerModule(sceSuspendForUser);
