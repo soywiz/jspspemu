@@ -32,8 +32,9 @@ export class sceUmdUser {
 	constructor(private context: EmulatorContext) { }
 
     private callbackId = 0;
-    // Older portable states bind the original queue, even when it is empty.
-    private readonly waiters = new KernelWaitQueue<number>(this, 'sceUmdWaitDriveStat');
+    // Older states bind this queue. States saved after the MediaMan change can omit it.
+    private readonly waiters: KernelWaitQueue<number> | undefined =
+        new KernelWaitQueue<number>(this, 'sceUmdWaitDriveStat');
     private driveEventFlag?: number;
     private driveStatus?: number;
     private activated = true;
@@ -125,6 +126,7 @@ export class sceUmdUser {
     }
 
     private wakeLegacyWaiters() {
+        if (!this.waiters) return;
         this.waiters.cleanup();
         for (const waiter of this.waiters.entries.slice()) {
             if (waiter.value & this.sceUmdGetDriveStat()) waiter.finish(0);
@@ -226,7 +228,7 @@ export class sceUmdUser {
 
     @nativeFunction(0x6AF9B50A, 150)
     @U32 sceUmdCancelWaitDriveStat() {
-        this.waiters.finishAll(SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED, -Infinity);
+        this.waiters?.finishAll(SceKernelErrors.ERROR_KERNEL_WAIT_CANCELLED, -Infinity);
         const result = this.context.threadManager.eventFlags.cancel(this.getDriveEventFlag(), this.sceUmdGetDriveStat(), null, -Infinity);
         return typeof result === 'number' ? result : 0;
     }

@@ -14,8 +14,10 @@ import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
 import {sceImpose} from "../src/hle/module/sceImpose";
 import {sceReg} from "../src/hle/module/sceReg";
+import {sceUmdUser} from "../src/hle/module/sceUmdUser";
 import {Uri} from "../src/hle/manager/file";
 import {ModuleWrapper} from "../src/hle/manager/module";
+import {KernelWaitQueue} from "../src/hle/manager/waitqueue";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {ThreadManForUser as ThreadTls} from "../src/hle/module/threadman/ThreadManForUser_tls";
 import {FileOpenFlags} from "../src/hle/vfs/vfs";
@@ -299,6 +301,66 @@ describe('save states', () => {
             const required = encodeState(original.context, bindings, 'catalog', 0, false);
             const error = await assert.catchExceptionAsync(() => decodeState(required, restored.bindings, 'catalog'));
             assert.equal(error.message, 'Invalid or incompatible save state.');
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('resumes saved UMD waiters from before the MediaMan event flag', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const {threadManager} = original.context;
+            const module = original.manager.getByName('sceUmdUser');
+            const umd = module.getInstance(sceUmdUser)!;
+            const waiters = new KernelWaitQueue<number>(umd, 'sceUmdWaitDriveStat');
+            Reflect.set(umd, 'waiters', waiters);
+            const savedBindings = new StateBindings(original.context, original.emulator['stateReferences']());
+            savedBindings.bindHleModule('sceUmdUser', module);
+            const thread = threadManager.create('Saved UMD waiter', CpuSpecialAddresses.EXIT_THREAD, 10);
+            thread.id = threadManager.threadUids.allocate(thread);
+            thread.start();
+            const changed = 0x04;
+            const wait = waiters.wait(thread, changed, null, AcceptCallbacks.NO, {
+                resume: sceUmdUser['resumeStatWait']({umd, state: changed}),
+            });
+            assert.ok(wait instanceof WaitingThreadInfo);
+            thread.suspendUntilDone(wait as WaitingThreadInfo<number>);
+
+            const restoredUmd = restored.manager.getByName('sceUmdUser').getInstance(sceUmdUser)!;
+            const restoredWaiters = restoredUmd['waiters'];
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, savedBindings, 'umd-wait', 0, false);
+            decodeState(bytes, restored.bindings, 'umd-wait').restore();
+
+            const restoredThread = restored.context.threadManager.threadUids.get(thread.id)!;
+            assert.ok(restoredThread.waitingPromise);
+            assert.equal(restoredUmd['waiters'], restoredWaiters);
+            restoredUmd.updateDriveStatus(changed, true);
+            assert.ok(restoredThread.running && !restoredThread.waitingPromise);
+            assert.equal(restoredThread.state.V0, 0);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('updates and cancels UMD waits after loading a state without the legacy queue', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const umd = original.manager.getByName('sceUmdUser').getInstance(sceUmdUser)!;
+            Reflect.set(umd, 'waiters', undefined);
+            const restoredUmd = restored.manager.getByName('sceUmdUser').getInstance(sceUmdUser)!;
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const bytes = encodeState(original.context, original.bindings, 'umd-event-flag', 0, false);
+            decodeState(bytes, restored.bindings, 'umd-event-flag').restore();
+
+            const changed = 0x04;
+            restoredUmd.updateDriveStatus(changed, true);
+            assert.equal(restoredUmd.sceUmdGetDriveStat() & changed, changed);
+            assert.equal(restoredUmd.sceUmdCancelWaitDriveStat(), 0);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();
