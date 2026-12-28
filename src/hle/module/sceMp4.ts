@@ -62,6 +62,8 @@ const presentationIndexes = new WeakMap<Mp4Track, PresentationIndex>();
 export class sceMp4 {
     private initialized = false;
     private readonly movies = new Map<number, Movie>();
+    // Undefined keeps the implicit decoder path available until the guest manages resources explicitly.
+    private aacCapacity?: number;
     private aacDecoders?: Map<number, {rate?: number; decoder?: AacFrameDecoder}>;
 
     constructor(private readonly context: EmulatorContext) { }
@@ -77,6 +79,7 @@ export class sceMp4 {
     @I32 sceMp4Finish() {
         this.initialized = false;
         this.movies.clear();
+        this.aacCapacity = undefined;
         this.aacDecoders?.clear();
         return 0;
     }
@@ -397,13 +400,40 @@ export class sceMp4 {
         return 0;
     }
 
+    @nativeFunction(0x4ED4AB1E, 150)
+    @I32 sceMp4AacDecodeInitResource(@I32 count: number) {
+        if (count < 1) return Errors.ERROR_MP4_INVALID_VALUE;
+        if (this.aacCapacity) return Errors.ERROR_MP4_ALREADY_INIT;
+        if (count < (this.aacDecoders?.size ?? 0)) return Errors.ERROR_MP4_NO_MEMORY;
+        this.aacCapacity = count;
+        return 0;
+    }
+
+    @nativeFunction(0x7D332394, 150)
+    @I32 sceMp4AacDecodeTermResource() {
+        if (!this.aacCapacity) return Errors.ERROR_MP4_NOT_INIT;
+        this.aacCapacity = 0;
+        this.aacDecoders?.clear();
+        return 0;
+    }
+
     @nativeFunction(0x10EE0D2C, 150)
     @I32 sceMp4AacDecodeInit(@U32 address: number) {
         const memory = this.context.memory;
-        if ((address & 3) || !memory.isValidRange(address, 4)) return Errors.ERROR_MP4_AAC_DECODE_INIT_ERROR;
-        (this.aacDecoders ??= new Map()).set(address & Memory.MASK, {});
+        if ((address & 3) || !memory.isValidRange(address, 4) || this.aacCapacity === 0) return Errors.ERROR_MP4_AAC_DECODE_INIT_ERROR;
+        const key = address & Memory.MASK;
+        const decoders = this.aacDecoders ??= new Map();
+        if (this.aacCapacity !== undefined && decoders.size >= this.aacCapacity && !decoders.has(key)) {
+            return Errors.ERROR_MP4_NO_MEMORY;
+        }
+        decoders.set(key, {});
         memory.sw(address, 0);
         return 0;
+    }
+
+    @nativeFunction(0x5D72B333, 150)
+    @I32 sceMp4AacDecodeExit(@U32 address: number) {
+        return this.aacDecoders?.delete(address & Memory.MASK) ? 0 : Errors.ERROR_MP4_AAC_DECODE_INIT_ERROR;
     }
 
     @nativeFunction(0x7663CB5C, 150)

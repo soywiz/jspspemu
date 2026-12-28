@@ -131,8 +131,10 @@ sceMePower	0xB37562AA	Different firmware library	The operation resolves in sceMe
 sceMePower	0xE9F69ACF	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
 sceMp3	0x732B042A	Reference placeholder	PPSSPP logs the MP3 end entry as unimplemented and changes no state.
 sceMp3	0x8AB81558	Reference placeholder	PPSSPP logs the MP3 start entry as unimplemented and changes no state.
-sceMp4	0x113E9E7B	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
-sceMp4	0x4ED4AB1E	Reference placeholder	Both references omit metadata enumeration, timestamp lookup, and AAC resource initialization. The actual AAC track and decode exports now resolve.
+sceMp4	0x113E9E7B	Reference placeholder	Neither reference enumerates MP4 metadata. The metadata ABI and item layout remain unverified.
+sceMp4	0x4ED4AB1E	Partial local behavior	The PSP timing fixture calls this before opening an AAC context. The emulator bounds the active decoders by the requested count and keeps the existing implicit path for guests that omit explicit initialization. The hardware capacity and errors remain unverified.
+sceMp4	0x5D72B333	Partial local behavior	Releases the specified AAC context and frees its slot for another decoder. Repeated exit and alias handling are verified in the guest regression. PSP error codes and context memory effects remain unverified.
+sceMp4	0x7D332394	Partial local behavior	Closes the explicit AAC pool and discards all decoder state. A subsequent pool can open and decode again. Firmware behavior when contexts still occupy the pool remains unverified.
 sceMp4	0xB4B400D1	Partial local behavior	Finds the sample at or before a 90 kHz presentation timestamp without changing the decode cursor or queued access units. Guest tests cover reordered AVC and AAC. Hardware boundary, rounding, and duplicate-timestamp behavior remain unverified.
 sceMeAudio	0x6AD33F60	Different firmware library	The export resolves in sceMeAudio_driver. Jpcsp lists it under the sceMeAudio Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeAudio_driver.html.
 sceMeAudio	0x81956A0B	Different firmware library	The export resolves in sceMeAudio_driver. Jpcsp lists it under the sceMeAudio Java class. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeAudio_driver.html.

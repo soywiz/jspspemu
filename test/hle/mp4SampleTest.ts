@@ -283,10 +283,36 @@ describe('PSP MP4 sample imports', () => {
                 assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), 0);
                 assert.ok(memory.getPointerU16Array(pcm, 4096).some(sample => sample !== 0));
                 assert.equal(mp4(0x5601A6F0, movie, track, au, 0), SceKernelErrors.ERROR_MP4_NO_MORE_DATA);
+
+                const secondCodec = codec + 4;
+                memory.sw(secondCodec, 0xAABBCCDD);
+                assert.equal(mp4(0x4ED4AB1E, 0), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
+                assert.equal(mp4(0x4ED4AB1E, 1), 0);
+                assert.equal(mp4(0x4ED4AB1E, 2), SceKernelErrors.ERROR_MP4_ALREADY_INIT);
+                assert.equal(mp4(0x10EE0D2C, secondCodec), SceKernelErrors.ERROR_MP4_NO_MEMORY);
+                assert.equal(memory.lwu(secondCodec), 0xAABBCCDD);
+                assert.equal(mp4(0x5D72B333, codec | 0x40000000), 0);
+                assert.equal(mp4(0x5D72B333, codec), SceKernelErrors.ERROR_MP4_AAC_DECODE_INIT_ERROR);
+                assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_INIT_ERROR);
+                assert.equal(mp4(0x10EE0D2C, secondCodec), 0);
+                assert.equal(memory.lwu(secondCodec), 0);
+                memory.memset(pcm, 0, 4096);
+                assert.equal(mp4(0x7663CB5C, secondCodec, au, pcm, 0, 44100), 0);
+                assert.ok(memory.getPointerU16Array(pcm, 4096).some(sample => sample !== 0));
+                assert.equal(mp4(0x7D332394), 0);
+                assert.equal(mp4(0x7663CB5C, secondCodec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_INIT_ERROR);
+                assert.equal(mp4(0x10EE0D2C, secondCodec), SceKernelErrors.ERROR_MP4_AAC_DECODE_INIT_ERROR);
+                assert.equal(mp4(0x7D332394), SceKernelErrors.ERROR_MP4_NOT_INIT);
+                assert.equal(mp4(0x4ED4AB1E, 2), 0);
+                assert.equal(mp4(0x10EE0D2C, secondCodec), 0);
+                assert.equal(mp4(0x10EE0D2C, codec), 0);
+                assert.equal(mp4(0x10EE0D2C, secondCodec + 4), SceKernelErrors.ERROR_MP4_NO_MEMORY);
                 memory.sw(au + 20, 0);
                 assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_ERROR);
                 assert.equal(mp4(0x538C2057, movie), 0);
                 assert.equal(findSample(2090), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
+                assert.equal(mp4(0x9042B257), 0);
+                assert.equal(mp4(0x7D332394), SceKernelErrors.ERROR_MP4_NOT_INIT);
             } finally {
                 emulator.stop();
                 resumeScheduler();
