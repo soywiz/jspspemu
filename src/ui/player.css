@@ -403,7 +403,7 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     font-size: .73em;
 }
 .psp-dialog-controls > * { display: inline-flex; align-items: center; gap: .2em; }
-.psp-system-dialog button {
+.psp-system-dialog :is(button, [data-answer="browser"]) {
     min-width: 3em;
     min-height: 28px;
     padding: .12em .65em;
@@ -412,8 +412,9 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     background: transparent;
     color: inherit;
 }
-.psp-system-dialog button:is(:hover, :focus) { background: #f4f6ff33; }
-.psp-system-dialog button:focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
+.psp-system-dialog [data-answer="browser"] { display: inline-grid; place-items: center; text-decoration: none; }
+.psp-system-dialog :is(button, [data-answer="browser"]):is(:hover, :focus) { background: #f4f6ff33; }
+.psp-system-dialog :is(button, [data-answer="browser"]):focus-visible { outline: 1px solid #f4f6ff; outline-offset: 0; }
 .psp-system-dialog:has(.psp-save-view:not([hidden])) {
     overflow: hidden;
     background: radial-gradient(ellipse at 18% 50%, #9cc9ff30, transparent 56%),

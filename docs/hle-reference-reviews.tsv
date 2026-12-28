@@ -531,15 +531,15 @@ sceUmd	0xAE53DC2D	Verified local behavior	The earlier clear operation shares the
 sceUmd	0xB7BF4C31	Verified local behavior	The 6.60 status query shares the user's drive state. Guest tests observe the kernel's bit changes through both queries.
 sceUmd	0xD2214D75	Verified local behavior	Returns an actual SceMediaManUser ThreadMan event flag. Direct waits, polls and cancellations use the same object as UMD waits.
 sceUmd	0xD45D1FE6	Verified local behavior	The earlier kernel status query exposes the same drive state as the 6.60 query.
-sceUtility	0x05AFB9E4	Local placeholder	The HTML dialog update always rejects the inactive type. The browser applet is unavailable.
+sceUtility	0x05AFB9E4	Partial local behavior	Presents a validated HTTP or HTTPS address for explicit opening in the host browser and supports dismissal with PSP input. The PSP browser itself is unavailable.
 sceUtility	0x16D02AF0	Partial local behavior	Starts the sign-in utility with a validated 0x40-byte request and owns the shared dialog slot. Live authentication and firmware rendering are unavailable.
 sceUtility	0x7853182D	Local placeholder	The Game Sharing dialog update always rejects the inactive type. No game transfer dialog is active.
 sceUtility	0x86ABDB1B	Partial local behavior	Returns the current sign-in dialog phase using guest time. Timings for a physical PSP are unverified.
 sceUtility	0x946963F3	Local placeholder	The Game Sharing dialog status always rejects the inactive type. No game transfer dialog is active.
-sceUtility	0xBDA7D894	Local placeholder	The HTML dialog status always rejects the inactive type. The browser applet is unavailable.
+sceUtility	0xBDA7D894	Partial local behavior	Reports the viewer's independent lifecycle with timing from PPSSPP. A physical PSP capture verifies inactive state and independence from the message utility.
 sceUtility	0xC492F751	Partial local behavior	The Game Sharing dialog checks header sizes and reports unavailable. It never starts a game transfer.
-sceUtility	0xCDC3AA41	Partial local behavior	The HTML dialog checks header size and free memory. No PSP browser applet can be opened.
+sceUtility	0xCDC3AA41	Partial local behavior	Validates the captured PSP request sizes and allocates an actual 3.5 or 4.5 MiB guest workspace. The initial or home address is used by the browser handoff.
 sceUtility	0xEFC6F80F	Local placeholder	The Game Sharing dialog shutdown always rejects the inactive type. No game transfer dialog is active.
-sceUtility	0xF5CE1134	Local placeholder	The HTML dialog shutdown always rejects the inactive type. The browser applet is unavailable.
+sceUtility	0xF5CE1134	Partial local behavior	Releases the workspace when the viewer finishes and returns to inactive status after the shutdown delay. Exact timing on a physical PSP remains unverified.
 ThreadManForUser	0x64D4540E	Verified local behavior	The retail PSP returns null in PPSSPP's measurements. Developer profiling records and the measured call cost are outside the current virtual profiler support.
 ThreadManForUser	0x8218B4DD	Verified local behavior	The retail PSP returns null in PPSSPP's measurements. Developer profiling records and the measured call cost are outside the current virtual profiler support.

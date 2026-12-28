@@ -73,6 +73,7 @@ export interface SystemMessageOptions {
     input?: {value: string, maxLength: number, type: number, password: boolean};
     savedata?: SavedataPicker;
     overwriteSavedata?: boolean;
+    browser?: {url?: string};
     signal?: AbortSignal;
 }
 

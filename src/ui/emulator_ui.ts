@@ -41,6 +41,7 @@ export class SystemDialogs {
     private readonly text = this.dialog.querySelector<HTMLElement>('.psp-dialog-message')!;
     private readonly accept = this.dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!;
     private readonly decline = this.dialog.querySelector<HTMLButtonElement>('[data-answer="no"]')!;
+    private readonly browserLink = this.dialog.querySelector<HTMLAnchorElement>('[data-answer="browser"]')!;
     private readonly back = this.dialog.querySelector<HTMLButtonElement>('[data-answer="back"]')!;
     private readonly enterHint = this.dialog.querySelector<HTMLElement>('.psp-dialog-enter')!;
     private readonly keyboard = this.dialog.querySelector<HTMLElement>('.psp-keyboard')!;
@@ -62,6 +63,15 @@ export class SystemDialogs {
         });
         this.input.addEventListener('compositionend', () => this.normalizeInput());
         this.decline.addEventListener('click', () => this.active?.finish(false));
+        this.browserLink.addEventListener('click', event => {
+            const request = this.active;
+            if (!request?.options.browser?.url) {
+                event.preventDefault();
+                return;
+            }
+            // Let the browser use the current href before another dialog can replace it.
+            setTimeout(() => { if (this.active === request) request.finish(true); }, 0);
+        });
         this.back.addEventListener('click', () => this.cancel());
         dialog.addEventListener('cancel', event => {
             event.preventDefault();
@@ -114,12 +124,13 @@ export class SystemDialogs {
         const request = this.requests.shift();
         if (!request) return;
         this.active = request;
-        const {yesNo, defaultNo, canCancel, swapButtons, language = PspLanguages.ENGLISH} = request.options;
+        const {yesNo, defaultNo, canCancel, swapButtons, browser, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
         this.text.textContent = request.options.overwriteSavedata ? overwriteQuestion(language, request.message) : request.message;
         const {input, savedata} = request.options;
         if (savedata) this.picker = new SavedataView(this.saveView, savedata, language, request.finish);
-        this.enterHint.hidden = !!savedata && (!savedata.entries.length || savedata.phase !== 'list');
+        this.enterHint.hidden = (browser !== undefined && !browser.url) ||
+            (!!savedata && (!savedata.entries.length || savedata.phase !== 'list'));
         this.keyboard.hidden = !input;
         if (input) {
             this.input.type = input.password ? 'password' : 'text';
@@ -128,8 +139,13 @@ export class SystemDialogs {
             this.renderKeys(input.type);
         }
         this.accept.textContent = yesNo ? yesLabel : okLabel;
+        this.accept.hidden = browser !== undefined;
         this.decline.textContent = noLabel;
         this.decline.hidden = !yesNo;
+        this.browserLink.hidden = !browser?.url;
+        if (browser?.url) this.browserLink.href = browser.url;
+        else this.browserLink.removeAttribute('href');
+        this.browserLink.textContent = language === PspLanguages.SPANISH ? 'Abrir en el navegador' : 'Open in browser';
         this.back.hidden = canCancel === false;
         this.enterHint.querySelector('use')!.setAttribute('href', swapButtons ? '#psp-circle' : '#psp-cross');
         this.back.querySelector('use')!.setAttribute('href', swapButtons ? '#psp-cross' : '#psp-circle');
@@ -143,6 +159,8 @@ export class SystemDialogs {
         } else if (input) {
             this.input.focus();
             this.input.select();
+        } else if (browser) {
+            (browser.url ? this.browserLink : this.back).focus();
         } else (yesNo && defaultNo ? this.decline : this.accept).focus();
         this.captureInput(true);
         this.resize.observe(this.screen);
@@ -172,6 +190,9 @@ export class SystemDialogs {
         if (this.picker && (this.enterHint.hidden || document.activeElement !== this.back)) this.picker.confirm();
         else if (document.activeElement === this.back) this.cancel();
         else if (document.activeElement === this.decline) this.decline.click();
+        else if (this.active?.options.browser) {
+            if (!this.browserLink.hidden) this.browserLink.click();
+        }
         else if (document.activeElement instanceof HTMLButtonElement && this.keys.contains(document.activeElement)) {
             document.activeElement.click();
         } else this.accept.click();
@@ -233,6 +254,8 @@ export class SystemDialogs {
             const current = keys.findIndex(button => button === document.activeElement);
             const next = current < 0 ? 0 : current + direction;
             keys[Math.max(0, Math.min(next, keys.length - 1))].focus();
+        } else if (this.active?.options.browser) {
+            (direction < 0 && !this.browserLink.hidden ? this.browserLink : this.back).focus();
         } else if (this.active?.options.yesNo) (direction < 0 ? this.accept : this.decline).focus();
     }
 

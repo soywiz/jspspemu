@@ -15,7 +15,7 @@ import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} f
 import {Psf} from "../../format/psf";
 import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanProxyCredentialSize, type WlanIpv4Settings, type WlanProfile} from "../config";
 import {formatIPv4} from "../manager/inet_lan";
-import {OutOfMemoryError} from "../manager/memory";
+import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {applyWlanProfileEdit, type WlanProfileEdit} from "../manager/wlan_profile_store";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -66,6 +66,7 @@ const moduleLoadErrors = {
 
 export class sceUtility {
     private static readonly pendingMessages = new WeakMap<MessageDialog, AbortController>();
+    private static readonly pendingHtmlViewers = new WeakSet<HtmlViewerDialog>();
     // Keep host requests outside snapshots. A restored dialog opens again on its next update.
     private static readonly pendingPickers = new WeakSet<SavedataDialog>();
     private static readonly pendingKeyboards = new WeakSet<OskDialog>();
@@ -148,6 +149,8 @@ export class sceUtility {
     private netconf?: NetconfDialog;
     private screenshot?: ScreenshotDialog;
     private npSignin?: NpSigninDialog;
+    private htmlViewer?: HtmlViewerDialog;
+    private htmlViewerStarted = false;
 	private readonly loadedModules = new Set<PspModule>();
 	private readonly loadedUsbModules = new Set<number>();
 	// Older save states stored the latest selection here.
@@ -672,22 +675,125 @@ export class sceUtility {
 
     @nativeFunction(0xCDC3AA41, 150)
     @U32 sceUtilityHtmlViewerInitStart(@PTR pointer: Stream | null) {
+        if (this.activeHtmlViewer()) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        if (pointer && (pointer.byteOffset & 3)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const error = this.validateDialogRequest(pointer, [0x70, 0x78, 0x80, 0x98, 0xa4, 0xa8], true);
-        if (error) return error;
-        if (this.context.memoryManager.userPartition.getMaxContiguousFreeMemory() < 0x380000) {
+        if (error || !pointer) return error;
+        const size = pointer.clone().readUInt32();
+        const options = pointer.sliceFrom(0x4c).readUInt32();
+        const workspaceSize = size >= 0x98 && (options & 0x400) ? 0x480000 : 0x380000;
+        const {controller, memoryManager, threadManager} = this.context;
+        let workspace: MemoryPartition;
+        try {
+            workspace = memoryManager.userPartition.allocateLow(workspaceSize, 'HtmlViewer');
+        } catch (error) {
+            if (!(error instanceof OutOfMemoryError)) throw error;
             return SceKernelErrors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
         }
-        return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        const address = this.readHtmlViewerAddress(pointer.sliceFrom(0x40).readUInt32()) ||
+            this.readHtmlViewerAddress(pointer.sliceFrom(0x68).readUInt32());
+        this.htmlViewer = {
+            pointer: pointer.sliceWithLength(0, size),
+            workspace,
+            language: pointer.sliceFrom(4).readInt32(),
+            url: this.htmlViewerWebUrl(address),
+            status: DialogStepEnum.INIT,
+            transition: threadManager.clock.microseconds + 200000,
+            previousButtons: controller.data.buttons,
+        };
+        this.htmlViewerStarted = true;
+        return 0;
+    }
+
+    private readHtmlViewerAddress(address: number) {
+        const {memory} = this.context;
+        const size = Math.min(8192, memory.validRangeSize(address));
+        if (!size) return '';
+        const bytes = memory.getPointerU8Array(address, size);
+        const length = bytes.indexOf(0);
+        return length <= 0 ? '' : String.fromCharCode(...bytes.subarray(0, length));
+    }
+
+    private htmlViewerWebUrl(address: string) {
+        if (!/^https?:\/\//i.test(address) || /[^\x21-\x7e]|\\/.test(address)) return;
+        try {
+            const url = new URL(address);
+            if (!url.username && !url.password) return url.href;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private activeHtmlViewer() {
+        const dialog = this.htmlViewer;
+        if (!dialog || this.context.threadManager.clock.microseconds < dialog.transition) return dialog;
+        if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+        if (dialog.status === DialogStepEnum.SHUTDOWN) this.htmlViewer = undefined;
+        return this.htmlViewer;
+    }
+
+    @nativeFunction(0xBDA7D894, 150)
+    @U32 sceUtilityHtmlViewerGetStatus() {
+        if (!this.htmlViewerStarted) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeHtmlViewer()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0x05AFB9E4, 150)
+    @U32 sceUtilityHtmlViewerUpdate(@I32 _animationSpeed: number) {
+        if (!this.htmlViewerStarted) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeHtmlViewer();
+        if (dialog?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        const {controller, showSystemMessage} = this.context;
+        if (!showSystemMessage) {
+            const buttons = controller.data.buttons;
+            if (buttons & ~dialog.previousButtons & PspCtrlButtons.circle) this.finishHtmlViewer(dialog);
+            dialog.previousButtons = buttons;
+            return 0;
+        }
+        const pending = sceUtility.pendingHtmlViewers;
+        if (pending.has(dialog)) return 0;
+        pending.add(dialog);
+        const complete = (answer: SystemMessageResult) => {
+            pending.delete(dialog);
+            if (answer !== undefined && this.htmlViewer === dialog && dialog.status === DialogStepEnum.PROCESSING &&
+                this.context.threadManager.running !== false) this.finishHtmlViewer(dialog);
+        };
+        const spanish = dialog.language === PspLanguages.SPANISH;
+        const message = dialog.url
+            ? [spanish ? 'El juego quiere abrir una página web.' : 'The game wants to open a web page.', dialog.url].join('\n\n')
+            : (spanish ? 'El juego no proporcionó una dirección web válida.' : 'The game gave no valid web address.');
+        try {
+            const response = showSystemMessage(message, {language: dialog.language, swapButtons: false, browser: {url: dialog.url}});
+            if (response instanceof Promise) void response.then(complete, () => complete(undefined));
+            else complete(response);
+        } catch {
+            complete(undefined);
+        }
+        return 0;
+    }
+
+    private finishHtmlViewer(dialog: HtmlViewerDialog) {
+        dialog.pointer.sliceFrom(0x1c).writeUInt32(0);
+        dialog.status = DialogStepEnum.SUCCESS;
+        this.context.threadManager.eventOcurred();
+    }
+
+    @nativeFunction(0xF5CE1134, 150)
+    @U32 sceUtilityHtmlViewerShutdownStart() {
+        if (!this.htmlViewerStarted) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeHtmlViewer();
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.workspace.deallocate();
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 40000;
+        return 0;
     }
 
     @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
-    @nativeFunction(0xBDA7D894, 150) // sceUtilityHtmlViewerGetStatus
     @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
-    @nativeFunction(0xF5CE1134, 150) // sceUtilityHtmlViewerShutdownStart
     @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
     @nativeFunction(0x7853182D, 150) // sceUtilityGameSharingUpdate
-    @nativeFunction(0x05AFB9E4, 150) // sceUtilityHtmlViewerUpdate
     @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
     @nativeFunction(0x50C4CD57, 150)
@@ -2179,6 +2285,16 @@ enum DialogStepEnum {
 }
 
 enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin }
+
+interface HtmlViewerDialog {
+    pointer: Stream;
+    workspace: MemoryPartition;
+    language: PspLanguages;
+    url?: string;
+    status: DialogStepEnum;
+    transition: number;
+    previousButtons: PspCtrlButtons;
+}
 
 const enum NpSigninOutcome { Canceled = 2, Failed = 3 }
 
