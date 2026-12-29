@@ -139,14 +139,13 @@ export class KernelClock {
         this.cpuCompareDeadline = deadline + matches * CPU_COMPARE_INTERVAL;
     }
 
-    readCpuCountWide() {
+    readCpuCountWide(updateSample = true) {
         const ticks = this.cpuCountTicks;
         this.sampleCpuCompare(ticks);
         const low = this.countWord(ticks);
-        let high = this.cpuCountHigh ?? 0;
-        if (low >= (this.cpuCountSample ?? 0)) this.cpuCountSample = low;
-        else high++;
-        return Integer64.fromBits(low, high);
+        const wrapped = low < (this.cpuCountSample ?? 0);
+        if (updateSample && !wrapped) this.cpuCountSample = low;
+        return Integer64.fromBits(low, (this.cpuCountHigh ?? 0) + Number(wrapped));
     }
 
     readSampledCpuCount() {

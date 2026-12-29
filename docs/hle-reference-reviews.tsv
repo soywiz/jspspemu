@@ -19,6 +19,10 @@ InterruptManager	0xEEE43F47	Partial local behavior	Registers a 0x2000-byte stack
 InterruptManager	0xF153B371	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xFFA8B183	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManagerForKernel	0x05572A5F	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
+InterruptManagerForKernel	0x05E9D6C4	Verified alias	The older install import invokes the same guest hooks as A6978B70. The primary dispatcher and timing limits apply.
+InterruptManagerForKernel	0x07E138EE	Verified alias	The earlier clear import resets the same counters as A4C1C627 and shares the invalid interrupt check.
+InterruptManagerForKernel	0x0B907DBC	Verified alias	The earlier default logging import sets the same registration flag as 6FCBA912.
+InterruptManagerForKernel	0x1373F20E	Verified local behavior	Disables the installed primary interrupt profiling hooks and timing without clearing accumulated counts. Guest tests observe the ordinary handler after removal.
 InterruptManagerForKernel	0x15B6446B	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x1839852A	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x1FC64E09	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
@@ -26,10 +30,16 @@ InterruptManagerForKernel	0x293B45B8	Different firmware library	The operation re
 InterruptManagerForKernel	0x30C08374	Partial local behavior	Reads the main CPU's emulated COP0 Count and shares writes across guest threads. Instruction and import tests cover advancement and frequency changes. The physical PSP count rate and halted-core behavior remain unverified.
 InterruptManagerForKernel	0x35634A64	Verified alias	The older import shares the 6.60 CPU counter's two-word return and rollover logic. The 6.60 implementation's timing limits apply.
 InterruptManagerForKernel	0x37431849	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x43A7BBDC	Verified alias	The older per-line logging import toggles the same flag as AB1FC793.
 InterruptManagerForKernel	0x47A0B729	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x4AC57943	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
-InterruptManagerForKernel	0x68B5CA51	Partial local behavior	The 6.60 query reports registered primary and subinterrupt handlers in the firmware's 56-byte record. Built-in handler descriptors and hardware timing counters are unmodeled.
+InterruptManagerForKernel	0x68B5CA51	Partial local behavior	The 6.60 query reports registered primary and subinterrupt handlers in the firmware's 56-byte record and measured counts and Count ticks for profiled primary handlers. Built-in handler descriptors, subinterrupt monitoring and precise hardware timing remain open.
+InterruptManagerForKernel	0x6FCBA912	Verified local behavior	Sets the initial logging flag for future primary registrations. Existing handler flags and counts persist until explicitly changed.
+InterruptManagerForKernel	0x8DC2BAEF	Verified alias	The older remove import disables the same primary profiling wrapper as 1373F20E.
 InterruptManagerForKernel	0xA089ECA4	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xA4C1C627	Verified local behavior	Resets count, total and maximum to zero and the minimum to all ones for a valid primary line, retaining its logging flag.
+InterruptManagerForKernel	0xA6978B70	Partial local behavior	Installs before and after guest hooks for primary interrupts with the firmware arguments. Guest VBlank measures Count ticks and exercises an import inside a hook. Callback GP and exact timing need physical PSP verification. Nested interrupt delivery is unmodeled.
+InterruptManagerForKernel	0xAB1FC793	Partial local behavior	Enables or disables primary-line measurement when the profiler is installed. Subinterrupt inheritance and monitoring remain open.
 InterruptManagerForKernel	0xAF799F96	Partial local behavior	Runs the four-argument user interrupt callback and restores the caller's stack and auxiliary word. The CP0 transition, firmware return trampoline, and fatal break on exhausted stack are unmodeled.
 InterruptManagerForKernel	0xB55249D2	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xBEA46419	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.

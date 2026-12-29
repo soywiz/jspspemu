@@ -94,6 +94,113 @@ describe('Kernel interrupt imports', () => {
             }
         });
 
+        it(`profiles a primary interrupt with guest hooks on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {interruptManager, threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = 'InterruptManagerForKernel', line = PspInterrupts.PSP_GPIO_INT;
+                const thread = threadManager.create('Interrupt profiler', 0, 0x20);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                interruptManager.stateForInterrupt = () => state;
+                const handler = 0x08830000, before = handler + 0x40, after = handler + 0x80;
+                const data = handler + 0x100, info = data + 0x40, interruptedPc = handler + 0x200;
+                const install = (address: number, words: number[]) => {
+                    words.forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                install(before, [
+                    0xaca40008, 0xaca6000c, 0xaca70010, // Save line, interrupted PC and handler address.
+                    0x24090001, 0x03e00008, 0xaca90000, // Start the call-order marker with 1.
+                ]);
+                install(handler, [
+                    0x8ca90000, 0x00094900, 0x35290002, 0xaca90000, // Append 2 to the marker.
+                    0x8ca90004, 0x2529ffff, 0x1520fffe, 0,         // Loop the requested number of times.
+                    0x03e00008, 0x2402002a,                         // Return 42.
+                ]);
+                install(after, [
+                    0xaca70014, 0xaca80018,                         // Save the handler result and depth.
+                    0x8ca90000, 0x00094900, 0x35290003,             // Append 3 to the marker.
+                    0x03e00008, 0xaca90000,
+                ]);
+                memory.sw(info, 56);
+                memory.sw(info + 28, 0xa5a5a5a5);
+                const query = () => {
+                    assert.equal(call(kernel, 0x68B5CA51, line, -1, info), 0);
+                    assert.equal(memory.lwu(info + 28), 0xa5a5a5a5);
+                    return memory.lwu(info + 24);
+                };
+                const deliver = (iterations: number, marker: number) => {
+                    memory.sw(data, 0);
+                    memory.sw(data + 4, iterations);
+                    state.setPC(interruptedPc);
+                    interruptManager.interrupt(line);
+                    assert.equal(state.PC, interruptedPc);
+                    assert.equal(memory.lwu(data), marker);
+                };
+                const register = () => {
+                    assert.equal(call(kernel, 0x58DD8978, line, 0, handler, data, 0), 0);
+                    assert.equal(call(kernel, 0x4D6E7305, line), 0);
+                };
+                assert.equal(call(kernel, 0xAB1FC793, 68, 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(kernel, 0x07E138EE, 68), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(kernel, 0x07E138EE, line), 0);
+                assert.equal(call(kernel, 0xAB1FC793, line, 1), 0);
+                register(); // Registration applies the default flag.
+                call(kernel, 0x05E9D6C4, before, after);
+                deliver(1, 0x123);
+                assert.equal(query(), 0);
+                assert.equal(memory.lwu(info + 40), 0xffffffff);
+                assert.equal(memory.lwu(info + 44), 0xffffffff);
+
+                call(kernel, 0x1373F20E);
+                assert.equal(call(kernel, 0x43A7BBDC, line, 1), 0);
+                deliver(1, 2);
+                assert.equal(query(), 0);
+                call(kernel, 0xA6978B70, before, after);
+                if (backend === 'wasm') await state.icache.blocks!.flush();
+                const sampled = call(kernel, 0xE6FB16E3);
+                deliver(1, 0x123);
+                deliver(60, 0x123);
+                assert.equal(call(kernel, 0xE6FB16E3), sampled);
+                assert.equal(memory.lwu(data + 8), line);
+                assert.equal(memory.lwu(data + 12), interruptedPc);
+                assert.equal(memory.lwu(data + 16), handler);
+                assert.equal(memory.lwu(data + 20), 42);
+                assert.equal(memory.lwu(data + 24), 1);
+                assert.equal(query(), 2);
+                const min = memory.lwu(info + 40), max = memory.lwu(info + 48);
+                assert.ok(min > 0 && max > min);
+                assert.equal(memory.lwu(info + 32), min + max);
+                for (const offset of [36, 44, 52]) assert.equal(memory.lwu(info + offset), 0);
+
+                assert.equal(call(kernel, 0xAB1FC793, line, 0), 0);
+                assert.equal(call(kernel, 0x0B907DBC, 1), 0);
+                deliver(1, 0x123);
+                assert.equal(query(), 2);
+                assert.equal(call(kernel, 0xF987B1F0, line), 0);
+                register();
+                deliver(1, 0x123);
+                assert.equal(query(), 3);
+                assert.equal(call(kernel, 0xA4C1C627, line), 0);
+                assert.equal(query(), 0);
+                assert.equal(memory.lwu(info + 32), 0);
+                assert.equal(memory.lwu(info + 40), 0xffffffff);
+                assert.equal(memory.lwu(info + 48), 0);
+                deliver(1, 0x123);
+                assert.equal(query(), 1);
+                call(kernel, 0x8DC2BAEF);
+                assert.equal(call(kernel, 0x6FCBA912, 0), 0);
+                deliver(1, 2);
+                assert.equal(query(), 1);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`reports the registered interrupt handler record on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

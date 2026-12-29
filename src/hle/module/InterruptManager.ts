@@ -6,9 +6,11 @@ import type {Stream} from "../../global/stream";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {Kernel_Library} from "./Kernel_Library";
+import {Integer64} from "../../global/int64";
 
 const SUB_INTERRUPT_COUNT = 32;
 const HANDLER_INFO_SIZE = 56;
+const CLEARED_LOG_MIN = Integer64.fromInt(-1);
 const KERNEL_SUB_INTERRUPTS = new Set<number>([4, 6, 21]);
 // Drivers with a handler for the main interrupt and no sub-interrupt slots.
 const INTERRUPTS_WITHOUT_SUBS = new Set<number>([
@@ -145,6 +147,39 @@ export class InterruptManagerForKernel {
     @nativeFunction(0xE6FB16E3, 660)
     @U32 _sceKernelGetCpuClockCounterLow() { return this.context.threadManager.clock.readSampledCpuCount(); }
 
+    @nativeFunction(0x05E9D6C4, 150)
+    @nativeFunction(0xA6978B70, 660)
+    @VOID registerIntrProfiler(@CPUSTATE state: CpuState, @U32 before: number, @U32 after: number) {
+        this.context.interruptManager.profiler = {before, after, gp: state.GP};
+    }
+
+    @nativeFunction(0x8DC2BAEF, 150)
+    @nativeFunction(0x1373F20E, 660)
+    @VOID unregisterIntrProfiler() { this.context.interruptManager.profiler = undefined; }
+
+    @nativeFunction(0x0B907DBC, 150)
+    @nativeFunction(0x6FCBA912, 660)
+    @I32 setDefaultIntrLogging(@I32 enabled: number) {
+        this.context.interruptManager.defaultLogging = enabled !== 0;
+        return 0;
+    }
+
+    @nativeFunction(0x43A7BBDC, 150)
+    @nativeFunction(0xAB1FC793, 660)
+    @I32 sceKernelSetIntrLogging(@U32 interrupt: PspInterrupts, @I32 enabled: number) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        this.context.interruptManager.get(interrupt).logging = enabled !== 0;
+        return 0;
+    }
+
+    @nativeFunction(0x07E138EE, 150)
+    @nativeFunction(0xA4C1C627, 660)
+    @I32 sceKernelClearIntrLogging(@U32 interrupt: PspInterrupts) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        this.context.interruptManager.get(interrupt).log = undefined;
+        return 0;
+    }
+
     @nativeFunction(0x58DD8978, 150)
     @I32 sceKernelRegisterIntrHandler(@THREAD thread: Thread, @U32 interrupt: PspInterrupts,
         @U32 flags: number, @U32 address: number, @U32 argument: number, @PTR options: Stream | null) {
@@ -156,6 +191,7 @@ export class InterruptManagerForKernel {
         handler.encodedAddressFlags = flags ? 2 : 0;
         handler.subInterruptCount = options && options.available >= 12 && options.clone().readUInt32() === 12 ?
             options.sliceFrom(4).readUInt8() : 0;
+        line.logging = this.context.interruptManager.defaultLogging;
         line.primary = handler;
         return 0;
     }
@@ -177,13 +213,14 @@ export class InterruptManagerForKernel {
         if (!isSub && !address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
         const enabled = !!address && handler?.enabled && (!isSub || !primary || primary.enabled);
         const gp = handler?.registrationGp ?? handler?.cpuState?.GP ?? 0;
+        const log = isSub ? undefined : line?.log;
         info.sliceFrom(4).writeUInt32(address | (handler?.encodedAddressFlags ?? 0))
             .writeUInt32(handler?.argument ?? 0).writeUInt32(gp)
             .writeUInt16(interrupt).writeUInt16(isSub ? 0 : slots)
-            .writeUInt16(address && (isSub || interrupt < 64) ? 3 : 0).writeUInt16(Number(!!enabled)).writeUInt32(0);
-        // The firmware leaves word 28 untouched. Timing fields use the cleared-log values.
-        const minMax = isSub ? 0 : 0xffffffff;
-        info.sliceFrom(32).writeUInt32(0).writeUInt32(0).writeUInt32(minMax).writeUInt32(minMax).writeUInt32(0).writeUInt32(0);
+            .writeUInt16(address && (isSub || interrupt < 64) ? 3 : 0).writeUInt16(Number(!!enabled)).writeUInt32(log?.count ?? 0);
+        // The firmware leaves word 28 untouched. Subinterrupt records start with zeroed timing fields.
+        info.sliceFrom(32).writeUInt64(log?.total ?? Integer64.ZERO)
+            .writeUInt64(log?.min ?? (isSub ? Integer64.ZERO : CLEARED_LOG_MIN)).writeUInt64(log?.max ?? Integer64.ZERO);
         return 0;
     }
 
