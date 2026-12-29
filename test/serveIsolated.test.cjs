@@ -1,10 +1,18 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { readFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 const esbuild = require('esbuild');
+
+function compilerArtifactVersion(source) {
+    const match = source.match(/wasmCompilerArtifactVersion = "([a-f0-9]{64})"/);
+    assert.ok(match, 'Expected a version for the compiler artifacts');
+    return match[1];
+}
 
 test('Cloudflare builds version the launcher CSS and JS together without changing local URLs', async () => {
     const {versionPlayer} = require('../utils/version_player');
@@ -21,6 +29,50 @@ test('Cloudflare builds version the launcher CSS and JS together without changin
     const next = 'fedc'.repeat(10);
     assert.equal(versionPlayer(published, next), versionPlayer(html, next));
     assert.throws(() => versionPlayer(html.replace('app.css', 'missing.css'), next));
+});
+
+test('Wasm resume artifacts keep their version across player-only builds', async () => {
+    const options = require('../utils/build_web');
+    const compile = async (revision, date) => {
+        const {outputFiles} = await esbuild.build({
+            ...options, entryPoints: ['src/emu/wasm_compiler_worker.ts'], sourcemap: false, write: false,
+            define: {...options.define, PLAYER_BUILD: JSON.stringify({revision, date})},
+        });
+        const source = outputFiles[0].text;
+        assert.ok(source.includes(revision));
+        assert.ok(source.includes(date));
+        return compilerArtifactVersion(source);
+    };
+    const first = await compile('original-build', '2026-12-29T08:00:00.000Z');
+    const next = await compile('player-only-build', '2026-12-29T09:00:00.000Z');
+    assert.equal(first, next);
+});
+
+test('editing a compiler dependency changes the Wasm artifact version on rebuild', async () => {
+    const options = require('../utils/build_web');
+    const project = await mkdtemp(join(tmpdir(), 'jspspemu-compiler-version-'));
+    let context;
+    try {
+        const directory = join(project, 'src', 'emu');
+        await mkdir(directory, {recursive: true});
+        await writeFile(join(directory, 'wasm_compiler_artifact_version.ts'), 'export const wasmCompilerArtifactVersion = undefined;');
+        await writeFile(join(directory, 'wasm_compiler_worker.ts'),
+            "import {wasmCompilerArtifactVersion} from './wasm_compiler_artifact_version';\n" +
+            "import {limit} from './compiler_limit';\nconsole.log(wasmCompilerArtifactVersion, limit);");
+        const dependency = join(directory, 'compiler_limit.ts');
+        await writeFile(dependency, 'export const limit = 128;');
+        context = await esbuild.context({
+            ...options, absWorkingDir: project, entryPoints: ['src/emu/wasm_compiler_worker.ts'],
+            sourcemap: false, write: false,
+        });
+        const first = compilerArtifactVersion((await context.rebuild()).outputFiles[0].text);
+        await writeFile(dependency, 'export const limit = 64;');
+        const next = compilerArtifactVersion((await context.rebuild()).outputFiles[0].text);
+        assert.notEqual(first, next);
+    } finally {
+        await context?.dispose();
+        await rm(project, {recursive: true, force: true});
+    }
 });
 
 test('the installed player opens the launcher standalone with full-size icons', async () => {
@@ -222,6 +274,9 @@ test('serves the player and its workers with isolation on esbuild’s preferred 
         const bundle = await (await fetch(new URL('app.js', address))).text();
         assert.ok(bundle.includes(revision));
         assert.match(bundle, /date: "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"/);
+        const compiler = await fetch(new URL('wasm_compiler_worker.js', address), {signal: AbortSignal.timeout(10000)});
+        assert.ok(compiler.ok);
+        compilerArtifactVersion(await compiler.text());
         for (const path of ['', 'emulator_worker.js', 'gpu_worker.js', 'wasm_compiler_worker.js']) {
             const response = await fetch(new URL(path, address), { method: 'HEAD', signal: AbortSignal.timeout(10000) });
             assert.equal(response.status, 200);

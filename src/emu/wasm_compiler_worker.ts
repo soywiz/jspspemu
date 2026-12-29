@@ -1,11 +1,12 @@
 import './global';
 import {WasmRegionCompiler, type CompiledWasmModule, type WasmModuleBytes} from '../core/cpu/cpu_wasm_blocks';
+import {wasmCompilerArtifactVersion} from './wasm_compiler_artifact_version';
 import {wasmCompilerBuild, type WasmCompilerReply, type WasmCompilerRequest} from './wasm_compiler_client';
 import {WasmResumeArtifacts} from './wasm_resume_artifacts';
 
 let compiler: WasmRegionCompiler | undefined;
 let signature: string | undefined;
-const artifacts = new WasmResumeArtifacts(wasmCompilerBuild);
+const artifacts = new WasmResumeArtifacts(wasmCompilerArtifactVersion ?? wasmCompilerBuild);
 const reply = (message: WasmCompilerReply) => self.postMessage(message);
 
 self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest>) => {

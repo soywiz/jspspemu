@@ -1,5 +1,9 @@
 const {execFileSync} = require('node:child_process');
+const {createHash} = require('node:crypto');
+const {resolve} = require('node:path');
 const esbuild = require('esbuild');
+
+const compilerWorker = 'src/emu/wasm_compiler_worker.ts';
 
 function revision() {
     if (process.env.CF_PAGES_COMMIT_SHA) return process.env.CF_PAGES_COMMIT_SHA;
@@ -10,11 +14,32 @@ function revision() {
     }
 }
 
+const versionWasmArtifacts = {
+    name: 'wasm-artifact-version',
+    setup(build) {
+        build.onLoad({filter: /wasm_compiler_artifact_version\.ts$/}, async () => {
+            const absWorkingDir = build.initialOptions.absWorkingDir ?? process.cwd();
+            // Bundle the compiler and its dependencies without the release metadata.
+            const {outputFiles, metafile} = await esbuild.build({
+                absWorkingDir, entryPoints: [compilerWorker], bundle: true, platform: 'browser',
+                metafile: true, write: false,
+            });
+            const version = createHash('sha256').update(outputFiles[0].contents).digest('hex');
+            return {
+                contents: `export const wasmCompilerArtifactVersion = ${JSON.stringify(version)};`,
+                loader: 'ts',
+                watchFiles: Object.keys(metafile.inputs).map(file => resolve(absWorkingDir, file)),
+            };
+        });
+    },
+};
+
 // Keep the build identity in the bundle itself, including when launched offline.
 const options = {
-    entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts', 'src/emu/wasm_compiler_worker.ts',
+    entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts', compilerWorker,
         'src/html5/microphone_worklet.ts'],
     bundle: true, platform: 'browser', sourcemap: 'external', outdir: 'dist', entryNames: '[name]',
+    plugins: [versionWasmArtifacts],
     define: {
         PLAYER_BUILD: JSON.stringify({revision: revision(), date: new Date().toISOString()}),
     },
