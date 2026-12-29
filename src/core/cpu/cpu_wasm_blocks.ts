@@ -968,6 +968,24 @@ class BlockEmitter {
         return this.write(vfpuBase + VD, bytes);
     }
 
+    private packShorts(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const signed = di.type.name === 'vi2s';
+        const from = getVectorRegs(VS, size);
+        const clamp = signed ? [] : [Op.LocalTee, 2, ...constant(0), ...get(2), ...constant(0), Op.GeS, Op.Select];
+        const half = (reg: number) => [...this.read(vfpuBase + reg), ...clamp, ...constant(signed ? 16 : 15), Op.ShrU];
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane += 2) {
+            code.push(Op.Const, 0, ...half(from[lane]));
+            if (lane + 1 < size) {
+                code.push(...half(from[lane + 1]), ...constant(16), Op.Shl, Op.Or);
+            }
+        }
+        // A final unpaired lane supplies the low half. Stage both words
+        // before writing, since a destination column can overlap its source row.
+        return this.storeVector(code, getVectorRegs(VD, (size + 1) >>> 1));
+    }
+
     private saturateVectorLane(mode: number) {
         if (mode !== 1 && mode !== 3) return [];
         const upper = constant(0x3f800000);
@@ -1635,6 +1653,7 @@ class BlockEmitter {
                 fast = this.vectorButterfly(di, wide);
             } else if (vectorInitializers.has(op)) fast = this.vectorInitialize(di);
             else if (vectorConversions.has(op)) fast = this.vectorConvert(di);
+            else if (op === 'vi2s' || op === 'vi2us') fast = this.packShorts(di);
             else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vcst': fast = this.vectorMove(di); break;
@@ -1907,7 +1926,7 @@ class BlockEmitter {
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':
                 case 'vslt': case 'vsge': case 'vscmp': case 'vbfy1': case 'vbfy2':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
-                case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
+                case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc': case 'vi2s': case 'vi2us':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
                 case 'vtfm2': case 'vtfm3': case 'vtfm4': case 'vmmul':
                 case 'vrot': case 'vrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':

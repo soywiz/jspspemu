@@ -2523,6 +2523,62 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i.join(), expected);
     });
 
+    for (const shared of [true, false]) {
+        it(`packs signed and unsigned VFPU halfwords in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const source = 0x20, destination = 2;
+            const inputs = [0x8000ffff, 0x7fffffff, 0x1234ffff, 0xffff1234];
+            const widths = [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad];
+            let pc = entry;
+            for (const base of [0xd03e0000, 0xd03f0000]) for (const size of widths) {
+                const op = base | (source << 8) | destination | (((size - 1) & 1) << 7) | (((size - 1) & 2) << 14);
+                memory.sw(pc, 0x03e00008); // jr ra
+                memory.sw(pc + 4, op);
+                state.icache.prepareWasmRegion(pc, blocks);
+                pc += 16;
+            }
+            await blocks.flush();
+            const pack = state.vfpuPackedConvert;
+            let hostCalls = 0;
+            state.vfpuPackedConvert = function (...args) { hostCalls++; return pack.apply(this, args); };
+            const snapshot = () => [...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch, state.PC].join();
+            pc = entry;
+            for (const size of [...widths, ...widths]) {
+                for (const inherited of [false, true]) {
+                    const reset = () => {
+                        state.setPC(pc);
+                        state.eatPrefixes();
+                        state.vfpr_i.fill(0x12345678);
+                        state.vfpuSourceLatch.fill(-7);
+                        getVectorRegs(source, size).forEach((reg, lane) => state.vfpr_i[reg] = inputs[lane]);
+                        if (inherited) {
+                            state.setVpfxs(0x1b);
+                            state.setVpfxd(0x201);
+                        }
+                    };
+                    reset();
+                    interpretCpuInstruction(state);
+                    interpretCpuInstruction(state);
+                    const expected = snapshot();
+                    reset();
+                    hostCalls = 0;
+                    assert.ok(blocks.execute(state, 2));
+                    assert.equal(snapshot(), expected);
+                    assert.equal(state.hasVfpuPrefix, false);
+                    assert.equal(hostCalls, Number(inherited));
+                }
+                pc += 16;
+            }
+        });
+    }
+
     it('inlines packed byte conversions and keeps the source available to an invalid swizzle', async () => {
         const words = [
             0xd0390000, // vc2i.s C000, S000
