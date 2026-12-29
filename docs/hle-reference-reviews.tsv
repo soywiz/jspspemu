@@ -108,9 +108,9 @@ sceCcc	0xA2D5D209	Partial local behavior	Checks one JIS X 0201 byte or the row a
 sceCcc	0xBD11EEF3	Partial local behavior	Checks the Unicode scalar range shared by the local UCS-4 validator. The physical PSP's treatment of noncharacters and NUL remains unverified.
 sceCcc	0xCC0A8BDA	Partial local behavior	Checks a single UTF-16 code unit or a packed high and low surrogate pair. Physical PSP packing and NUL handling remain unverified.
 sceCcc	0xD2B18485	Partial local behavior	Checks the Unicode scalar range and rejects surrogate code points and values above 0x10FFFF. The firmware's scalar and noncharacter rules remain unverified.
-sceChkreg	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.
+sceChkreg	0x54495B19	Different firmware library	The region operation resolves in sceChkreg_driver. Jpcsp lists it under its Java class name.
 sceChkreg	0x59F8491D	Different firmware library	The real PS code operation resolves in sceChkreg_driver.
-sceChkreg_driver	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.
+sceChkreg_driver	0x54495B19	Partial local behavior	Matches the combined media and region code against the virtual European console table shared with IdStorage. Guest tests cover positive and negative results. Other retail tables and exact hardware coverage remain open.
 sceCodec	0x376399B6	Different firmware library	The clock output operation resolves in sceCodec_driver. See https://github.com/uofw/uofw/blob/master/src/kd/codec/exports.exp.
 sceDmacplus	0x282CA0D7	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceDmacplus	0x3438DA0B	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
@@ -293,7 +293,7 @@ sceNpService	0xBE22EEA3	Reference placeholder	PPSSPP logs unimplemented operatio
 sceNpService	0xC76F55ED	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceOpenPSID	0x19D579F0	Different firmware library	This export resolves in sceOpenPSID_driver, as documented by the firmware export catalog.
 sceOpenPSID	0x40CB752A	Different firmware library	The bounded SHA-1 digest resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
-sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success without supplying a product code.
+sceOpenPSID	0xB29330DE	Protected content unverified	Firmware checks the console certificate before reporting the product code. The virtual PS code and UMD region records carry no authenticated console certificate.
 sceOpenPSID	0xE27CE4CB	Different firmware library	The caller-supplied signature verification export resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceP3da	0x013016F3	Partial local behavior	Mixes guest mono inputs into interleaved stereo with channel-count attenuation. Once explicitly initialized it stages the mix and validates the block dimensions at each call. PSP spatial processing and the opaque core record remain unmodeled.
 sceP3da	0x374500A5	Partial local behavior	Validates the P3DA channel and sample limits documented by Jpcsp and allocates the mix workspace. The physical PSP initialization errors and resource layout remain unverified.
@@ -441,6 +441,7 @@ sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation par
 sceVideocodec	0x745A7B7A	Partial local behavior	Reserves four Media Engine slots for the requested tiled AVC geometry. Guest decode reports the actual picture size, rejects pictures larger than the allocation, and releases the slots on delete. Hardware addresses, memory modes, timing, and error mapping remain unverified. See https://github.com/fabegalo/psp-native/blob/699ecf76e0a7135b78630afb089a663c5a615522/src/psp_media.cpp#L267.
 sceVideocodec	0x893B32B1	Partial local behavior	Configures the four Media Engine slots for type-zero raw YCbCr output and writes back the 40-byte output descriptor. Physical PSP mode parameters, errors and timing remain unverified.
 sceVshBridge	0x4E4E4DA3	Verified alias	Sets the same system status as the firmware driver. See https://pspdev.github.io/psplibdoc/modules/vshbridge.prx_sceVshBridge.html.
+sceVshBridge	0x5C2983C2	Partial local behavior	Runs the same UMD region check as sceChkreg_driver against the virtual European console table. Guest tests cover both exports. Other retail tables and exact hardware coverage remain open.
 sceVshBridge	0xCA719C34	Verified alias	Reads the same system status as the firmware driver. See https://pspdev.github.io/psplibdoc/modules/vshbridge.prx_sceVshBridge.html.
 sceWlan	0x04DBA413	Different firmware library	The 6.60 Game Mode receive export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.

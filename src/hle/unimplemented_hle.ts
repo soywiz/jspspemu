@@ -87,9 +87,6 @@ export const unimplementedHle = [
         [0x54495B19, "sceChkregCheckRegion"],
         [0x59F8491D, "sceChkregGetPsCode"],
     ]],
-    ["sceChkreg_driver", [
-        [0x54495B19, "sceChkregCheckRegion"],
-    ]],
     ["sceCodec", [
         [0x376399B6, "sceCodec_driver_376399B6"],
     ]],

@@ -1,9 +1,13 @@
-import {pspModelForMemory} from '../../core/psp_model';
+import {pspModelForMemory, retailPspIdentity} from '../../core/psp_model';
 import type {EmulatorContext} from '../../emu/context';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import {I32, nativeFunction, U32} from '../utils';
 
 const leafSize = 512;
+const umdRegionLeaf = 0x102;
+const umdRegionLeafCount = 5;
+const umdRegionBackupOffset = 0x20;
+const umdRegionTableOffset = 0xb0;
 
 export class sceIdStorage_driver {
     constructor(private readonly context: EmulatorContext) { }
@@ -32,6 +36,20 @@ export class sceIdStorage_driver {
     private readDeviceLeaf(key: number) {
         const data = new Uint8Array(leafSize);
         const view = new DataView(data.buffer);
+        const primary = key >= umdRegionLeaf + umdRegionBackupOffset ? key - umdRegionBackupOffset : key;
+        if (primary >= umdRegionLeaf && primary < umdRegionLeaf + umdRegionLeafCount) {
+            if (primary === umdRegionLeaf) {
+                let offset = umdRegionTableOffset;
+                for (const code of retailPspIdentity.umdRegionCodes) {
+                    view.setUint32(offset, code, true);
+                    view.setUint32(offset + 4, 0x80000000, true);
+                    offset += 8;
+                }
+                // Firmware stops on the (1, 0) terminator.
+                view.setUint32(offset, 1, true);
+            }
+            return data;
+        }
         switch (key) {
             case 0x41:
                 view.setUint32(0, 0x054c, true);

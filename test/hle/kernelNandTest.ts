@@ -469,6 +469,38 @@ describe('PSP motherboard models', () => {
             }
         });
 
+        it(`checks the UMD region advertised by retail ID storage on the ${backend}`, () => {
+            const {call, memory, modules} = syscallFixture(interpreted);
+            const region = (media: number, id: number) => call('sceChkreg_driver', 0x54495B19, media, id);
+            const vshRegion = (media: number, id: number) => call('sceVshBridge', 0x5C2983C2, media, id);
+            const readLeaf = (key: number, output: number) => call('sceIdStorage_driver', 0xEB00C509, key, output);
+            const output = 0x08830000, backup = output + 0x300;
+            memory.memset(output - 1, 0x5a, 514);
+            assert.equal(readLeaf(0x102, output), 0);
+            assert.equal(readLeaf(0x122, backup), 0);
+            assert.equal(memory.readBytes(output, 512).join(), memory.readBytes(backup, 512).join());
+            assert.equal(memory.lbu(output - 1), 0x5a);
+            assert.equal(memory.lbu(output + 512), 0x5a);
+            const table = output + 0xb0;
+            const entries = [2, 0x80000000, 0xf, 0x80000000, 0x22, 0x80000000, 1, 0];
+            assert.equal(entries.map((_, index) => memory.lwu(table + index * 4)).join(), entries.join());
+            for (let key = 0x103; key <= 0x106; key++) {
+                assert.equal(readLeaf(key, backup), 0);
+                assert.ok(memory.readBytes(backup, 512).every(byte => byte === 0));
+                assert.equal(readLeaf(key + 0x20, backup), 0);
+                assert.ok(memory.readBytes(backup, 512).every(byte => byte === 0));
+            }
+            assert.equal(readLeaf(0x100, backup), SceKernelErrors.ERROR_NOT_FOUND);
+            assert.equal(readLeaf(0x120, backup), SceKernelErrors.ERROR_NOT_FOUND);
+
+            for (const [media, id, result] of [[0, 2, 1], [0, 0xf, 1], [0x20, 2, 1], [0, 1, 0],
+                [0x20, 1, 0], [0x20, 3, 0], [0x40, 2, 0], [0xffffffff, 2, 0], [0, 0x22, 1]]) {
+                assert.equal(region(media, id), result);
+                assert.equal(vshRegion(media, id), result);
+            }
+            assert.ok(modules.getByName('sceChkreg').getByNid(0x54495B19)?.unimplemented);
+        });
+
         it(`reads retail ID storage device records through kernel imports on the ${backend}`, () => {
             for (const [ramSize, wlanRevision] of [[Memory.STANDARD_RAM_SIZE, 2], [Memory.STANDARD_RAM_SIZE * 2, 0x1002]]) {
                 const context = new EmulatorContext();

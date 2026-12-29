@@ -7,6 +7,7 @@ import {LoadExecForUser} from './LoadExecForUser';
 import {ModuleMgrForUser} from './ModuleMgrForUser';
 import {sceCtrl} from './sceCtrl';
 import {sceImpose} from './sceImpose';
+import {sceChkreg_driver} from './sceChkreg';
 
 export class sceVshBridge {
     constructor(private readonly context: EmulatorContext) { }
@@ -18,6 +19,12 @@ export class sceVshBridge {
 
     @nativeFunction(0xCA719C34, 150)
     @I32 vshImposeGetStatus() { return this.impose.getStatus(); }
+
+    @nativeFunction(0x5C2983C2, 150)
+    @I32 vshChkregCheckRegion(@U32 mediaType: number, @U32 region: number) {
+        const chkreg = this.context.moduleManager.getByName('sceChkreg_driver').getInstance(sceChkreg_driver)!;
+        return chkreg.sceChkregCheckRegion(mediaType, region);
+    }
 
     @nativeFunction(0xC9626587, 150)
     @U32 vshKernelLoadModuleBufferVSH(@U32 size: number, @U32 address: number, @U32 flags: number, @U32 options: number,
