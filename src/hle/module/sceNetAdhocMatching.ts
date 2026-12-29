@@ -456,12 +456,13 @@ export class Matching {
 		const address = mac2string(mac);
 		if (!this.members.has(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
 		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
+		const destination = mac.slice();
 		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
 		this.context.threadManager.clock.advanceMicroseconds(150 + data.byteLength * 0.015);
 		const id = this.nextDataId++ >>> 0;
 		const cancel = this.context.threadManager.clock.schedule(timeout, () => {
 			this.sending.delete(address);
-			this.notify(Event.DataTimeout, mac, new Uint8Array(0));
+			this.notify(Event.DataTimeout, destination, new Uint8Array(0));
 		});
 		this.sending.set(address, {id, cancel});
 		const payload = new Uint8Array(data.length + 4);
@@ -470,7 +471,7 @@ export class Matching {
 		this.queueTransmission(payload.byteLength, () => {
 			// AbortSendData stops waiting for the ACK, but the radio has
 			// already accepted this packet. A late ACK is matched by id.
-			if (this.running && this.members.has(address)) this.sendMessage(Event.Data, mac, payload);
+			if (this.running && this.members.has(address)) this.sendMessage(Event.Data, destination, payload);
 		});
 		return 0;
 	}

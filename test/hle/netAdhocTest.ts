@@ -1,5 +1,5 @@
 import {Emulator} from '../../src/emu/emulator';
-import {NetManager, type NetPacket} from '../../src/hle/manager/net';
+import {NetManager, type AdhocEndpoint, type NetPacket} from '../../src/hle/manager/net';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -59,6 +59,67 @@ describe('PSP Ad Hoc sockets', () => {
                     assert.equal(packet.sourcePort, port);
                     assert.equal(packet.payload.join(), String(index + 1));
                 }
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
+        it(`keeps the queued matching peer when the guest replaces its MAC buffer on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const peer = {mac: Uint8Array.of(2, 1, 2, 3, 4, 5), nickname: 'Host'};
+            let endpoint!: AdhocEndpoint;
+            const sent: {packet: NetPacket; destination: Uint8Array}[] = [];
+            NetManager.adhocFactory = local => {
+                endpoint = local;
+                return {
+                    scan: () => () => {}, watch: () => () => {},
+                    join() { local.peers([peer]); },
+                    send(packet, destination) {
+                        if (packet.type === 'Data') sent.push({packet, destination: destination.slice()});
+                    },
+                    close() {},
+                };
+            };
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {netManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                netManager.joinAdhocGroup('MATCH', undefined, false);
+                const thread = threadManager.create('Matching send', 0, 0x20, 0x2000);
+                assert.equal(thread.prepareStart(0, 0), 0);
+                const {memory, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                const destination = 0x08830000, data = destination + 8, handler = data + 8, port = 3658;
+                memory.writeInt32(handler, 0x03e00008); // jr $ra
+                memory.writeInt32(handler + 4, 0); // nop
+                memory.sw(thread.state.SP, handler);
+                assert.equal(matching(0x2A2A1E07, 0x4000), 0);
+                const id = matching(0xCA5EDA6F, 2, 2, port, 4096, 1000000, 1000000, 3, 100000);
+                assert.equal(id, 1);
+                assert.equal(matching(0x93EF3843, id, 32, 0x1000, 32, 0x1000, 0, 0), 0);
+                const deliver = (type: string) => endpoint.packet({type, port, mac: peer.mac, payload: new Uint8Array(0)});
+                deliver('Hello');
+                memory.writeUint8Array(destination, peer.mac);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Accept');
+                deliver('Complete');
+
+                memory.sw(data, 0x12345678);
+                assert.equal(matching(0xF79472D7, id, destination, 4, data), 0);
+                assert.equal(sent.length, 0);
+                memory.memset(destination, 0, 6);
+                memory.sw(data, 0);
+                clock.advanceMicroseconds(4000);
+                while (clock.runDue()) { }
+                assert.equal(sent.length, 1);
+                assert.equal(sent[0].destination.join(), peer.mac.join());
+                assert.equal(sent[0].packet.payload.subarray(4).join(), '120,86,52,18');
             } finally {
                 emulator.stop();
                 resume();
