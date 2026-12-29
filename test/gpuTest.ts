@@ -3311,6 +3311,36 @@ describe('gpu', () => {
         assert.equal(clip(bounds)?.indices.join(','), clip()?.indices.join(','));
     });
 
+    it('filters a triangle strip in one pass and keeps the clipped indices across draws', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.CLIPENABLE] = 1;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state), matrix = mat4.create();
+        const mesh = Float32Array.of(0,0,0, 0,0.5,0, 1.5,0,0, 1.5,0.25,0, 1.5,0.5,0, 0,0,0, 0,-0.5,0);
+        const input = new Uint8Array(mesh.buffer);
+        let indexReads = 0;
+        const indices = new Proxy(Uint32Array.of(0,1,2,3,4,5,6), {
+            get(target, property) {
+                if (typeof property === 'string' && /^\d+$/.test(property)) indexReads++;
+                return Reflect.get(target, property, target);
+            },
+        });
+        const clip = () => clipPrimitives(state, matrix, format, input, PrimitiveType.TriangleStrip, indices);
+        const first = clip();
+        const expected = '0,1,2,2,1,3,4,3,5,4,5,6';
+        assert.equal(first?.primitive, PrimitiveType.Triangles);
+        assert.equal(first?.indices.join(), expected);
+        assert.equal(indexReads, 5 * 3 + 4 * 3);
+
+        mesh[0] = mesh[3] = 1.5;
+        assert.equal(clip()?.indices.join(), '4,3,5,4,5,6');
+        assert.equal(first?.indices.join(), expected);
+    });
+
     it('classifies clamped triangles well outside clip planes without setting up a precise transform', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;

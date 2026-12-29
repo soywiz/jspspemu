@@ -10,6 +10,8 @@ const visitedInside = 128;
 
 const clipRegisters = [Op.CLIPENABLE, Op.VIEWPORTX1, Op.VIEWPORTY1, Op.VIEWPORTZ1, Op.VIEWPORTX2, Op.VIEWPORTY2, Op.VIEWPORTZ2];
 const verticesPerBox = 32;
+const maxRetainedClipIndices = 16 * 1024;
+let clipIndexScratch = new Uint32Array(512);
 
 interface ClipCacheEntry {
     vertexType: number;
@@ -276,24 +278,45 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         return !(common & (visitedInside - 1)) && !(combined & outOfRange);
     };
 
-    let surviving = 0;
-    for (let start = 0; start + group <= indices.length; start += step) surviving += Number(survives(start));
-    const count = Math.max(0, Math.floor((indices.length - group) / step) + 1);
-    if (surviving === count) return crossesNear ? {indices, primitive, crossesNear} : undefined;
-    const clipped = new Uint32Array(surviving * group);
-    let offset = 0;
-    for (let start = 0; start + group <= indices.length; start += step) {
-        if (!survives(start)) continue;
-        if (strip && (start & 1)) {
-            clipped[offset++] = indices[start + 1];
-            clipped[offset++] = indices[start];
-            clipped[offset++] = indices[start + 2];
+    let rejected = 0;
+    while (rejected + group <= indices.length && survives(rejected)) rejected += step;
+    if (rejected + group > indices.length) return crossesNear ? {indices, primitive, crossesNear} : undefined;
+
+    // Every primitive before the first rejection survived. Keep space for
+    // the rest so a second visibility pass is unnecessary.
+    const capacity = Math.floor((indices.length - group) / step) * group;
+    let clipped = clipIndexScratch;
+    if (capacity > clipped.length) {
+        if (capacity <= maxRetainedClipIndices) {
+            clipped = clipIndexScratch = new Uint32Array(2 ** Math.ceil(Math.log2(capacity)));
         } else {
-            clipped[offset++] = indices[fan ? 0 : start];
-            for (let index = 1; index < group; index++) clipped[offset++] = indices[start + index];
+            clipped = new Uint32Array(capacity);
         }
     }
-    return {indices: clipped, primitive: strip || fan ? PrimitiveType.Triangles : lineStrip ? PrimitiveType.Lines : primitive, crossesNear};
+    const write = (start: number, offset: number) => {
+        if (strip && (start & 1)) {
+            clipped[offset] = indices[start + 1];
+            clipped[offset + 1] = indices[start];
+            clipped[offset + 2] = indices[start + 2];
+        } else {
+            clipped[offset] = indices[fan ? 0 : start];
+            for (let index = 1; index < group; index++) clipped[offset + index] = indices[start + index];
+        }
+    };
+    let offset = 0;
+    if (step === group) {
+        clipped.set(indices.subarray(0, rejected));
+        offset = rejected;
+    } else {
+        for (let start = 0; start < rejected; start += step, offset += group) write(start, offset);
+    }
+    for (let start = rejected + step; start + group <= indices.length; start += step) {
+        if (!survives(start)) continue;
+        write(start, offset);
+        offset += group;
+    }
+    // The clipping cache can hold the output across later batches.
+    return {indices: clipped.slice(0, offset), primitive: strip || fan ? PrimitiveType.Triangles : lineStrip ? PrimitiveType.Lines : primitive, crossesNear};
 }
 
 interface ClipVertex {
