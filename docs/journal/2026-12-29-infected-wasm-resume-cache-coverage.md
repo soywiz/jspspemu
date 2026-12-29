@@ -24,7 +24,7 @@ The first launch with the change retained 175 additional regions with 680 additi
 
 The storage regression initially found three retained batches where five were expected. It passes with the change and verifies that repeating the same capture does not grow the profile. It also checks that a batch containing different words at an existing address is retained for validation at restore.
 
-The production web build, 1,463 unit tests, and 14 local server tests passed. A separate two-launch check of that bundle persisted 108 batches, read them back from storage, and reduced the distinct PCs sent through region preparation from 238 to one. Each run presented 119 images with zero generated JavaScript regions. The full integration suite was also running during that check, so its frame timings are excluded from the table.
+The production web build, 1,463 unit tests, 14 local server tests and all 825 Wasm integration cases passed. A separate two-launch check of that bundle persisted 108 batches, read them back from storage, and reduced the distinct PCs sent through region preparation from 238 to one. Each run presented 119 images with zero generated JavaScript regions. The full integration suite was also running during that check, so its frame timings are excluded from the table.
 
 After closing the tutorial card, the opening combat sample advanced 90 guest vblanks and displayed 89 images in 1.493 seconds (59.6 FPS), with an 18.1 ms 95th-percentile vblank interval. The test exercised movement and both weapons with active enemies.
 
