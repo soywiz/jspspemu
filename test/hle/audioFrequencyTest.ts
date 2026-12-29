@@ -274,6 +274,104 @@ describe('PSP audio driver reexports', () => {
     }
 });
 
+describe('PSP panned audio output pacing', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`delays only panned blocking output on channels 5 and 6 on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('panned PCM', 0, 0x20, 0x2000);
+                const control = threadManager.create('audio control', 0, 0x20, 0x2000);
+                thread.id = threadManager.threadUids.allocate(thread);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                let controlFixture = syscallFixture(backend === 'interpreter', context, control.state);
+                const driver = (nid: number, ...args: number[]) => controlFixture.call('sceAudio_driver', nid, ...args);
+                const audio = (nid: number, ...args: number[]) => fixture.call('sceAudio', nid, ...args);
+                const panned = 0x13F592BC;
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+                for (const channel of [4, 5, 6, 7]) assert.equal(audio(0x5EC81C55, channel, 256, 0), channel);
+                assert.equal(audio(panned, 5, 0x8000, 0x8000, 0), 256);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(driver(0xFF298CE7, -1), 0);
+                assert.ok(!fixture.modules.getByName('sceAudio').getByNid(0xFF298CE7));
+
+                for (const channel of [4, 7]) {
+                    assert.equal(audio(panned, channel, 0x8000, 0x8000, 0), 256);
+                    assert.equal(thread.waitingPromise, null);
+                }
+                assert.equal(audio(0x136CAF51, 5, 0x8000, 0), 256);
+                assert.equal(audio(0xE2D56B2D, 6, 0x8000, 0x8000, 0), 256);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(audio(panned, 6, 0x10000, 0x8000, 0), SceKernelErrors.ERROR_AUDIO_INVALID_VOLUME);
+                assert.equal(thread.waitingPromise, null);
+
+                audio(panned, 5, 0x8000, 0x8000, 0);
+                assert.ok(thread.waitingPromise);
+                advance(3000);
+                assert.ok(thread.waitingPromise);
+                advance(10);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 256);
+
+                audio(panned, 5, 0x8000, 0x8000, 0);
+                assert.ok(thread.waitingPromise);
+                assert.equal(controlFixture.call('ThreadManForUser', 0x2C34E053, thread.id), 0);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 256);
+
+                const samples = 0x08830000;
+                memory.sh(samples, -1234);
+                let accepted = 0;
+                emulator.audio.onPlayDataAsync.add((_id, _channels, pcm) => {
+                    assert.equal(pcm[0], -1234);
+                    accepted++;
+                    return Promise.resolve(0);
+                });
+                assert.equal(audio(0x8C1009B2, 6, 0x8000, samples), 256);
+                fixture.call('sceAudio_driver', 0xB7CCF1D7, 6, 0x8000, 0x8000, samples);
+                assert.equal(accepted, 1);
+                assert.ok(thread.waitingPromise);
+                advance(4400);
+                assert.equal(accepted, 2);
+                assert.ok(thread.waitingPromise);
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                advance(3010);
+                assert.equal(thread.state.V0, 256);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                controlFixture = syscallFixture(backend === 'interpreter', context, control.state);
+                assert.ok(thread.waitingPromise);
+                advance(3010);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 256);
+
+                advance(8000);
+                assert.equal(driver(0xFF298CE7, 0), 0);
+                assert.equal(audio(panned, 6, 0x8000, 0x8000, 0), 256);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(driver(0xFF298CE7, 1), 0);
+                assert.equal(driver(0x22E4FB37), 0);
+                assert.equal(audio(0x5EC81C55, 5, 256, 0), 5);
+                assert.equal(audio(panned, 5, 0x8000, 0x8000, 0), 256);
+                assert.equal(thread.waitingPromise, null);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
+
 describe('PSP Vaudio automatic level control', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
         it(`normalizes accepted Vaudio PCM through both firmware libraries on the ${backend}`, () => {

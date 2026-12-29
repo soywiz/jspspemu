@@ -742,6 +742,7 @@ export class WaitingThreadInfo<T> {
     // Internal syscall work can be cancelled on thread teardown, but a guest
     // sceKernelReleaseWaitThread must leave its result and timer intact.
     internal?: boolean;
+    resultOnRelease?: T;
     asInternal() {
         this.internal = true;
         return this;

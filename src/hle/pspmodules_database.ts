@@ -26,7 +26,8 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x4A7F9E9D": "sceAudioEnd",
         "0x80F1F7E0": "sceAudioInit",
         "0x927AC32B": "sceAudioSetVolumeOffset",
-        "0xF86DFDD6": "sceAudioSetVolumeOffset"
+        "0xF86DFDD6": "sceAudioSetVolumeOffset",
+        "0xFF298CE7": "sceAudio_driver_FF298CE7"
     },
     "sceAudio": {
         "0x01562BA3": "sceAudioOutput2Reserve",

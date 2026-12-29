@@ -49,6 +49,7 @@ sceAudio_driver	0x4A7F9E9D	Partial local behavior	The 6.60 driver NID shares the
 sceAudio_driver	0x80F1F7E0	Partial local behavior	The legacy driver NID initializes ordinary PCM and SRC again and clears software mixer state. PSP DMA, codec registers and hardware bring-up failure paths remain unverified.
 sceAudio_driver	0x927AC32B	Partial local behavior	The older driver import applies the firmware's signed PCM mixer shift and saturation on queued ordinary channels. The analog codec offset and clipping across overlapping channels remain unverified.
 sceAudio_driver	0xF86DFDD6	Partial local behavior	The 6.60 driver import shares the older NID's PCM mixer shift. The analog codec offset and clipping across overlapping channels remain unverified.
+sceAudio_driver	0xFF298CE7	Verified local behavior	A nonzero argument enables the firmware's three-millisecond delay after panned blocking output on channels 5 and 6. Zero and audio reinitialization disable it. Guest clock checks cover both wait phases and explicit wait release.
 sceCcc	0x67BF0D19	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
 sceCcc	0x76E33E9C	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
 sceCcc	0x90521AC5	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.

@@ -295,8 +295,10 @@ export class Thread {
         return previous;
     }
 
-    delayThread(microseconds: number, callbacks: AcceptCallbacks) {
-        return this.scheduleDelay('sceKernelDelayThread', microseconds, callbacks, 0);
+    delayThread(microseconds: number, callbacks: AcceptCallbacks, result?: number) {
+        const wait = this.scheduleDelay('sceKernelDelayThread', microseconds, callbacks, result ?? 0);
+        if (result !== undefined) wait.resultOnRelease = result;
+        return wait;
     }
 
     delay(microseconds: number, callbacks: AcceptCallbacks): WaitingThreadInfo<number>;
@@ -418,9 +420,10 @@ export class Thread {
 
     releaseWait() {
         const promise = this.waitingPromise;
-        if (!promise || !this.info || this.info.internal) return false;
-        this.info.cancel?.();
-        this.completeWait(promise, SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
+        const info = this.info;
+        if (!promise || !info || info.internal) return false;
+        info.cancel?.();
+        this.completeWait(promise, info.resultOnRelease ?? SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
         return true;
     }
 

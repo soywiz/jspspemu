@@ -22,13 +22,15 @@ export class sceAudio {
 		channel.channel = null;
 	});
 	private static readonly finishOutput = registerStateCallback('audio.finishOutput', (
-		{module, channel, leftVolume, rightVolume, buffer, thread, promise, resolve}: {module: sceAudio, channel: Channel,
+		{module, channel, leftVolume, rightVolume, buffer, thread, promise, resolve, paced}: {module: sceAudio, channel: Channel,
 			leftVolume: number, rightVolume: number, buffer: Stream | null, thread: Thread, promise: PromiseFast<number>,
-			resolve: (value: number) => void},
+			resolve: (value: number) => void, paced?: boolean},
 	) => {
 		channel.waiting = false;
 		const result = module.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
-		thread.completeWait(promise, result);
+		const completion = module.finishPcmOutput(thread, result, paced);
+		if (typeof completion === 'number') thread.completeWait(promise, completion);
+		else thread.suspendUntilDone(completion);
 		resolve(result);
 	});
 	private static readonly finishInput = registerStateCallback('audio.finishInput', (
@@ -62,6 +64,7 @@ export class sceAudio {
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
 	private pcmMixerShift = 8;
+	private pannedOutputPacing = false;
 	private inputInitialized = false;
 	private inputSamples = 0;
 	private inputCapture: PromiseFast<number> | null = null;
@@ -104,6 +107,7 @@ export class sceAudio {
 		if (running) {
 			audio.outputFrequency = 44100;
 			this.pcmMixerShift = 8;
+			this.pannedOutputPacing = false;
 			audio.driverStopped = false;
 		}
 		return 0;
@@ -165,6 +169,11 @@ export class sceAudio {
 	setPcmMixerVolumeOffset(offset: number) {
 		// The firmware adds eight and uses the low five bits as an arithmetic shift.
 		this.pcmMixerShift = (offset + 8) & 31;
+		return 0;
+	}
+
+	setPannedOutputPacing(enabled: boolean) {
+		this.pannedOutputPacing = enabled;
 		return 0;
 	}
 
@@ -350,16 +359,26 @@ export class sceAudio {
 		return count;
 	}
 
+	private finishPcmOutput(thread: Thread, result: number, paced?: boolean) {
+		if (!paced || !this.pannedOutputPacing || thread.state.insideInterrupt ||
+			!thread.manager.dispatchEnabled || !thread.state.IC) return result;
+		// Firmware ignores the delay's result and returns the completed audio result.
+		return thread.delayThread(3000, AcceptCallbacks.NO, result);
+	}
+
 	private outputPcm(channelId: number, leftVolume: number, rightVolume: number, buffer: Stream | null,
-		thread: Thread, blocking: boolean) {
+		thread: Thread, blocking: boolean, paced = false) {
 		if (leftVolume > 0xFFFF || rightVolume > 0xFFFF) return SceKernelErrors.ERROR_AUDIO_INVALID_VOLUME;
 		if (!this.isValidChannel(channelId)) return SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL;
 		const channel = this.getChannelById(channelId);
-		if (!channel.allocated) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
+		if (!channel.allocated) return this.finishPcmOutput(thread, SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT, paced);
 		const clock = thread.manager.clock;
 		const delay = channel.bufferEnd - clock.microseconds;
-		if (delay <= 0 && !channel.waiting) return this.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
-		if (!blocking || channel.waiting) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
+		if (delay <= 0 && !channel.waiting) {
+			const result = this.queuePcm(channel, leftVolume, rightVolume, buffer, thread);
+			return this.finishPcmOutput(thread, result, paced);
+		}
+		if (!blocking || channel.waiting) return this.finishPcmOutput(thread, SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY, paced);
 		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 		// A drain submitted before the first mixer interrupt can hand off that block immediately.
@@ -369,7 +388,7 @@ export class sceAudio {
 		channel.waiting = true;
 		let resolve!: (value: number) => void;
 		const promise = new PromiseFast<number>(finish => { resolve = finish; });
-		const cancel = clock.schedule(wait, sceAudio.finishOutput({module: this, channel, leftVolume, rightVolume, buffer, thread, promise, resolve}));
+		const cancel = clock.schedule(wait, sceAudio.finishOutput({module: this, channel, leftVolume, rightVolume, buffer, thread, promise, resolve, paced}));
 		return new WaitingThreadInfo('sceAudioOutputBlocking', channel, promise, AcceptCallbacks.NO, Compensate.NO,
 			cancelAudioWait({cancel, channel}));
 	}
@@ -378,7 +397,7 @@ export class sceAudio {
 	@U32 sceAudioOutputPannedBlocking(@I32 channelId: number, @I32 leftVolume: number, @I32 rightVolume: number,
 		@PTR buffer: Stream | null, @THREAD thread: Thread) {
 		if (leftVolume < 0 || rightVolume < 0) return SceKernelErrors.ERROR_AUDIO_INVALID_VOLUME;
-		return this.outputPcm(channelId, leftVolume, rightVolume, buffer, thread, true);
+		return this.outputPcm(channelId, leftVolume, rightVolume, buffer, thread, true, channelId === 5 || channelId === 6);
 	}
 
 	@nativeFunction(0x136CAF51, 150)
@@ -534,6 +553,9 @@ export class sceAudio_driver {
 	@I32 sceAudioSetVolumeOffset(@I32 offset: number) {
 		return this.audio.setPcmMixerVolumeOffset(offset);
 	}
+
+	@nativeFunction(0xFF298CE7, 660)
+	@I32 sceAudio_driver_FF298CE7(@I32 enabled: number) { return this.audio.setPannedOutputPacing(enabled !== 0); }
 }
 
 export class sceUsbMic {
