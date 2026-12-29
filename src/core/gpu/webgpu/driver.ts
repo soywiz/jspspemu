@@ -75,10 +75,12 @@ interface RasterizedPrimitiveBatch {
 
 // WebGPU has no triangle fan and uses the first vertex for flat attributes.
 // Expand connected primitives and rotate triangles without changing winding.
-export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat: boolean) {
+// A caller that supplies scratch consumes the returned indices before the next conversion.
+export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat: boolean, scratch?: Uint32Array) {
     if (type === PrimitiveType.LineStrip || (type === PrimitiveType.Lines && flat)) {
         const step = type === PrimitiveType.LineStrip ? 1 : 2;
-        const result = new Uint32Array(Math.max(0, Math.floor((indices.length + step - 2) / step)) * 2);
+        const length = Math.max(0, Math.floor((indices.length + step - 2) / step)) * 2;
+        const result = scratch && scratch.length >= length ? scratch.subarray(0, length) : new Uint32Array(length);
         for (let i = 0, j = 0; i + 1 < indices.length; i += step) {
             result[j++] = indices[i + Number(flat)];
             result[j++] = indices[i + Number(!flat)];
@@ -87,19 +89,21 @@ export function primitiveIndices(type: PrimitiveType, indices: Uint32Array, flat
     }
     if (type !== PrimitiveType.TriangleFan && type !== PrimitiveType.TriangleStrip &&
         !(flat && type === PrimitiveType.Triangles)) return indices;
-    const count = type === PrimitiveType.Triangles ? Math.floor(indices.length / 3) : Math.max(0,indices.length - 2);
-    const result = new Uint32Array(count * 3);
+    const strip = type === PrimitiveType.TriangleStrip, fan = type === PrimitiveType.TriangleFan;
+    const step = strip || fan ? 1 : 3;
+    const count = step === 3 ? Math.floor(indices.length / 3) : Math.max(0, indices.length - 2);
+    const length = count * 3;
+    const result = scratch && scratch.length >= length ? scratch.subarray(0, length) : new Uint32Array(length);
     let start = 0;
-    for (let i = 0; i < count; i++) {
-        writeTriangleIndices(result, start, indices, type, 0, i);
+    for (let i = 0; i + 2 < indices.length; i += step) {
+        const a = indices[fan ? 0 : i], b = indices[i + 1], c = indices[i + 2];
         // Strip connectors affect winding but produce no pixels. Skip their draws and framebuffer copies.
-        if (result[start] === result[start + 1] || result[start + 1] === result[start + 2] || result[start] === result[start + 2]) continue;
-        if (flat) {
-            const last = result[start + 2];
-            result[start + 2] = result[start + 1];
-            result[start + 1] = result[start];
-            result[start] = last;
-        }
+        if (a === b || b === c || a === c) continue;
+        const reversed = strip && (i & 1);
+        const first = reversed ? b : a, second = reversed ? a : b;
+        result[start] = flat ? c : first;
+        result[start + 1] = flat ? first : second;
+        result[start + 2] = flat ? second : c;
         start += 3;
     }
     return start === result.length ? result : result.subarray(0, start);
@@ -406,6 +410,7 @@ export class WebGpuPspDrawDriver {
     private readonly carriedTexcoord = new Float32Array(2);
     private readonly morphVertices = new MorphVertexBuffer();
     private readonly clipCache = new GeClipCache();
+    private readonly primitiveIndexScratch = new Uint32Array(16 * 1024);
     private readonly lastTransferNormal = new Float32Array(3);
     private readonly lastTransferTexcoord = new Float32Array(2);
     private lastTransfer: BatchesTransfer | null = null;
@@ -1297,7 +1302,8 @@ export class WebGpuPspDrawDriver {
         const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
-        const elements = pullStrip ? merged?.joined ?? drawIndices : primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat);
+        const elements = pullStrip ? merged?.joined ?? drawIndices :
+            primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat, this.primitiveIndexScratch);
         // A hardware line is just one host sample wide at any resolution.
         // Keep the GE rasterizer for through lines and exact pixel coverage.
         const expandLines = line && mesh && this.frame.ratio > 1 && !this.preciseBlending && !state.clearing;

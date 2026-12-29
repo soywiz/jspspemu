@@ -8933,6 +8933,25 @@ describe('gpu', () => {
         assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, indices, true).join(), '2,0,1,5,3,4,6,5,4');
     });
 
+    it('reuses index storage for converted strips and lines that fit in it', () => {
+        const indices = Uint32Array.of(0, 1, 2, 2, 3, 3, 3, 4, 5, 6);
+        const scratch = new Uint32Array(24);
+        const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, true, scratch);
+        assert.equal(triangles.buffer, scratch.buffer);
+        assert.equal(triangles.join(), '2,0,1,5,3,4,6,5,4');
+
+        const line = primitiveIndices(PrimitiveType.LineStrip, Uint32Array.of(5, 8, 3), true, scratch);
+        assert.equal(line.buffer, scratch.buffer);
+        assert.equal(line.join(), '8,5,3,8');
+
+        const small = Uint32Array.of(99);
+        const large = primitiveIndices(PrimitiveType.TriangleStrip, indices, false, small);
+        assert.ok(large.buffer !== small.buffer);
+        assert.equal(large.join(), '0,1,2,3,4,5,5,4,6');
+        assert.equal(small[0], 99);
+        assert.equal(primitiveIndices(PrimitiveType.Triangles, indices, false, scratch), indices);
+    });
+
     it('decodes the two TMAP mode bits and treats mode 3 as direct UVs', () => {
         const state = new GpuState();
         const modes = [TextureMapMode.GU_TEXTURE_COORDS, TextureMapMode.GU_TEXTURE_MATRIX,
