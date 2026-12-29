@@ -2,6 +2,7 @@ import * as nodeCrypto from 'node:crypto';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
 import {discoverSharedGames, receiveSharedGame, sendSharedGame, type SharedGameListing} from '../../src/emu/game_sharing';
+import {Psf} from '../../src/format/psf';
 import {mac2string} from '../../src/global/utils';
 import {NetManager, type AdhocEndpoint, type AdhocFactory, type AdhocNetwork, type GameSharingRoom} from '../../src/hle/manager/net';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -479,11 +480,23 @@ describe('PSP Game Sharing utility', () => {
 
                 const address = 0x08830000, payloadAddress = address + 0x100, pathAddress = address + 0x200;
                 const payload = Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 2, 3, 4, 5, 6, 7, 8);
+                const title = 'Shared demo';
+                const sfo = new Uint8Array(Psf.encode({TITLE: {value: title}}));
+                const dataOffset = 0x28 + sfo.byteLength;
+                const pbp = new Uint8Array(dataOffset + payload.byteLength);
+                const header = new DataView(pbp.buffer);
+                header.setUint32(0, 0x50425000, true);
+                header.setUint32(4, 0x10000, true);
+                header.setUint32(8, 0x28, true);
+                for (let offset = 12; offset < 36; offset += 4) header.setUint32(offset, dataOffset, true);
+                header.setUint32(36, pbp.byteLength, true);
+                pbp.set(sfo, 0x28);
+                pbp.set(payload, dataOffset);
                 const stick = new MemoryVfs();
                 fileManager.mount('ms0', stick);
-                await stick.writeAllAsync('/SHARE.ELF', payload.buffer);
+                await stick.writeAllAsync('/SHARE.PBP', pbp.buffer);
                 memory.getPointerU8Array(payloadAddress, payload.length).set(payload);
-                memory.getPointerStream(pathAddress, 0x40)!.writeStringz('ms0:/SHARE.ELF');
+                memory.getPointerStream(pathAddress, 0x40)!.writeStringz('ms0:/SHARE.PBP');
                 const params = memory.getPointerStream(address, 0x6c)!;
                 params.writeUInt32(0x64);
                 params.sliceFrom(0x38).writeStringz('TESTPSP');
@@ -510,19 +523,19 @@ describe('PSP Game Sharing utility', () => {
                     threadManager.clock.advanceMicroseconds(50000);
                     assert.equal(status(), 0);
                 };
-                for (const type of [2, 1]) {
+                for (const [type, advertisedTitle, expected] of [[2, 'TESTPSP', payload], [1, title, pbp]] as const) {
                     params.sliceFrom(0x58).writeUInt32(type);
                     let deliveries = 0;
                     begin();
                     assert.equal(utility(0x0251B134, address), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
                     assert.equal(update(), 0);
                     assert.equal(update(), 0);
-                    const listing = await findShare(factory, AbortSignal.timeout(2000), 'TESTPSP');
+                    const listing = await findShare(factory, AbortSignal.timeout(2000), advertisedTitle);
                     assert.ok(messages[messages.length - 1].includes('Waiting for a Game Sharing request'));
                     const received = receiveSharedGame(factory, listing, 'Receiver', receiver.signal, async (name, data) => {
                         assert.equal(name, 'TESTPSP');
                         assert.equal(status(), 2);
-                        assert.equal(new Uint8Array(data).join(), payload.join());
+                        assert.equal(new Uint8Array(data).join(), expected.join());
                         deliveries++;
                         return true;
                     });

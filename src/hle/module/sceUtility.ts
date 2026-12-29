@@ -1,7 +1,7 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 
 import {AcceptCallbacks, mac2string} from "../../global/utils";
-import {Stream} from "../../global/stream";
+import {MemoryAsyncStream, Stream} from "../../global/stream";
 import {
     Int32,
     Struct,
@@ -13,7 +13,8 @@ import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} fr
 import {PspCtrlButtons} from "../../core/controller";
 import {Memory} from "../../core/memory";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult, type SystemProgressRow} from "../../emu/context";
-import {gameSharingMaxBytes, sendSharedGame} from "../../emu/game_sharing";
+import {gameSharingMaxBytes, sendSharedGame, sharedGameExtension} from "../../emu/game_sharing";
+import {readGameInfo} from "../../format/game_info";
 import {Psf} from "../../format/psf";
 import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanAuthCredentialSize, wlanAuthOptionMax,
     wlanProxyCredentialSize, type WlanAuthCredential, type WlanAuthOption, type WlanIpv4Settings, type WlanProfile} from "../config";
@@ -931,9 +932,12 @@ export class sceUtility {
             if (!data || transfer.signal.aborted) return finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
             showWaiting();
             const {gameTitle, config, netManager} = this.context;
+            const fallbackTitle = gameTitle === 'unknown' ? dialog.name : gameTitle;
+            const payloadInfo = sharedGameExtension(data) === 'pbp'
+                ? await readGameInfo(new MemoryAsyncStream(data)).catch(() => undefined) : undefined;
             // The game uses the PSP station address, distinct from the transfer endpoint.
             const legacyHostMac = dialog.pointer.length === legacyGameSharingRequestSize ? netManager?.mac : undefined;
-            const sent = await sendSharedGame(factory, {name: dialog.name, title: gameTitle === 'unknown' ? dialog.name : gameTitle,
+            const sent = await sendSharedGame(factory, {name: dialog.name, title: payloadInfo?.title ?? fallbackTitle,
                 player: config.nickname, data, limit: dialog.recipients, room, legacyHostMac}, transfer.signal, async (peer, signal) => {
                 if (!showSystemMessage || signal.aborted) return false;
                 closeWaiting();
