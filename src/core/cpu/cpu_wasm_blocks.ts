@@ -92,6 +92,8 @@ const vectorSignBit = simdConstant(0x80000000);
 const vectorExponent = simdConstant(0x7f800000);
 const vectorNaN = simdConstant(0x7f800001);
 const vectorMinNormal = simdConstant(0x00800000);
+const isContiguousQuad = (lanes: readonly number[]) =>
+    lanes.length === VectorSize.Quad && lanes.every((lane, i) => lane === lanes[0] + i);
 const butterflyLanes = [1, 2].map(distance => ({
     signs: simd(Simd.Const, ...Array.from({length: 16}, (_, byte) =>
         (byte & 3) === 3 && ((byte >>> 2) & distance) ? 128 : 0)),
@@ -232,6 +234,7 @@ const vectors = {
     vsrt3: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, true, false),
     vsrt4: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, true, true),
     vmmul: (s, i) => s.vfpuMatrixMultiply(i.VD, i.VS, i.VT, i.ONE_TWO),
+    vsgn: (s, i) => s.vfpuSignum(i.VD, i.VS, i.ONE_TWO),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
@@ -358,7 +361,7 @@ class BlockEmitter {
     private readVector(lanes: readonly number[]) {
         const offsets = this.offsets;
         const first = lanes[0];
-        if (lanes.length === 4 && lanes.every((lane, i) => lane === first + i)) {
+        if (isContiguousQuad(lanes)) {
             return [...constant(0), ...simd(Simd.Load, 2, ...offsets[vfpuBase + first])];
         }
         let code = [...constant(0), ...simd(Simd.Load32Zero, 2, ...offsets[vfpuBase + first])];
@@ -371,7 +374,7 @@ class BlockEmitter {
     private writeVector(lanes: readonly number[]) {
         const offsets = this.offsets;
         const first = lanes[0];
-        if (lanes.length === 4 && lanes.every((lane, i) => lane === first + i)) {
+        if (isContiguousQuad(lanes)) {
             return [...constant(0), ...get(vectorResult), ...simd(Simd.Store, 2, ...offsets[vfpuBase + first])];
         }
         return lanes.flatMap((reg, lane) => [
@@ -904,6 +907,48 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
+    private vectorSignum(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const input = getVectorRegs(VS, size), output = getVectorRegs(VD, size);
+        const one = 0x3f800000, exponent = 0x7f800000;
+        // A single SIMD store is cheaper than scattering four sign bits.
+        if (this.simdEnabled && isContiguousQuad(output) && source === 0xe4 && target === 0xe4 && destination === 0) {
+            return [
+                ...this.readVector(input), Op.LocalTee, vectorSource,
+                ...vectorSignBit, ...simd(Simd.And), ...simdConstant(one), ...simd(Simd.Or),
+                ...get(vectorSource), ...vectorExponent, ...simd(Simd.And), ...vectorZero, ...simd(Simd.Ne32),
+                ...simd(Simd.And), ...put(vectorResult), ...this.writeVector(output),
+            ];
+        }
+
+        const code: number[] = [];
+        const maskedLanes = destination >>> 8;
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            code.push(Op.Const, 0);
+            const bits = this.vectorLaneBits(input, source, lane);
+            if (!bits) {
+                code.push(...constant(0));
+                continue;
+            }
+            if (target & (0x100 << lane)) {
+                // VSGN forces T to zero or its extended constant, three.
+                // Preserve the NaN sign from S when subtracting the constant.
+                const three = constant(target & (0x10000 << lane) ? 0xc0400000 : 0x40400000);
+                code.push(...this.floatFromVectorBits(bits, true), ...three, Op.F32ReinterpretI32,
+                    Op.F32Sub, Op.I32ReinterpretF32, ...get(2),
+                    ...get(2), ...constant(0x7fffffff), Op.And, ...constant(exponent), Op.LeU, Op.Select);
+            } else {
+                code.push(...bits);
+            }
+            const clampNegative = ((destination >>> (lane * 2)) & 3) === 1;
+            code.push(Op.LocalTee, 2, ...signBit, Op.And, ...constant(one), Op.Or, ...constant(0),
+                ...get(2), ...constant(clampNegative ? 0xff800000 : exponent), Op.And,
+                ...(clampNegative ? [Op.Const, 0, Op.GtS] : []), Op.Select);
+        }
+        return this.storeVector(code, output, maskedLanes);
+    }
+
     private vectorLaneBits(registers: readonly number[], prefix: number, lane: number, missingIsZero = false) {
         const index = (prefix >>> (2 * lane)) & 3;
         const absolute = (prefix >>> (8 + lane)) & 1;
@@ -1274,13 +1319,14 @@ class BlockEmitter {
     private prefixedVector(prefixes: DecodedInstruction[], op: DecodedInstruction, prefixesClear?: boolean) {
         const name = op.type.name;
         const sign = name === 'vneg' || name === 'vabs';
+        const signum = name === 'vsgn';
         const arithmetic = vectorArithmetic.has(name);
         const minMax = name === 'vmin' || name === 'vmax';
         const setCompare = vectorSetComparisons.has(name);
         const compare = name === 'vcmp';
         const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', convert = vectorConversions.has(name), initialize = vectorInitializers.has(name);
-        const readsLaneBits = sign || arithmetic || minMax || setCompare || sum || move || convert;
+        const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert;
         if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1290,7 +1336,7 @@ class BlockEmitter {
             else d = bits & 0xfff;
         }
         if (!compare && !initialize &&
-            ((!arithmetic && !setCompare && !sum && !convert && (d & 0x55)) || (d && !readsLaneBits))) return;
+            ((!arithmetic && !setCompare && !sum && !convert && !signum && (d & 0x55)) || (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1307,7 +1353,8 @@ class BlockEmitter {
         const consumerFallback = compare ? transfer(Transfer.Compare, op.PC, constant(op.instruction.IDATA)) : call(op);
         const fallback = [...prefixes.flatMap(call), ...consumerFallback];
         const fast = initialize ? this.vectorInitialize(op, s, d) :
-            compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
+            compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) :
+            signum ? this.vectorSignum(op, s, t, d) : minMax ? this.vectorMinMax(op, s, t, d) :
             setCompare ? this.vectorSetCompare(op, s, t, d) : sum ? this.vectorSum(op, fallback, s, t, d) :
             move ? this.vectorMove(op, s, d) : convert ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
@@ -1691,6 +1738,7 @@ class BlockEmitter {
                 fast = this.vectorButterfly(di, wide);
             } else if (vectorInitializers.has(op)) fast = this.vectorInitialize(di);
             else if (vectorConversions.has(op)) fast = this.vectorConvert(di);
+            else if (op === 'vsgn') fast = this.vectorSignum(di);
             else if (op === 'vi2s' || op === 'vi2us') fast = this.packShorts(di);
             else if (!this.shared) return fallback;
             else switch (op) {
@@ -1949,7 +1997,7 @@ class BlockEmitter {
                 const op = branch ? instructions[end + 1] : next;
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && (this.shared || op.type.name === 'vdiv' ||
+                const sequence = op && (this.shared || op.type.name === 'vdiv' || op.type.name === 'vsgn' ||
                     vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) || vectorConversions.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
@@ -1992,7 +2040,7 @@ class BlockEmitter {
                     break;
                 case 'vmov': case 'vzero': case 'vone': case 'vidt': case 'viim': case 'vfim': case 'vcst':
                 case 'vcmovt': case 'vcmovf':
-                case 'vabs': case 'vneg': case 'vsat0': case 'vsat1': case 'vocp':
+                case 'vabs': case 'vneg': case 'vsgn': case 'vsat0': case 'vsat1': case 'vocp':
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':

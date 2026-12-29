@@ -2227,6 +2227,63 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    for (const simd of supportsWasmSimd() ? [false, true] : [false]) {
+        it(`compiles VFPU signum with prefixes and overlapping lanes using ${simd ? 'SIMD' : 'scalar Wasm'}`, async () => {
+            const sequences = [
+                [0x03e00008, 0xd04a80a0], // vsgn.q R000, C000 in the return delay slot
+                [0xdc06001b, 0xdd0405e4, 0xde000209, 0xd04a8080, 0x03e00008, 0], // swizzle, +/-3 and D masks
+                [0xdc000023, 0xdd0003e4, 0xd04a0080, 0x03e00008, 0], // vsgn.p with an invalid source lane
+                [0xd04a8001, 0x03e00008, 0], // vsgn.t with inherited prefixes
+                [0xd04a0060, 0x03e00008, 0], // vsgn.s with a distinct output lane
+            ];
+            const {state, memory} = setup([]);
+            state.config.backend = 'wasm';
+            state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler({...settings, simd}).compile(regions);
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const addresses = sequences.map((words, index) => {
+                const pc = entry + index * 32;
+                words.forEach((word, i) => memory.sw(pc + i * 4, word));
+                state.icache.prepareWasmRegion(pc, blocks);
+                return pc;
+            });
+            await blocks.flush();
+            let hostCalls = 0;
+            const signum = state.vfpuSignum.bind(state);
+            state.vfpuSignum = (...args) => { hostCalls++; signum(...args); };
+            const inputs = [
+                [0x80000000, 0x00000000, 0x80000001, 0x007fffff],
+                [0x7f800123, 0xff800123, 0x7f800000, 0xff800000],
+                [0x40400000, 0xc0400000, 0x403fffff, 0xc0400001],
+                [0x40400000, 0x40400000, 0xc0400001, 0x40400000],
+                [0x00800000, 0x80800000, 0x3f800000, 0xbf800000],
+            ];
+            const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch, state.hasVfpuPrefix].join();
+            for (const [index, pc] of addresses.entries()) for (const input of inputs) {
+                const reset = () => {
+                    state.setPC(pc);
+                    state.eatPrefixes();
+                    state.vfpr_i.fill(0x3f123456);
+                    state.vfpuSourceLatch.fill(-7);
+                    input.forEach((bits, lane) => state.vfpr_i[32 * lane] = bits);
+                    if (index === 3) {
+                        state.setVpfxs(0x000400e4);
+                        state.setVpfxt(0x000102e4);
+                        state.setVpfxd(0x00000101);
+                    }
+                };
+                const budget = sequences[index].length;
+                reset();
+                for (let i = 0; i < budget; i++) interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset();
+                hostCalls = 0;
+                assert.ok(blocks.execute(state, budget));
+                assert.equal(snapshot(), expected);
+                assert.equal(hostCalls, Number(index === 3));
+            }
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)
