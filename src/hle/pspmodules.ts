@@ -241,6 +241,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceOpenPSID);
 	manager.registerReexports('sceOpenPSID_driver', 'sceOpenPSID', [0xC69BEBCE]);
 	manager.registerClass(sceP3da);
+	manager.registerAlias('sceP3da_driver', 'sceP3da', [0x374500A5, 0x43F756A2]);
 	manager.registerClass(scePaf);
 	manager.registerModule(scePower);
     manager.registerReexports('scePower_driver', 'scePower');

@@ -286,8 +286,11 @@ sceOpenPSID	0x19D579F0	Different firmware library	This export resolves in sceOpe
 sceOpenPSID	0x40CB752A	Different firmware library	The bounded SHA-1 digest resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
 sceOpenPSID	0xB29330DE	Reference placeholder	Both references return success without supplying a product code.
 sceOpenPSID	0xE27CE4CB	Different firmware library	The caller-supplied signature verification export resolves in sceDdrdb_driver. Jpcsp lists it under its sceOpenPSID Java class.
-sceP3da	0x374500A5	Partial reference behavior	PPSSPP returns success without configuring the mixer. Jpcsp stores dimensions that the core takes directly on each call.
-sceP3da	0x43F756A2	Reference placeholder	Both references return success without an exit operation.
+sceP3da	0x013016F3	Partial local behavior	Mixes guest mono inputs into interleaved stereo with channel-count attenuation. Once explicitly initialized it stages the mix and validates the block dimensions at each call. PSP spatial processing and the opaque core record remain unmodeled.
+sceP3da	0x374500A5	Partial local behavior	Validates the P3DA channel and sample limits documented by Jpcsp and allocates the mix workspace. The physical PSP initialization errors and resource layout remain unverified.
+sceP3da	0x43F756A2	Partial local behavior	Closes the explicit mixer and drops its workspace. Guest calls can reinitialize the workspace after exit. The physical PSP resource lifecycle and errors remain unverified.
+sceP3da_driver	0x374500A5	Verified alias	Initializes the same guest mixer through the firmware driver export. See https://pspdev.github.io/psplibdoc/modules/sc_sascore.prx_sceP3da_driver.html.
+sceP3da_driver	0x43F756A2	Verified alias	Closes the same guest mixer through the firmware driver export. See https://pspdev.github.io/psplibdoc/modules/sc_sascore.prx_sceP3da_driver.html.
 scePower	0x0074EF9B	Verified local behavior	The resume counter increments when the virtual switch wakes a suspended PSP. Both firmware libraries read the same counter.
 scePower	0x04B7766E	Partial local behavior	Registered callbacks receive battery updates, switch edges, suspend, standby, resume and resume-complete notifications. The complete firmware system-event payloads and physical wake sources remain unverified.
 scePower	0x2875994B	Verified local behavior	Touch and Go runs suspend and resume preparation in the same guest runtime, restores EDRAM, increments the resume counter and wakes the waiting caller without a power-switch input. Guest tests verify both firmware exports.

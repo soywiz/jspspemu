@@ -267,10 +267,6 @@ export const unimplementedHle = [
         [0xB29330DE, "sceOpenPSIDGetProductCode"],
         [0xE27CE4CB, "sceDdrdbSigvry"],
     ]],
-    ["sceP3da", [
-        [0x374500A5, "sceP3daBridgeInit"],
-        [0x43F756A2, "sceP3daBridgeExit"],
-    ]],
     ["scePauth", [
         [0x98B83B5D, "scePauth_98B83B5D"],
         [0xF7AA47F6, "scePauth_F7AA47F6"],

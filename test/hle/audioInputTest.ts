@@ -339,6 +339,77 @@ describe('PSP audio input', () => {
 });
 
 describe('PSP P3DA bridge', () => {
+    it('restores an initialized P3DA mixer after the guest has closed it', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const {context} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            const thread = context.threadManager.create('P3DA snapshot', 0, 0x20, 0x2000);
+            context.threadManager.dispatchEnabled = false;
+            const {memory, call} = syscallFixture(false, context, thread.state);
+            const table = 0x08830000, input = table + 16, output = input + 128;
+            memory.sw(table, input);
+            memory.getPointerU16Array(input, 128).fill(512);
+            assert.equal(call('sceP3da', 0x374500A5, 1, 64), 0);
+            await emulator.saveState();
+            assert.equal(call('sceP3da', 0x43F756A2), 0);
+            assert.equal(call('sceP3da', 0x013016F3, table, 1, 64, table, output), SceKernelErrors.ERROR_NOT_INITIALIZED);
+            await emulator.loadState();
+            const guest = syscallFixture(false, context, thread.state);
+            assert.equal(guest.call('sceP3da', 0x013016F3, table, 1, 64, table, output), 0);
+            assert.ok(guest.memory.getPointerU16Array(output, 256).every(sample => sample === 512));
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`configures and closes the P3DA mixer through both firmware libraries on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const {state} = context.threadManager.create('P3DA lifecycle', 0, 0x20, 0x2000);
+                context.threadManager.dispatchEnabled = false;
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, state);
+                const table = 0x08830000, left = table + 0x100, right = table + 0x500, output = table + 0x900;
+                const init = 0x374500A5, exit = 0x43F756A2, core = 0x013016F3;
+                const mix = (channels: number, samples: number, destination: number) =>
+                    call('sceP3da', core, table + 16, channels, samples, table, destination);
+                memory.sw(table, left);
+                memory.sw(table + 4, right);
+                memory.getPointerU16Array(left, 96 * 2).fill(1024);
+                memory.getPointerU16Array(right, 96 * 2).fill(-512);
+                memory.sw(output - 4, 0xA5A5A5A5);
+                memory.sw(output + 96 * 4, 0xA5A5A5A5);
+
+                assert.equal(call('sceP3da_driver', init, 2, 64), 0);
+                assert.equal(call('sceP3da', init, 5, 64), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(call('sceP3da', init, 2, 65), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(mix(2, 96, output), 0);
+                assert.ok(memory.getPointerU16Array(output, 96 * 4).every(sample => sample === 256));
+                assert.equal(memory.lwu(output - 4), 0xA5A5A5A5);
+                assert.equal(memory.lwu(output + 96 * 4), 0xA5A5A5A5);
+                assert.equal(mix(5, 96, output), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(mix(2, 96, output + 1), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(mix(2, 96, left), 0);
+                assert.ok(memory.getPointerU16Array(left, 96 * 4).every(sample => sample === 256));
+
+                assert.equal(call('sceP3da_driver', exit), 0);
+                assert.equal(mix(1, 64, output), SceKernelErrors.ERROR_NOT_INITIALIZED);
+                assert.ok(memory.getPointerU16Array(output, 96 * 4).every(sample => sample === 256));
+                assert.equal(call('sceP3da', init, 1, 64), 0);
+                assert.equal(mix(1, 64, output), 0);
+                assert.ok(memory.getPointerU16Array(output, 64 * 4).every(sample => sample === 256));
+                assert.equal(call('sceP3da', exit), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`mixes guest mono PCM into bounded interleaved stereo on the ${backend}`, () => {
