@@ -158,8 +158,14 @@ describe('PSP network utility exports', () => {
             assert.equal(internal(0x3FD8CCFB, 4, 4, result), 0);
             assert.equal(memory.lwu(result), 0);
             assert.equal(utility(get, 4, 0, 0), SceKernelErrors.ERROR_INVALID_POINTER);
-            assert.equal(utility(get, 4, 22, result), SceKernelErrors.ERROR_NETPARAM_BAD_PARAM);
+            assert.equal(utility(get, 4, 22, result), 0);
+            assert.equal(memory.lbu(result), 0);
+            assert.equal(utility(get, 7, 2, result), 0);
+            assert.equal(memory.lwu(result), 0);
+            config.wlanAccessPoints.push({ssid: 'Offline PSP', bssid: new Uint8Array(6), channel: 6, strength: 90, security: 3});
             assert.equal(utility(get, 7, 2, result), SceKernelErrors.ERROR_NETPARAM_BAD_PARAM);
+            config.wlanAccessPoints.pop();
+            assert.equal(utility(get, 7, 99, result), SceKernelErrors.ERROR_NETPARAM_BAD_PARAM);
             assert.equal(internal(0x8E8E3AA3, 25), SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID);
             assert.equal(internal(0x8E8E3AA3, 7), 0);
             assert.equal(utility(latest, result), 0);

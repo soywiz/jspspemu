@@ -1,5 +1,6 @@
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
-import {copyWlanProfile, wlanProxyCredentialSize, type Config, type WlanProfile, type WlanProfiles} from '../config';
+import {copyWlanProfile, wlanAuthCredentialSize, wlanAuthOptionMax, wlanProxyCredentialSize,
+    type Config, type WlanAuthCredential, type WlanAuthOption, type WlanProfile, type WlanProfiles} from '../config';
 import type {MyStorage} from '../vfs/indexeddb';
 import {isIPv4} from './inet_lan';
 
@@ -36,7 +37,7 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             continue;
         }
         if (typeof profile?.name !== 'string' || typeof profile.ssid !== 'string') throw new TypeError('Invalid wireless profile');
-        const {name, ssid, proxy, proxyCredentials, ipv4, startBrowser} = profile;
+        const {name, ssid, proxy, proxyCredentials, ipv4, startBrowser, authentication} = profile;
         if (proxy !== undefined && (typeof proxy?.hostname !== 'string' || typeof proxy.enabled !== 'boolean' ||
             !Number.isInteger(proxy.port) || proxy.port < 0 || proxy.port > 0xffff)) throw new TypeError('Invalid wireless profile proxy');
         if (ipv4 !== undefined && (typeof ipv4?.manual !== 'boolean' ||
@@ -51,7 +52,24 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
                 (!(bytes instanceof Uint8Array) || bytes.length >= wlanProxyCredentialSize || bytes.includes(0))))) {
             throw new TypeError('Invalid wireless profile proxy credentials');
         }
-        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, proxyCredentials, ipv4, startBrowser});
+        if (authentication !== undefined) {
+            if (!authentication || typeof authentication !== 'object' || Array.isArray(authentication)) {
+                throw new TypeError('Invalid wireless profile authentication');
+            }
+            for (const key of Object.keys(wlanAuthOptionMax) as WlanAuthOption[]) {
+                const value = authentication[key];
+                if (value !== undefined && (!Number.isInteger(value) || value < 0 || value > wlanAuthOptionMax[key])) {
+                    throw new TypeError('Invalid wireless profile authentication option');
+                }
+            }
+            for (const key of Object.keys(wlanAuthCredentialSize) as WlanAuthCredential[]) {
+                const bytes = authentication[key];
+                if (bytes !== undefined && (!(bytes instanceof Uint8Array) || bytes.length >= wlanAuthCredentialSize[key] || bytes.includes(0))) {
+                    throw new TypeError('Invalid wireless profile authentication credential');
+                }
+            }
+        }
+        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, proxyCredentials, ipv4, startBrowser, authentication});
     }
     return saved;
 }

@@ -34,6 +34,12 @@ export interface WlanIpv4Settings {
 	secondaryDns?: number;
 }
 
+export const wlanAuthOptionMax = {security: 3, eapType: 1, wpaKeyType: 1} as const;
+export const wlanAuthCredentialSize = {wepKey: 27, eapUsername: 128, eapPassword: 128, wpaKey: 65} as const;
+export type WlanAuthOption = keyof typeof wlanAuthOptionMax;
+export type WlanAuthCredential = keyof typeof wlanAuthCredentialSize;
+export type WlanAuthentication = Partial<Record<WlanAuthOption, number> & Record<WlanAuthCredential, Uint8Array>>;
+
 export interface WlanProfile {
 	name: string;
 	ssid: string;
@@ -41,6 +47,7 @@ export interface WlanProfile {
 	proxyCredentials?: {username?: Uint8Array; password?: Uint8Array};
 	ipv4?: WlanIpv4Settings;
 	startBrowser?: boolean;
+	authentication?: WlanAuthentication;
 }
 
 export const wlanProxyCredentialSize = 128;
@@ -48,9 +55,12 @@ export const wlanProxyCredentialSize = 128;
 export type WlanProfiles = Partial<Record<number, string | WlanProfile>>;
 
 export function copyWlanProfile(profile: WlanProfile): WlanProfile {
-	const {proxy, proxyCredentials, ipv4} = profile;
+	const {proxy, proxyCredentials, ipv4, authentication} = profile;
 	return {...profile, proxy: proxy && {...proxy}, ipv4: ipv4 && {...ipv4}, proxyCredentials: proxyCredentials && {
 		username: proxyCredentials.username?.slice(), password: proxyCredentials.password?.slice(),
+	}, authentication: authentication && {
+		...authentication, wepKey: authentication.wepKey?.slice(), wpaKey: authentication.wpaKey?.slice(),
+		eapUsername: authentication.eapUsername?.slice(), eapPassword: authentication.eapPassword?.slice(),
 	}};
 }
 

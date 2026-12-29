@@ -1,3 +1,4 @@
+import type {CpuBackend} from '../../src/core/cpu/cpu_core';
 import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors as Errors} from '../../src/hle/SceKernelErrors';
@@ -23,10 +24,10 @@ interface GuestProfiles {
     readNumber(): number;
 }
 
-async function withGuestProfiles(interpreted: boolean, open: () => Promise<MyStorage>,
+async function withGuestProfiles(backend: CpuBackend, open: () => Promise<MyStorage>,
     test: (guest: GuestProfiles) => Promise<void>, openRegistry?: () => Promise<MyStorage>) {
     const emulator = new Emulator(createMemory());
-    emulator.interpreted = interpreted;
+    emulator.cpuConfig.backend = backend;
     emulator.config.wlanProfiles[2] = 'Built-in PSP network';
     emulator.start();
     const {context} = emulator;
@@ -36,7 +37,7 @@ async function withGuestProfiles(interpreted: boolean, open: () => Promise<MySto
     const resume = threadManager.pauseForSnapshot();
     try {
         const thread = threadManager.create('Network profile client', 0, 0x20, 0x4000);
-        const {call, memory} = syscallFixture(interpreted, context, thread.state);
+        const {call, memory} = syscallFixture(backend === 'interpreter', context, thread.state);
         const invoke: GuestSyscall = async (library, nid, ...args) => {
             call(library, nid, ...args);
             const waiting = thread.waitingPromise;
@@ -64,8 +65,66 @@ async function withGuestProfiles(interpreted: boolean, open: () => Promise<MySto
 }
 
 describe('PSP network profile persistence', () => {
-    for (const interpreted of [false, true]) {
-        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`preserves guest WLAN authentication settings across a reload on ${backend}`, async () => {
+            const storage = await indexedDbOpenAsync(`test-wlan-auth-${backend}`, 3, ['items']);
+            const open = async () => storage;
+            const scalars = [[2, 3], [18, 1], [21, 1]] as const;
+            const credentials = [[3, Uint8Array.of(0x41, 0x80, 0xff, 0x42, 0x43)],
+                [19, Uint8Array.of(0x75, 0xff)], [20, new Uint8Array(127).fill(0xa6)],
+                [22, new TextEncoder().encode('guest-passphrase')]] as const;
+            const verify = async (guest: GuestProfiles, id: number) => {
+                for (const [field, value] of scalars) {
+                    assert.equal(await guest.get(id, field), 0);
+                    assert.equal(guest.readNumber(), value);
+                }
+                for (const [field, bytes] of credentials) {
+                    guest.memory.memset(output, 0x5a, 129);
+                    assert.equal(await guest.get(id, field), 0);
+                    assert.ok(guest.memory.readBytes(output, bytes.length).every((byte, i) => byte === bytes[i]));
+                    assert.equal(guest.memory.lbu(output + bytes.length), 0);
+                    assert.equal(guest.memory.lbu(output + bytes.length + 1), 0x5a);
+                }
+            };
+
+            await withGuestProfiles(backend, open, async guest => {
+                assert.equal(await guest.get(2, 2), 0);
+                assert.equal(guest.readNumber(), 0);
+                assert.equal(await guest.get(2, 22), 0);
+                assert.equal(guest.memory.lbu(output), 0);
+                assert.equal(await guest.edit(0x6B1BC62C, 4), 0);
+                for (const [field, value] of scalars) {
+                    guest.number(value);
+                    assert.equal(await guest.edit(0x5D63AA06, field, output), 0);
+                }
+                for (const [field, bytes] of credentials) {
+                    guest.memory.writeUint8Array(output, bytes);
+                    guest.memory.sb(output + bytes.length, 0);
+                    assert.equal(await guest.edit(0xFC4516F3, field, output), 0);
+                }
+                guest.number(99);
+                assert.equal(await guest.edit(0x5D63AA06, 2, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                guest.memory.memset(output, 0x55, 128);
+                assert.equal(await guest.edit(0x5D63AA06, 20, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                await verify(guest, 0);
+                assert.equal(await guest.edit(0x4CB183A4, 0, 4), 0);
+                guest.memory.sb(output, 0);
+                assert.equal(await guest.edit(0x5D63AA06, 22, output), 0);
+                assert.equal(await guest.get(0, 22), 0);
+                assert.equal(guest.memory.lbu(output), 0);
+            });
+
+            await withGuestProfiles(backend, open, async guest => {
+                await verify(guest, 4);
+                assert.equal(await guest.invoke('sceUtility', 0x434D4B3A, 4, 22, 0), Errors.ERROR_INVALID_POINTER);
+                assert.equal(await guest.edit(0x4CB183A4, 4, 5), 0);
+                assert.equal(await guest.edit(0x61D0686E, 4), 0);
+                await verify(guest, 5);
+                assert.equal(await guest.invoke('sceUtility_netparam_internal', 0x67C2105B, 5, 18, output), 0);
+                assert.equal(guest.readNumber(), 1);
+            });
+        });
+
         it(`preserves PSP proxy login bytes across saved profile copies on the ${backend}`, async () => {
             const storage = await indexedDbOpenAsync(`test-wlan-proxy-login-${backend}`, 3, ['items']);
             const open = async () => storage;
@@ -79,7 +138,7 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.memory.lbu(output + bytes.length + 1), 0x5a);
             };
 
-            await withGuestProfiles(interpreted, open, async guest => {
+            await withGuestProfiles(backend, open, async guest => {
                 await readLogin(guest, 2, 11, new Uint8Array());
                 assert.equal(await guest.edit(0x6B1BC62C, 4), 0);
                 guest.memory.writeUint8Array(output, username);
@@ -98,7 +157,7 @@ describe('PSP network profile persistence', () => {
                 await readLogin(guest, 0, 11, new Uint8Array());
             });
 
-            await withGuestProfiles(interpreted, open, async guest => {
+            await withGuestProfiles(backend, open, async guest => {
                 await readLogin(guest, 4, 11, username);
                 await readLogin(guest, 4, 12, password);
                 assert.equal(await guest.invoke('sceUtility', 0x434D4B3A, 4, 12, 0), Errors.ERROR_INVALID_POINTER);
@@ -114,7 +173,7 @@ describe('PSP network profile persistence', () => {
             const open = async () => storage;
             const manualFields = [[5, '192.168.77.42'], [6, '255.255.255.0'], [7, '192.168.77.1'],
                 [9, '192.168.77.2'], [10, '192.168.77.1']] as const;
-            await withGuestProfiles(interpreted, open, async guest => {
+            await withGuestProfiles(backend, open, async guest => {
                 assert.equal(await guest.edit(0x072DEBF2, 4), 0);
                 guest.text('Saved access point');
                 assert.equal(await guest.edit(0xFC4516F3, 0, output), 0);
@@ -152,7 +211,7 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await guest.edit(0x5D63AA06, 23, output), 0);
             });
 
-            await withGuestProfiles(interpreted, open, async guest => {
+            await withGuestProfiles(backend, open, async guest => {
                 assert.equal(await guest.get(4, 0), 0);
                 assert.equal(guest.readText(), 'Saved access point');
                 assert.equal(await guest.get(4, 14), 0);
@@ -180,7 +239,7 @@ describe('PSP network profile persistence', () => {
 
             const failingStorage = Object.create(storage) as MyStorage;
             failingStorage.updateAsync = async () => { throw new Error('Simulated profile write error'); };
-            await withGuestProfiles(interpreted, async () => failingStorage, async guest => {
+            await withGuestProfiles(backend, async () => failingStorage, async guest => {
                 assert.equal(await guest.check(2), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.check(4), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.edit(0x61D0686E, 5), Errors.ERROR_ERRNO_IO_ERROR);
@@ -190,7 +249,7 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.readText(), 'Guest WLAN');
             });
 
-            await withGuestProfiles(interpreted, open, async guest => {
+            await withGuestProfiles(backend, open, async guest => {
                 assert.equal(await guest.check(2), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.check(4), Errors.ERROR_NETPARAM_BAD_NETCONF);
                 assert.equal(await guest.check(5), 0);
@@ -219,7 +278,7 @@ describe('PSP network profile persistence', () => {
                 return memory.lwu(output);
             };
 
-            await withGuestProfiles(interpreted, openProfiles, async guest => {
+            await withGuestProfiles(backend, openProfiles, async guest => {
                 guest.seedLegacySelection(2);
                 const {invoke, memory} = guest;
                 const category = await openInfrastructure(invoke, memory);
@@ -239,7 +298,7 @@ describe('PSP network profile persistence', () => {
 
             const failed = Object.create(registry) as MyStorage;
             failed.updateAsync = async () => { throw new Error('Simulated registry transaction failure'); };
-            await withGuestProfiles(interpreted, openProfiles, async guest => {
+            await withGuestProfiles(backend, openProfiles, async guest => {
                 assert.equal(await guest.get(0, 0), 0);
                 assert.equal(guest.readText(), 'Saved access point');
                 assert.equal(await guest.edit(0x6D77B975, 2), Errors.ERROR_ERRNO_IO_ERROR);
@@ -247,7 +306,7 @@ describe('PSP network profile persistence', () => {
                 assert.equal(guest.readNumber(), 4);
             }, async () => failed);
 
-            await withGuestProfiles(interpreted, openProfiles, async guest => {
+            await withGuestProfiles(backend, openProfiles, async guest => {
                 const {invoke, memory} = guest;
                 const category = await openInfrastructure(invoke, memory);
                 assert.equal(await invoke('sceReg', 0x30BE0259, category, key, output, 4), 0);
@@ -259,7 +318,7 @@ describe('PSP network profile persistence', () => {
                 assert.equal(await invoke('sceReg', 0x0D69BF40, category), 0);
             }, openRegistry);
 
-            await withGuestProfiles(interpreted, openProfiles, async guest => {
+            await withGuestProfiles(backend, openProfiles, async guest => {
                 assert.equal(await guest.invoke('sceUtility', 0x4FED24D8, output), 0);
                 assert.equal(guest.readNumber(), 2);
             }, openRegistry);

@@ -13,7 +13,8 @@ import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} fr
 import {PspCtrlButtons} from "../../core/controller";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
 import {Psf} from "../../format/psf";
-import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanProxyCredentialSize, type WlanIpv4Settings, type WlanProfile} from "../config";
+import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanAuthCredentialSize, wlanAuthOptionMax,
+    wlanProxyCredentialSize, type WlanAuthCredential, type WlanAuthOption, type WlanIpv4Settings, type WlanProfile} from "../config";
 import {formatIPv4} from "../manager/inet_lan";
 import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
@@ -1912,19 +1913,22 @@ export class sceUtility {
 	}
 
 	private netParamValue(profile: WlanProfile, param: NetParam) {
+		const option = netParamAuthOptions[param];
+		if (option) {
+			const configured = profile.authentication?.[option];
+			if (configured !== undefined || option !== 'security') return configured ?? 0;
+			const security = this.context.config.wlanAccessPoints.find(entry => entry.ssid === profile.ssid)?.security;
+			// APCTL uses 2 for WPA. The utility format reserves 2 for 128-bit WEP.
+			if (security === 2 || security === 4) return 3;
+			if (security === undefined) return 0;
+			if (security === 0 || security === 1) return security;
+			return undefined;
+		}
 		switch (param) {
-			case NetParam.Security: {
-				const security = this.context.config.wlanAccessPoints.find(entry => entry.ssid === profile.ssid)?.security;
-				// APCTL uses 2 for WPA. The utility format reserves 2 for 128-bit WEP.
-				if (security === 2) return 3;
-				if (security === 0 || security === 1) return security;
-				break;
-			}
 			case NetParam.Version: return 2;
 			case NetParam.StaticIp: return Number(profile.ipv4?.manual ?? false);
 			case NetParam.ManualDns: return Number(profile.ipv4?.manualDns ?? false);
 			case NetParam.StartBrowser: return Number(profile.startBrowser ?? false);
-			case NetParam.AuthType:
 			case NetParam.WifiConfig: return 0;
 		}
 	}
@@ -1947,9 +1951,10 @@ export class sceUtility {
 	private readNetParam(id: number, param: NetParam, output: Stream | null) {
 		const profile = this.netProfile(id);
 		if (!profile) return SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
-		const credential = netParamProxyCredentials[param];
-		if (credential) {
-			const bytes = profile.proxyCredentials?.[credential]?.subarray(0, wlanProxyCredentialSize - 1);
+		const proxyCredential = netParamProxyCredentials[param], authCredential = netParamAuthCredentials[param];
+		if (proxyCredential || authCredential) {
+			const bytes = authCredential ? profile.authentication?.[authCredential]?.subarray(0, wlanAuthCredentialSize[authCredential] - 1) :
+				profile.proxyCredentials?.[proxyCredential!]?.subarray(0, wlanProxyCredentialSize - 1);
 			if (!output || output.available <= (bytes?.length ?? 0)) return SceKernelErrors.ERROR_INVALID_POINTER;
 			if (bytes) output.writeBytes(bytes);
 			output.writeUInt8(0);
@@ -2148,14 +2153,24 @@ export class sceUtility_netparam_internal {
 		if (!input) return SceKernelErrors.ERROR_INVALID_POINTER;
 		const config = this.context.config;
 		const profile = config.wlanProfile(0) ?? {name: '', ssid: ''};
-		const credential = netParamProxyCredentials[param];
-		if (credential) {
+		const authOption = netParamAuthOptions[param];
+		if (authOption) {
+			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const value = input.readUInt32();
+			if (value > wlanAuthOptionMax[authOption]) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			config.wlanProfiles[0] = {...profile, authentication: {...profile.authentication, [authOption]: value}};
+			return 0;
+		}
+		const proxyCredential = netParamProxyCredentials[param], authCredential = netParamAuthCredentials[param];
+		if (proxyCredential || authCredential) {
 			if (!input.available) return SceKernelErrors.ERROR_INVALID_POINTER;
-			const bytes = input.readBytes(Math.min(wlanProxyCredentialSize, input.available));
+			const capacity = authCredential ? wlanAuthCredentialSize[authCredential] : wlanProxyCredentialSize;
+			const bytes = input.readBytes(Math.min(capacity, input.available));
 			const end = bytes.indexOf(0);
 			if (end < 0) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
-			const proxyCredentials = {...profile.proxyCredentials, [credential]: bytes.slice(0, end)};
-			config.wlanProfiles[0] = {...profile, proxyCredentials};
+			const value = bytes.slice(0, end);
+			config.wlanProfiles[0] = authCredential ? {...profile, authentication: {...profile.authentication, [authCredential]: value}} :
+				{...profile, proxyCredentials: {...profile.proxyCredentials, [proxyCredential!]: value}};
 			return 0;
 		}
 		const key = netParamIpv4Fields[param];
@@ -2227,6 +2242,7 @@ enum NetParam {
 	Name = 0,
 	Ssid = 1,
 	Security = 2,
+	WepKey = 3,
 	StaticIp = 4,
 	Ip = 5,
 	Netmask = 6,
@@ -2240,10 +2256,27 @@ enum NetParam {
 	ProxyServer = 14,
 	ProxyPort = 15,
 	Version = 16,
-	AuthType = 18,
+	EapType = 18,
+	EapUsername = 19,
+	EapPassword = 20,
+	WpaKeyType = 21,
+	WpaKey = 22,
 	StartBrowser = 23,
 	WifiConfig = 24,
 }
+
+const netParamAuthOptions: Partial<Record<NetParam, WlanAuthOption>> = {
+	[NetParam.Security]: 'security',
+	[NetParam.EapType]: 'eapType',
+	[NetParam.WpaKeyType]: 'wpaKeyType',
+};
+
+const netParamAuthCredentials: Partial<Record<NetParam, WlanAuthCredential>> = {
+	[NetParam.WepKey]: 'wepKey',
+	[NetParam.EapUsername]: 'eapUsername',
+	[NetParam.EapPassword]: 'eapPassword',
+	[NetParam.WpaKey]: 'wpaKey',
+};
 
 const netParamProxyCredentials: Partial<Record<NetParam, 'username' | 'password'>> = {
 	[NetParam.ProxyUser]: 'username',
