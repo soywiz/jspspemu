@@ -2231,6 +2231,53 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps pixel-mapped palette grids on native texel centers', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[Op.TPSM] = PixelFormat.PALETTE_T8;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        data[Op.TWRAP] = 0x101;
+        data[Op.TFLT] = 0x107;
+        const palette = new Uint32Array(state.texture.clut.snapshot.buffer);
+        palette.set([0xff00ff00, 0xffff00ff]);
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let y = 0; y < 16; y++) {
+            for (let x = 0; x < 16; x++) memory.sb(address + y * 16 + x, y === 8 ? 1 : 0);
+        }
+        const grid = (left: number, xScale: number) => {
+            const vertices = [
+                [0, 0], [0, 8], [8, 0], [8, 8], [16, 0], [16, 8],
+                [16, 8, 0], [0, 8], [0, 8], [0, 8], [0, 16], [8, 8], [8, 16], [16, 8], [16, 16],
+            ];
+            const bytes = new Uint8Array(Int16Array.from(vertices.flatMap(([x, y, u = x]) =>
+                [u, y, left + x * xScale, y, 0])).buffer);
+            buffer.addVertices(bytes, vertices.length, bytes.length);
+            return buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        };
+        const batches = [grid(0, 1), grid(20, 2)];
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const scale of [1, 2, 4]) {
+                driver.setFramebufferSize(480 * scale, 272 * scale);
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (let y = 6 * scale; y < 11 * scale; y++) {
+                    for (let x = 0; x < 16 * scale; x++) {
+                        assert.equal(color(x, y), palette[Number(Math.floor(y / scale) === 8)] & 0xffffff);
+                    }
+                }
+                if (scale > 1) {
+                    const mixed = color(22 * scale, 8 * scale);
+                    assert.ok(mixed !== (palette[0] & 0xffffff) && mixed !== (palette[1] & 0xffffff));
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps a scrolling palette strip inside its source rows without disabling repeat', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

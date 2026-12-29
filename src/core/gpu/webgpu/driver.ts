@@ -227,6 +227,39 @@ function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uin
     if (span <= width && extent === width && a.u % width === 0) return {sliceEnd: Math.max(a.u, b.u) / width};
 }
 
+// A joined palette grid can carry unrelated UVs on degenerate connectors.
+// Check the visible triangles so a 1:1 background keeps its native texel
+// colors even at the extra host samples next to a transparent palette entry.
+function pixelMappedPaletteGrid(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
+    if (indices.length <= 4 || indices.length > 128 || texture.mipmapMaxLevel || !texture.hasClut || !texture.hasAlpha ||
+        texture.wrapU !== WrapMode.Clamp || texture.wrapV !== WrapMode.Clamp ||
+        format.position < NumericEnum.Short || format.texture < NumericEnum.Short) return false;
+    const {sampledWidth, sampledHeight} = texture.mipmap;
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    type Corner = {x: number; y: number; dx: number; dy: number};
+    let a: Corner | undefined, b: Corner | undefined;
+    let visible = false;
+    for (const index of indices) {
+        const base = index * format.size;
+        if (base + format.size > input.byteLength) return false;
+        const position = base + format.positionOffset, uv = base + format.textureOffset;
+        const x = readVertexComponent(view, position, format.position);
+        const y = readVertexComponent(view, position + format.positionSize, format.position);
+        const u = readVertexComponent(view, uv, format.texture, true);
+        const v = readVertexComponent(view, uv + format.textureSize, format.texture, true);
+        if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(u) || !Number.isInteger(v) ||
+            u < 0 || u > sampledWidth || v < 0 || v > sampledHeight) return false;
+        const dx = x - u, dy = y - v;
+        if (a && b && (b.x - a.x) * (y - a.y) !== (b.y - a.y) * (x - a.x)) {
+            if (dx !== a.dx || dx !== b.dx || dy !== a.dy || dy !== b.dy) return false;
+            visible = true;
+        }
+        a = b;
+        b = {x, y, dx, dy};
+    }
+    return visible;
+}
+
 export function throughVertexBounds(view: DataView, format: VertexInfo, indices: Uint32Array, first: number, ratio: number,
                                     count = 6, points = false) {
     if (!count || first + count > indices.length || (format.position !== NumericEnum.Short && format.position !== NumericEnum.Float)) return;
@@ -1307,6 +1340,9 @@ export class WebGpuPspDrawDriver {
         const sampling = texturePlanes && vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip &&
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear
             ? scaledStripSampling(input, vs, clipped?.indices ?? drawIndices, texture) : undefined;
+        const pixelMappedGrid = vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
+            this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear && !batch.immediate && !vs.hasWeight && !morph &&
+            pixelMappedPaletteGrid(input, vs, clipped?.indices ?? drawIndices, texture);
         const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
@@ -1399,7 +1435,8 @@ export class WebGpuPspDrawDriver {
         }
         const reconstructionRegion = factor && reconstruction === 'xbrz' && planes && (effects & Effect.ScaledSprite)
             ? spriteReconstructionRegion(input, vs, planes, texture) : undefined;
-        const image = textured ? this.textures.bindTexture(params, state, this.enableBilinear && !sampling?.pixelMapped && !displayCopy, data, batch,
+        const image = textured ? this.textures.bindTexture(params, state,
+            this.enableBilinear && !sampling?.pixelMapped && !pixelMappedGrid && !displayCopy, data, batch,
             displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1,
             reconstruction, reconstructionRegion) : undefined;
         const biases = batch.mipBiasOffset === undefined ? undefined :
