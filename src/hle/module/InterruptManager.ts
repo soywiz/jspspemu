@@ -1,5 +1,5 @@
 import {EmulatorContext} from "../../emu/context";
-import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
+import {InterruptHandler, PspInterrupts, USER_INTERRUPT_STACK_SIZE} from "../../core/interrupt";
 import {CpuState} from "../../core/cpu/cpu_core";
 import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import type {Stream} from "../../global/stream";
@@ -20,6 +20,19 @@ export class InterruptManager {
 
     @nativeFunction(0xD2E8363F, 150)
     @I32 QueryIntrHandlerInfo() { return Errors.ERROR_ERROR; }
+
+    @nativeFunction(0xEEE43F47, 150)
+    @I32 sceKernelRegisterUserSpaceIntrStack(@U32 address: number, @U32 size: number, @U32 word: number) {
+        if (size !== USER_INTERRUPT_STACK_SIZE) return Errors.ERROR_INVALID_SIZE;
+        const {interruptManager, memory} = this.context;
+        if (interruptManager.userInterruptStack) return Errors.ERROR_KERNEL_STACK_ALREADY_SET;
+        if ((address | 0) <= 0 || (word | 0) < 0 || ((address | word) & 3) ||
+            !memory.isValidRange(address, size) || (word !== 0 && !memory.isValidRange(word, 4))) {
+            return Errors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+        }
+        interruptManager.userInterruptStack = {top: address + size, word};
+        return 0;
+    }
 
     private checkAccess(interrupt: PspInterrupts, index: number, registering: boolean, kernel: boolean) {
         if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
@@ -229,13 +242,33 @@ export class InterruptManagerForKernel {
     @nativeFunction(0xA0F88036, 660)
     @U32 sceKernelGetSyscallRA(@CPUSTATE state: CpuState) { return state.RA; }
 
+    @nativeFunction(0xCD36EB65, 660)
+    @U32 sceKernelGetUserIntrStack() { return this.context.interruptManager.getUserInterruptStack(); }
+
+    @nativeFunction(0xAF799F96, 660)
+    @I32 sceKernelCallUserIntrHandler(@CPUSTATE state: CpuState, @U32 firstArgument: number, @U32 secondArgument: number,
+        @U32 thirdArgument: number, @U32 fourthArgument: number, @U32 address: number, @U32 top: number) {
+        const {interruptManager, memory} = this.context;
+        if ((address | 0) <= 0 || (address & 3) || !memory.isValidRange(address, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (!interruptManager.isUserInterruptStackPointer(top)) return Errors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+        return interruptManager.callUserInterruptHandler(state, top, address,
+            [firstArgument, secondArgument, thirdArgument, fourthArgument]);
+    }
+
     @nativeFunction(0xCDC86B64, 150)
     @nativeFunction(0x0C5F7AE3, 660)
     @I32 sceKernelCallSubIntrHandler(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts,
         @U32 index: number, @U32 firstArgument: number, @U32 thirdArgument: number) {
-        const handler = this.context.interruptManager.interruptHandlers[interrupt]?.handlers[index];
+        const {interruptManager, interop} = this.context;
+        const handler = interruptManager.interruptHandlers[interrupt]?.handlers[index];
         if (!handler?.address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
-        return this.context.interop.execute(state, handler.address, [firstArgument, handler.argument, thirdArgument],
-            handler.registrationGp ?? handler.cpuState?.GP);
+        const gp = handler.registrationGp ?? handler.cpuState?.GP;
+        if (!interruptManager.usesUserInterruptStack(handler)) {
+            return interop.execute(state, handler.address, [firstArgument, handler.argument, thirdArgument], gp);
+        }
+        const top = interruptManager.getUserInterruptStack();
+        if (!interruptManager.isUserInterruptStackPointer(top)) return Errors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+        return interruptManager.callUserInterruptHandler(state, top, handler.address,
+            [firstArgument, handler.argument, thirdArgument, 0], gp);
     }
 }

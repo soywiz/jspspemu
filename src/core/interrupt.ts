@@ -1,8 +1,12 @@
 ﻿import "../emu/global"
 
-import {NumberDictionary, Signal0} from "../global/utils";
+import {NumberDictionary, ProgramExitException, Signal0} from "../global/utils";
 import {CpuSpecialAddresses, CpuState} from "./cpu/cpu_core";
 import {CpuExecutor} from "./cpu/cpu_executor";
+
+export const USER_INTERRUPT_STACK_SIZE = 0x2000;
+const USER_INTERRUPT_FRAME_SIZE = 32;
+const USER_INTERRUPT_STACK_RESERVE = 640;
 
 export class InterruptHandler {
 	enabled = false;
@@ -59,6 +63,8 @@ export class InterruptManager {
 	event = new Signal0();
 	queue = <InterruptHandler[]>[];
     private activeHandler?: InterruptHandler;
+    userInterruptStack?: { top: number; word: number };
+    private activeUserInterruptState?: CpuState;
     get currentInterrupt() { return this.activeHandler?.interrupt; }
     get inTimerHandler() {
         const handler = this.activeHandler;
@@ -81,6 +87,51 @@ export class InterruptManager {
 	resume(value: number) {
 		this.enabled = (value & 1) !== 0;
 	}
+
+    getUserInterruptStack() {
+        return this.activeUserInterruptState?.SP ?? this.userInterruptStack?.top ?? 0;
+    }
+
+    isUserInterruptStackPointer(top: number) {
+        const stack = this.userInterruptStack;
+        return !!stack && !(top & 3) && top <= stack.top &&
+            top - USER_INTERRUPT_FRAME_SIZE >= stack.top - USER_INTERRUPT_STACK_SIZE + USER_INTERRUPT_STACK_RESERVE;
+    }
+
+    usesUserInterruptStack(handler: InterruptHandler) {
+        return !!this.userInterruptStack && !handler.primary && (handler.address | 0) >= 0 &&
+            this.interruptHandlers[handler.interrupt]?.handlers[handler.no] === handler;
+    }
+
+    withUserInterruptStack<T>(state: CpuState, top: number, run: () => T): T {
+        if (!this.isUserInterruptStackPointer(top)) throw new ProgramExitException('Invalid user interrupt stack pointer');
+        const {word} = this.userInterruptStack!;
+        const {memory, SP} = state;
+        const previousState = this.activeUserInterruptState;
+        const savedWord = word ? memory.lwu(word) : 0;
+        if (word) memory.sw(word, 0);
+        state.SP = top - USER_INTERRUPT_FRAME_SIZE;
+        this.activeUserInterruptState = state;
+        try {
+            return run();
+        } finally {
+            this.activeUserInterruptState = previousState;
+            state.SP = SP;
+            if (word) memory.sw(word, savedWord);
+        }
+    }
+
+    callUserInterruptHandler(state: CpuState, top: number, address: number, args: number[], gp?: number) {
+        return this.withUserInterruptStack(state, top, () => state.preserveRegisters(() => {
+            state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+            if (gp !== undefined) state.GP = gp;
+            args.forEach((value, index) => state.setGPR(4 + index, value));
+            state.setPC(address);
+            // An import called by the handler can end a dynarec block before the handler returns.
+            CpuExecutor.executeAtPC(state);
+            return state.V0;
+        }));
+    }
 
 	get(pspInterrupt: PspInterrupts) {
 		if (!this.interruptHandlers[pspInterrupt]) this.interruptHandlers[pspInterrupt] = new InterruptHandlers(pspInterrupt);
@@ -149,7 +200,7 @@ export class InterruptManager {
                 if (!item.address) continue;
                 const cpu = state = this.stateForInterrupt?.() ?? _state ?? item.cpuState;
                 if (!cpu) continue;
-				cpu.preserveRegisters(() => {
+				const run = () => cpu.preserveRegisters(() => {
 					cpu.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
                     const gp = item.registrationGp ?? item.cpuState?.GP;
                     if (gp !== undefined) cpu.GP = gp;
@@ -162,6 +213,8 @@ export class InterruptManager {
 					CpuExecutor.executeAtPC(cpu);
 					item.onResult?.(cpu.V0);
 				});
+                if (this.usesUserInterruptStack(item)) this.withUserInterruptStack(cpu, this.getUserInterruptStack(), run);
+                else run();
 			} finally {
                 state?.clearLoadLink();
 				this.activeHandler = undefined;

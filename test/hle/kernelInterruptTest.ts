@@ -71,6 +71,93 @@ describe('Kernel interrupt imports', () => {
             }
         });
 
+        it(`uses the registered user stack for interrupt handlers on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const kernel = 'InterruptManagerForKernel', user = 'InterruptManager';
+                const {interruptManager, threadManager} = emulator.context;
+                const thread = threadManager.create('User interrupt stack', 0, 0x20);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const register = (address: number, size: number, word: number) => call(user, 0xEEE43F47, address, size, word);
+                const getStack = () => call(kernel, 0xCD36EB65);
+                const callback = 0x08830000, record = callback + 0x100, word = record + 0x1c;
+                const stack = 0x08840000, top = stack + 0x2000, callerSp = state.SP;
+                const originalWord = 0x1234abcd;
+                assert.equal(getStack(), 0);
+                assert.equal(register(stack, 0x1000, word), SceKernelErrors.ERROR_INVALID_SIZE);
+                assert.equal(register(stack | 0x80000000, 0x2000, word), 0x8002006c);
+                assert.equal(register(stack, 0x2000, word | 0x80000000), 0x8002006c);
+                assert.equal(register(stack, 0x2000, word), 0);
+                assert.equal(getStack(), top);
+                assert.equal(register(stack + 0x2000, 0x2000, 0), 0x8002006d);
+                assert.equal(register(stack, 0x1000, 0), SceKernelErrors.ERROR_INVALID_SIZE);
+                memory.sw(word, originalWord);
+
+                const getStackFunction = modules.getByName(kernel).getByNid(0xCD36EB65)!;
+                const getStackSyscall = (state.syscallManager.register(getStackFunction) << 6) | 0x0c;
+                const getStackStub = callback + 0x80;
+                memory.sw(getStackStub, 0x03e00008); // jr $ra
+                memory.sw(getStackStub + 4, getStackSyscall);
+                [
+                    0xacbd0000, // sw $sp, 0($a1)
+                    0x8ca80018, // lw $t0, 24($a1)
+                    0x8d090000, // lw $t1, 0($t0)
+                    0xaca90004, // sw $t1, 4($a1)
+                    0xaca40008, // sw $a0, 8($a1)
+                    0xaca6000c, // sw $a2, 12($a1)
+                    0xaca70010, // sw $a3, 16($a1)
+                    0x00a08021, // move $s0, $a1
+                    0x03e08821, // move $s1, $ra
+                    0x0c000000 | (getStackStub >>> 2), // jal getStackStub
+                    0,
+                    0xae020014, // sw $v0, 20($s0)
+                    0x02200008, // jr $s1
+                    0x2402002a, // addiu $v0, $zero, 42
+                ].forEach((instruction, index) => memory.sw(callback + index * 4, instruction));
+                memory.sw(record + 24, word);
+
+                const verifyCallback = (stackPointer: number, first: number, third?: number, fourth?: number) => {
+                    assert.equal(memory.lwu(record), stackPointer);
+                    assert.equal(memory.lwu(record + 4), 0);
+                    assert.equal(memory.lwu(record + 8), first);
+                    if (third !== undefined) assert.equal(memory.lwu(record + 12), third);
+                    if (fourth !== undefined) assert.equal(memory.lwu(record + 16), fourth);
+                    assert.equal(memory.lwu(record + 20), stackPointer);
+                    assert.equal(memory.lwu(word), originalWord);
+                    assert.equal(state.SP, callerSp);
+                    assert.equal(getStack(), top);
+                };
+                assert.equal(call(kernel, 0xAF799F96, 7, record, 9, 10, callback, top - 64), 42);
+                verifyCallback(top - 96, 7, 9, 10);
+                assert.equal(call(kernel, 0xAF799F96, 7, record, 9, 10, callback, stack + 640), SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS);
+                const line = PspInterrupts.PSP_VBLANK_INT;
+                assert.equal(call(user, 0xCA04A2B9, line, 1, callback, record), 0);
+                assert.equal(call(user, 0xFB8E22EC, line, 1), 0);
+                interruptManager.interrupt(line);
+                verifyCallback(top - 32, 1);
+                assert.equal(call(kernel, 0x0C5F7AE3, line, 1, 17, 19), 42);
+                verifyCallback(top - 32, 17, 19, 0);
+
+                const kernelCallback = (callback + 0x40) | 0x80000000;
+                [
+                    0xacbd0000, // sw $sp, 0($a1)
+                    0x8ca80018, // lw $t0, 24($a1)
+                    0x8d090000, // lw $t1, 0($t0)
+                    0xaca90004, // sw $t1, 4($a1)
+                    0x03e00008, // jr $ra
+                    0x2402002a, // addiu $v0, $zero, 42
+                ].forEach((instruction, index) => memory.sw(kernelCallback + index * 4, instruction));
+                assert.equal(call(kernel, 0xFFA8B183, line, 2, kernelCallback, record), 0);
+                assert.equal(call(kernel, 0x0C5F7AE3, line, 2, 27, 29), 42);
+                assert.equal(memory.lwu(record), callerSp);
+                assert.equal(memory.lwu(record + 4), originalWord);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`returns from timer handlers with the guest result on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
@@ -217,7 +304,8 @@ describe('Kernel interrupt imports', () => {
             const user = modules.getByName('InterruptManager');
             assert.ok(!user.getByNid(0xFFA8B183));
             assert.ok(!user.getByNid(0x8B61808B));
-            assert.ok(!modules.getByName(kernel).getByNid(0xAF799F96));
+            assert.ok(!user.getByNid(0xAF799F96));
+            assert.ok(!user.getByNid(0xCD36EB65));
             assert.ok(!modules.getByName(kernel).getByNid(0xE526B767));
         });
     }
