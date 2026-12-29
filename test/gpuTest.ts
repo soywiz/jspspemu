@@ -9135,6 +9135,19 @@ describe('gpu', () => {
         assert.equal(primitiveIndices(PrimitiveType.Triangles, indices, false, scratch), indices);
     });
 
+    it('grows the sequential raster indices from the size of the first batch', () => {
+        const driver: WebGpuPspDrawDriver = Object.create(WebGpuPspDrawDriver.prototype);
+        const first = driver['pointIndices'](6);
+        assert.equal(first.join(), '0,1,2,3,4,5');
+        assert.ok(first.buffer.byteLength <= 64 * Uint32Array.BYTES_PER_ELEMENT);
+
+        const larger = driver['pointIndices'](300);
+        assert.equal(larger.length, 300);
+        assert.ok(larger.every((index, i) => index === i));
+        assert.equal(first.join(), '0,1,2,3,4,5');
+        assert.equal(driver['pointIndices'](3).buffer, larger.buffer);
+    });
+
     it('decodes the two TMAP mode bits and treats mode 3 as direct UVs', () => {
         const state = new GpuState();
         const modes = [TextureMapMode.GU_TEXTURE_COORDS, TextureMapMode.GU_TEXTURE_MATRIX,

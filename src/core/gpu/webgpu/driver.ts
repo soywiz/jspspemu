@@ -795,8 +795,14 @@ export class WebGpuPspDrawDriver {
     private readonly clippedVertexFormat = new VertexInfo();
 
     private pointIndices(count: number) {
-        this.rasterPixelIndices ??= Uint32Array.from({length: rasterPixelLimit}, (_, index) => index);
-        return this.rasterPixelIndices.subarray(0, count);
+        const size = Math.min(count, rasterPixelLimit);
+        const previous = this.rasterPixelIndices;
+        if (previous && previous.length >= size) return previous.subarray(0, size);
+        const capacity = Math.min(rasterPixelLimit, Math.max(size, (previous?.length ?? 0) * 2));
+        const indices = new Uint32Array(capacity);
+        for (let index = 0; index < capacity; index++) indices[index] = index;
+        this.rasterPixelIndices = indices;
+        return indices.subarray(0, size);
     }
 
     private pixelBuffer(format: VertexInfo) {
