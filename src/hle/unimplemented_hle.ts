@@ -420,7 +420,6 @@ export const unimplementedHle = [
         [0x221400A6, "sctrlSetStartModuleExtra"],
         [0x2794CCF4, "sctrlKernelExitVSH"],
         [0x5328B431, "sctrlHENGetMinorVersion"],
-        [0x78E46415, "sctrlHENFindDriver"],
         [0xB47C9D77, "sctrlSEGetVersion"],
         [0xEB74FE45, "sctrlKernelSetUserLevel"],
     ]],

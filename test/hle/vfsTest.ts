@@ -17,15 +17,105 @@ import {FileManager} from "../../src/hle/manager/file";
 import {ModuleManager} from "../../src/hle/manager/module";
 import {CpuConfig, CpuState, SyscallManager} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
-import {getMemoryInstance} from "../../src/core/memory";
+import {create as createMemory, getMemoryInstance} from "../../src/core/memory";
 import {EmulatorContext} from "../../src/emu/context";
 import {Emulator} from "../../src/emu/emulator";
+import {PspThreadAttributes} from "../../src/hle/manager/thread";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {VfsError} from "../../src/hle/vfs/errors";
 import {syscallFixture} from './syscallFixture';
 
 export function ref() { } // Workaround to allow typescript to include this module
+
+describe('PSP custom firmware driver lookup', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`returns the live guest descriptor and tracks its registration on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                threadManager.clock.leaveIdle();
+                const kernel = threadManager.create('Filesystem driver', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const user = threadManager.create('Filesystem client', 0, 0x21, 0x2000, PspThreadAttributes.User);
+                let fixture = syscallFixture(backend === 'interpreter', context, kernel.state);
+                const userCall = syscallFixture(backend === 'interpreter', context, user.state).call;
+                const io = (nid: number, ...args: number[]) => {
+                    const value = fixture.call('IoFileMgrForKernel', nid, ...args);
+                    if (!kernel.inCallback) return value;
+                    for (let step = 0; kernel.inCallback && step < 4; step++) {
+                        try { CpuExecutor.executeAtPC(kernel.state, performance.now() + 30); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.equal(kernel.inCallback, false);
+                    return kernel.state.V0 >>> 0;
+                };
+                const find = (name: number) => fixture.call('SystemCtrlForKernel', 0x78E46415, name);
+                const descriptor = 0x08830000, descriptorName = descriptor + 0x40, query = descriptor + 0x60;
+                const oldTable = descriptor + 0x100, newTable = descriptor + 0x180;
+                const noop = descriptor + 0x200, fail = noop + 8, originalDevctl = noop + 16, updatedDevctl = noop + 24;
+                const device = descriptor + 0x240;
+                const write = (address: number, text: string) => memory.getPointerStream(address, 32)!.writeStringz(text);
+                const guestReturn = (address: number, value: number) => {
+                    memory.sw(address, 0x03e00008);
+                    memory.sw(address + 4, 0x24020000 | (value & 0xffff));
+                };
+                for (const [address, value] of [[noop, 0], [fail, -7], [originalDevctl, 17], [updatedDevctl, 34]]) {
+                    guestReturn(address, value);
+                }
+                write(descriptorName, 'eflash0a0f');
+                write(query, 'MSSTOR');
+                write(device, 'eflash0a0f0:');
+                memory.getPointerStream(descriptor, 20)!.writeUInt32(descriptorName).writeUInt32(4)
+                    .writeUInt32(0).writeUInt32(0).writeUInt32(oldTable);
+                memory.sw(oldTable, fail);
+                memory.sw(oldTable + 4, noop);
+                memory.sw(oldTable + 80, originalDevctl);
+                memory.sw(newTable, noop);
+                memory.sw(newTable + 4, fail);
+                memory.sw(newTable + 80, updatedDevctl);
+
+                assert.equal(find(0), 0);
+                assert.equal(find(query), 0);
+                assert.equal(io(0x8E982A74, descriptor), 0);
+                assert.equal(find(query), descriptor);
+                write(query, 'EFLASH0A0F');
+                assert.equal(find(query), descriptor);
+                assert.equal(userCall('SystemCtrlForKernel', 0x78E46415, query), 0);
+                write(query, 'eflash0a0f0:');
+                assert.equal(find(query), 0);
+                write(query, 'eflash0a0f');
+                assert.equal(io(0x54F5FB11, device, 0, 0, 0, 0, 0), 17);
+                memory.sw(find(query) + 16, newTable);
+                assert.equal(io(0x54F5FB11, device, 0, 0, 0, 0, 0), 34);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(io(0xC7F35804, descriptorName), 0);
+                assert.equal(find(query), 0);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, kernel.state);
+                assert.equal(find(query), descriptor);
+                assert.equal(io(0x54F5FB11, device, 0, 0, 0, 0, 0), 34);
+                assert.equal(io(0xC7F35804, descriptorName), 0);
+                assert.equal(find(query), 0);
+
+                write(descriptorName, 'eflash0a0f1p');
+                write(query, 'MSSTOR0P');
+                assert.equal(io(0x8E982A74, descriptor), 0);
+                assert.equal(find(query), descriptor);
+                assert.equal(io(0xC7F35804, descriptorName), 0);
+                assert.equal(find(query), 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
 
 describe('vfs', async () => {
 	let isoData: Uint8Array;

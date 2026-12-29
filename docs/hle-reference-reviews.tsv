@@ -581,7 +581,7 @@ SysMemForKernel	0x310802A9	Unsupported guest subsystem	Both references forward r
 SystemCtrlForKernel	0x1090A2E1	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
 SystemCtrlForKernel	0x221400A6	Unsupported guest subsystem	PPSSPP stores the extra handler without invoking it. ARK calls it from its firmware boot-start module wrapper, which JSPspEmu does not run.
 SystemCtrlForKernel	0x5328B431	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
-SystemCtrlForKernel	0x78E46415	Reference placeholder	PPSSPP returns a null driver descriptor. Jpcsp marks the lookup unimplemented. Mounted filesystems do not provide a guest PspIoDrv table.
+SystemCtrlForKernel	0x78E46415	Partial local behavior	Returns the original registered guest PspIoDrv descriptor to kernel callers and uses the ARK eflash name fallbacks. Guest I/O follows the live function table. Built-in VFS devices lack guest driver descriptors.
 SystemCtrlForKernel	0xB47C9D77	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
 SystemCtrlForUser	0x1090A2E1	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.
 SystemCtrlForUser	0x5328B431	Unsupported guest subsystem	PPSSPP reads ARK version fields from the loaded firmware and provides a fallback. JSPspEmu has no resident ARK firmware version to report.

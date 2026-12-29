@@ -8,6 +8,7 @@ import {registerStateCallback} from '../../global/state_callback';
 import {OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {CPUSTATE, I32, nativeFunction, STRING, THREAD, U32, VOID} from '../utils';
+import {IoFileMgrForUser} from './iofilemgr/IoFileMgrForUser';
 import {KDebugForKernel} from './KDebugForKernel';
 import {LoadExecForKernel} from './LoadExecForKernel';
 import {ModuleMgrForUser} from './ModuleMgrForUser';
@@ -246,6 +247,18 @@ export class SystemCtrlForKernel {
     @U32 sctrlHENSetStartModuleHandler(@U32 address: number) {
         const loader = this.context.moduleManager.getByName('ModuleMgrForUser').getInstance(ModuleMgrForUser)!;
         return loader.replaceStartModuleHandler(address);
+    }
+
+    @nativeFunction(0x78E46415, 150)
+    @U32 sctrlHENFindDriver(@STRING name: string | null, @THREAD thread: Thread) {
+        if (!name || !thread?.isKernelMode) return 0;
+        const io = this.context.moduleManager.getByName('IoFileMgrForKernel').getInstance(IoFileMgrForUser)!;
+        const key = name.toLowerCase();
+        const descriptor = io.findGuestDriverDescriptor(key);
+        if (descriptor) return descriptor;
+        if (key === 'msstor') return io.findGuestDriverDescriptor('eflash0a0f');
+        if (key === 'msstor0p') return io.findGuestDriverDescriptor('eflash0a0f1p');
+        return 0;
     }
 
     @nativeFunction(0x159AF5CC, 150)

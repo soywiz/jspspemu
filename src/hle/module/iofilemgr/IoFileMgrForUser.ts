@@ -31,7 +31,6 @@ const guestFileArgumentSize = 32;
 
 interface GuestIoDriver {
     argument: MemoryPartition;
-    functions: number;
     type: number;
     gp: number;
     users: number;
@@ -115,7 +114,7 @@ export class IoFileMgrForUser {
         const argument = this.allocateDriverArg(12);
         if (!argument) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
         memory.writeInt32(argument.low, address);
-        const driver = {argument, functions, type: memory.readUInt32(address + 4), gp: thread.state.GP, users: 1};
+        const driver = {argument, type: memory.readUInt32(address + 4), gp: thread.state.GP, users: 1};
         this.guestDrivers.set(name, driver);
         return this.callDriver(thread, driver, DriverFunction.Init, [argument.low], () => {
             driver.users--;
@@ -136,6 +135,11 @@ export class IoFileMgrForUser {
         });
     }
 
+    findGuestDriverDescriptor(key: string) {
+        const driver = this.guestDrivers.get(key);
+        return driver ? this.context.memory.readUInt32(driver.argument.low) : 0;
+    }
+
     private allocateDriverArg(size: number) {
         try {
             const argument = this.context.memoryManager.kernelPartition.allocateLow(size, 'I/O driver argument', 8);
@@ -149,8 +153,10 @@ export class IoFileMgrForUser {
 
     private callDriver(thread: Thread, driver: GuestIoDriver, operation: DriverFunction, args: number[], finish = (result: number) => result) {
         const memory = this.context.memory;
-        const slot = driver.functions + operation * 4;
-        const callback = memory.isValidRange(slot, 4) ? memory.readUInt32(slot) : 0;
+        const descriptor = memory.readUInt32(driver.argument.low);
+        const functions = memory.isValidRange(descriptor, 20) ? memory.readUInt32(descriptor + 16) : 0;
+        const slot = functions + operation * 4;
+        const callback = functions && memory.isValidRange(slot, 4) ? memory.readUInt32(slot) : 0;
         if (!callback || !memory.isValidAddress(callback)) return finish(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION | 0);
         return thread.state.continueAfterSyscall(() => {
             thread.beginCallback(callback, args, result => { thread.state.V0 = finish(result); });
@@ -393,9 +399,7 @@ export class IoFileMgrForUser {
         const file = this.fileUids.get(id);
         if (file?.entry instanceof GuestIoFile) {
             const {driver, argument} = file.entry;
-            if (this.context.memory.isValidRange(driver.functions + DriverFunction.Cancel * 4, 4)) {
-                return this.callDriver(thread, driver, DriverFunction.Cancel, [argument.low], result => Math.min(result, 0));
-            }
+            return this.callDriver(thread, driver, DriverFunction.Cancel, [argument.low], result => Math.min(result, 0));
         }
         if (file || this.directoryUids.has(id) || (id >= IoFileMgrForUser.STDIN_ID && id <= IoFileMgrForUser.STDERR_ID)) {
             return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_OPERATION;
