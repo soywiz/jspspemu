@@ -201,6 +201,112 @@ describe('Kernel interrupt imports', () => {
             }
         });
 
+        it(`monitors registered subinterrupts and counts only logged calls on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {interruptManager, threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = 'InterruptManagerForKernel', user = 'InterruptManager', line = PspInterrupts.PSP_VBLANK_INT;
+                const thread = threadManager.create('Subinterrupt monitor', 0, 0x20);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                interruptManager.stateForInterrupt = () => state;
+                const handler = 0x08830000, before = handler + 0x40, after = handler + 0x80, outer = handler + 0xc0;
+                const data = handler + 0x100, other = data + 0x80, info = data + 0x100;
+                const kernelHandler = (handler + 0x300) | 0x80000000;
+                const stack = 0x08834000, top = stack + 0x2000, word = stack - 4;
+                const slot = 2, otherSlot = 3, firstArgument = 0x1234, thirdArgument = 0x5678;
+                const install = (address: number, words: number[]) => {
+                    words.forEach((value, index) => memory.sw(address + index * 4, value));
+                };
+                const invoke = (index = slot) => call(kernel, 0x0C5F7AE3, line, index, firstArgument, thirdArgument);
+                const query = (index = slot) => {
+                    assert.equal(call(kernel, 0x68B5CA51, line, index, info), 0);
+                    for (const offset of [32, 36, 40, 44, 48, 52]) assert.equal(memory.lwu(info + offset), 0);
+                    assert.equal(memory.lwu(info + 28), 0xa5a5a5a5);
+                    return memory.lwu(info + 24);
+                };
+                const saveMonitorArgs = (offset: number) => [4, 5, 6, 7, 8, 9, 10]
+                    .map((register, index) => 0xace00000 | register << 16 | (offset + index * 4)); // sw argument, offset(a3)
+                install(before, [...saveMonitorArgs(0), 0x03e00008, 0]);
+                install(after, [...saveMonitorArgs(48), 0x03e00008, 0]);
+                install(handler, [0xaca40020, 0xaca60024, 0xacbd0028, 0x03e00008, 0x2402002a]); // Save a0, a2 and sp, return 42.
+                const callSub = state.syscallManager.register(modules.getByName(kernel).getByNid(0x0C5F7AE3));
+                const isInInterrupt = state.syscallManager.register(modules.getByName(kernel).getByNid(0xFE28C6D9));
+                install(kernelHandler, [isInInterrupt << 6 | 0x0c, 0x03e00008, 0x2402002a]); // Continue past a guest import.
+                install(outer, [0x24040000 | line, 0x24050000 | slot, 0x24060000 | firstArgument, 0x24070000 | thirdArgument,
+                    callSub << 6 | 0x0c, 0x03e00008, 0]);
+                const register = (index: number, argument: number, address = handler) =>
+                    call(kernel, 0xFFA8B183, line, index, address, argument);
+                const readHook = (address: number) => Array.from(memory.getPointerU32Array(address, 28)).join();
+                const checkHooks = (a0: number, a2: number, depth: number) => {
+                    assert.equal(readHook(data), [line, slot, a0, data, a2, handler, depth].join());
+                    assert.equal(readHook(data + 48), [line, slot, a0, data, a2, 42, depth].join());
+                    assert.equal(memory.lwu(data + 32), a0);
+                    assert.equal(memory.lwu(data + 36), a2);
+                };
+                memory.sw(info, 56);
+                memory.sw(info + 28, 0xa5a5a5a5);
+                memory.sw(word, 0xfacefeed);
+                assert.equal(call(user, 0xEEE43F47, stack, 0x2000, word), 0);
+                assert.equal(call(kernel, 0xAB1FC793, line, 1), 0);
+                assert.equal(register(slot, data), 0);
+                assert.equal(call(kernel, 0x43A7BBDC, line, 0), 0);
+                assert.equal(register(otherSlot, other), 0);
+                assert.equal(invoke(), 42);
+                assert.equal(query(), 0);
+                assert.equal(memory.lwu(data), 0);
+
+                call(kernel, 0xDBD52A5D, 0, after);
+                assert.equal(invoke(), 42);
+                assert.equal(memory.lwu(data + 48), line);
+                assert.equal(memory.lwu(data), 0);
+                assert.equal(query(), 0);
+                call(kernel, 0x19596CD3);
+                call(kernel, 0x7A05D976, before, after);
+                if (backend === 'wasm') await state.icache.blocks!.flush();
+                assert.equal(invoke(), 42);
+                checkHooks(firstArgument, thirdArgument, 0);
+                assert.equal(memory.lwu(data + 40), top - 32);
+                assert.equal(query(), 1);
+                assert.equal(invoke(otherSlot), 42);
+                assert.equal(memory.lwu(other), line);
+                assert.equal(query(otherSlot), 0);
+
+                assert.equal(call(kernel, 0xFB8E22EC, line, slot), 0);
+                state.setGPR(6, thirdArgument);
+                interruptManager.interrupt(line);
+                checkHooks(slot, thirdArgument, 0);
+                assert.equal(query(), 2);
+                assert.equal(call(kernel, 0xAF799F96, 0, 0, 0, 0, outer, top), 42);
+                checkHooks(firstArgument, thirdArgument, 1);
+                assert.equal(memory.lwu(data + 40), top - 64);
+                assert.equal(memory.lwu(word), 0xfacefeed);
+                assert.equal(query(), 3);
+
+                assert.equal(call(kernel, 0xA4C1C627, line), 0);
+                assert.equal(call(kernel, 0xD61E6961, line, otherSlot), 0);
+                assert.equal(call(kernel, 0xD61E6961, line, slot), 0);
+                assert.equal(query(), 3);
+                assert.equal(register(slot, data, kernelHandler >>> 0), 0);
+                assert.equal(invoke(), 42);
+                assert.equal(memory.lwu(data + 20), kernelHandler >>> 0);
+                assert.equal(query(), 3);
+                call(kernel, 0x7EF7500F);
+                memory.sw(data, 0);
+                memory.sw(data + 48, 0);
+                assert.equal(invoke(), 42);
+                assert.equal(memory.lwu(data), 0);
+                assert.equal(memory.lwu(data + 48), 0);
+                assert.equal(query(), 3);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`reports the registered interrupt handler record on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

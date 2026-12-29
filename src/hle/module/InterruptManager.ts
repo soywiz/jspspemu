@@ -62,9 +62,11 @@ export class InterruptManager {
     registerSubHandler(thread: Thread, interrupt: PspInterrupts, handlerIndex: number, address: number, argument: number, kernel: boolean) {
         const error = this.checkAccess(interrupt, handlerIndex, true, kernel);
         if (error) return error;
-        const handler = this.context.interruptManager.get(interrupt).get(handlerIndex);
+        const line = this.context.interruptManager.get(interrupt);
+        const handler = line.get(handlerIndex);
         if (handler.address) return Errors.ERROR_KERNEL_FOUND_HANDLER;
         this.setHandlerTarget(handler, thread, address, argument);
+        handler.logging = line.logging;
         return 0;
     }
 
@@ -157,6 +159,16 @@ export class InterruptManagerForKernel {
     @nativeFunction(0x1373F20E, 660)
     @VOID unregisterIntrProfiler() { this.context.interruptManager.profiler = undefined; }
 
+    @nativeFunction(0x7A05D976, 280)
+    @nativeFunction(0xDBD52A5D, 660)
+    @VOID RegisterSubIntrruptMonitor(@CPUSTATE state: CpuState, @U32 before: number, @U32 after: number) {
+        this.context.interruptManager.subInterruptMonitor = before || after ? {before, after, gp: state.GP} : undefined;
+    }
+
+    @nativeFunction(0x7EF7500F, 280)
+    @nativeFunction(0x19596CD3, 660)
+    @VOID ReleaseSubIntrruptMonitor() { this.context.interruptManager.subInterruptMonitor = undefined; }
+
     @nativeFunction(0x0B907DBC, 150)
     @nativeFunction(0x6FCBA912, 660)
     @I32 setDefaultIntrLogging(@I32 enabled: number) {
@@ -192,6 +204,7 @@ export class InterruptManagerForKernel {
         handler.subInterruptCount = options && options.available >= 12 && options.clone().readUInt32() === 12 ?
             options.sliceFrom(4).readUInt8() : 0;
         line.logging = this.context.interruptManager.defaultLogging;
+        line.subInterruptCalls = undefined;
         line.primary = handler;
         return 0;
     }
@@ -205,7 +218,8 @@ export class InterruptManagerForKernel {
 
         const line = this.context.interruptManager.interruptHandlers[interrupt];
         const primary = line?.primary;
-        const slots = primary?.subInterruptCount ?? (line && Object.keys(line.handlers).length ? SUB_INTERRUPT_COUNT : 0);
+        const slots = primary?.subInterruptCount ??
+            (line && (line.subInterruptCalls || Object.keys(line.handlers).length) ? SUB_INTERRUPT_COUNT : 0);
         if (slots && (index < -1 || index >= slots)) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
         const isSub = slots > 0 && index >= 0;
         const handler = isSub ? line?.handlers[index] : primary;
@@ -214,10 +228,11 @@ export class InterruptManagerForKernel {
         const enabled = !!address && handler?.enabled && (!isSub || !primary || primary.enabled);
         const gp = handler?.registrationGp ?? handler?.cpuState?.GP ?? 0;
         const log = isSub ? undefined : line?.log;
+        const count = isSub ? line?.subInterruptCalls?.[index] : log?.count;
         info.sliceFrom(4).writeUInt32(address | (handler?.encodedAddressFlags ?? 0))
             .writeUInt32(handler?.argument ?? 0).writeUInt32(gp)
             .writeUInt16(interrupt).writeUInt16(isSub ? 0 : slots)
-            .writeUInt16(address && (isSub || interrupt < 64) ? 3 : 0).writeUInt16(Number(!!enabled)).writeUInt32(log?.count ?? 0);
+            .writeUInt16(address && (isSub || interrupt < 64) ? 3 : 0).writeUInt16(Number(!!enabled)).writeUInt32(count ?? 0);
         // The firmware leaves word 28 untouched. Subinterrupt records start with zeroed timing fields.
         info.sliceFrom(32).writeUInt64(log?.total ?? Integer64.ZERO)
             .writeUInt64(log?.min ?? (isSub ? Integer64.ZERO : CLEARED_LOG_MIN)).writeUInt64(log?.max ?? Integer64.ZERO);
@@ -231,6 +246,7 @@ export class InterruptManagerForKernel {
         if (!line.primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
         line.primary.enabled = false;
         line.primary = undefined;
+        line.subInterruptCalls = undefined;
         return 0;
     }
 
@@ -306,16 +322,17 @@ export class InterruptManagerForKernel {
     @nativeFunction(0x0C5F7AE3, 660)
     @I32 sceKernelCallSubIntrHandler(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts,
         @U32 index: number, @U32 firstArgument: number, @U32 thirdArgument: number) {
-        const {interruptManager, interop} = this.context;
+        const {interruptManager} = this.context;
         const handler = interruptManager.interruptHandlers[interrupt]?.handlers[index];
         if (!handler?.address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
         const gp = handler.registrationGp ?? handler.cpuState?.GP;
-        if (!interruptManager.usesUserInterruptStack(handler)) {
-            return interop.execute(state, handler.address, [firstArgument, handler.argument, thirdArgument], gp);
-        }
-        const top = interruptManager.getUserInterruptStack();
-        if (!interruptManager.isUserInterruptStackPointer(top)) return Errors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
-        return interruptManager.callUserInterruptHandler(state, top, handler.address,
-            [firstArgument, handler.argument, thirdArgument, 0], gp);
+        return interruptManager.withSubInterruptMonitor(state, handler, firstArgument, thirdArgument, () => {
+            const args = [firstArgument, handler.argument, thirdArgument];
+            if (!interruptManager.usesUserInterruptStack(handler)) return interruptManager.callGuestHandler(state, handler.address, args, gp);
+            const top = interruptManager.getUserInterruptStack();
+            if (!interruptManager.isUserInterruptStackPointer(top)) return Errors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+            args.push(0);
+            return interruptManager.callUserInterruptHandler(state, top, handler.address, args, gp);
+        });
     }
 }

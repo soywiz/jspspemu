@@ -21,6 +21,7 @@ export class InterruptHandler {
     registrationGp?: number;
     encodedAddressFlags?: number;
     subInterruptCount?: number;
+    logging?: boolean;
     firstArgument?: number;
     onEnter?: () => void;
     onExit?: () => void;
@@ -36,6 +37,7 @@ export class InterruptHandlers {
     primary?: InterruptHandler;
     logging?: boolean;
     log?: { count: number; total: Integer64; min: Integer64; max: Integer64 };
+    subInterruptCalls?: NumberDictionary<number>;
 
 	constructor(public pspInterrupt: PspInterrupts) {
 	}
@@ -82,8 +84,10 @@ export class InterruptManager {
     private activeHandler?: InterruptHandler;
     defaultLogging = false;
     profiler?: { before: number; after: number; gp: number };
+    subInterruptMonitor?: { before: number; after: number; gp: number };
     userInterruptStack?: { top: number; word: number };
     private activeUserInterruptState?: CpuState;
+    private userInterruptDepth?: number;
     get currentInterrupt() { return this.activeHandler?.interrupt; }
     get inTimerHandler() {
         const handler = this.activeHandler;
@@ -127,14 +131,17 @@ export class InterruptManager {
         const {word} = this.userInterruptStack!;
         const {memory, SP} = state;
         const previousState = this.activeUserInterruptState;
+        const previousDepth = this.userInterruptDepth ?? 0;
         const savedWord = word ? memory.lwu(word) : 0;
         if (word) memory.sw(word, 0);
         state.SP = top - USER_INTERRUPT_FRAME_SIZE;
         this.activeUserInterruptState = state;
+        this.userInterruptDepth = previousDepth + 1;
         try {
             return run();
         } finally {
             this.activeUserInterruptState = previousState;
+            this.userInterruptDepth = previousDepth;
             state.SP = SP;
             if (word) memory.sw(word, savedWord);
         }
@@ -144,7 +151,7 @@ export class InterruptManager {
         return this.withUserInterruptStack(state, top, () => this.callGuestHandler(state, address, args, gp));
     }
 
-    private callGuestHandler(state: CpuState, address: number, args: number[], gp?: number, inInterrupt = state.insideInterrupt) {
+    callGuestHandler(state: CpuState, address: number, args: number[], gp?: number, inInterrupt = state.insideInterrupt) {
         return state.preserveRegisters(() => {
             state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
             state.insideInterrupt = inInterrupt;
@@ -155,6 +162,29 @@ export class InterruptManager {
             CpuExecutor.executeAtPC(state);
             return state.V0;
         });
+    }
+
+    withSubInterruptMonitor(state: CpuState, handler: InterruptHandler, first: number, third: number,
+                            invoke: () => number, inInterrupt = state.insideInterrupt) {
+        const monitor = this.subInterruptMonitor;
+        const line = this.interruptHandlers[handler.interrupt];
+        if (!monitor || line?.handlers[handler.no] !== handler) return invoke();
+        const args = [handler.interrupt, handler.no, first, handler.argument, third, handler.address, this.userInterruptDepth ?? 0];
+        if (monitor.before) {
+            if (handler.logging) {
+                const counts = line.subInterruptCalls ??= {};
+                counts[handler.no] = ((counts[handler.no] ?? 0) + 1) >>> 0;
+            }
+            this.callGuestHandler(state, monitor.before, args, monitor.gp, inInterrupt);
+        }
+        const result = invoke();
+        const updated = this.subInterruptMonitor;
+        if (updated?.after) {
+            args[5] = result;
+            args[6] = this.userInterruptDepth ?? 0;
+            this.callGuestHandler(state, updated.after, args, updated.gp, inInterrupt);
+        }
+        return result;
     }
 
 	get(pspInterrupt: PspInterrupts) {
@@ -224,9 +254,9 @@ export class InterruptManager {
                 if (!item.address) continue;
                 const cpu = state = this.stateForInterrupt?.() ?? _state ?? item.cpuState;
                 if (!cpu) continue;
+                const firstArgument = item.firstArgument ?? item.no;
 				const run = () => cpu.preserveRegisters(() => {
 					const interruptedPc = cpu.PC;
-                    const firstArgument = item.firstArgument ?? item.no;
                     const profiler = item.primary ? this.profiler : undefined;
                     const line = profiler ? this.interruptHandlers[item.interrupt] : undefined;
                     const clock = line?.logging ? cpu.kernelClock : undefined;
@@ -244,14 +274,19 @@ export class InterruptManager {
 					cpu.insideInterrupt = true;
 					cpu.setPC(item.address);
 					CpuExecutor.executeAtPC(cpu);
+                    const result = cpu.V0;
                     // This dispatcher runs primary handlers at interrupt depth one.
                     if (profiler) this.callGuestHandler(cpu, profiler.after,
-                        [firstArgument, item.argument, interruptedPc, cpu.V0, 1], profiler.gp, true);
+                        [firstArgument, item.argument, interruptedPc, result, 1], profiler.gp, true);
                     if (clock && start && line?.logging) line.record(clock.readCpuCountWide(false).sub(start));
-					item.onResult?.(cpu.V0);
+					item.onResult?.(result);
+                    return result;
 				});
-                if (this.usesUserInterruptStack(item)) this.withUserInterruptStack(cpu, this.getUserInterruptStack(), run);
-                else run();
+                const invoke = this.usesUserInterruptStack(item)
+                    ? () => this.withUserInterruptStack(cpu, this.getUserInterruptStack(), run) : run;
+                if (!item.primary && this.subInterruptMonitor) {
+                    this.withSubInterruptMonitor(cpu, item, firstArgument, cpu.getGPR(6), invoke, true);
+                } else invoke();
 			} finally {
                 state?.clearLoadLink();
 				this.activeHandler = undefined;
