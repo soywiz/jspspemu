@@ -29,6 +29,12 @@ In the matched 160-vblank replay, the normal-speed repeat load presented 159 fra
 
 A separate warm CPU profile counted about 1,755 ms of idle samples in the emulator worker. The GE worker spent 1,874 ms inside batch rendering with only 65 ms waiting for predecessor queue fences and no mapped framebuffer readbacks. Its largest execution samples were in draw preparation, display list dispatch and clipping. GPU timestamps identify expensive targets, while the actual awaits show that time spent blocked on queue fences is a much smaller part of this replay.
 
+## Framebuffer range lookup
+
+The CPU profile attributed about 69 ms of GE self time to checking for CPU writes to framebuffers. A trial reused the last binary-search position and checked it against live dirty ranges before use. In a fragmented synthetic layout, 80 repeated checks inspected 1,200 ranges with the baseline and fewer than 400 with the hint. An independent byte-coverage model matched the trial across 112,128 queries and interleaved writes, consumes and clears.
+
+Counters placed after the cheap range bounds check recorded zero binary-search attempts across the measured Juiced 2 replays, in both builds. A second check in Spider-Man 3 combat at 4× with Wasm turbo also recorded zero attempts in both builds. Their warm timings overlapped. The sample cost therefore came from the path before the binary search, and the hint stayed outside production.
+
 The full PSP integration suite for the persistent Wasm artifact revision `1c4358a9` completed with 818 cases passing. Juiced 2 remains in the slow category.
 
 ## Execution metadata
