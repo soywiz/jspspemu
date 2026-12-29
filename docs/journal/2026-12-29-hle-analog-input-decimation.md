@@ -14,6 +14,7 @@ The initializer and its driver aliases remain partial because the physical analo
 
 - The new guest regression first failed on JavaScript dynarec, interpreter, and Wasm with a sample of 8,192 where the firmware requires 16,383. It now verifies signed averages at both lower sample rates, completed DMA blocks, and memory boundaries through `sceAudioInputInitEx`, `sceAudioInput` and `sceAudioGetInputLength`.
 - The production build passed. All 1,472 unit tests and 14 local server checks passed. The five captured PSP `audio/sceaudio` cases (`input`, `datalen`, `output`, `reserve` and `routing`) passed on each of the three CPU backends. The selector requires individual fixture names, so the first directory-only selection was rejected before running a fixture.
+- The complete JavaScript dynarec integration run on this checkpoint passed 825 of 825 cases, including 681 PSP fixtures and 144 standalone checks.
 - The normal browser player loaded the European TalkMan disc and restored its Basic Conversation state on Apple WebGPU with the Wasm backend. At a 48 kHz host microphone rate, five guest requests produced 35,200 samples in 88 writes at 11,025 Hz. Each write used four native frames per guest sample. The peak PCM magnitude was 14,099, and the player reported no browser errors or dialogs. The trace used synthetic speech and established PCM delivery. Phrase recognition and a physical microphone remain unverified.
 
 ## Execution metadata
