@@ -2280,6 +2280,42 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps four-bit bilinear weights at both seams of a non-power-of-two texture region', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = (Memory.MAIN_OFFSET + 0x100) | 0x40000000;
+        const left = 2, top = 3, width = 3, height = 5;
+        const setTexel = (x: number, y: number, value: number) => memory.sw(address + (y * 16 + x) * 4, value);
+        setTexel(left, top, 0xffffffff);
+        setTexel(left + width - 1, top, 0xffff0000);
+        setTexel(left, top + height - 1, 0xff00ff00);
+        setTexel(left + width - 1, top + height - 1, 0xff0000ff);
+        const u = -width - 0.25, v = -height - 0.25;
+        const vertices = Float32Array.of(u,v,0,0,0, u,v,16,0,0, u,v,0,8,0, u,v,16,8,0);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            // Resident framebuffer regions can have arbitrary dimensions within the texture.
+            const params = driver['commands'].params;
+            const setRects = params.setMipRects.bind(params);
+            params.setMipRects = rects => {
+                const regions = rects.slice();
+                regions.set([left, top, width, height]);
+                setRects(regions);
+            };
+            for (const [mode, expected] of [[0, 0x3f3f9f], [1, 0x3fff3f], [0x100, 0xff3f3f], [0x101, 0xffffff]]) {
+                buffer.reset();
+                data[Op.TWRAP] = mode;
+                buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+                const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                const color = await pixels(driver);
+                assert.equal(color(4, 4), expected);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('covers a diagonal shared by a batched mesh and an individual texture plane', async () => {
         const {state, memory, buffer} = atlas();
         // Put the shared edge one GE subpixel past the pixel centers. Split

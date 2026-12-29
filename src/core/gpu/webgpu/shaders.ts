@@ -561,7 +561,20 @@ fn wrapTexel(coord: i32, size: i32, mode: i32) -> i32 {
 }
 fn texel(coord: vec2i, rect: vec4i) -> vec4i {
     let xy = vec2i(wrapTexel(coord.x,rect.z,p.filterMode.z),wrapTexel(coord.y,rect.w,p.filterMode.w));
-    return vec4i(round(textureLoad(image, xy + rect.xy, 0) * 255.0));
+    return loadTexel(xy + rect.xy);
+}
+fn loadTexel(xy: vec2i) -> vec4i {
+    return vec4i(round(textureLoad(image, xy, 0) * 255.0));
+}
+fn adjacentTexels(coord: i32, size: i32, mode: i32) -> vec2i {
+    let pair = vec2i(coord,coord+1);
+    let end = size - 1;
+    if (mode != 0) { return clamp(pair,vec2i(0),vec2i(end)); }
+    if ((size & end) == 0) { return pair & vec2i(end); }
+    // Both taps share a period. The second crosses the seam only at the end.
+    let remainder = coord % size;
+    let first = select(remainder,remainder+size,remainder<0);
+    return vec2i(first,select(first+1,0,first==end));
 }
 fn lerpTexels(a: vec4i, b: vec4i, fraction: i32) -> vec4i {
     // Keep the GE truncation after each axis, including negative differences.
@@ -575,8 +588,10 @@ fn sampleRect(coord: vec2f, rect: vec4i, bilinear: bool) -> vec4i {
     // Both filtering passes truncate to bytes and use four fractional bits.
     let whole = (fixed - 8) >> vec2u(4);
     let f = (fixed - 8) & vec2i(15);
-    let top = lerpTexels(texel(whole,rect), texel(whole + vec2i(1,0),rect), f.x);
-    let bottom = lerpTexels(texel(whole + vec2i(0,1),rect), texel(whole + vec2i(1,1),rect), f.x);
+    let x = adjacentTexels(whole.x,rect.z,p.filterMode.z) + rect.x;
+    let y = adjacentTexels(whole.y,rect.w,p.filterMode.w) + rect.y;
+    let top = lerpTexels(loadTexel(vec2i(x.x,y.x)), loadTexel(vec2i(x.y,y.x)), f.x);
+    let bottom = lerpTexels(loadTexel(vec2i(x.x,y.y)), loadTexel(vec2i(x.y,y.y)), f.x);
     return lerpTexels(top, bottom, f.y);
 }
 fn sampleLevel(uv: vec2f, level: i32, bilinear: bool) -> vec4i {
