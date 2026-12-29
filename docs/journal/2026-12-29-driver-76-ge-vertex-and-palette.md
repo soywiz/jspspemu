@@ -22,6 +22,14 @@ The new test uses a shifted and masked CLUT4 texture with a nonzero base and a s
 
 The production build, all 1,290 unit tests and 12 serving tests passed. Eight PSP CLUT and mipmap fixtures passed in Wasm and the interpreter.
 
+## Decode the selected integer morph target
+
+The renderer decodes one vertex record when a two-target unweighted format uses byte texture coordinates, normals and positions, RGB565 colors, and weights 1 and 0. The output layout and normalization are identical to the full blend. Floating-point inputs, through vertices, bone weights and mixed weights keep their existing paths. PPSSPP's decoder applies the same byte normalization while accumulating its morph targets. [PPSSPP vertex decoder](https://github.com/hrydgard/ppsspp/blob/29f0a23/GPU/Common/VertexDecoderCommon.cpp#L950)
+
+In the 4× replay the direct byte path took a median 5.318 s warm and 5.285 s in warm turbo, against 5.429 s and 5.368 s in the published comparison. A more general trial that skipped the zero-weight inputs inside the original loops took 5.352 s warm. Another prototype combined the direct byte path with deferred full-palette snapshots and a trimmed transfer. It presented 297 frames in 5.079–5.100 s in the warmed normal-speed window. The deferred palette path on its own saved about the same time as the shipped decoder bound, so the existing GE snapshot representation stayed in use.
+
+The unit test checks unsigned texture coordinates, signed normals and positions, and RGB565 colors from both selected targets and a mixed blend. The production build, all 1,291 unit tests and 12 serving tests passed. Five PSP vertex, palette and bounding-box fixtures passed in Wasm and the interpreter.
+
 ## Execution metadata
 
 - Date 2026-12-29

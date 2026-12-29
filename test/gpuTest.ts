@@ -9415,6 +9415,57 @@ describe('gpu', () => {
         assert.equal(output.getUint32(vertices.format.colorOffset, true), 0xffbf003f);
     });
 
+    it('decodes both selected byte morph targets and retains mixed-weight interpolation', () => {
+        const source = new VertexInfo();
+        source.texture = source.normal = source.position = NumericEnum.Byte;
+        source.color = ColorEnum.Color5650;
+        source.morphingVertexCount = 1;
+        source.updateSizeAndPositions();
+
+        const stride = source.size * 2;
+        const bytes = new Uint8Array(stride * 2 + 1).subarray(1);
+        const input = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let vertex = 0; vertex < 2; vertex++) {
+            for (let target = 0; target < 2; target++) {
+                const start = vertex * stride + target * source.size;
+                const color = target === 0 ? 31 << 11 : 31;
+                input.setUint16(start + source.colorOffset, color, true);
+                for (let axis = 0; axis < 2; axis++) {
+                    input.setUint8(start + source.textureOffset + axis, 255 - vertex * 16 - target * 48 - axis);
+                }
+                for (let axis = 0; axis < 3; axis++) {
+                    input.setInt8(start + source.normalOffset + axis, -128 + vertex * 32 + target * 40 + axis);
+                    input.setInt8(start + source.positionOffset + axis, 127 - vertex * 80 - target * 88 - axis);
+                }
+            }
+        }
+
+        const state = new GpuState(), vertices = new MorphVertexBuffer();
+        for (const [first, second, color] of [[1, 0, 0xffff0000], [0, 1, 0xff0000ff], [0.25, 0.75, 0xff3f00bf]]) {
+            state.data[GpuOpCodes.MORPHWEIGHT0] = MathFloat.reinterpretFloatAsInt(first) >>> 8;
+            state.data[GpuOpCodes.MORPHWEIGHT0 + 1] = MathFloat.reinterpretFloatAsInt(second) >>> 8;
+            const result = vertices.blend(bytes, source, state);
+            const output = new DataView(result.buffer, result.byteOffset, result.byteLength);
+            const format = vertices.format;
+            for (let vertex = 0; vertex < 2; vertex++) {
+                const start = vertex * stride, out = vertex * format.size;
+                assert.equal(output.getUint32(out + format.colorOffset, true), color);
+                for (let axis = 0; axis < 2; axis++) {
+                    const inputOffset = start + source.textureOffset + axis;
+                    const expected = first * input.getUint8(inputOffset) + second * input.getUint8(inputOffset + source.size);
+                    assert.equal(output.getFloat32(out + format.textureOffset + axis * 4, true), expected / 128);
+                }
+                for (const [attribute, decoded] of [[source.normalOffset, format.normalOffset], [source.positionOffset, format.positionOffset]]) {
+                    for (let axis = 0; axis < 3; axis++) {
+                        const inputOffset = start + attribute + axis;
+                        const expected = first * input.getInt8(inputOffset) + second * input.getInt8(inputOffset + source.size);
+                        assert.equal(output.getFloat32(out + decoded + axis * 4, true), expected / 128);
+                    }
+                }
+            }
+        }
+    });
+
     describe('projected sprites', () => {
         const format = new VertexInfo();
         format.texture = NumericEnum.Float;

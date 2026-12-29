@@ -26,10 +26,22 @@ export class MorphVertexBuffer {
         const length = count * format.size;
         if (this.vertices.byteLength < length) this.vertices = new Uint8Array(length);
         const from = new DataView(input.buffer, input.byteOffset, input.byteLength);
-        const to = new DataView(this.vertices.buffer);
         const weights = this.weights;
         for (let target = 0; target < targets; target++) weights[target] = state.getMorphWeight(target);
 
+        // For this integer layout a zero-weight target contributes exactly zero.
+        // Keep the full blend for floating-point attributes and mixed weights.
+        if (targets === 2 && !source.transform2D && !source.hasWeight && source.texture === NumericEnum.Byte &&
+            source.normal === NumericEnum.Byte && source.position === NumericEnum.Byte && source.color === ColorEnum.Color5650) {
+            if (weights[0] === 1 && weights[1] === 0) {
+                return this.decodeByteTarget(input, from, source, count, 0);
+            }
+            if (weights[0] === 0 && weights[1] === 1) {
+                return this.decodeByteTarget(input, from, source, count, source.size);
+            }
+        }
+
+        const to = new DataView(this.vertices.buffer);
         const attributes = [
             {type: source.texture, offset: source.textureOffset, size: source.textureSize, out: format.textureOffset, count: source.textureComponents, unsigned: true, through: source.transform2D},
             {type: source.normal, offset: source.normalOffset, size: source.normalSize, out: format.normalOffset, count: 3, unsigned: false, through: false},
@@ -77,5 +89,35 @@ export class MorphVertexBuffer {
             }
         }
         return this.vertices.subarray(0, length);
+    }
+
+    private decodeByteTarget(input: Uint8Array, from: DataView, source: VertexInfo, count: number, start: number) {
+        const format = this.format;
+        const outputLength = count * format.size;
+        const signed = new Int8Array(input.buffer, input.byteOffset, input.byteLength);
+        const floats = new Float32Array(this.vertices.buffer, 0, outputLength / 4);
+        const colors = new Uint32Array(this.vertices.buffer, 0, outputLength / 4);
+        const inputStride = source.size * 2;
+        const outputStride = format.size / 4;
+        const textureOut = format.textureOffset / 4;
+        const normalOut = format.normalOffset / 4;
+        const positionOut = format.positionOffset / 4;
+        const colorOut = format.colorOffset / 4;
+        let out = 0;
+        for (let vertex = 0; vertex < count; vertex++, start += inputStride, out += outputStride) {
+            const texture = start + source.textureOffset;
+            const normal = start + source.normalOffset;
+            const position = start + source.positionOffset;
+            floats[out + textureOut] = input[texture] / 128;
+            floats[out + textureOut + 1] = input[texture + 1] / 128;
+            floats[out + normalOut] = signed[normal] / 128;
+            floats[out + normalOut + 1] = signed[normal + 1] / 128;
+            floats[out + normalOut + 2] = signed[normal + 2] / 128;
+            floats[out + positionOut] = signed[position] / 128;
+            floats[out + positionOut + 1] = signed[position + 1] / 128;
+            floats[out + positionOut + 2] = signed[position + 2] / 128;
+            colors[out + colorOut] = PixelConverter.unpackToRGBA(PixelFormat.RGBA_5650, from.getUint16(start + source.colorOffset, true));
+        }
+        return this.vertices.subarray(0, outputLength);
     }
 }
