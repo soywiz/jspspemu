@@ -73,6 +73,13 @@ async function run() {
         const settings = await browser.newPage({serviceWorkers: 'block'});
         await settings.goto(origin);
         await settings.click('[aria-controls="settings"]');
+        const settingsEntries = settings.locator('#settings > button.entry:visible');
+        assert.deepEqual(await settingsEntries.evaluateAll(entries => entries.slice(0, 2).map(entry => entry.id)),
+            ['show-cloud', 'receive-game']);
+        await settingsEntries.nth(1).click();
+        await settings.locator('#game-sharing-dialog[open] #game-sharing-code').waitFor();
+        await settings.keyboard.press('Escape');
+        await settings.locator('#game-sharing-dialog[open]').waitFor({state: 'detached'});
         await settings.click('#show-developer-tools');
         assert.equal(await settings.inputValue('#adhoc-transport'), 'p2p');
         assert.equal(relay.clients.size, 0);
