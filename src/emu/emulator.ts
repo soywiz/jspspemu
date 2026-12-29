@@ -51,7 +51,8 @@ import {DataCacheOperation} from "../core/cpu_data_cache";
 import {MediaEngine} from "../core/media_engine";
 import {PspThreadAttributes, Thread, ThreadManager} from "../hle/manager/thread";
 import {registerStateCallback} from "../global/state_callback";
-import {NetManager, type GameSharingRoom} from "../hle/manager/net";
+import {NetManager} from "../hle/manager/net";
+import type {SharedGameLaunch} from './game_sharing';
 import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
@@ -1162,7 +1163,7 @@ export class Emulator {
     }
 
 	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader,
-	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP', gameSharingRoom?: GameSharingRoom) {
+	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP', sharedGame?: SharedGameLaunch) {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();
 		url = String(url);
 
@@ -1175,11 +1176,14 @@ export class Emulator {
                 ? (await requiresExtendedRam(asyncStream) ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE)
                 : this.memory.mainRamSize;
             this.startRuntime(false, mainRamSize);
-            this.netManager.gameSharingRoom = gameSharingRoom;
+            if (sharedGame) {
+                this.context.loadExecApiType = LoadExecApiType.UsbWlan;
+                this.netManager.gameSharingRoom = sharedGame.room;
+            }
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            return await this._loadAndExecuteAsync(asyncStream, guestPath);
+            return await this._loadAndExecuteAsync(asyncStream, guestPath, undefined, sharedGame === undefined);
         } catch (e) {
 			console.error(e);
 			if (e instanceof Error && e.stack) console.error(e.stack);
@@ -1197,7 +1201,7 @@ export class Emulator {
         return await this.loadExecuteAndWaitAsync(stream, url, afterStartCallback);
     }
 
-	async executeFileAsync(file: File, gameSharingRoom?: GameSharingRoom) {
-        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.', undefined, undefined, gameSharingRoom);
+	async executeFileAsync(file: File, sharedGame?: SharedGameLaunch) {
+        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.', undefined, undefined, sharedGame);
 	}
 }

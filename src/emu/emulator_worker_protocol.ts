@@ -5,13 +5,13 @@ import type {GpsInput} from '../core/gps';
 import type {PspCtrlButtons, SceCtrlData} from '../core/controller';
 import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
 import type {PspLanguages} from '../hle/structs';
-import type {GameSharingRoom} from '../hle/manager/net';
+import type {SharedGameLaunch} from './game_sharing';
 import type {SystemMessageOptions, SystemMessageResult} from './context';
 
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
-        adhoc?: MessagePort; gameSharing?: MessagePort; gameSharingRoom?: GameSharingRoom; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
+        adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'refreshSlots'; id: number} |
     {kind: 'audioDone'; token: number} |

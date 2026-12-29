@@ -32,6 +32,11 @@ function sharingEndpoint(nickname = 'JSPspEmu'): AdhocEndpoint {
 
 export type SharedGameListing = AdhocNetwork & {gameSharing: NonNullable<AdhocNetwork['gameSharing']>};
 
+export interface SharedGameLaunch {
+    // A standalone shared demo can boot before either console joins a gameplay room.
+    room?: GameSharingRoom;
+}
+
 export function discoverSharedGames(factory: AdhocFactory, receive: (list: SharedGameListing[]) => void) {
     const transport = factory(sharingEndpoint());
     const stop = transport.scan(networks => receive(networks.filter((entry): entry is SharedGameListing =>

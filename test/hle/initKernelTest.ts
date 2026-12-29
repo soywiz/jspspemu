@@ -1,4 +1,5 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import type {CpuBackend} from '../../src/core/cpu/cpu_core';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
 import {Iso} from '../../src/format/iso';
@@ -22,6 +23,39 @@ function makePbp(executable: ArrayBuffer, sfo: ArrayBuffer) {
 }
 
 describe('PSP boot chunks', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const satisfies readonly CpuBackend[]) {
+        it(`reports the USB/WLAN boot source to a received game on ${backend}`, async () => {
+            const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
+            const sfo = Psf.encode({TITLE: {value: 'Shared boot test'}, CATEGORY: {value: 'WG'}});
+            const file = makePbp(executable, sfo);
+            const room = {product: '00000000544553543030303031', network: {group: 'TEST', channel: 1, bssid: Uint8Array.of(2, 1, 2, 3, 4, 5)}};
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            let resumeScheduler: (() => void) | undefined;
+            emulator.onRuntimeStarted = () => { resumeScheduler = emulator.context.threadManager.pauseForSnapshot(); };
+            try {
+                for (const sharedGame of [{room}, {}, undefined]) {
+                    await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(file), 'shared.pbp', undefined, undefined, sharedGame);
+                    const {context} = emulator;
+                    const owner = context.threadManager.create('Shared boot test', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                    const {call} = syscallFixture(backend === 'interpreter', context, owner.state);
+                    const init = (nid: number) => call('InitForKernel', nid);
+                    assert.equal(init(0x7A2333AD), sharedGame ? 0x130 : 0x141);
+                    assert.equal(init(0x27932388), sharedGame ? 0x30 : 0x40);
+                    assert.equal(init(0x9D33A110), sharedGame ? 0x30 : 0x40);
+                    assert.equal(init(0x7233B5BC), 0x200);
+                    assert.equal(init(0xA6E71B93) === 0, !!sharedGame);
+                    assert.equal(context.netManager.gameSharingRoom, sharedGame?.room);
+                    emulator.stop();
+                    resumeScheduler?.();
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler?.();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`classifies firmware boot API types through the guest import on the ${backend}`, () => {
