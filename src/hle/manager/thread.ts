@@ -686,6 +686,8 @@ export class Thread {
 
 registerStatePrototype('Thread', Thread.prototype);
 
+export interface PriorityExceptionHandler { address: number; priority: number; }
+
 export class ThreadManager implements Component {
     readonly threadUids: KernelObjectCollection<Thread>;
     private threadEventHandlers?: KernelObjectCollection<ThreadEventHandler>;
@@ -698,6 +700,7 @@ export class ThreadManager implements Component {
     readonly tlsPools: TlsPoolManager;
     kernelTls?: KernelTlsManager;
     defaultExceptionHandlers?: number[];
+    priorityExceptionHandlers?: Partial<Record<number, PriorityExceptionHandler[]>>;
     readonly semaphores: SemaphoreManager;
     readonly eventFlags: EventFlagManager;
     exitWhenThreadsFinish = false;
@@ -725,6 +728,11 @@ export class ThreadManager implements Component {
     get defaultExceptionHandler() {
         const header = this.defaultExceptionHandlers?.[0];
         return header === undefined ? 0 : (header + 8) >>> 0;
+    }
+
+    exceptionHandlerFor(code: number) {
+        const head = this.priorityExceptionHandlers?.[code]?.[0];
+        return head ? (head.address + 8) >>> 0 : this.defaultExceptionHandler;
     }
 
     private static newCounters() {

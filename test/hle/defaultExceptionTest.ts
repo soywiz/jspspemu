@@ -8,6 +8,85 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP default exception handler', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
+        it(`chains priority handlers by exception code on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = mode;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = threadManager.create('exception manager', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const guest = threadManager.create('exception guest', 0, 0x21, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, kernel.state);
+                const {call: userCall, state} = syscallFixture(emulator.interpreted, context, guest.state);
+                const library = 'ExceptionManagerForKernel', result = 0x08830000, entry = result + 0x100;
+                const fallback = result + 0x200, normal = result + 0x300, high = result + 0x400;
+                const equal = result + 0x500, other = result + 0x600;
+                const install = (address: number, tag: number, tail: boolean) => {
+                    const words = [
+                        0, 0,
+                        0x3c080883,                          // lui t0, 0x0883
+                        0x8d090000, 0x00094900,               // lw t1, 0(t0); sll t1, t1, 4
+                        0x35290000 | tag, 0xad090000,         // Append the tag to the guest trace.
+                        ...(tail ? [0x40907000, 0x42000018] : // mtc0 s0, EPC; eret
+                            [0x8c59fff8, 0x03200008, 0x03201021]), // Load the chain link and jump to it.
+                    ];
+                    words.forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                install(fallback, 1, true);
+                install(normal, 2, false);
+                install(high, 3, false);
+                install(equal, 4, false);
+                install(other, 5, true);
+                memory.sw(entry, 0x0000000d); // break
+                memory.sw(entry + 4, 0x03e00008); // jr ra
+                const run = (trace: number) => {
+                    memory.sw(result, 0);
+                    state.setPC(entry);
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setGPR(16, entry + 4);
+                    CpuExecutor.executeAtPC(state);
+                    assert.equal(memory.lwu(result), trace);
+                    assert.equal(state.readCop0(12) & 2, 0);
+                };
+
+                assert.equal(call(library, 0x3FB264FC, -1, normal), 0x80020032);
+                assert.equal(call(library, 0x5A837AD4, 32, 0, high), 0x80020032);
+                assert.equal(userCall(library, 0xFBC2353A, 9, normal), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL);
+                assert.equal(call(library, 0x565C0B0E, fallback), 0);
+                assert.equal(call(library, 0xDF83875E), fallback + 8);
+                assert.equal(call(library, 0xFBC2353A, 4, other), 0);
+                assert.equal(call(library, 0x3FB264FC, 9, normal), 0);
+                assert.equal(call(library, 0x5A837AD4, 9, 1, high), 0);
+                assert.equal(call(library, 0x7C11759D, 9, 5, equal), 0);
+                assert.equal(call(library, 0xFBC2353A, 4, normal | 0x40000000), 0x80020034);
+                assert.equal(call(library, 0x565C0B0E, normal), 0x80020034);
+                assert.equal(memory.lwu(equal), high + 8);
+                assert.equal(memory.lwu(high), normal + 8);
+                assert.equal(memory.lwu(normal), fallback + 8);
+                assert.equal(memory.lwu(other), fallback + 8);
+                run(0x4321);
+
+                assert.equal(call(library, 0x1AA6CFFA, 4, high), 0x80020033);
+                assert.equal(call(library, 0x54B0CAD2, 9, high), 0);
+                assert.equal(memory.lwu(high), 0);
+                assert.equal(memory.lwu(equal), normal + 8);
+                run(0x421);
+                assert.equal(call(library, 0x1AA6CFFA, 9, equal | 0x40000000), 0);
+                assert.equal(call(library, 0x1AA6CFFA, 9, normal), 0);
+                run(0x1);
+                assert.equal(call(library, 0x291FF031, fallback), 0);
+                assert.equal(memory.lwu(other), 0);
+                assert.equal(call(library, 0x0A998599, fallback), 0);
+                assert.equal(memory.lwu(other), fallback + 8);
+                assert.equal(call(library, 0x54B0CAD2, 4, other), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`registers PSP handler records and dispatches BREAK with EPC and Cause on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = mode;

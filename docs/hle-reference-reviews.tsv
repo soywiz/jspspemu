@@ -1,5 +1,13 @@
 Library	NID	Status	Evidence
 ArkCtrl	0x8476E2F1	Unsupported guest subsystem	PPSSPP logs launcher exit as unimplemented and returns zero. JSPspEmu has no resident firmware launcher to exit through this call.
+ExceptionManagerForKernel	0x1AA6CFFA	Verified alias	The older release import unlinks the same cause-specific guest record as 54B0CAD2. Other exception sources and the resident firmware chain remain unmodeled.
+ExceptionManagerForKernel	0x291FF031	Verified alias	The older default release import unlinks the same guest record as 409DBB53 and reconnects any cause-specific tails.
+ExceptionManagerForKernel	0x3FB264FC	Verified alias	The older registration import inserts the same priority-two guest record as FBC2353A. BREAK invokes the registered chain.
+ExceptionManagerForKernel	0x54B0CAD2	Partial local behavior	Unlinks cause-specific records and updates their guest link words. Guest BREAK observes the resulting chain. Firmware-owned records are unmodeled.
+ExceptionManagerForKernel	0x5A837AD4	Verified alias	The older priority registration import shares the priority ordering and duplicate checks of 7C11759D. Guest BREAK exercises both aliases.
+ExceptionManagerForKernel	0x7C11759D	Partial local behavior	Registers a cause-specific guest entry ordered by the low two priority bits and links the last record to the default chain. CPU delivery is verified for BREAK.
+ExceptionManagerForKernel	0xDF83875E	Verified alias	The earlier query returns the same active guest default handler address as 27E6A663.
+ExceptionManagerForKernel	0xFBC2353A	Partial local behavior	Registers a cause-specific guest handler at priority two. Guest BREAK follows that chain and the default handler. Other exception sources and firmware-owned entries are unmodeled.
 InterruptManager	0x0C5F7AE3	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x4D6E7305	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x58DD8978	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.

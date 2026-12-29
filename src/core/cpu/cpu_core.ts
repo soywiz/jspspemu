@@ -1499,11 +1499,12 @@ export class CpuState extends Instruction {
 
 	break(pc: number, inDelaySlot = false) {
         this.clearLoadLink();
-        const handler = this.thread?.manager.defaultExceptionHandler;
+        const causeCode = 9;
+        const handler = this.thread?.manager.exceptionHandlerFor(causeCode);
         if (!handler) return this.throwEndCycles();
 
         const status = this.cop0[12] | 2;
-        let cause = (this.cop0[13] & ~0x7c) | (9 << 2);
+        let cause = (this.cop0[13] & ~0x7c) | (causeCode << 2);
         if (!(this.cop0[12] & 2)) {
             cause = (cause & 0x7fffffff) | (inDelaySlot ? 0x80000000 : 0);
             this.cop0[14] = inDelaySlot ? pc - 4 : pc;
