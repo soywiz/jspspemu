@@ -222,7 +222,7 @@ describe('shared worker CPU blocks', () => {
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
-            0x0000000f, // sync still goes through the interpreter
+            0x70040024, // mfic a0 is handled by the interpreter
             0x00401817, // clo v1, v0
             0x03e00008, // jr ra
             0x24630001, // addiu v1, v1, 1
@@ -249,6 +249,28 @@ describe('shared worker CPU blocks', () => {
         state.setPC(entry);
         assert.equal(state.icache.blocks!.execute(state, 1), false);
         run(12);
+    });
+
+    it('keeps scalar sync inside a Wasm region and counts it in a branch delay slot', async () => {
+        const words = [
+            0x24020007, // addiu v0, zero, 7
+            0x0000000f, // sync
+            0x24420005, // addiu v0, v0, 5
+            0x03e00008, // jr ra
+            0x0000000f, // sync
+        ];
+        const {state, clock} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.equal(blocks.execute(state, 4), false);
+        assert.equal(state.PC, entry);
+        assert.equal(clock.microseconds, 0);
+        assert.equal(blocks.execute(state, 5), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.V0, 12);
+        assert.equal(Math.round(clock.microseconds * 222), 5);
     });
 
     it('recompiles the survivors of an in-flight Wasm module after code is replaced', async () => {

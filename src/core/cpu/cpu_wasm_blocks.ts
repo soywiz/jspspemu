@@ -1680,6 +1680,8 @@ class BlockEmitter {
             return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
         }
         switch (op) {
+            // The memory bus already orders the emulated CPU's accesses.
+            case 'sync': return [];
             // VFPU operations have already completed. Keep the instruction
             // in the cycle count and the PC gap between VCMP and MFVC.
             case 'vnop': case 'vsync': case 'vflush': return [];
