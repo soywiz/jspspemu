@@ -17,6 +17,8 @@ export const CTRL_SAMPLE_CAPACITY = 64;
 export class PspController implements IPspController {
     private static readonly sampleTimer = registerStateCallback('controller.sampleTimer', (controller: PspController) => controller.sampleDue());
     private static readonly blockedHostInput = new WeakSet<PspController>();
+    // The host observer belongs to this launch and survives restores of older guest states.
+    private static readonly holdObservers = new WeakMap<PspController, (held: boolean) => void>();
     data = new SceCtrlData()
     samplingMode = 0;
     onHoldChanged?: (held: number) => void;
@@ -40,7 +42,9 @@ export class PspController implements IPspController {
     private unreadSamples = 1;
     private readers: Array<{output: Stream, count: number, negative: boolean, resolve: (result: number) => void}> = [];
 
-    constructor(private clock?: EmulatedClock) { }
+    constructor(private clock?: EmulatedClock, observeHold?: (held: boolean) => void) {
+        if (observeHold) PspController.holdObservers.set(this, observeHold);
+    }
 
     private get currentMicroseconds() { return this.clock ? this.clock.microseconds : performance.now() * 1000; }
 
@@ -163,7 +167,11 @@ export class PspController implements IPspController {
 
         const reader = this.readers.shift();
         if (reader) reader.resolve(this.consumeSamples(reader.output, reader.count, reader.negative));
-        if (changed & PspCtrlButtons.hold) this.onHoldChanged?.(Number((buttons & PspCtrlButtons.hold) !== 0));
+        if (changed & PspCtrlButtons.hold) {
+            const held = (buttons & PspCtrlButtons.hold) !== 0;
+            PspController.holdObservers.get(this)?.(held);
+            this.onHoldChanged?.(Number(held));
+        }
     }
 
     peekSamples(output: Stream, count: number, negative = false) {
