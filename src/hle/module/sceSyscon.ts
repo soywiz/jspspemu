@@ -486,6 +486,12 @@ export class sceSysreg_driver {
     @nativeFunction(0xC4C21CAB, 660)
     @I32 sceSysregMeBusClockDisable() { return this.context.mediaEngine.setSystemBit(0x50, 0x01, false); }
 
+    @nativeFunction(0xC2E0E869, 660)
+    @I32 sceSysregAwEdramBusClockEnable() { return this.context.mediaEngine.setAwEdramBusClock(true); }
+
+    @nativeFunction(0x258782A3, 660)
+    @I32 sceSysregAwEdramBusClockDisable() { return this.context.mediaEngine.setAwEdramBusClock(false); }
+
     @nativeFunction(0xDE59DACB, 150)
     @nativeFunction(0xA9997109, 371)
     @nativeFunction(0x457FEBA9, 660)

@@ -191,10 +191,20 @@ sceMeCore_driver	0xD857CF93	Partial local behavior	Validates the boot mode, rese
 sceMeMemory	0x6ED69327	Different firmware library	All three resolve in sceMeMemory_driver. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeMemory_driver.html.
 sceMeMemory	0x92D3BAA1	Different firmware library	All three resolve in sceMeMemory_driver. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeMemory_driver.html.
 sceMeMemory	0xC4EDA9F4	Different firmware library	All three resolve in sceMeMemory_driver. See https://pspdev.github.io/psplibdoc/modules/me_wrapper.prx_sceMeMemory_driver.html.
-sceMePower	0x1862B784	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
-sceMePower	0x984E2608	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
+sceMePower	0x1862B784	Different firmware library	The clock gear command resolves in sceMePower_driver and sceMeWrapper_driver. Jpcsp lists it under the Java class name.
+sceMePower	0x984E2608	Different firmware library	The AW eDRAM bus clock command resolves in sceMePower_driver and sceMeWrapper_driver. Jpcsp lists it under the Java class name.
 sceMePower	0xB37562AA	Different firmware library	The operation resolves in sceMePower_driver and sceMeWrapper_driver. See the uOFW me_wrapper export table.
-sceMePower	0xE9F69ACF	Reference placeholder	Jpcsp sends ignored Media Engine power and bus clock commands. Firmware driver RPC effects remain unmodeled.
+sceMePower	0xE9F69ACF	Different firmware library	The bus clock gear command resolves in sceMePower_driver and sceMeWrapper_driver. Jpcsp lists it under the Java class name.
+sceMePower_driver	0x1862B784	Partial local behavior	Updates the independent Media Engine CPU clock-gear register and scales secondary guest instruction timing from the shared PLL. Guest code measures the half-rate divider and a stopped and resumed clock. Physical ME clock floors, register edge values and RPC timing remain unverified.
+sceMePower_driver	0x55F11AF6	Verified alias	The original CPU clock gear export shares the current firmware driver implementation and its verification limits.
+sceMePower_driver	0x8EBBBBA3	Verified alias	The original bus clock gear export shares the current firmware driver implementation and its verification limits.
+sceMePower_driver	0x984E2608	Partial local behavior	Applies ME commands 387 and 388 to the AW eDRAM bus clock bit. Both firmware driver namespaces and direct ME commands share the register. Physical memory gating and RPC result timing remain unverified.
+sceMePower_driver	0xE9F69ACF	Partial local behavior	Updates the independent Media Engine bus clock-gear register. Secondary guest code reads the ratio back without changing its CPU clock gear. Bus wait-state and DDR refresh timing remain unmodeled.
+sceMeWrapper_driver	0x1862B784	Verified alias	The firmware wrapper imports the same CPU clock gear command and shares secondary execution timing.
+sceMeWrapper_driver	0x984E2608	Verified alias	The firmware wrapper shares the AW eDRAM bus clock command and register.
+sceMeWrapper_driver	0xE9F69ACF	Verified alias	The firmware wrapper shares the bus clock gear command and register.
+sceSysreg_driver	0x258782A3	Verified local behavior	Clears the AW eDRAM bus clock gate and returns its previous state, as in the firmware sysreg implementation. The guest observes the same bit through the Media Engine power commands. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/sysreg_driver.c.
+sceSysreg_driver	0xC2E0E869	Verified local behavior	Sets the AW eDRAM bus clock gate and returns its previous state, as in the firmware sysreg implementation. The guest observes the same bit through the Media Engine power commands. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/sysreg_driver.c.
 sceMp3	0x732B042A	Reference placeholder	PPSSPP logs the MP3 end entry as unimplemented and changes no state.
 sceMp3	0x8AB81558	Reference placeholder	PPSSPP logs the MP3 start entry as unimplemented and changes no state.
 sceMp4	0x113E9E7B	Partial local behavior	Counts bounded movie-level Sony USMT/MTDT records for the selected MP4 handle. Guest file callbacks exercise real PSP-muxed metadata and ignore track end markers. Physical PSP counting, format coverage and error handling remain unverified. See https://github.com/FFmpeg/FFmpeg/blob/master/libavformat/movenc.c.

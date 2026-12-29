@@ -1079,14 +1079,23 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     },
     "sceMcctrl": {},
     "mcore": {},
-    "sceMeWrapper_driver": {},
+    "sceMeWrapper_driver": {
+        "0x1862B784": "sceMePowerSetCpuClockGear",
+        "0x984E2608": "sceMePowerControlAwEdramBusClock",
+        "0xE9F69ACF": "sceMePowerSetBusClockGear"
+    },
     "sceMeVideo_driver": {},
     "sceMeAudio_driver": {},
     "sceMeMemory_driver": {},
     "sceMeCore_driver": {},
     "sceMePower_driver": {
         "0x05B2C420": "sceMePowerControlAvcPower",
-        "0xB6FE3E62": "sceMePowerControlDmacplusClock"
+        "0x1862B784": "sceMePowerSetCpuClockGear",
+        "0x55F11AF6": "sceMePowerSetCpuClockGear",
+        "0x8EBBBBA3": "sceMePowerSetBusClockGear",
+        "0x984E2608": "sceMePowerControlAwEdramBusClock",
+        "0xB6FE3E62": "sceMePowerControlDmacplusClock",
+        "0xE9F69ACF": "sceMePowerSetBusClockGear"
     },
     "sceUmd": {"0x8EF08FCE": "sceUmdWaitDriveStat", "0xC6183D47": "sceUmdActivate", "0xE83742BA": "sceUmdDeactivate"},
     "sceUmdUser": {

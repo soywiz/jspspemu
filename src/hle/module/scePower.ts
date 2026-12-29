@@ -689,6 +689,7 @@ export class scePower {
         this.setCpuFrequency(cpuFreq);
         const difference = Math.abs(oldMode - this.pllMode);
         if (difference === 0) return 0;
+        this.context.mediaEngine?.setPllFrequency(this.pllFreq);
         const delay = difference === 1 ? PLL_TRANSITION_DELAYS[Math.min(oldMode, this.pllMode)] : 150000;
         return thread.delay(delay, AcceptCallbacks.NO);
     }

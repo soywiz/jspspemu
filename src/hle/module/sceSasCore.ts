@@ -13,6 +13,7 @@ import {AcceptCallbacks} from "../../global/utils";
 import {Thread} from "../manager/thread";
 import {SasAtrac3Source} from "./SasAtrac3Source";
 import {registerStateTypes} from "../../global/state_callback";
+import {MeClockCommand, sceMePower_driver} from './sceMePower';
 
 const PSP_SAS_VOL_MAX = 0x1000;
 const PSP_SAS_PITCH_BASE = 0x1000;
@@ -390,6 +391,8 @@ export class sceSasCore {
 export class sceMeCore_driver {
 	constructor(private readonly context: EmulatorContext) { }
 
+	private get mePower() { return this.context.moduleManager.getByName('sceMePower_driver').getInstance(sceMePower_driver)!; }
+
 	@nativeFunction(0x47DB48C2, 150)
 	@nativeFunction(0xC287AD90, 371)
 	@nativeFunction(0xD857CF93, 380)
@@ -427,6 +430,12 @@ export class sceMeCore_driver {
 	@nativeFunction(0x635397BB, 660)
 	@I32 sceMeCoreCommand(@U32 command: number, @U32 core: number, @U32 output: number,
 		@U32 _unused: number, @I32 leftVolume: number, @I32 rightVolume: number, @THREAD thread: Thread) {
+		switch (command) {
+			case MeClockCommand.EnableAwEdramBus: return this.mePower.sceMePowerControlAwEdramBusClock(1);
+			case MeClockCommand.DisableAwEdramBus: return this.mePower.sceMePowerControlAwEdramBusClock(0);
+			case MeClockCommand.SetCpuGear: return this.mePower.sceMePowerSetCpuClockGear(core, output);
+			case MeClockCommand.SetBusGear: return this.mePower.sceMePowerSetBusClockGear(core, output);
+		}
 		if (command !== 0x100 && command !== 0x101) return SceKernelErrors.ERROR_INVALID_MODE;
 		const sas = this.context.moduleManager.getByName('sceSasCore').getInstance(sceSasCore)!;
 		return sas.mixMediaEngineGrain(core, output, command === 0x101, leftVolume, rightVolume, thread);

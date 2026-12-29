@@ -14,6 +14,8 @@ import {MemoryPartition, OutOfMemoryError} from '../hle/manager/memory';
 
 const bootAddress = 0x1fc00000;
 const sysregAddress = 0x1c100000;
+const cpuGearRegister = 0x1c200000;
+const busGearRegister = 0x1c200004;
 const interruptAddress = 0x1c300000;
 const protectionAddress = 0x1c000000;
 const semaphoreRegister = 0x48;
@@ -29,13 +31,17 @@ const resetMediaEngine = 1 << 2;
 const resetVme = 1 << 4;
 const resetAvc = 1 << 5;
 const dmacPlusBusClock = 1 << 4;
+const awEdramBusClock = 1 << 3;
 const avcPower = 1 << 2;
 const mediaEngineEntry = 0xbfc00040;
 const haltOpcode = 0x70000000;
 const bootReadyMailbox = 0x700;
 const bootReady = -4;
 const bootstrap = [0x3c1abfc0, 0x241bfffc, 0xaf5b0700, haltOpcode];
-const engineClockMHz = 222;
+const defaultPllMHz = 222;
+const defaultCpuGear = 0x01ff01ff;
+const defaultBusGear = 0x00010002;
+const gearMask = 0x1ff;
 const sliceMicroseconds = 64;
 export const mediaCodecMemoryStart = 0x0018ea90;
 export const mediaCodecMemoryEnd = 0x00200000;
@@ -108,6 +114,10 @@ export class MediaEngine implements WordMmio {
     private cancelSlice?: () => void;
     private time = 0;
     private bootMode = 2;
+    private cpuGear = defaultCpuGear;
+    private busGear = defaultBusGear;
+    private pllFrequency = defaultPllMHz;
+    private instructionTime = 1 / defaultPllMHz;
 
     constructor(memory: Memory, private readonly syscalls: SyscallManager, private readonly clock: KernelClock, audio: PspAudio) {
         this.memory = new MediaEngineMemory(memory, this);
@@ -176,6 +186,38 @@ export class MediaEngine implements WordMmio {
 
     setDmacPlusClock(enabled: boolean) {
         this.setSystemBit(busClockRegister, dmacPlusBusClock, enabled);
+    }
+
+    setAwEdramBusClock(enabled: boolean) {
+        return this.setSystemBit(busClockRegister, awEdramBusClock, enabled);
+    }
+
+    setClockGear(cpu: boolean, numerator: number, denominator: number) {
+        if (numerator < 0 || numerator > gearMask || denominator < 1 || denominator > gearMask || numerator > denominator) return false;
+        const gear = (numerator << 16) | denominator;
+        if (cpu) {
+            const wasStopped = this.instructionTime === Infinity;
+            this.cpuGear = gear;
+            this.updateInstructionTime();
+            if (wasStopped && numerator && this.state) {
+                this.time = this.clock.microseconds;
+                if (!this.cancelSlice) this.schedule();
+            }
+        } else {
+            this.busGear = gear;
+        }
+        return true;
+    }
+
+    setPllFrequency(megahertz: number) {
+        this.pllFrequency = megahertz;
+        this.updateInstructionTime();
+    }
+
+    private updateInstructionTime() {
+        const gear = this.cpuGear ?? defaultCpuGear;
+        const pll = this.pllFrequency ?? defaultPllMHz;
+        this.instructionTime = (gear & gearMask) / (pll * (gear >>> 16));
     }
 
     setSystemBit(register: number, bit: number, enabled: boolean) {
@@ -275,6 +317,8 @@ export class MediaEngine implements WordMmio {
     }
 
     readMediaWord(address: number) {
+        if (address === cpuGearRegister) return this.cpuGear ?? defaultCpuGear;
+        if (address === busGearRegister) return this.busGear ?? defaultBusGear;
         const protectionOffset = address - protectionAddress;
         if (protectionOffset >= 0 && protectionOffset < this.protection.byteLength) return this.protection[protectionOffset >>> 2];
         const audioOffset = address - AudioFifo.address;
@@ -285,6 +329,10 @@ export class MediaEngine implements WordMmio {
     }
 
     writeMediaWord(address: number, value: number) {
+        if (address === cpuGearRegister || address === busGearRegister) {
+            this.setClockGear(address === cpuGearRegister, (value >>> 16) & gearMask, value & gearMask);
+            return true;
+        }
         if (address === sysregAddress + semaphoreRegister) {
             this.writeSemaphore(value, 2);
             return true;
@@ -316,6 +364,11 @@ export class MediaEngine implements WordMmio {
         const until = Math.min(now, this.time + 2 * sliceMicroseconds);
         try {
             while (this.time < until && this.state === state) {
+                const instructionTime = this.instructionTime ?? 1 / defaultPllMHz;
+                if (instructionTime === Infinity) {
+                    this.time = now;
+                    return;
+                }
                 const opcode = this.memory.fetchInstruction(state.PC);
                 if (opcode === haltOpcode) {
                     if (!(state.readCop0(12) & 0x400) || !(this.interruptMask & AudioFifo.interrupt)) return;
@@ -329,7 +382,7 @@ export class MediaEngine implements WordMmio {
                     if (opcode === 0x1000ffff && this.memory.fetchInstruction(state.PC + 4) === 0) return;
                     interpretCpuInstruction(state);
                 }
-                this.time += 1 / engineClockMHz;
+                this.time += instructionTime;
             }
         } catch (error) {
             if (!ProgramExitException.is(error)) throw error;

@@ -246,6 +246,89 @@ describe('PSP Media Engine audio decoder', () => {
 });
 
 describe('PSP Media Engine power', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`changes Media Engine clock registers and execution speed through guest imports on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const resumeScheduler = context.threadManager.pauseForSnapshot();
+            try {
+                const {clock} = context.threadManager;
+                const thread = context.threadManager.create('Media Engine clock control', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const power = (nid: number, ...args: number[]) => call('sceMePower_driver', nid, ...args);
+                const wrapper = (nid: number, ...args: number[]) => call('sceMeWrapper_driver', nid, ...args);
+                const entry = 0xbfc00040, counter = 0xbfc00200;
+                const cpuGear = counter + 4, busGear = counter + 8, bus = 0xbc100050, reset = 0xbc10004c;
+                const program = [
+                    0x3c1abfc0, // lui k0, 0xbfc0
+                    0x3c09bc20, // lui t1, 0xbc20
+                    0x8d2a0000, // lw t2, 0(t1)
+                    0xaf4a0204, // sw t2, 0x204(k0)
+                    0x8d2a0004, // lw t2, 4(t1)
+                    0xaf4a0208, // sw t2, 0x208(k0)
+                    0x25080001, // addiu t0, t0, 1
+                    0xaf480200, // sw t0, 0x200(k0)
+                    0x1000fff9, // b loop
+                    0x00000000,
+                ];
+                program.forEach((word, index) => memory.sw(entry + index * 4, word));
+                const run = () => {
+                    for (let i = 0; i < 10; i++) {
+                        clock.advanceMicroseconds(64);
+                        while (clock.runDue()) { }
+                    }
+                    return memory.lwu(counter);
+                };
+                clock.leaveIdle();
+                memory.sw(reset, 4);
+                memory.sw(bus, 0x81);
+                assert.equal(power(0x55F11AF6, 1, 1), 0);
+                assert.equal(power(0x8EBBBBA3, 1, 3), 0);
+                assert.equal(power(0x1862B784, 1, 1), 0);
+                assert.equal(wrapper(0xE9F69ACF, 1, 3), 0);
+                assert.equal(power(0x984E2608, 1), 0);
+                assert.equal(memory.lwu(bus), 0x89);
+                assert.equal(wrapper(0x984E2608, 0), 0);
+                assert.equal(memory.lwu(bus), 0x81);
+                assert.equal(call('sceMeCore_driver', 0xFA398D71, 0x183), 0);
+                assert.equal(memory.lwu(bus), 0x89);
+                assert.equal(call('sceSysreg_driver', 0x258782A3), 1);
+                assert.equal(memory.lwu(bus), 0x81);
+                assert.equal(call('sceSysreg_driver', 0xC2E0E869), 0);
+                assert.equal(memory.lwu(bus), 0x89);
+                memory.sw(reset, 0);
+                const full = run();
+                assert.ok(full > 0);
+                assert.equal(memory.lwu(cpuGear), 0x10001);
+                assert.equal(memory.lwu(busGear), 0x10003);
+
+                assert.equal(power(0x1862B784, 1, 0), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(power(0x1862B784, 3, 2), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(power(0xE9F69ACF, 0x200, 0x200), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(call('sceMeCore_driver', 0xFA398D71, 0x186, 1, 2), 0);
+                const slow = run();
+                assert.equal(memory.lwu(cpuGear), 0x10002);
+                assert.equal(memory.lwu(busGear), 0x10003);
+                assert.ok(Math.abs((slow - full) * 2 - full) < 10);
+
+                assert.equal(wrapper(0x1862B784, 0, 2), 0);
+                assert.equal(run(), slow);
+                assert.equal(power(0x1862B784, 1, 1), 0);
+                const resumed = run();
+                assert.ok(resumed > slow);
+                call('scePower', 0x737486F2, 266, 266, 133);
+                assert.ok(thread.waitingPromise);
+                const atHigherPll = run() - resumed;
+                assert.ok(Math.abs(atHigherPll - full * 1.2) < 10);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`uses the older Media Engine wrapper imports to control AVC power and RAM on the ${backend}`, () => {
