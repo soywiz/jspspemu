@@ -2198,7 +2198,7 @@ class BlockEmitter {
             if (di.type.hasDelayedBranch || compareBeforeBranch) {
                 const branch = compareBeforeBranch ? next : di;
                 const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
-                const syscall = this.compileSyscalls && branch.type.name === 'jr' && !!slot?.type.isSyscall;
+                const syscall = this.compileSyscalls && !!slot?.type.isSyscall;
                 const breakInDelaySlot = slot?.type.name === 'break';
                 const integer: number[] = [];
                 const delay = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :

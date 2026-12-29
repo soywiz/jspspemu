@@ -911,6 +911,48 @@ describe('shared worker CPU blocks', () => {
         assert.equal(calls, 1);
     });
 
+    it('dispatches syscalls in conditional, likely, and linking branch delay slots', async () => {
+        const {state, memory, clock} = setup([]);
+        const calls: number[][] = [];
+        state.config.backend = 'wasm';
+        const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
+            call: () => { calls.push([state.PC, state.nPC, state.RA]); state.V0 = 42; },
+        }));
+        const cases = [
+            {name: 'beq', word: 0x10200003, conditions: [0, 1], likely: false, link: false},
+            {name: 'beql', word: 0x50200003, conditions: [0, 1], likely: true, link: false},
+            {name: 'jal', word: 0x0c000000, conditions: [0], likely: false, link: true},
+        ];
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (const [index, test] of cases.entries()) {
+            const start = entry + index * 0x80;
+            const target = start + 16;
+            memory.sw(start, test.link ? test.word | ((target >>> 2) & 0x03ffffff) : test.word);
+            memory.sw(start + 4, (syscall << 6) | 12);
+            state.icache.prepareWasmRegion(start, blocks);
+        }
+        await blocks.flush();
+        const returnAddress = entry + 0x800;
+        for (const [index, test] of cases.entries()) for (const condition of test.conditions) {
+            const start = entry + index * 0x80;
+            const target = start + (condition ? 8 : 16);
+            const annulled = test.likely && condition !== 0;
+            const expectedRa = test.link ? start + 8 : returnAddress;
+            const before = clock.microseconds;
+            state.setPC(start);
+            state.V0 = 0;
+            state.RA = returnAddress;
+            state.setGPR(1, condition);
+            calls.length = 0;
+            assert.equal(blocks.execute(state, 2), true, test.name);
+            assert.equal(state.PC, target);
+            assert.equal(state.nPC, target + 4);
+            assert.equal(calls.join(), annulled ? '' : [target, target + 4, expectedRa].join());
+            assert.equal(state.V0, annulled ? 0 : 42);
+            assert.equal(Math.round((clock.microseconds - before) * 222), annulled ? 2 : 3);
+        }
+    });
+
     it('uses shared Wasm blocks in the browser Wasm backend without compiling legacy loops', async () => {
         const {state} = setup([
             0x24420001, // addiu r2, r2, 1
