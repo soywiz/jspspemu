@@ -10,6 +10,7 @@ const CYCLES_PER_MICROSECOND = 222;
 const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
 const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
+const MAX_PLAYBACK_OVERRUN_MS = 64;
 const MAX_IDLE_CATCH_UP_MS = 100;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
 const FRAME_PACING_MS = 100;
@@ -210,7 +211,8 @@ export class KernelClock {
         if (this.cycles >= this.playbackUntil || this.hostClockOffset === undefined) return false;
         if (KernelClock.playbackTimers.has(this)) return true;
         const ahead = this.hostClockOffset + this.cycles / CYCLES_PER_MILLISECOND - now;
-        if (ahead < -MAX_IDLE_OVERRUN_MS) this.hostClockOffset -= ahead + MAX_IDLE_OVERRUN_MS;
+        // A heavy frame can run late and still recover during the next idle interval.
+        if (ahead < -MAX_PLAYBACK_OVERRUN_MS) this.hostClockOffset -= ahead + MAX_PLAYBACK_OVERRUN_MS;
         if (ahead <= FRAME_LEAD_MS) return false;
         // Hold the CPU, without advancing to a timer deadline as idle() does.
         KernelClock.playbackTimers.set(this, setTimeout(() => {
@@ -241,10 +243,11 @@ export class KernelClock {
             const guestMs = this.cycles / CYCLES_PER_MILLISECOND;
             const observedOffset = this.idleStart - guestMs;
             const offset = this.hostClockOffset ?? observedOffset;
+            const maxOverrun = this.cycles < this.playbackUntil ? MAX_PLAYBACK_OVERRUN_MS : MAX_IDLE_OVERRUN_MS;
             // A busy loading loop can run seconds ahead before the first idle.
             // Bound the wall-clock correction, leaving guest deadlines intact.
             this.hostClockOffset = Math.min(observedOffset + MAX_IDLE_CATCH_UP_MS,
-                Math.max(observedOffset - MAX_IDLE_OVERRUN_MS, offset));
+                Math.max(observedOffset - maxOverrun, offset));
             this.idleStart = this.hostClockOffset + guestMs;
         }
         const milliseconds = this.timeUntilDeadline / CYCLES_PER_MILLISECOND - (now - this.idleStart);

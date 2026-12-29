@@ -410,6 +410,44 @@ describe('PSP scheduler clock', () => {
         });
     });
 
+    it('recovers a short playback delay without adding a pause to the following frames', () => {
+        let hostMs = 100;
+        const events: number[] = [];
+        const clock = new KernelClock(() => clock.runDue(), true);
+        try {
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+                clock.paceFrame();
+                clock.schedule(2_000, () => events.push(clock.microseconds));
+
+                hostMs = 154;
+                assert.equal(clock.waitForPlayback(hostMs), false);
+                clock.idle();
+                assert.equal(events.join(), '2000');
+
+                hostMs = 156;
+                clock.advanceMicroseconds(58_000);
+                assert.equal(clock.microseconds, 60_000);
+                assert.equal(clock.waitForPlayback(hostMs), false);
+
+                clock.advanceMicroseconds(5_000);
+                assert.equal(clock.waitForPlayback(hostMs), true);
+                assert.equal(clock.microseconds, 65_000);
+
+                clock.resetHostTiming();
+                clock.schedule(40_000, () => events.push(clock.microseconds));
+                clock.idle();
+                clock.leaveIdle();
+                hostMs += 54;
+                clock.idle();
+                assert.equal(clock.isIdle, true);
+                assert.equal(clock.eventMicroseconds, 97_000);
+                assert.equal(events.join(), '2000');
+            });
+        } finally {
+            clock.stop();
+        }
+    });
+
     it('bounds browser catch-up after a long CPU burst without shortening the next guest timer', () => {
         let hostMs = 0, delay = 0;
         let wake!: () => void;
