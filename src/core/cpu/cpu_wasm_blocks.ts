@@ -1316,7 +1316,7 @@ class BlockEmitter {
         return this.writeVectorDots(code, getVectorRegs(VD, size), firstResult, fallback);
     }
 
-    private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize, columns = 1) {
+    private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize, columns = 1, inputSize = size) {
         const {VD, VS, VT} = di.instruction;
         const matrix = getMatrixRegs(VS, size);
         const input = columns === 1 ? getVectorRegs(VT, size) : getMatrixRegs(VT, size);
@@ -1330,14 +1330,16 @@ class BlockEmitter {
             for (let i = 0; i < matrix.length; i++) code.push(...this.vectorOperand(matrix[i]), ...put(firstMatrix + i));
         }
         for (let column = 0; column < columns; column++) {
-            for (let lane = 0; lane < size; lane++) {
+            for (let lane = 0; lane < inputSize; lane++) {
                 code.push(...this.vectorOperand(input[column * size + lane]), ...put(firstInput + lane));
             }
             for (let row = 0; row < size; row++) {
                 for (let lane = 0; lane < size; lane++) {
                     const element = row * size + lane;
                     const left = cacheMatrix ? get(firstMatrix + element) : this.vectorOperand(matrix[element]);
-                    code.push(...left, ...get(firstInput + lane), Op.F64Mul);
+                    code.push(...left);
+                    // A homogeneous transform supplies +1 for the last term.
+                    if (lane < inputSize) code.push(...get(firstInput + lane), Op.F64Mul);
                     if (lane) code.push(Op.F64Add);
                 }
                 code.push(...put(firstResult + column * size + row));
@@ -1500,16 +1502,19 @@ class BlockEmitter {
                     fast = op === 'vcrsp.t' ? this.vectorCross(di, fallback) : this.vectorQuaternion(di, fallback);
                     break;
                 }
-                case 'vtfm3': case 'vtfm4': {
-                    const size = op === 'vtfm3' ? VectorSize.Triple : VectorSize.Quad;
-                    if (di.instruction.ONE_TWO !== size) return fallback;
-                    fast = this.matrixProduct(di, fallback, size);
+                case 'vtfm2': case 'vtfm3': case 'vtfm4': {
+                    const size = op === 'vtfm2' ? VectorSize.Pair : op === 'vtfm3' ? VectorSize.Triple : VectorSize.Quad;
+                    const inputSize = di.instruction.ONE_TWO;
+                    if (inputSize !== size && inputSize !== size - 1) return fallback;
+                    fast = this.matrixProduct(di, fallback, size, 1, inputSize);
                     break;
                 }
-                case 'vmmul':
-                    if (di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
-                    fast = this.matrixProduct(di, fallback, VectorSize.Quad, VectorSize.Quad);
+                case 'vmmul': {
+                    const size = di.instruction.ONE_TWO;
+                    if (size === VectorSize.Single) return fallback;
+                    fast = this.matrixProduct(di, fallback, size, size);
                     break;
+                }
                 case 'vs2i':
                     if (di.instruction.ONE_TWO > VectorSize.Pair) return fallback;
                     fast = this.unpackSignedShorts(di);
@@ -1745,7 +1750,8 @@ class BlockEmitter {
                 case 'vslt': case 'vsge': case 'vscmp':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
-                case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp': case 'vtfm3': case 'vtfm4': case 'vmmul':
+                case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
+                case 'vtfm2': case 'vtfm3': case 'vtfm4': case 'vmmul':
                 case 'vrot': case 'vrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
                 case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
                 case 'vexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;

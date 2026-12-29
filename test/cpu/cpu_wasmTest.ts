@@ -2097,6 +2097,59 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('lowers smaller matrix products and ordinary and homogeneous transforms in Wasm', async () => {
+        const words = [
+            0xf0042404, // vmmul.s stays on the compatibility path.
+            0xf0042484, // vmmul.p with aliased operands.
+            0xf004a404, // vmmul.t with the same operands.
+            0xf0840484, // vtfm2.p C100, M100, C100.
+            0xf0840404, // vhtfm2.p with implicit y.
+            0xf1080888, // vhtfm3.t with implicit z.
+            0xf1848004, // vhtfm4.q with implicit w.
+        ];
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const addresses = words.map((word, index) => {
+            const pc = entry + index * 16;
+            memory.sw(pc, 0x03e00008);
+            memory.sw(pc + 4, word);
+            state.icache.prepareWasmRegion(pc, blocks);
+            return pc;
+        });
+        await blocks.flush();
+        let hostCalls = 0;
+        const multiply = state.vfpuMatrixMultiply.bind(state), transform = state.vfpuTransformVector.bind(state);
+        state.vfpuMatrixMultiply = (...args) => { hostCalls++; multiply(...args); };
+        state.vfpuTransformVector = (...args) => { hostCalls++; transform(...args); };
+        const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+        for (const [index, pc] of addresses.entries()) {
+            for (const mode of ['ordinary', 'exceptional', 'prefixed']) {
+                const reset = () => {
+                    state.setPC(pc);
+                    state.eatPrefixes();
+                    for (let lane = 0; lane < state.vfpr.length; lane++) {
+                        state.vfpr[lane] = mode === 'exceptional' ? Infinity : (lane % 19 - 8) / 4;
+                    }
+                    if (mode === 'prefixed') {
+                        state.setVpfxs(0x000001e4);
+                        state.setVpfxt(0x000100e4);
+                        state.setVpfxd(1 << 8);
+                    }
+                };
+                reset();
+                interpretCpuInstruction(state);
+                interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset();
+                hostCalls = 0;
+                assert.ok(blocks.execute(state, 2));
+                assert.equal(snapshot(), expected, `${index} ${mode}`);
+                assert.equal(hostCalls, index === 0 || mode !== 'ordinary' ? 1 : 0, `${index} ${mode}`);
+            }
+        }
+    });
+
     it('inlines moves after prefix consumption and preserves overlapping lanes and the unpack latch', async () => {
         const words = [
             0xd0008884, // vmov.q C100, C200 with a mask inherited at block entry
@@ -3290,9 +3343,8 @@ describe('shared worker CPU blocks', () => {
             assert.ok(blocks.execute(state, words.length));
             assert.equal(snapshot(), expected[index], input);
             assert.equal(state.hasVfpuPrefix, false);
-            assert.ok(calls.includes(8));
             assert.equal(calls.includes(0), input !== 'normal', input);
-            if (input === 'normal') assert.equal(calls.join(), '8');
+            if (input === 'normal') assert.equal(calls.length, 0);
         }
     });
 
