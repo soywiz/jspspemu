@@ -13,6 +13,7 @@ type GuestSyscall = (library: string, nid: number, ...args: number[]) => Promise
 
 interface GuestProfiles {
     invoke: GuestSyscall;
+    context: Emulator['context'];
     memory: Emulator['context']['memory'];
     seedLegacySelection(id: number): void;
     edit(nid: number, ...args: number[]): Promise<number>;
@@ -45,7 +46,7 @@ async function withGuestProfiles(backend: CpuBackend, open: () => Promise<MyStor
             return thread.state.V0 >>> 0;
         };
         await test({
-            invoke, memory,
+            invoke, context, memory,
             seedLegacySelection(id) {
                 const utility = context.moduleManager.getByName('sceUtility').getInstance(sceUtility)!;
                 Object.defineProperty(utility, 'latestNetParamId', {value: id, writable: true});
@@ -66,6 +67,79 @@ async function withGuestProfiles(backend: CpuBackend, open: () => Promise<MyStor
 
 describe('PSP network profile persistence', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports a saved hotspot profile and its associated APCTL settings on ${backend}`, async () => {
+            const storage = await indexedDbOpenAsync(`test-wlan-hotspot-${backend}`, 3, ['items']);
+            const open = async () => storage;
+            await withGuestProfiles(backend, open, async guest => {
+                assert.equal(await guest.edit(0x072DEBF2, 4), 0);
+                guest.text('Test hotspot');
+                assert.equal(await guest.edit(0xFC4516F3, 1, output), 0);
+                guest.number(1);
+                assert.equal(await guest.edit(0x5D63AA06, 18, output), 0);
+                guest.number(2);
+                assert.equal(await guest.edit(0xFC4516F3, 24, output), 0);
+                guest.number(4);
+                assert.equal(await guest.edit(0x5D63AA06, 24, output), Errors.ERROR_NETPARAM_BAD_PARAM);
+                assert.equal(await guest.edit(0xFB0C4840, 0, 4), 0);
+            });
+
+            await withGuestProfiles(backend, open, async guest => {
+                const {context, invoke, memory} = guest;
+                const apctl = (nid: number, ...args: number[]) => invoke('sceNetApctl', nid, ...args);
+                assert.equal(await guest.get(4, 24), 0);
+                assert.equal(guest.readNumber(), 2);
+                assert.equal(await invoke('sceUtility_netparam_internal', 0x67C2105B, 4, 24, output), 0);
+                assert.equal(guest.readNumber(), 2);
+                assert.equal(await guest.get(2, 24), 0);
+                assert.equal(guest.readNumber(), 0);
+
+                context.config.wlanAccessPoints.push({
+                    ssid: 'Test hotspot', bssid: Uint8Array.of(2, 1, 2, 3, 4, 5), channel: 6, strength: 70, security: 2,
+                });
+                const clock = context.threadManager.clock;
+                assert.equal(await apctl(0xE2F91F9B, 0x1000, 0x30), 0);
+                assert.equal(await apctl(0x2BEFDF23, 18, output), Errors.ERROR_NET_APCTL_NOT_CONNECTED);
+                assert.equal(await apctl(0xCFB957C6, 4), 0);
+                clock.advanceMicroseconds(400000);
+                while (clock.runDue()) { }
+                assert.equal(await apctl(0x5DEAC81B, output), 0);
+                assert.equal(guest.readNumber(), 3); // The AP has associated and is waiting for an IP lease.
+
+                for (const field of [16, 18]) {
+                    memory.sw(output + 4, 0xabcdef98);
+                    assert.equal(await apctl(0x2BEFDF23, field, output), 0);
+                    assert.equal(guest.readNumber(), 1);
+                    assert.equal(await invoke('sceNetApctl_lib2', 0x4C19731F, field, output), 0);
+                    assert.equal(guest.readNumber(), 1);
+                    assert.equal(memory.lwu(output + 4), 0xabcdef98);
+                    assert.equal(await apctl(0x2BEFDF23, field, 0), Errors.ERROR_NET_APCTL_INVALID_ARGUMENT);
+                }
+
+                assert.equal(await guest.edit(0xFB0C4840, 4, 0), 0);
+                guest.number(0);
+                assert.equal(await guest.edit(0x5D63AA06, 24, output), 0);
+                assert.equal(await guest.edit(0xFC4516F3, 18, output), 0);
+                assert.equal(await guest.edit(0xFB0C4840, 0, 4), 0);
+                assert.equal(await guest.get(4, 24), 0);
+                assert.equal(guest.readNumber(), 0);
+                assert.equal(await apctl(0x2BEFDF23, 18, output), 0);
+                assert.equal(guest.readNumber(), 1); // The established association uses its own profile snapshot.
+
+                assert.equal(await apctl(0x24FE91A1), 0);
+                clock.advanceMicroseconds(65000);
+                while (clock.runDue()) { }
+                assert.equal(await apctl(0x2BEFDF23, 16, output), Errors.ERROR_NET_APCTL_NOT_CONNECTED);
+                assert.equal(await apctl(0xCFB957C6, 4), 0);
+                clock.advanceMicroseconds(400000);
+                while (clock.runDue()) { }
+                for (const field of [16, 18]) {
+                    assert.equal(await apctl(0x2BEFDF23, field, output), 0);
+                    assert.equal(guest.readNumber(), 0);
+                }
+                assert.equal(await apctl(0xB3EDD0EC), 0);
+            });
+        });
+
         it(`preserves guest WLAN authentication settings across a reload on ${backend}`, async () => {
             const storage = await indexedDbOpenAsync(`test-wlan-auth-${backend}`, 3, ['items']);
             const open = async () => storage;

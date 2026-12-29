@@ -198,7 +198,7 @@ export class sceNetApctl {
         const isAddress = code >= ApctlAddressField.Ip && code <= ApctlAddressField.SecondaryDns;
         const address = isAddress ? this.getAddressInfo(code) : undefined;
         if (isAddress && address === undefined) return Errors.ERROR_NET_APCTL_NOT_CONNECTED;
-        const size = isAddress ? apctlAddressLength : [64, 6, 32, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, 4, 128, 2, 0, 4][code];
+        const size = isAddress ? apctlAddressLength : [64, 6, 32, 4, 4, 1, 1, 1, 0, 0, 0, 0, 0, 4, 128, 2, 4, 4, 4][code];
         if (!size) return Errors.ERROR_NET_APCTL_INVALID_CODE;
         if (!output || output.available < size) return Errors.ERROR_NET_APCTL_INVALID_ARGUMENT;
         this.context.threadManager.clock.advanceMicroseconds(8.2);
@@ -219,7 +219,9 @@ export class sceNetApctl {
             case 13: output.writeUInt32(Number(proxy?.enabled ?? false)); break;
             case 14: writeInfoText(output, size, proxy?.hostname ?? '', size - 1); break;
             case 15: output.writeUInt16(proxy?.port ?? 0); break;
+            case 16: output.writeUInt32(this.connectedProfile?.authentication?.eapType ?? 0); break;
             case 17: output.writeUInt32(Number(this.connectedProfile?.startBrowser ?? false)); break;
+            case 18: output.writeUInt32(Number(Boolean(this.connectedProfile?.wifiConfig))); break;
         }
         return 0;
     }

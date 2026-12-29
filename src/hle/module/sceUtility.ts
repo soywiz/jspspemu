@@ -2001,7 +2001,7 @@ export class sceUtility {
 			case NetParam.StaticIp: return Number(profile.ipv4?.manual ?? false);
 			case NetParam.ManualDns: return Number(profile.ipv4?.manualDns ?? false);
 			case NetParam.StartBrowser: return Number(profile.startBrowser ?? false);
-			case NetParam.WifiConfig: return 0;
+			case NetParam.WifiConfig: return profile.wifiConfig ?? 0;
 		}
 	}
 
@@ -2254,6 +2254,13 @@ export class sceUtility_netparam_internal {
 			const value = input.readUInt32();
 			if (value > 1) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
 			config.wlanProfiles[0] = {...profile, startBrowser: value === 1};
+			return 0;
+		}
+		if (param === NetParam.WifiConfig) {
+			if (input.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+			const value = input.readUInt32();
+			if (value > 3) return SceKernelErrors.ERROR_NETPARAM_BAD_PARAM;
+			config.wlanProfiles[0] = {...profile, wifiConfig: value};
 			return 0;
 		}
 		const length = netParamStringLengths[param];

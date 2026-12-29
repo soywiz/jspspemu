@@ -47,6 +47,7 @@ export interface WlanProfile {
 	proxyCredentials?: {username?: Uint8Array; password?: Uint8Array};
 	ipv4?: WlanIpv4Settings;
 	startBrowser?: boolean;
+	wifiConfig?: number;
 	authentication?: WlanAuthentication;
 }
 

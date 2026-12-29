@@ -37,7 +37,7 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             continue;
         }
         if (typeof profile?.name !== 'string' || typeof profile.ssid !== 'string') throw new TypeError('Invalid wireless profile');
-        const {name, ssid, proxy, proxyCredentials, ipv4, startBrowser, authentication} = profile;
+        const {name, ssid, proxy, proxyCredentials, ipv4, startBrowser, wifiConfig, authentication} = profile;
         if (proxy !== undefined && (typeof proxy?.hostname !== 'string' || typeof proxy.enabled !== 'boolean' ||
             !Number.isInteger(proxy.port) || proxy.port < 0 || proxy.port > 0xffff)) throw new TypeError('Invalid wireless profile proxy');
         if (ipv4 !== undefined && (typeof ipv4?.manual !== 'boolean' ||
@@ -47,6 +47,9 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
             throw new TypeError('Invalid wireless profile IPv4 settings');
         }
         if (startBrowser !== undefined && typeof startBrowser !== 'boolean') throw new TypeError('Invalid wireless profile browser setting');
+        if (wifiConfig !== undefined && (!Number.isInteger(wifiConfig) || wifiConfig < 0 || wifiConfig > 3)) {
+            throw new TypeError('Invalid wireless provider setting');
+        }
         if (proxyCredentials !== undefined && (!proxyCredentials || typeof proxyCredentials !== 'object' ||
             [proxyCredentials.username, proxyCredentials.password].some(bytes => bytes !== undefined &&
                 (!(bytes instanceof Uint8Array) || bytes.length >= wlanProxyCredentialSize || bytes.includes(0))))) {
@@ -69,7 +72,7 @@ function readSavedProfiles(data: SavedProfiles | undefined): SavedProfiles {
                 }
             }
         }
-        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, proxyCredentials, ipv4, startBrowser, authentication});
+        saved[Number(id)] = copyWlanProfile({name, ssid, proxy, proxyCredentials, ipv4, startBrowser, wifiConfig, authentication});
     }
     return saved;
 }
