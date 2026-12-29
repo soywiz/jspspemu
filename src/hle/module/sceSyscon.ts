@@ -14,7 +14,7 @@ import {sceRtc} from './sceRtc';
 
 type WlanStatus = 'switch' | 'power';
 type StateCallbackSlot = 'lowBatteryCallback' | 'acSupplyCallback' | 'acSupply2Callback' | 'holdCallback' | 'powerSwitchCallback' |
-    'alarmCallback' | 'umdSwitchCallback' | 'headphoneConnectCallback';
+    'alarmCallback' | 'umdSwitchCallback' | 'headphoneConnectCallback' | 'headphoneRemotePowerCallback' | 'headphoneRemoteWakeupCallback';
 type CallbackSlot = 'switchCallback' | 'powerCallback' | StateCallbackSlot;
 interface SysconCallback { address: number; argument: number; gp: number; }
 const enum ResetDevice { Psp = 1, Wlan = 4 }
@@ -42,6 +42,8 @@ export class sceSyscon_driver {
     private umdSwitchCallback?: SysconCallback;
     private alarmCallback?: SysconCallback;
     private headphoneConnectCallback?: SysconCallback;
+    private headphoneRemotePowerCallback?: SysconCallback;
+    private headphoneRemoteWakeupCallback?: SysconCallback;
     private memoryStickPower = 1;
     private wlanLedControl = -1;
 
@@ -317,6 +319,42 @@ export class sceSyscon_driver {
     }
 
     headphoneConnectionChanged(connected: boolean) { this.scheduleStateCallback('headphoneConnectCallback', Number(connected)); }
+
+    @nativeFunction(0x44439604, 100)
+    @nativeFunction(0xBB7260C8, 660)
+    @I32 sceSysconCtrlHRPower(@I32 control: number) {
+        const previous = this.sceSysconGetHRPowerStatus();
+        this.context.headphoneRemotePowerControl = (control << 24) >> 24;
+        const powered = this.sceSysconGetHRPowerStatus();
+        if (powered !== previous) this.scheduleStateCallback('headphoneRemotePowerCallback', powered);
+        return 0;
+    }
+
+    @nativeFunction(0x3C739F57, 100)
+    @nativeFunction(0xD38A3708, 660)
+    @I32 sceSysconGetHRPowerCtrl() { return this.context.headphoneRemotePowerControl ?? 0; }
+
+    @nativeFunction(0x71AE1BCE, 100)
+    @nativeFunction(0xE58B9388, 660)
+    @U32 sceSysconGetHRPowerStatus() { return Number(Boolean(this.context.headphoneRemotePowerControl)); }
+
+    @nativeFunction(0xF953EF93, 310)
+    @nativeFunction(0xEF31EF4E, 660)
+    @U32 sceSysconGetHRWakeupStatus() { return Number(this.context.headphoneRemote?.wakeup ?? false); }
+
+    @nativeFunction(0x805180D1, 100)
+    @nativeFunction(0x21AC8621, 660)
+    @I32 sceSysconSetHRPowerCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('headphoneRemotePowerCallback', address, argument, state.GP);
+    }
+
+    @nativeFunction(0xA8E34316, 310)
+    @nativeFunction(0x39456DE1, 660)
+    @I32 sceSysconSetHRWakeupCallback(@U32 address: number, @U32 argument: number, @CPUSTATE state: CpuState) {
+        return this.setCallback('headphoneRemoteWakeupCallback', address, argument, state.GP);
+    }
+
+    headphoneRemoteWakeupChanged(wakeup: boolean) { this.scheduleStateCallback('headphoneRemoteWakeupCallback', Number(wakeup)); }
 
     @nativeFunction(0xBDA16E46, 150)
     @nativeFunction(0x0D87AA65, 370)

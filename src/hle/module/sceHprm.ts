@@ -4,6 +4,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, U32} from "../utils";
 
 const hprmCallbackSlots = 32;
+const hprmKeyMask = 0xbd;
 
 export class sceHprm {
     private callbackSlots?: Uint32Array;
@@ -41,9 +42,8 @@ export class sceHprm {
         }
     }
 
-    // The virtual headphone jack has no remote control or headset microphone.
     @nativeFunction(0x208DB1BD, 150)
-    @U32 sceHprmIsRemoteExist() { return 0; }
+    @U32 sceHprmIsRemoteExist() { return Number(Boolean(this.context.headphoneRemote)); }
 
     @nativeFunction(0x219C58F1, 150)
     @U32 sceHprmIsMicrophoneExist() { return 0; }
@@ -56,7 +56,7 @@ export class sceHprm {
 
     @nativeFunction(0x2BCEC83E, 150)
     @U32 sceHprmPeekLatch(@U32 address: number) {
-        // No headset remote attached. Both calls report empty make/break/press/release masks.
+        // The remote's hardware latch is not modeled.
         const memory = this.context.memory;
         if (!(address & 3) && memory.isValidAddress(address) && memory.isValidAddress(address + 15)) {
             memory.memset(address, 0, 16);
@@ -76,11 +76,13 @@ export class sceHprm {
         return this.sceHprmPeekLatch(address);
     }
 
-	@nativeFunction(0x1910B327, 150)
-    @U32 sceHprmPeekCurrentKey(@PTR PspHprmKeysEnumKeyPtr: Stream) {
-		PspHprmKeysEnumKeyPtr.writeInt32(0);
-		return 0;
-	}
+    @nativeFunction(0x1910B327, 150)
+    @U32 sceHprmPeekCurrentKey(@PTR output: Stream | null) {
+        if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const {headphoneRemote, headphoneRemotePowerControl} = this.context;
+        output.writeUInt32(headphoneRemotePowerControl ? (headphoneRemote?.keys ?? 0) & hprmKeyMask : 0);
+        return 0;
+    }
 }
 
 export class sceHprm_driver {

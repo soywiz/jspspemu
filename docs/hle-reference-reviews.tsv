@@ -119,6 +119,8 @@ sceGameUpdate	0x596AD78C	Reference placeholder	PPSSPP logs an unimplemented oper
 sceGameUpdate	0x5F5D98A6	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xBB4B68DE	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceGameUpdate	0xCBE69FB3	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
+sceHprm	0x1910B327	Partial local behavior	Writes the supported key bits from the powered virtual remote. Guest tests observe the keys, power gating and detach behavior. Physical sampling and remote latch behavior remain unverified.
+sceHprm	0x208DB1BD	Verified local behavior	Reports whether a virtual wired remote is attached. Guest code checks that the headphone jack and remote presence are independent.
 sceHprm	0x444ED0B7	Partial local behavior	The SDK removal import frees a slot for reuse. Guest code verifies that the slot receives no further headphone notifications. Physical PSP error behavior remains unverified.
 sceHprm	0x71B5FB67	Verified local behavior	Reports the virtual headphone jack state through both HPRM libraries. Guest calls verify attachment and removal independently of the wired remote and microphone.
 sceHprm	0x7E69EDA4	Verified local behavior	Reports whether headphones are connected to the virtual jack. Guest tests observe the same state through Syscon and HPRM.
@@ -544,8 +546,8 @@ scePower_driver	0xBA566CD0	Partial local behavior	The 6.60 export and original F
 scePower_driver	0xD1FFF513	Verified local behavior	The 6.60 driver alias runs the same Touch and Go suspend and immediate resume as the user export.
 sceSircs	0x71EEF62D	Partial local behavior	Emits 12-, 15-, and 20-bit Sony infrared frames at 40 kHz with the requested repeat count and a 45 ms start-to-start interval. Physical transmitter integration and firmware call timing remain unverified.
 sceSircs_driver	0x71EEF62D	Verified alias	Sends the same infrared envelope through the driver library. See https://pspdev.github.io/psplibdoc/modules/sircs.prx_sceSircs_driver.html.
-sceSyscon	0x21AC8621	Unsupported guest subsystem	The callback depends on the PSP wired remote's power state. JSPspEmu has no wired remote device.
-sceSyscon	0x39456DE1	Unsupported guest subsystem	The callback depends on the PSP wired remote wake line. JSPspEmu has no wired remote device.
+sceSyscon	0x21AC8621	Different firmware library	The wired remote power callback resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
+sceSyscon	0x39456DE1	Different firmware library	The wired remote wake callback resolves in sceSyscon_driver. Jpcsp lists it under its Java class name.
 sceSyscon	0x3B657A27	Partial reference behavior	Jpcsp returns a fixed raw sensor reading of 13094. JSPspEmu has no calibrated Tachyon thermal sensor.
 sceSyscon	0x3E0C521B	Unsupported guest subsystem	The callback listens for a Syscon accelerometer event. JSPspEmu has no virtual accelerometer wired to Syscon.
 sceSyscon	0x5C4C1130	Unsupported guest subsystem	The callback depends on Bluetooth power changes. JSPspEmu has no emulated Bluetooth adapter.
@@ -555,10 +557,22 @@ sceSyscon	0xE0DDFE18	Different firmware library	The original headphone connectio
 sceSyscon	0xD6C2FD5F	Different firmware library	The firmware exports this callback in sceSyscon_driver. Mounting and ejecting a virtual UMD now drive the registered guest callback in that library. See https://github.com/uofw/uofw/blob/master/src/syscon/exports.exp.
 sceSyscon	0xD76A105E	Different firmware library	The firmware exports this callback in sceSyscon_driver. The virtual power switch delivers its pressed and released GPIO callbacks. See https://pspdev.github.io/psplibdoc/modules/syscon.prx_sceSyscon_driver.html.
 sceSyscon	0xE19BC2DF	Unsupported guest subsystem	The callback depends on a Bluetooth switch edge. JSPspEmu has no emulated Bluetooth adapter.
+sceSyscon_driver	0x21AC8621	Partial local behavior	Guest power transitions deliver a GPIO callback with the new rail state, the argument and the saved GP. Physical Syscon packet and callback timing remain unverified.
+sceSyscon_driver	0x39456DE1	Partial local behavior	The attached virtual remote can assert and release the wake line. Guest callback tests cover both edges independently of the power rail and headphone jack. Physical wake sources remain unverified.
+sceSyscon_driver	0x3C739F57	Verified alias	The older import returns the same saved signed control byte as D38A3708.
+sceSyscon_driver	0x44439604	Verified alias	The older import drives the same virtual remote power rail as BB7260C8.
 sceSyscon_driver	0x47C04A04	Verified local behavior	The Syscon driver versions read the virtual power switch level during both edges.
 sceSyscon_driver	0x2D6F2728	Verified local behavior	Reports the virtual headphone jack for the 6.60 export. The original E0DDFE18 export reports the same state.
 sceSyscon_driver	0x672B79E8	Verified local behavior	The original BBFB70C0 and the 6.60 callback share one slot. A guest receives both jack edges with its registered argument and GP and can remove the registration.
+sceSyscon_driver	0x71AE1BCE	Verified alias	The older import reads the same virtual rail state as E58B9388.
+sceSyscon_driver	0x805180D1	Verified alias	The older import sets the same GPIO power callback slot as 21AC8621.
+sceSyscon_driver	0xA8E34316	Verified alias	The older import shares the wake callback slot with 39456DE1. Guest code removes the 6.60 registration through this alias.
+sceSyscon_driver	0xBB7260C8	Partial local behavior	Saves the signed command byte, updates the modeled remote supply, gates key input and notifies the guest when the rail changes. Electrical startup, nonstandard commands and physical packet timing remain open.
+sceSyscon_driver	0xD38A3708	Verified local behavior	Returns the last requested signed remote power control byte as documented by the firmware. Guest code reads it through both firmware names.
 sceSyscon_driver	0xD76A105E	Verified local behavior	The 6.60 driver callback delivers both switch edges through the GPIO interrupt path with its registered argument.
+sceSyscon_driver	0xE58B9388	Partial local behavior	Reports the modeled remote power rail immediately after a control command. Physical power-good latency and hardware defaults remain unverified.
+sceSyscon_driver	0xEF31EF4E	Partial local behavior	Reads the wake level supplied by the attached virtual remote. Firmware latching and physical wake behavior remain unverified.
+sceSyscon_driver	0xF953EF93	Verified alias	The earlier import reads the same virtual wake line as EF31EF4E.
 sceUsb	0xE20B23A6	Partial local behavior	Both firmware libraries activate USB and share the Power driver's charge request on the PSP-2000 model. Upstream USB enumeration and data transfer remain unverified.
 sceUsb_driver	0xE20B23A6	Partial local behavior	The driver alias lets guest activation and deactivation control the virtual USB charging path. Physical enumeration and data transfer remain unverified.
 SysMemForKernel	0x02AEA33F	Unsupported guest subsystem	This alias registers a POPS-specific callback. JSPspEmu has no POPS firmware runtime to invoke it.

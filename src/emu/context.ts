@@ -80,6 +80,11 @@ export interface SystemMessageOptions {
 
 export type SystemMessageResult = boolean | string | null | undefined;
 
+export interface HeadphoneRemoteInput {
+    keys: number;
+    wakeup: boolean;
+}
+
 export interface PspGameParameters {
     product: string;
     parental: number;
@@ -218,6 +223,8 @@ export class EmulatorContext {
     gps?: GpsPort;
     usbHostConnection = {connected: false, powered: false};
     headphoneConnected = false;
+    headphoneRemote?: HeadphoneRemoteInput;
+    headphoneRemotePowerControl = 0;
     powerSwitchPressed = false;
     umdMedia?: {inserted: boolean};
     usb?: sceUsb;

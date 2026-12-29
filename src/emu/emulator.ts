@@ -8,7 +8,7 @@ import {
     Signal1,
     Signal2
 } from "../global/utils";
-import {EmulatorContext} from "./context";
+import {EmulatorContext, type HeadphoneRemoteInput} from "./context";
 import {MathUtils} from "../global/math";
 import {create as createMemory, getMemoryInstance, Memory} from "../core/memory";
 import {requiresExtendedRam} from "../format/game_info";
@@ -653,6 +653,16 @@ export class Emulator {
         }
     }
 
+    setHeadphoneRemoteInput(input: HeadphoneRemoteInput | undefined) {
+        const previousWakeup = this.context.headphoneRemote?.wakeup ?? false;
+        this.context.headphoneRemote = input && {...input};
+        const wakeup = input?.wakeup ?? false;
+        if (wakeup === previousWakeup || !this.threadManager?.running) return;
+        if (this.moduleManager.initializedModules.includes('sceSyscon_driver')) {
+            this.moduleManager.getByName('sceSyscon_driver').getInstance(sceSyscon_driver)!.headphoneRemoteWakeupChanged(wakeup);
+        }
+    }
+
     private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
@@ -689,6 +699,7 @@ export class Emulator {
         }
         if (previous?.usbHostConnection) this.context.usbHostConnection = previous.usbHostConnection;
         if (previous?.headphoneConnected) this.context.headphoneConnected = true;
+        if (previous?.headphoneRemote) this.context.headphoneRemote = {...previous.headphoneRemote};
         this.context.camera = this.camera;
         this.context.microphone = this.microphone;
         this.context.gps = this.gps;
