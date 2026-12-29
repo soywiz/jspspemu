@@ -2004,6 +2004,66 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
             assert.equal(state.vfprc.join(), reference.vfprc.join());
         });
+
+        it(`keeps unprefixed VROT inside ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            if (shared) config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x2000;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const cases: {pc: number; source: number; rotate: number}[] = [];
+            for (const size of [VectorSize.Single, VectorSize.Pair, VectorSize.Triple, VectorSize.Quad]) {
+                for (let immediate = 0; immediate < 32; immediate++) {
+                    const destination = immediate & 1 ? 32 : 0;
+                    const lanes = getVectorRegs(destination, size);
+                    for (const source of [4, lanes[(immediate >>> 1) % size]]) {
+                        const pc = entry + cases.length * 16;
+                        const sizeBits = ((size - 1) & 1) << 7 | ((size - 1) & 2) << 14;
+                        const rotate = 0xf3a00000 | immediate << 16 | source << 8 | sizeBits | destination;
+                        memory.sw(pc, 0x03e00008);
+                        memory.sw(pc + 4, rotate);
+                        cases.push({pc, source, rotate});
+                        state.icache.prepareWasmRegion(pc, blocks);
+                        if (cases.length % 16 === 0) await blocks.flush();
+                    }
+                }
+            }
+            await blocks.flush();
+            const rotate = state.vfpuRotate.bind(state);
+            let hostCalls = 0;
+            state.vfpuRotate = (...args) => { hostCalls++; rotate(...args); };
+            const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+            for (const {pc, source, rotate} of cases) {
+                for (const bits of [0x3f1234ab, 0x80000000, 0x007fffff, 0x7f800123, 0xff800000]) {
+                    for (const prefixed of [false, true]) {
+                        const reset = () => {
+                            state.setPC(pc);
+                            state.eatPrefixes();
+                            state.vfpr_i.fill(0x3f800000);
+                            state.vfpr_i[source] = bits;
+                            if (prefixed) {
+                                state.setVpfxs(0x000010e5);
+                                state.setVpfxd(0x00000201);
+                            }
+                        };
+                        reset();
+                        interpretCpuInstruction(state);
+                        interpretCpuInstruction(state);
+                        const expected = snapshot();
+                        reset();
+                        hostCalls = 0;
+                        const name = `VROT ${(rotate >>> 0).toString(16)} from ${bits.toString(16)}`;
+                        assert.ok(blocks.execute(state, 2), name);
+                        assert.equal(snapshot(), expected);
+                        assert.equal(hostCalls, Number(prefixed));
+                    }
+                }
+            }
+        });
     }
 
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {

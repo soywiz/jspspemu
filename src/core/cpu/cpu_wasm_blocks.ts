@@ -428,6 +428,28 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size));
     }
 
+    private vectorRotate(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size, IMM5: immediate} = di.instruction;
+        const source = getVectorRegs(VS, VectorSize.Single)[0], output = getVectorRegs(VD, size);
+        const sineLane = (immediate >>> 2) & 3, cosineLane = immediate & 3;
+        const sine = immediate & 16 ? VfpuTrigOperation.NegativeSine : VfpuTrigOperation.Sine;
+        const angle = this.read(vfpuBase + source);
+        const fn = trigImport + Number(this.shared);
+        const suppliesSine = (lane: number) => lane === sineLane || sineLane === cosineLane;
+        const code = [...angle, ...constant(sine), Op.Call, fn, ...put(2)];
+        const overlap = output.indexOf(source);
+        for (let lane = 0; lane < size; lane++) {
+            code.push(Op.Const, 0);
+            if (lane === cosineLane) {
+                // An aliased angle observes the sine or zero written to its
+                // lane before the cosine is computed.
+                const input = overlap < 0 ? angle : suppliesSine(overlap) ? get(2) : constant(0);
+                code.push(...input, ...constant(VfpuTrigOperation.Cosine), Op.Call, fn);
+            } else code.push(...(suppliesSine(lane) ? get(2) : constant(0)));
+        }
+        return this.storeVector(code, output);
+    }
+
     private interpolateMathSegment(table: number, segment: number, remainder: number, distance: number) {
         const base = this.scratch + table;
         return [
@@ -1485,6 +1507,8 @@ class BlockEmitter {
             else if (this.tableBytes >= mathTablesSize && (op === 'vrcp' || op === 'vrsq' || op === 'vsqrt')) {
                 fast = this.vectorUnaryMath(di, op === 'vrcp' ? RootOperation.Reciprocal :
                     op === 'vrsq' ? RootOperation.ReciprocalSqrt : RootOperation.Sqrt, rootImport);
+            } else if (op === 'vrot' && this.tableBytes >= mathTablesSize + sineSegments.byteLength) {
+                fast = this.vectorRotate(di);
             } else if (this.tableBytes >= mathTablesSize + sineSegments.byteLength && (op === 'vsin' || op === 'vcos' || op === 'vnsin')) {
                 const operation = op === 'vsin' ? VfpuTrigOperation.Sine :
                     op === 'vcos' ? VfpuTrigOperation.Cosine : VfpuTrigOperation.NegativeSine;
