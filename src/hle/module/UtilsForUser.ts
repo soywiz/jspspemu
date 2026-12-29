@@ -3,10 +3,11 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {EmulatorContext} from "../../emu/context";
 import {md5Hash, sha1Hash} from "../manager/hash";
 import {getMt19937Context, initMt19937, nextMt19937} from '../manager/mt19937';
-import {CPUSTATE, I32, MEMORY, nativeFunction, PTR, U32} from "../utils";
+import {CPUSTATE, I32, I64, MEMORY, nativeFunction, PTR, U32} from "../utils";
 import {Memory} from "../../core/memory";
 import {DataCacheOperation} from '../../core/cpu_data_cache';
 import {CpuState} from '../../core/cpu/cpu_core';
+import {AllegrexCacheTag} from '../../core/cpu_cache_tag';
 
 export class UtilsForUser {
 	constructor(private context: EmulatorContext) { }
@@ -67,7 +68,13 @@ export class UtilsForUser {
     @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
         const tags = state.memory.instructionCacheTags;
         tags?.observe();
-        return Number(tags?.hasLine(address & Memory.MASK) ?? false);
+        return Number(tags?.hasLine(address) ?? false);
+    }
+
+    @nativeFunction(0xFB05FAD0, 150, {observesInstructionCache: true})
+    @nativeFunction(0x5C7F2B1A, 660, {observesInstructionCache: true})
+    @I64 sceKernelIcacheReadTag(@U32 address: number, @CPUSTATE state: CpuState) {
+        return state.readCacheTags(address, true, true);
     }
 
 	@nativeFunction(0x91E4F6A7, 150)
@@ -145,7 +152,20 @@ export class UtilsForUser {
 	}
 
 	@nativeFunction(0x80001C4C, 150)
-	@I32 sceKernelDcacheProbe(@U32 address: number) { return Number(this.context.memory.probeDataCache(address)); }
+	@I32 sceKernelDcacheProbe(@U32 address: number) {
+        const memory = this.context.memory;
+        const mask = AllegrexCacheTag.AddressMask | AllegrexCacheTag.Valid;
+        const key = (address >>> 13) | AllegrexCacheTag.Valid;
+        const low = memory.readDataCacheTag(address, 0), high = memory.readDataCacheTag(address, 1);
+        const tag = (low & mask) === key ? low : (high & mask) === key ? high : 0;
+        return tag & AllegrexCacheTag.Dirty ? 2 : Number(tag !== 0);
+    }
+
+    @nativeFunction(0x16641D70, 150)
+    @nativeFunction(0x515B4FAF, 660)
+    @I64 sceKernelDcacheReadTag(@U32 address: number, @CPUSTATE state: CpuState) {
+        return state.readCacheTags(address, false, true);
+    }
 
 	static writebackInvalidateDataRange(memory: Memory, pointer: number, size: number) {
 		if (size > 0x7FFFFFFF) return SceKernelErrors.ERROR_INVALID_SIZE;

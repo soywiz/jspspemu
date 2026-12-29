@@ -11,6 +11,7 @@ import {
 import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
+import {AllegrexCacheTag} from '../cpu_cache_tag';
 import {Memory, workerWasmMemory} from "../memory";
 import {WasmBlockCache, type CompileWasmRegions, type WasmCompileRegion} from "./cpu_wasm_blocks";
 import {DataCacheOperation} from '../cpu_data_cache';
@@ -1357,9 +1358,9 @@ export class CpuState extends Instruction {
 				break;
 			}
 			case 0x06: tags?.unlockIndex(address); break;
-			case 0x08: tags?.invalidateLine(address & Memory.MASK); this.icache.invalidateLine(address); break;
+			case 0x08: tags?.invalidateLine(address); this.icache.invalidateLine(address); break;
 			case 0x0a: case 0x0b:
-				if (this.memory.isValidAddress(address)) tags?.fill(address & Memory.MASK, type === 0x0b);
+				if (this.memory.isValidAddress(address)) tags?.fill(address, type === 0x0b);
 				break;
 			case 0x19: this.memory.maintainDataCacheLine(DataCacheOperation.Invalidate, address); break;
 			case 0x1a: this.memory.maintainDataCacheLine(DataCacheOperation.Writeback, address); break;
@@ -1369,9 +1370,18 @@ export class CpuState extends Instruction {
 	}
 
     observeInstructionFetch(address: number) {
-        if (!(address & 0x40000000) && this.memory.isValidAddress(address)) {
-            this.memory.instructionCacheTags?.fill(address & Memory.MASK);
+        if (!Memory.isUncachedAddress(address) && this.memory.isValidAddress(address)) {
+            this.memory.instructionCacheTags?.fill(address);
         }
+    }
+
+    readCacheTags(address: number, instruction: boolean, user: boolean) {
+        const tags = this.memory.instructionCacheTags;
+        if (instruction) tags?.observe();
+        const low = instruction ? tags?.readTag(address, 0) ?? 0 : this.memory.readDataCacheTag(address, 0);
+        const high = instruction ? tags?.readTag(address, 1) ?? 0 : this.memory.readDataCacheTag(address, 1);
+        return Integer64.fromBits(user && (low & AllegrexCacheTag.KernelAddress) ? 0 : low,
+            user && (high & AllegrexCacheTag.KernelAddress) ? 0 : high);
     }
 
     fetchCpuInstruction(address: number) {
@@ -3133,7 +3143,7 @@ export class InstructionCache {
     }
 
     invalidateGuestRange(address: number, size: number) {
-        this.memory.instructionCacheTags?.invalidateRange(address & Memory.MASK, size);
+        this.memory.instructionCacheTags?.invalidateRange(address, size);
         this.invalidateRange(address, address + size);
         // Games can replace a much larger overlay and only flush the first
         // 16 KiB. Compiled blocks survive beyond the PSP I-cache capacity.
@@ -3644,7 +3654,7 @@ export class FunctionGenerator {
 					func.add(delayedCode);
 					func.add(ast.raw('if (BRANCHFLAG) {'));
                     if (observesFetches && type.isRegister) {
-                        func.add(ast.raw(`if (BRANCHPC & 0x40000000) { ${state_PC} = BRANCHPC; ${state_jumpCall} = null; return; }`));
+                        func.add(ast.raw(`if (BRANCHPC & ${~Memory.MASK}) { ${state_PC} = BRANCHPC; ${state_jumpCall} = null; return; }`));
                     }
 					func.add(ast.raw(`${state_PC} = ${type.isRegister ? `BRANCHPC & ${Memory.MASK}` : targetAddressHex};`));
 					func.add(ast.raw(`expectedRA = ${nextAddressHex};`));

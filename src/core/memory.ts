@@ -170,6 +170,7 @@ export abstract class Memory {
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
     probeDataCache(_address: number) { return false; }
+    readDataCacheTag(_address: number, _way: number) { return 0; }
     fillDataCacheLine(_address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
     readGeWord(address4: number) { return this.lw_2(address4); }
@@ -255,6 +256,7 @@ export abstract class Memory {
     static readonly VRAM_PAGE_SIZE = 1 << vramPageShift;
 	static readonly VRAM_WINDOW_SIZE = Memory.EDRAM_SIZE * 4;
 	static MASK = 0x0FFFFFFF;
+	static isUncachedAddress(address: number) { return (address & 0x40000000) !== 0 || (address >>> 29) === 5; }
 	static MAIN_OFFSET = 0x08000000;
 	static readonly STANDARD_RAM_SIZE = 32 * 1024 * 1024;
     static readonly EXTENDED_RAM_SIZE = 64 * 1024 * 1024;
@@ -1097,8 +1099,7 @@ class FastMemory extends Memory {
         const physical = (address & MASK) & ~(size - 1);
         if (physical >= Memory.MAIN_OFFSET && physical < this.size - 4) {
             if (this.directRamEnd) return guestMemoryBase + physical;
-            const uncached = (address & 0x40000000) !== 0 || (address >>> 29) === 5;
-            return this.dataCache.address(physical, uncached, writing);
+            return this.dataCache.address(physical, Memory.isUncachedAddress(address), writing, address);
         }
         return guestMemoryBase + this.accessAlignedAddress(physical, size, writing);
     }
@@ -1147,6 +1148,10 @@ class FastMemory extends Memory {
     probeDataCache(address: number) {
         const physical = address & MASK;
         return !this.coherentRam && physical >= Memory.MAIN_OFFSET && physical < this.size - 4 && this.dataCache.hasLine(physical);
+    }
+
+    readDataCacheTag(address: number, way: number) {
+        return this.coherentRam ? 0 : this.dataCache.readTag(address, way);
     }
 
     fillDataCacheLine(address: number) {

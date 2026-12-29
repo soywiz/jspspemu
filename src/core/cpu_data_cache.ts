@@ -1,3 +1,5 @@
+import {AllegrexCacheTag} from './cpu_cache_tag';
+
 export const dataCacheLineSize = 64;
 export const dataCacheSets = 128;
 export const dataCacheTagsOffset = 256;
@@ -6,6 +8,8 @@ export const dataCacheShadowOffset = 4096;
 export const dataCacheDirty = 2;
 
 const shadowed = 1;
+// Retain the segment of the guest address that filled the physical line.
+const segmentMask = 0xf << 2;
 const lineMask = ~(dataCacheLineSize - 1);
 
 export const enum DataCacheOperation { Invalidate, Writeback, WritebackInvalidate }
@@ -19,7 +23,7 @@ export class CpuDataCache {
         this.recent = new Uint8Array(bytes.buffer, dataCacheRecentOffset, dataCacheSets);
     }
 
-    address(physical: number, uncached: boolean, writing: boolean) {
+    address(physical: number, uncached: boolean, writing: boolean, guestAddress = physical) {
         const line = physical & lineMask;
         const set = (line >>> 6) & (dataCacheSets - 1);
         const first = set * 2;
@@ -42,7 +46,7 @@ export class CpuDataCache {
         if (slot < 0) {
             slot = first + (this.tags[first] ? (this.tags[first + 1] ? this.recent[set] ^ 1 : 1) : 0);
             this.maintain(slot, DataCacheOperation.WritebackInvalidate);
-            this.tags[slot] = line;
+            this.tags[slot] = line | ((guestAddress >>> 28) << 2);
         }
         this.recent[set] = slot & 1;
         if (writing && !(this.tags[slot] & dataCacheDirty)) this.markDirty(slot, line);
@@ -70,6 +74,14 @@ export class CpuDataCache {
         const line = physical & lineMask;
         const set = (line >>> 6) & (dataCacheSets - 1);
         return line !== 0 && this.find(line, set * 2) >= 0;
+    }
+
+    readTag(address: number, way: number) {
+        const set = (address >>> 6) & (dataCacheSets - 1);
+        const tag = this.tags[set * 2 + way];
+        if (!tag) return 0;
+        return (tag >>> 13) | ((tag & segmentMask) << 13) | AllegrexCacheTag.Valid |
+            ((tag & dataCacheDirty) ? AllegrexCacheTag.Dirty : 0);
     }
 
     readBusAddress(physical: number) {
@@ -129,7 +141,7 @@ export class CpuDataCache {
         const line = tag & lineMask;
         const dirty = (tag & dataCacheDirty) !== 0;
         if (operation === DataCacheOperation.Writeback) {
-            if (dirty) this.tags[slot] = line;
+            if (dirty) this.tags[slot] = tag & ~(shadowed | dataCacheDirty);
             return;
         }
         if ((tag & shadowed) && (!dirty || operation === DataCacheOperation.Invalidate)) {

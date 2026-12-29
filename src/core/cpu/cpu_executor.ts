@@ -46,12 +46,12 @@ export class CpuExecutor {
         }
     }
 
-    private static interpretUncached(state: CpuState) {
+    private static interpretAliasedInstructions(state: CpuState) {
         state.syncSequentialPC();
         do {
             interpretCpuInstruction(state);
             state.checkCycles(1);
-        } while ((state.PC & 0x40000000) || state.inBranchDelaySlot);
+        } while ((state.PC & ~Memory.MASK) || state.inBranchDelaySlot);
     }
 
     private static handleReturn(state: CpuState) {
@@ -82,7 +82,7 @@ export class CpuExecutor {
             if (CpuExecutor.handleReturn(state)) continue;
             const start = state.PC & Memory.MASK;
             if (!start) throw new ProgramExitException('Trying to execute 0x00000000');
-            const end = activeBlocks && state.canRunWasmBlocks && !(state.icache.observesFetches && (state.PC & 0x40000000))
+            const end = activeBlocks && state.canRunWasmBlocks && !(state.icache.observesFetches && (state.PC & ~Memory.MASK))
                 ? state.icache.prepareWasmRegion(start, activeBlocks) : start + 4;
             // Interpret the uncovered part of a region while its Wasm blocks
             // compile. Each instruction still fetches the current guest word.
@@ -96,8 +96,8 @@ export class CpuExecutor {
     private static dispatch(state: CpuState) {
         const clock = state.kernelClock;
         while (true) {
-            if (state.icache.observesFetches && (state.PC & 0x40000000)) {
-                CpuExecutor.interpretUncached(state);
+            if (state.icache.observesFetches && (state.PC & ~Memory.MASK)) {
+                CpuExecutor.interpretAliasedInstructions(state);
                 continue;
             }
             if (clock && state.icache.blocks?.execute(state, clock)) continue;
@@ -127,8 +127,8 @@ export class CpuExecutor {
                 CpuExecutor.runWasm(state, 100000);
             } else {
                 CpuExecutor.finishDelaySlots(state);
-                if (state.icache.observesFetches && (state.PC & 0x40000000)) {
-                    CpuExecutor.interpretUncached(state);
+                if (state.icache.observesFetches && (state.PC & ~Memory.MASK)) {
+                    CpuExecutor.interpretAliasedInstructions(state);
                     return;
                 }
                 state.getFunction(state.PC).execute(state);

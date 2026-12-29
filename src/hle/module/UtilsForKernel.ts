@@ -4,7 +4,7 @@ import {EmulatorContext} from "../../emu/context";
 import {inflateRawWithSize} from "../../format/zlib";
 import {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {CPUSTATE, I32, nativeFunction, PTR, U32, VOID} from "../utils";
+import {CPUSTATE, I32, I64, nativeFunction, PTR, U32, VOID} from "../utils";
 import {UtilsForUser} from "./UtilsForUser";
 import {sceDeflt} from "./sceDeflt";
 
@@ -23,6 +23,12 @@ export class UtilsForKernel {
 	@nativeFunction(0x80001C4C, 150)
 	@I32 sceKernelDcacheProbe(@U32 address: number) { return this.user.sceKernelDcacheProbe(address); }
 
+    @nativeFunction(0x16641D70, 150)
+    @nativeFunction(0x515B4FAF, 660)
+    @I64 sceKernelDcacheReadTag(@U32 address: number, @CPUSTATE state: CpuState) {
+        return state.readCacheTags(address, false, false);
+    }
+
 	@nativeFunction(0xC2DF770E, 150)
 	@VOID sceKernelIcacheInvalidateRange(@U32 address: number, @U32 size: number) {
 		this.context.currentInstructionCache.invalidateGuestRange(address, size);
@@ -37,6 +43,12 @@ export class UtilsForKernel {
     @nativeFunction(0x4FD31C9D, 150, {observesInstructionCache: true})
     @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
         return this.user.sceKernelIcacheProbe(address, state);
+    }
+
+    @nativeFunction(0xFB05FAD0, 150, {observesInstructionCache: true})
+    @nativeFunction(0x5C7F2B1A, 660, {observesInstructionCache: true})
+    @I64 sceKernelIcacheReadTag(@U32 address: number, @CPUSTATE state: CpuState) {
+        return state.readCacheTags(address, true, false);
     }
 
     @nativeFunction(0x3EE30821, 150)

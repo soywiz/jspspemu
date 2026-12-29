@@ -12,7 +12,7 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP instruction cache probe', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
-        it(`reports runtime instruction fetches on ${backend}`, async () => {
+        it(`reports cache tags from guest execution on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
             let observedCompilation = false;
@@ -26,9 +26,16 @@ describe('PSP instruction cache probe', () => {
                 const thread = emulator.context.threadManager.create('Cache probe', 0, 0x20, 0x2000);
                 emulator.context.threadManager.current = thread;
                 const {call, memory, state} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
-                const probe = (address: number, library = 'UtilsForUser') => call(library, 0x4FD31C9D, address);
+                const user = 'UtilsForUser', kernel = 'UtilsForKernel';
+                const probe = (address: number, library = user) => call(library, 0x4FD31C9D, address);
+                const assertTags = (library: string, nid: number, address: number, low: number, high: number) => {
+                    assert.equal(call(library, nid, address), low);
+                    assert.equal(state.V1 >>> 0, high);
+                };
+                const validTag = (address: number) => (address >>> 13) | 0x80000;
                 const first = 0x08850440, second = first + 0x2000, third = second + 0x2000;
                 const prefetch = 0x08900000, lock = prefetch + 0x40, invalidate = lock + 0x40, indirectCall = invalidate + 0x40;
+                const dataLoad = indirectCall + 0x40, dataStore = dataLoad + 0x40;
                 const write = (address: number, words: number[]) => words.forEach((word, i) => memory.sw(address + i * 4, word));
                 for (const address of [first, second, third]) {
                     // Enter the next cache line before returning the fixture's result.
@@ -38,6 +45,8 @@ describe('PSP instruction cache probe', () => {
                 write(lock, [0xbc8b0000, 0x03e00008, 0]);
                 write(invalidate, [0xbc880000, 0x03e00008, 0]);
                 write(indirectCall, [0x03e08021, 0x0080f809, 0, 0x02000008, 0]); // Save RA, call A0, return via S0.
+                write(dataLoad, [0x8c820000, 0x03e00008, 0]); // lw v0, 0(a0)
+                write(dataStore, [0x2409002a, 0xac890000, 0x03e00008, 0]); // sw 42, 0(a0)
                 const execute = (entry: number, address = 0) => {
                     thread.manager.clock.runDue();
                     state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
@@ -46,6 +55,7 @@ describe('PSP instruction cache probe', () => {
                     CpuExecutor.executeAtPC(state);
                 };
 
+                assertTags(user, 0xFB05FAD0, first, 0, 0);
                 assert.equal(probe(first), 0);
                 state.icache.functionGenerator.getFunctionInfo(first, 0);
                 let ranCompiledFirst = false;
@@ -70,6 +80,10 @@ describe('PSP instruction cache probe', () => {
                 execute(indirectCall, first | 0x40000000);
                 assert.equal(state.V0, 42);
                 assert.equal(probe(first), 0);
+                execute(indirectCall, first | 0xA0000000);
+                assert.equal(state.V0, 42);
+                assert.equal(probe(first | 0xA0000000, kernel), 0);
+                assert.equal(probe(first), 0);
                 execute(first);
                 assert.equal(state.V0, 42);
                 if (backend === 'wasm') {
@@ -79,7 +93,8 @@ describe('PSP instruction cache probe', () => {
                 assert.equal(probe(first + 63), 1);
                 assert.equal(probe(first + 64), 1);
                 execute(second);
-                assert.equal(probe(first | 0x80000000, 'UtilsForKernel'), 1);
+                assert.equal(probe(first | 0x80000000, kernel), 0);
+                assert.equal(probe(first, kernel), 1);
                 assert.equal(probe(second + 64), 1);
                 execute(third);
                 assert.equal(probe(first), 0);
@@ -101,6 +116,40 @@ describe('PSP instruction cache probe', () => {
                 assert.equal(probe(third), 1);
                 assert.equal(call('UtilsForUser', 0xC2DF770E, third + 63, 2), 0);
                 assert.equal(probe(third), 0);
+
+                assert.equal(call(kernel, 0x920F104A), 0);
+                const kernelCode = (second | 0x80000000) >>> 0;
+                execute(first);
+                execute(indirectCall, kernelCode);
+                for (const nid of [0xFB05FAD0, 0x5C7F2B1A]) {
+                    assertTags(kernel, nid, third + 7, validTag(first), validTag(kernelCode));
+                    assertTags(user, nid, third + 7, validTag(first), 0);
+                }
+                assert.equal(probe(kernelCode, kernel), 1);
+                assert.equal(probe(second, kernel), 0);
+                assert.equal(call(user, 0xC2DF770E, 0x08A00000, 0x4000), 0);
+                assert.equal(probe(first), 1);
+                assert.equal(call(user, 0xC2DF770E, second, 64), 0);
+                assert.equal(probe(kernelCode, kernel), 1);
+                call(kernel, 0xC2DF770E, kernelCode, 64);
+                assert.equal(probe(kernelCode, kernel), 0);
+
+                const data = first + 0x800, kernelData = ((data + 0x2000) | 0x80000000) >>> 0;
+                memory.setDataCacheEnabled(true);
+                assert.equal(call(kernel, 0xB435DEC5), 0);
+                assertTags(user, 0x16641D70, data, 0, 0);
+                execute(dataLoad, data);
+                execute(dataStore, kernelData);
+                for (const nid of [0x16641D70, 0x515B4FAF]) {
+                    assertTags(kernel, nid, kernelData + 23, validTag(data), validTag(kernelData) | 0x100000);
+                    assertTags(user, nid, kernelData + 23, validTag(data), 0);
+                }
+                assert.equal(call(user, 0x80001C4C, data), 1);
+                assert.equal(call(kernel, 0x80001C4C, kernelData), 2);
+                assert.equal(call(kernel, 0x80001C4C, kernelData & Memory.MASK), 0);
+                assert.equal(call(kernel, 0x3EE30821, kernelData, 64), 0);
+                assert.equal(call(kernel, 0x80001C4C, kernelData), 1);
+                assertTags(kernel, 0x16641D70, data, validTag(data), validTag(kernelData));
             } finally {
                 emulator.stop();
                 resumeScheduler();
@@ -368,7 +417,8 @@ describe('PSP kernel utility exports', () => {
             execute(load, first);
             execute(load, second);
             assert.equal(probe(second + 63), 1);
-            assert.equal(probe((first | 0x80000000) >>> 0, 'UtilsForKernel'), 1);
+            assert.equal(probe((first | 0x80000000) >>> 0, 'UtilsForKernel'), 0);
+            assert.equal(probe(first, 'UtilsForKernel'), 1);
             execute(prefetch, third);
             assert.equal(probe(first), 0);
             assert.equal(probe(second), 1);

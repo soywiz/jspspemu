@@ -1,3 +1,5 @@
+import {AllegrexCacheTag} from './cpu_cache_tag';
+
 export const instructionCacheLineSize = 64;
 export const instructionCacheSize = 16 * 1024;
 export const instructionCacheTagsOffset = 1536;
@@ -32,6 +34,11 @@ export class CpuInstructionCache {
     hasLine(address: number) {
         const line = address & lineMask;
         return line !== 0 && this.find(line, this.set(line) * 2) >= 0;
+    }
+
+    readTag(address: number, way: number) {
+        const line = this.tags[this.set(address) * 2 + way];
+        return line ? (line >>> 13) | AllegrexCacheTag.Valid : 0;
     }
 
     fill(address: number, lock = false) {
@@ -77,12 +84,12 @@ export class CpuInstructionCache {
     }
 
     invalidateRange(address: number, size: number) {
-        if (size >= instructionCacheSize) return this.invalidateAll();
         if (size <= 0) return;
-        const first = address & lineMask, end = address + size;
+        const first = (address & lineMask) >>> 0, end = (address >>> 0) + size;
+        const wrappedEnd = end - 0x100000000;
         for (let way = 0; way < this.tags.length; way++) {
-            const line = this.tags[way] & lineMask;
-            if (line >= first && line < end) this.tags[way] = 0;
+            const line = (this.tags[way] & lineMask) >>> 0;
+            if ((line >= first && line < end) || line < wrappedEnd) this.tags[way] = 0;
         }
     }
 
