@@ -9163,6 +9163,47 @@ describe('gpu', () => {
         assert.equal(gpu.destroyed, 4);
     });
 
+    it('revalidates cached textures across a display restore and clears them for a fresh game', async () => {
+        const gpu = scaledTextureDevice();
+        const textures = new TextureHandler(gpu.device, new GpuStats());
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            textures, lastTransfer: {} as object | null, clipCache: new GeClipCache(),
+            setLastTransfer(transfer: object | null) { this.lastTransfer = transfer; }, resize() {},
+            carriedNormal: new Float32Array(3), carriedTexcoord: new Float32Array(2),
+        });
+        const params = new DrawParameters(), state = new GpuState();
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        state.data[GpuOpCodes.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        const pixels = new Uint8Array(16 + 1024);
+        const bind = () => {
+            textures.startFrame();
+            const result = textures.bindTexture(params, state, true, pixels.buffer, {
+                textureLow: 0, textureHigh: 16, clutLow: 16, clutHigh: pixels.length,
+            } as OptimizedBatchTransfer, undefined, 2);
+            textures.scaler.finish();
+            textures.endFrame();
+            driver.lastTransfer = {};
+            return result;
+        };
+        try {
+            const before = bind();
+            await driver.reset(true);
+            assert.equal(bind(), before);
+            assert.equal(gpu.dispatches, 1);
+            pixels[16] = 255;
+            const changed = bind();
+            assert.notEqual(changed, before);
+            await driver.reset(true);
+            await driver.reset();
+            assert.notEqual(bind(), changed);
+            assert.equal(gpu.dispatches, 3);
+        } finally {
+            textures.dispose();
+        }
+    });
+
     it('reuses earlier versions of a texture address after an upload changes it', () => {
         const uploaded: number[] = [];
         const device = {

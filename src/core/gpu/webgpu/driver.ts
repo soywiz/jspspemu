@@ -470,14 +470,16 @@ export class WebGpuPspDrawDriver {
         this.setFramebufferSize(canvas.width, canvas.height);
     }
 
-    async reset() {
+    async reset(keepTextures = false) {
         await this.pending;
+        // Decoded textures can survive a restore. The next submission checks
+        // their captured pixels, palette and decode parameters before reuse.
+        if (!keepTextures) this.textures.dispose();
         if (!this.lastTransfer) return;
         this.setLastTransfer(null);
         this.clipCache.clear();
         this.carriedNormal.set([0, 0, 1]);
         this.carriedTexcoord.fill(0);
-        this.textures.dispose();
         this.resize();
     }
 

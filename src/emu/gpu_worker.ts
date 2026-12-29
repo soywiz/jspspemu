@@ -69,7 +69,7 @@ async function receive(request: GpuWorkerRequest) {
                 port.onmessage = ({data}: MessageEvent<GeRendererRequest>) => {
                     pending = pending.then(async () => {
                         if (data.kind === 'restoreDisplay') {
-                            await driver.reset();
+                            await driver.reset(true);
                             driver.restoreFrame(data.frame);
                             reply({kind: 'displayRestored', sequence: data.sequence});
                         } else if (data.kind === 'captureDisplay') {
@@ -77,7 +77,7 @@ async function receive(request: GpuWorkerRequest) {
                             reply({kind: 'displayCaptured', sequence: data.sequence, frame});
                         } else if (data.kind === 'resetLists') {
                             listProcessor?.close();
-                            await driver.reset();
+                            await driver.reset(data.keepTextures);
                             listProcessor = createLists();
                             mailbox.pendingVram.fill(0);
                             mailbox.publishFrame(stats.presentedFrames, false, stats.generatedFrames);
