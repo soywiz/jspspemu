@@ -3569,6 +3569,56 @@ describe('shared worker CPU blocks', () => {
     });
 
     for (const shared of [true, false]) {
+        it(`expands packed VFPU halfwords in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const cases = [false, true].flatMap(signed => [0, 0x80, 0x8000, 0x8080].map((width, index) => ({
+                opcode: (signed ? 0xd03b0000 : 0xd03a0000) | width, size: index + 1,
+            })));
+            cases.forEach(({opcode}, index) => {
+                const pc = entry + index * 16;
+                memory.sw(pc, opcode); // vus2i or vs2i with aliased source and destination
+                memory.sw(pc + 4, 0x03e00008);
+                memory.sw(pc + 8, 0);
+                state.icache.prepareWasmRegion(pc, blocks);
+            });
+            await blocks.flush();
+            const convert = state.vfpuPackedConvert.bind(state);
+            let hostCalls = 0;
+            state.vfpuPackedConvert = (...args) => { hostCalls++; convert(...args); };
+            const words = [0xffff8001, 0x80007fff, 0x7f801234, 0xfa2b9c15];
+            const result = () => [state.PC, +state.hasVfpuPrefix, ...state.vfpr_i, ...state.vfpuSourceLatch].join();
+            cases.forEach(({size}, index) => {
+                for (const prefixed of [false, true]) {
+                    const reset = () => {
+                        state.setPC(entry + index * 16);
+                        state.eatPrefixes();
+                        state.vfpr_i.fill(0x13572468);
+                        state.vfpuSourceLatch.fill(-1);
+                        getVectorRegs(0, size).forEach((reg, lane) => state.vfpr_i[reg] = words[lane]);
+                        if (prefixed) state.setVpfxs(0x300e4);
+                    };
+                    reset();
+                    for (let step = 0; step < 3; step++) interpretCpuInstruction(state);
+                    const expected = result();
+                    reset();
+                    hostCalls = 0;
+                    assert.ok(blocks.execute(state, 3));
+                    assert.equal(result(), expected, `case ${index}, prefix ${prefixed}`);
+                    assert.equal(hostCalls, Number(prefixed), `host calls in case ${index}`);
+                }
+            });
+            assert.equal(config.compilation.javascript.count, 0);
+        });
+    }
+
+    for (const shared of [true, false]) {
         it(`executes partial VFPU quad transfers in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
             const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
             memory.setDataCacheEnabled(false);

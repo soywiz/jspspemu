@@ -1163,16 +1163,20 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
-    private unpackSignedShorts(di: DecodedInstruction) {
+    private unpackShorts(di: DecodedInstruction) {
         const {VD, VS, ONE_TWO: size} = di.instruction;
-        const from = getVectorRegs(VS, size), to = getVectorRegs(VD, size * 2);
+        const count = Math.min(size, VectorSize.Pair);
+        const from = getVectorRegs(VS, size), to = getVectorRegs(VD, count * 2);
+        const unsigned = di.type.name === 'vus2i';
+        const lowMask = unsigned ? [...constant(0xffff), Op.And] : [];
+        const highShift = unsigned ? [...constant(1), Op.ShrU] : [];
         const code = from.flatMap((reg, lane) => this.write(sourceLatch + lane, this.read(vfpuBase + reg)));
-        // In-place expansion can overwrite another packed input. Both
-        // words have already been latched for this and later instructions.
-        for (let lane = 0; lane < size; lane++) {
+        // Wider encodings expand the first two words. Latch the entire source
+        // before any writes, including lanes recalled by later swizzles.
+        for (let lane = 0; lane < count; lane++) {
             const word = this.read(sourceLatch + lane);
-            code.push(...this.write(vfpuBase + to[2 * lane], [...word, ...constant(16), Op.Shl]),
-                ...this.write(vfpuBase + to[2 * lane + 1], [...word, ...constant(0xffff0000), Op.And]));
+            code.push(...this.write(vfpuBase + to[2 * lane], [...word, ...lowMask, ...constant(unsigned ? 15 : 16), Op.Shl]),
+                ...this.write(vfpuBase + to[2 * lane + 1], [...word, ...constant(0xffff0000), Op.And, ...highShift]));
         }
         return code;
     }
@@ -2002,6 +2006,7 @@ class BlockEmitter {
             else if (vectorConversions.has(op)) fast = this.vectorConvert(di);
             else if (op === 'vsgn') fast = this.vectorSignum(di);
             else if (op === 'vi2s' || op === 'vi2us') fast = this.packShorts(di);
+            else if (op === 'vs2i' || op === 'vus2i') fast = this.unpackShorts(di);
             else if (op === 'vcrs.t') fast = this.vectorHalfCross(di);
             else if (op === 'vcrsp.s') fast = this.write(vfpuBase + di.instruction.VD, constant(0));
             else if (vectorExponentOps.has(op)) fast = this.vectorExponent(di);
@@ -2039,10 +2044,6 @@ class BlockEmitter {
                     fast = this.matrixProduct(di, fallback, size, 'multiply');
                     break;
                 }
-                case 'vs2i':
-                    if (di.instruction.ONE_TWO > VectorSize.Pair) return fallback;
-                    fast = this.unpackSignedShorts(di);
-                    break;
                 case 'vc2i': case 'vuc2i':
                     if (di.instruction.ONE_TWO !== VectorSize.Single) return fallback;
                     fast = this.unpackBytes(di);
@@ -2362,7 +2363,7 @@ class BlockEmitter {
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':
                 case 'vslt': case 'vsge': case 'vscmp': case 'vbfy1': case 'vbfy2':
-                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
+                case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i': case 'vus2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc': case 'vi2s': case 'vi2us':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
                 case 'vcrs.t': case 'vcrsp.s': case 'vcrsp.p': case 'vdet':
