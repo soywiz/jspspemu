@@ -299,6 +299,11 @@ export interface CompiledWasmModule {
     entries: number[];
 }
 
+export interface WasmModuleBytes {
+    bytes: Uint8Array<ArrayBuffer>;
+    entries: number[];
+}
+
 export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[],
                                   optional?: boolean, signal?: AbortSignal) => Promise<CompiledWasmModule[]>;
 
@@ -2482,7 +2487,7 @@ export class WasmRegionCompiler {
         this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, shared, tableBytes);
     }
 
-    compile(regions: WasmCompileRegion[]) {
+    compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void) {
         const {pages, link, shared} = this.settings;
         const emitter = this.emitter;
         const modules: Promise<CompiledWasmModule>[] = [];
@@ -2491,7 +2496,9 @@ export class WasmRegionCompiler {
         const submit = () => {
             if (!blocks.length) return;
             const entries = blocks.map(block => block.pc);
-            modules.push(WebAssembly.compile(moduleBytes(pages, shared, emitter, blocks, link)).then(module => ({module, entries})));
+            const bytes = moduleBytes(pages, shared, emitter, blocks, link);
+            emitted?.({bytes, entries});
+            modules.push(WebAssembly.compile(bytes).then(module => ({module, entries})));
             blocks = [];
             usedSlots.clear();
         };

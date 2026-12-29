@@ -1,5 +1,5 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VCondition, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
-import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
+import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler, type CompiledWasmModule, type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Instructions} from '../../src/core/cpu/cpu_instructions';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
@@ -469,6 +469,29 @@ describe('shared worker CPU blocks', () => {
         await blocks.flush();
         assert.ok(blocks.execute(state, 16));
         assert.equal(state.V0, 7);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('can link a resume region from the compiler’s emitted bytes', async () => {
+        const words = Int32Array.of(0x2402002a, 0x03e00008, 0);
+        const {state} = setup([...words]);
+        const region = {start: entry, words, entries: [entry]};
+        let compile!: Promise<CompiledWasmModule[]>;
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => compile = (async () => {
+            const binaries: WasmModuleBytes[] = [];
+            await new WasmRegionCompiler(settings).compile(regions, binary => binaries.push(binary));
+            assert.equal(binaries.length, 1);
+            assert.equal(binaries[0].entries.join(), String(entry));
+            return Promise.all(binaries.map(async ({entries, bytes}) => ({entries, module: await WebAssembly.compile(bytes)})));
+        })();
+        const apply = state.icache.prepareWasmResume([[region]], new AbortController().signal)!;
+        await compile;
+        const blocks = state.icache.blocks!;
+        assert.equal(blocks.execute(state, 16), false);
+        apply();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
