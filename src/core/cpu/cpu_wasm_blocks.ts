@@ -1931,6 +1931,21 @@ class BlockEmitter {
         ];
     }
 
+    private scalarSquareRoot(fs: number, fd: number) {
+        const input = this.firstFloatLocal, rounded = input + 1;
+        return [
+            ...this.read(fs + 32, Op.F32Load), Op.F64PromoteF32, Op.LocalTee, input, ...f64Zero, Op.F64Ge,
+            ...this.read(scalarMode), ...constant(ScalarMode.Host), Op.Ne, Op.And, Op.If, voidType,
+                ...get(input), Op.F64Sqrt, Op.F32DemoteF64, Op.F64PromoteF32, ...put(rounded),
+                // Squaring a float32 result is exact at float64 precision.
+                ...this.writeScalarExceptions([...get(rounded), ...get(rounded), Op.F64Mul, ...get(input), Op.F64Ne]),
+                ...this.write(fd + 32, [...get(rounded), Op.F32DemoteF64], Op.F32Store),
+            Op.Else,
+                ...transfer(Transfer.Sqrt, fs, constant(fd)),
+            Op.End,
+        ];
+    }
+
     private nearestScalarConversion(fast: number[], fallback: Transfer, fs: number, fd: number) {
         return [
             ...this.read(scalarMode), ...constant(ScalarMode.Host), Op.Eq, Op.If, voidType,
@@ -2120,7 +2135,7 @@ class BlockEmitter {
             case 'cvt.w.s': return this.nearestScalarConversion(
                 this.scalarFloatToInt(fs, fd, Op.F64Nearest), Transfer.ConvertToInt, fs, fd);
             case 'cvt.s.w': return this.nearestScalarConversion(this.scalarIntToFloat(fs, fd), Transfer.Convert, fs, fd);
-            case 'sqrt.s': return transfer(Transfer.Sqrt, fs, constant(fd));
+            case 'sqrt.s': return this.scalarSquareRoot(fs, fd);
             case 'lui': return this.write(rt, constant(u_imm16 << 16));
             case 'nor': return this.write(rd, [...this.read(rs), ...this.read(rt), Op.Or, ...constant(-1), Op.Xor]);
             case 'movn': case 'movz': return this.write(rd, [...this.read(rs), ...this.read(rd), ...this.read(rt),

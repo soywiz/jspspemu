@@ -2473,6 +2473,39 @@ describe('shared worker CPU blocks', () => {
         run(() => assert.equal(blocks.execute(state, 5), true));
     });
 
+    it('computes nearest scalar square roots inside Wasm with the FCR31 result flags', async () => {
+        const {state} = setup([0x03e00008, 0x46000844]); // jr ra; sqrt.s f1, f1
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const sqrt = state.fpuSqrt.bind(state);
+        let hostCalls = 0;
+        state.fpuSqrt = arg => { hostCalls++; return sqrt(arg); };
+        const cases = [0, 0x80000000, 1, 0x00800000, 0x40000000, 0x40800000,
+            0x7f7fffff, 0x7f800000, 0xbf800000, 0x7f812345, 0xffc12345];
+        for (const bits of cases) for (const fcr31 of [0, 0x0001f004, 0x01000080, 1, 2, 3]) {
+            const reset = () => {
+                state.setPC(entry);
+                state.fcr31 = fcr31;
+                state.fpr_i[1] = bits;
+            };
+            reset();
+            interpretCpuInstruction(state);
+            interpretCpuInstruction(state);
+            const result = state.fpr_i[1], control = state.fcr31;
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, 2));
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.fpr_i[1], result, `sqrt result for ${bits.toString(16)} with FCR31 ${fcr31.toString(16)}`);
+            assert.equal(state.fcr31, control, `sqrt flags for ${bits.toString(16)} with FCR31 ${fcr31.toString(16)}`);
+            const input = MathFloat.reinterpretIntAsFloat(bits);
+            assert.equal(hostCalls, Number((fcr31 & 3) !== 0 || !(input >= 0)));
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('keeps vector transfers and scalar conversions linked without losing FCR31 flags', async () => {
         const {state, memory} = setup([
             0xd8810000, // lv.q C010, 0(r4)
