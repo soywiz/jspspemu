@@ -224,17 +224,25 @@ describe('shared worker CPU blocks', () => {
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
-            0x7000003f, // dbreak is handled by the interpreter
+            0x7002003d, // mfdr reaches the interpreter's unimplemented-instruction handler
             0x00401817, // clo v1, v0
             0x03e00008, // jr ra
             0x24630001, // addiu v1, v1, 1
         ]);
         state.config.backend = 'wasm';
+        let unsupportedCalls = 0;
+        state.int_unknown = function (name) {
+            assert.equal(name, 'int_mfdr');
+            unsupportedCalls++;
+            this.advance_pc();
+        };
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         state.nPC = entry + 0x400; // A prior JavaScript dispatch saved only PC.
         const run = (expected = 5) => {
+            const before = unsupportedCalls;
             CpuExecutor.executeAtPC(state);
             assert.equal(state.getGPR(3), expected);
+            assert.equal(unsupportedCalls, before + 1);
             assert.equal(state.config.compilation.javascript.count, 0);
         };
         run();
@@ -251,6 +259,56 @@ describe('shared worker CPU blocks', () => {
         state.setPC(entry);
         assert.equal(state.icache.blocks!.execute(state, 1), false);
         run(12);
+    });
+
+    it('reaches the host debugger from Wasm with the guest PC and delay slot target', async () => {
+        const {state, clock, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const dbreak = 0x7000003f;
+        const likely = entry + 32, indirect = entry + 64, cop1Likely = entry + 96;
+        const loadValue = 0x2402002a; // addiu v0, zero, 42
+        const branchLikely = 0x50800002; // beql a0, zero, +2
+        const jumpRegister = 0x03e00008; // jr ra
+        const floatLikely = 0x45030002; // bc1tl +2
+        for (const [pc, first] of [[entry, loadValue], [likely, branchLikely], [indirect, jumpRegister], [cop1Likely, floatLikely]]) {
+            memory.sw(pc, first);
+            memory.sw(pc + 4, dbreak);
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+
+        const points: number[][] = [];
+        const debug = state.int_dbreak;
+        let started = 0;
+        state.int_dbreak = function () {
+            points.push([this.PC, this.nPC, this.IDATA, this.V0, Math.round((clock.microseconds - started) * 222)]);
+            debug.call(this);
+        };
+        const scenarios = [[entry, 0, 2], [likely, 0, 2], [likely, 1, 1], [indirect, 0, 2], [cop1Likely, 0, 2], [cop1Likely, 1, 1]];
+        for (const [pc, a0, cycles] of scenarios) {
+            const reset = () => {
+                state.setPC(pc);
+                state.RA = entry + 128;
+                state.V0 = 0;
+                state.setGPR(4, a0);
+                state.fcr31_cc = a0 === 0;
+                points.length = 0;
+                started = clock.microseconds;
+            };
+            const result = () => JSON.stringify([state.PC, state.nPC, state.V0, points,
+                Math.round((clock.microseconds - started) * 222)]);
+            reset();
+            for (let i = 0; i < cycles; i++) {
+                interpretCpuInstruction(state);
+                clock.advance(1);
+            }
+            const expected = result();
+            reset();
+            assert.ok(blocks.execute(state, 2));
+            assert.equal(result(), expected);
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
     });
 
     for (const shared of [true, false]) {

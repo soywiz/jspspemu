@@ -1382,6 +1382,16 @@ export class CpuState extends Instruction {
         this.checkCompiledCycles(clock, 1, countHostCycles, 0);
     }
 
+    completeWasmDebugBreak(pc: number, clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
+        // The debugger sees the DBREAK itself before advancing to the resume PC.
+        this.nPC = this.PC;
+        this.PC = pc;
+        clock?.advance(cycles - 1);
+        if (countHostCycles) this.cycles += cycles - 1;
+        this.int_dbreak();
+        this.checkCompiledCycles(clock, 1, countHostCycles, 0);
+    }
+
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);

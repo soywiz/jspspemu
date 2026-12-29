@@ -39,9 +39,11 @@ const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 32768;
 const ramBusMask = Memory.MASK | 0x10000000;
 const eretOpcode = 0x42000018;
-// Syscall and ERET words have bit 0 clear. BREAK stores an aligned PC
-// with bit 0 set and uses bit 1 to mark a delay slot.
+const dbreakOpcode = 0x7000003f;
+// Syscall and ERET words have their low two bits clear. A BREAK handoff
+// sets bit 0 and uses bit 1 for the delay slot. DBREAK sets only bit 1.
 const breakHandoff = 1, breakDelaySlot = 2;
+const debugBreakHandoff = 2;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
@@ -2036,6 +2038,7 @@ class BlockEmitter {
         }
         switch (op) {
             case 'break': return this.writeBreakHandoff(di.PC, false);
+            case 'dbreak': return this.write(pendingHandoff, constant(di.PC | debugBreakHandoff));
             case 'eret': return this.write(pendingHandoff, constant(eretOpcode));
             case 'special3_nop': return [];
             // The memory bus already orders the emulated CPU's accesses.
@@ -2194,11 +2197,11 @@ class BlockEmitter {
         return this.write(pendingHandoff, constant(pc | breakHandoff | (delayed ? breakDelaySlot : 0)));
     }
 
-    private likelyBranchWithBreak(di: DecodedInstruction, delay: number[], executed: number, body: number[]) {
+    private likelyBranchWithHandoff(di: DecodedInstruction, delay: number[], executed: number, body: number[]) {
         if (!di.type.isLikely) return;
         const test = this.integerBranchTest(di, di.type.name.slice(0, -1));
         if (!test) return;
-        // Keep the annulled path linked. Only the taken path delivers BREAK.
+        // Keep the annulled path linked. Only the taken path needs the handoff.
         body.push(...test, Op.If, voidType, ...delay, ...constant(di.targetAddress), ...get(1), ...constant(executed),
             Op.Sub, ...constant(-1), Op.Xor, Op.Return, Op.End);
         return [di.PC + 8];
@@ -2222,12 +2225,13 @@ class BlockEmitter {
                 const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
                 const syscall = this.compileSyscalls && !!slot?.type.isSyscall;
                 const breakInDelaySlot = slot?.type.name === 'break';
+                const hasBreakpoint = slot?.type.isBreak;
                 const integer: number[] = [];
                 const delay = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
                     breakInDelaySlot ? this.writeBreakHandoff(slot.PC, true) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
-                if (breakInDelaySlot && delay && !compareBeforeBranch) {
-                    target = this.likelyBranchWithBreak(branch, delay, count + 2, body);
+                if (hasBreakpoint && delay && !compareBeforeBranch) {
+                    target = this.likelyBranchWithHandoff(branch, delay, count + 2, body);
                     if (target) {
                         count += 2;
                         break;
@@ -2236,7 +2240,7 @@ class BlockEmitter {
                 if (delay) target = this.branch(branch, delay, body, compareBeforeBranch ? di : undefined);
                 if (target) {
                     count += compareBeforeBranch ? 3 : 2;
-                    stopsDispatch = syscall || breakInDelaySlot || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
+                    stopsDispatch = syscall || hasBreakpoint || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
                         (slot !== undefined && isScalarCompare(slot));
                     break;
                 }
@@ -2331,7 +2335,7 @@ class BlockEmitter {
             }
             body.push(...bytes);
             count++;
-            if (di.type.name === 'break' || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
+            if (di.type.isBreak || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
                 (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
@@ -3127,6 +3131,11 @@ export class WasmBlockCache {
         if (handoff) {
             if (handoff & breakHandoff) {
                 state.completeWasmBreak(handoff & ~3, !!(handoff & breakDelaySlot), clock, elapsed, countHostCycles);
+                return true;
+            }
+            if (handoff & debugBreakHandoff) {
+                state.IDATA = dbreakOpcode;
+                state.completeWasmDebugBreak(handoff & ~3, clock, elapsed, countHostCycles);
                 return true;
             }
             if (handoff !== eretOpcode) {
