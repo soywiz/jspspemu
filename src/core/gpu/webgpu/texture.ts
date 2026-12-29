@@ -12,9 +12,7 @@ const textureVersionBudget = 24 * 1024 * 1024;
 
 function textureFingerprint(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
     let hash = Math.imul(0x811c9dc5 ^ palette.length, 0x01000193);
-    // A CLUT4 draw can change a few bytes in a 2 KiB palette snapshot.
-    // Sample the large image data, but include every palette entry so a
-    // different color can keep its own cache entry at the same address.
+    // Sample large images and hash every byte of the palette used by the decode.
     for (let i = 0; i < palette.length; i++) hash = Math.imul(hash ^ palette[i], 0x01000193);
     for (const bytes of sources) {
         hash = Math.imul(hash ^ (bytes?.length ?? -1), 0x01000193);
@@ -242,7 +240,9 @@ export class TextureHandler {
         const sameImage = texture.valid && texture.decodeKey === decodeKey && texture.matchesImageRanges(batch);
         if (!sameImage || texture.paletteOffset !== paletteOffset) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
-            const clutData = new Uint8Array(buffer, batch.clutLow, batch.clutHigh - batch.clutLow);
+            const paletteBytes = batch.clutHigh - batch.clutLow;
+            const clutData = new Uint8Array(buffer, batch.clutLow,
+                hasClut ? Math.min(paletteBytes, textureState.clutDecodeBytes) : paletteBytes);
             const sources = [textureData, ...(batch.mipmapRanges ?? []).map(range =>
                 range.length ? new Uint8Array(buffer, range.offset, range.length) : null)];
             this.stats.textureChecks++;

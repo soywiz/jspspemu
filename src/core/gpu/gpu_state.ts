@@ -506,6 +506,17 @@ export class TextureState {
 	get hasClut() {
 		return PixelFormatUtils.hasClut(this.pixelFormat);
 	}
+
+    get clutDecodeBytes() {
+        const {pixelFormat, mipmapMaxLevel, clut} = this;
+        const indexMask = pixelFormat === PixelFormat.PALETTE_T4 ? 15 :
+            pixelFormat === PixelFormat.PALETTE_T8 ? 255 : pixelFormat === PixelFormat.PALETTE_T16 ? 65535 : 0xffffffff;
+        // Select the highest palette bank any active mip can address.
+        const bank = !mipmapMaxLevel || !this.mipmapSeparateClut ? 0 :
+            pixelFormat === PixelFormat.PALETTE_T4 ? mipmapMaxLevel * 16 : 256;
+        const lastIndex = (((indexMask >>> clut.shift) & clut.mask) | clut.indexOffset) + bank;
+        return PixelConverter.getSizeInBytes(clut.pixelFormat, lastIndex + 1);
+    }
 	
     getDecodeKey(previous?: readonly number[]): readonly number[] {
         const count = this.mipmapMaxLevel + 1;

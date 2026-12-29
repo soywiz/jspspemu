@@ -9094,6 +9094,58 @@ describe('gpu', () => {
         }
     });
 
+    it('reuses indexed textures after changes beyond the last reachable palette entry', () => {
+        const uploads: number[] = [];
+        const device = {
+            createTexture: ({size}: GPUTextureDescriptor) => {
+                const [width, height] = size as number[];
+                return {width, height, createView: () => ({}), destroy() {}};
+            },
+            queue: {writeTexture(_destination: unknown, pixels: Uint8Array) { uploads.push(pixels[0]); }},
+        } as unknown as GPUDevice;
+        const state = new GpuState(), data = state.data, op = GpuOpCodes;
+        data[op.TEXBUFWIDTH0] = 4;
+        data[op.TEXBUFWIDTH1] = 2;
+        data[op.TSIZE0] = 0x0202;
+        data[op.TSIZE1] = 0x0101;
+        data[op.TPSM] = PixelFormat.PALETTE_T4;
+        data[op.TMODE] = 0x10100;
+        data[op.TFLT] = 5;
+        data[op.TFUNC] = 0x100;
+        data[op.CMODE] = PixelFormat.RGBA_8888 | (1 << 2) | (5 << 8) | (1 << 16);
+        const level0Length = 8, level1Length = 2, paletteOffset = 12;
+        const bytes = new Uint8Array(paletteOffset + 2048);
+        bytes.fill(0xff, 0, level0Length + level1Length);
+        const palette = new Uint32Array(bytes.buffer, paletteOffset);
+        // (15 >>> 1) & 5 selects entry 5. The starting offset and the
+        // next mip's CLUT bank each add 16 in this layout.
+        palette[21] = 0xff00001f;
+        palette[37] = 0xff00003f;
+        const textures = new TextureHandler(device, new GpuStats());
+        const params = new DrawParameters();
+        const bind = () => {
+            textures.startFrame();
+            textures.bindTexture(params, state, true, bytes.buffer, {
+                textureLow: 0, textureHigh: level0Length,
+                mipmapRanges: [{offset: level0Length, length: level1Length}],
+                clutLow: paletteOffset, clutHigh: bytes.byteLength,
+            } as OptimizedBatchTransfer);
+            textures.endFrame();
+        };
+        try {
+            bind();
+            assert.equal(uploads.join(), '31,63');
+            palette[38] = 0xff0000ff;
+            bind();
+            assert.equal(uploads.join(), '31,63');
+            palette[37] = 0xff00007f;
+            bind();
+            assert.equal(uploads.join(), '31,63,31,127');
+        } finally {
+            textures.dispose();
+        }
+    });
+
     it('reuses alternating CLUT4 textures when only one palette entry changes', () => {
         const uploaded: number[] = [];
         const device = {
