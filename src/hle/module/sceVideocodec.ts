@@ -199,16 +199,27 @@ export class sceVideocodec {
 
     @nativeFunction(0x745A7B7A, 150)
     @I32 sceVideocodecSetMemory(@U32 address: number, @I32 type: number) {
+        return this.setPictureOutput(address, type, DataCacheOperation.WritebackInvalidate);
+    }
+
+    @nativeFunction(0x893B32B1, 150)
+    @I32 sceVideocodecSetMode(@U32 address: number, @I32 type: number) {
+        // Raw YCbCr mode publishes the output descriptor without dropping the CPU's cached copy.
+        return this.setPictureOutput(address, type, DataCacheOperation.Writeback);
+    }
+
+    private setPictureOutput(address: number, type: number, cacheOperation: DataCacheOperation) {
         const {memory} = this.context;
         if (!memory.isValidRange(address, contextSize)) return Errors.ERROR_PRIV_REQUIRED;
         if (type !== 0) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
         const output = memory.readUInt32(address + 0x10);
         if (!memory.isValidRange(output, 0x28)) return Errors.ERROR_PRIV_REQUIRED;
         if (memory.readUInt32(address) > contextMagic) return Errors.ERROR_AVC_VIDEO_BAD_VERSION;
+        if (cacheOperation === DataCacheOperation.Writeback) memory.maintainDataCache(cacheOperation, output, 0x28);
         const result = this.configurePictureMemory(address);
         if (result === -4) return Errors.ERROR_AVC_VIDEO_FATAL;
         if (result !== 0) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
-        memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, output, 0x28);
+        if (cacheOperation === DataCacheOperation.WritebackInvalidate) memory.maintainDataCache(cacheOperation, output, 0x28);
         return 0;
     }
 

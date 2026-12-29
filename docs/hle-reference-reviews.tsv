@@ -429,7 +429,7 @@ sceVaudio_driver	0xE8E78DC8	Different firmware library	The firmware catalog expo
 sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations return success without reporting the coded frame crop.
 sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
 sceVideocodec	0x745A7B7A	Partial local behavior	Reserves four Media Engine slots for the requested tiled AVC geometry. Guest decode reports the actual picture size, rejects pictures larger than the allocation, and releases the slots on delete. Hardware addresses, memory modes, timing, and error mapping remain unverified. See https://github.com/fabegalo/psp-native/blob/699ecf76e0a7135b78630afb089a663c5a615522/src/psp_media.cpp#L267.
-sceVideocodec	0x893B32B1	Reference placeholder	PPSSPP documents the mode-1 Media Engine operation but leaves it unimplemented. Jpcsp returns success without applying a mode.
+sceVideocodec	0x893B32B1	Partial local behavior	Configures the four Media Engine slots for type-zero raw YCbCr output and writes back the 40-byte output descriptor. Physical PSP mode parameters, errors and timing remain unverified.
 sceWlan	0x04DBA413	Different firmware library	The 6.60 Game Mode receive export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0x2519EAA7	Different firmware library	The WLAN drop decision resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name and always returns false.

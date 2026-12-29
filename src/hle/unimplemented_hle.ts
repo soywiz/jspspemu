@@ -406,7 +406,6 @@ export const unimplementedHle = [
     ["sceVideocodec", [
         [0x17CF7D2C, "sceVideocodecGetFrameCrop"],
         [0x2F385E7F, "sceVideocodecScanHeader"],
-        [0x893B32B1, "sceVideocodecSetMode"],
     ]],
     ["sceWlan", [
         [0x04DBA413, "sceWlanGPRecv"],

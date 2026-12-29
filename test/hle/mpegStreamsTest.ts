@@ -89,13 +89,30 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(await codec(0x2D31F5B1), 0);
                 assert.equal(await codec(0x17099F0A), 0);
                 assert.equal(memory.lwu(context + 12), memory.lwu(context + 20) + 8);
-                const setMemory = 0x745A7B7A;
+                const setMemory = 0x745A7B7A, setMode = 0x893B32B1;
                 const configure = (width: number, height: number, mode = 2) =>
                     memory.getPointerU32Array(context + 0x40, 16).set([width, height, mode, 0]);
                 configure(480, 272);
                 memory.sw(context + 8, 0x12345678);
                 assert.equal(await codec(setMemory, 1), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+                assert.equal(await codec(setMode, 1), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+                memory.sw(context + 16, 0);
+                assert.equal(await codec(setMode), SceKernelErrors.ERROR_PRIV_REQUIRED);
+                memory.sw(context + 16, output);
                 assert.equal(memory.lwu(context + 8), 0x12345678);
+                const uncachedOutput = output | 0x40000000;
+                memory.sw(uncachedOutput + 0x24, 0);
+                memory.setDataCacheEnabled(true);
+                try {
+                    memory.sw(output + 0x24, 0x5a5a1234);
+                    assert.equal(memory.lwu(uncachedOutput + 0x24), 0);
+                    assert.equal(await codec(setMode), 0);
+                    assert.equal(memory.lwu(uncachedOutput + 0x24), 0x5a5a1234);
+                    assert.ok(memory.probeDataCache(output));
+                } finally {
+                    memory.setDataCacheEnabled(false);
+                }
+                assert.equal(memory.lwu(context + 8), 0);
                 assert.equal(await invoke('sceMeVideo_driver', 0x6D68B223, 0, 3, context), 0);
                 assert.equal(memory.lwu(context + 4), 0x78);
                 assert.equal(await invoke('sceMeVideo_driver', 0x6D68B223, 0, 1, context), 0);
@@ -154,7 +171,7 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(await codec(0xC01EC829), 0);
                 assert.equal(await codec(0x17099F0A), 0);
                 configure(128, 64);
-                assert.equal(await codec(setMemory), 0);
+                assert.equal(await codec(setMode), 0);
                 assert.equal(await codec(0xDBA273FA), 0);
                 assert.equal(await codec(0xA2F0564E), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
                 assert.equal(await codec(0x307E6E1C), 0);
