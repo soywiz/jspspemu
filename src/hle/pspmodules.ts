@@ -72,6 +72,7 @@ import * as sceSasCore from './module/sceSasCore';
 import * as sceSfmt19937 from './module/sceSfmt19937';
 import * as sceSha1 from './module/sceSha1';
 import * as sceSha256 from './module/sceSha256';
+import {sceSircs} from './module/sceSircs';
 import * as sceSsl from './module/sceSsl';
 import * as sceSuspendForKernel from './module/sceSuspendForKernel';
 import * as sceSuspendForUser from './module/sceSuspendForUser';
@@ -257,6 +258,8 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceMt19937);
 	manager.registerModule(sceSha1);
 	manager.registerModule(sceSha256);
+	manager.registerClass(sceSircs);
+	manager.registerAlias('sceSircs_driver', 'sceSircs', [0x71EEF62D]);
 	manager.registerModule(sceSsl);
 	manager.registerModule(sceSuspendForKernel);
 	manager.registerModule(sceSuspendForUser);

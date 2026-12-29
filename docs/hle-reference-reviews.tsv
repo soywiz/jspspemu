@@ -484,7 +484,8 @@ scePower_driver	0x5F5006D2	Verified local behavior	The uOFW export returns the m
 scePower_driver	0x9B44CFD9	Partial local behavior	The 6.60 export runs the same cold power-off as the user API. The guest regression checks the power lock, standby event flag and system event veto through this alias. Physical Syscon wake conditions remain unverified.
 scePower_driver	0xBA566CD0	Partial local behavior	The 6.60 export and original F535D928 alias store the wake condition passed to the guest system-event handler. Guest code verifies both writes. The physical Syscon wake-source bits remain unverified.
 scePower_driver	0xD1FFF513	Verified local behavior	The 6.60 driver alias runs the same Touch and Go suspend and immediate resume as the user export.
-sceSircs	0x71EEF62D	Unsupported guest subsystem	PPSSPP forwards commands to the host infrared transmitter on Android. There is no infrared transmitter interface in JSPspEmu's browser or headless runtime.
+sceSircs	0x71EEF62D	Partial local behavior	Emits 12-, 15-, and 20-bit Sony infrared frames at 40 kHz with the requested repeat count and a 45 ms start-to-start interval. Physical transmitter integration and firmware call timing remain unverified.
+sceSircs_driver	0x71EEF62D	Verified alias	Sends the same infrared envelope through the driver library. See https://pspdev.github.io/psplibdoc/modules/sircs.prx_sceSircs_driver.html.
 sceSyscon	0x21AC8621	Unsupported guest subsystem	The callback depends on the PSP wired remote's power state. JSPspEmu has no wired remote device.
 sceSyscon	0x39456DE1	Unsupported guest subsystem	The callback depends on the PSP wired remote wake line. JSPspEmu has no wired remote device.
 sceSyscon	0x3B657A27	Partial reference behavior	Jpcsp returns a fixed raw sensor reading of 13094. JSPspEmu has no calibrated Tachyon thermal sensor.

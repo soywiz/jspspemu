@@ -293,9 +293,6 @@ export const unimplementedHle = [
     ["sceResmgr", [
         [0x9DC14891, "sceResmgr_9DC14891"],
     ]],
-    ["sceSircs", [
-        [0x71EEF62D, "sceSircsSend"],
-    ]],
     ["sceSyscon", [
         [0x0B51E34D, "sceSysconSetWlanSwitch"],
         [0x21AC8621, "sceSysconSetHRPowerCallback"],

@@ -18,6 +18,7 @@ import {PspAudio} from "../core/audio";
 import {CameraPort} from "../core/camera";
 import {MicrophonePort} from "../core/microphone";
 import {GpsPort} from "../core/gps";
+import type {InfraredTransmission} from "../core/infrared";
 import {type DisplayCanvas, PspDisplay} from "../core/display";
 import {Battery, type BatteryInfo} from "../core/battery";
 import {PspController} from "../core/controller";
@@ -116,6 +117,7 @@ export class Emulator {
     readonly camera = new CameraPort();
     readonly microphone = new MicrophonePort();
     readonly gps = new GpsPort();
+    readonly onInfraredTransmission = new Signal1<InfraredTransmission>();
     // @ts-ignore
 	canvas: DisplayCanvas;
     // @ts-ignore
@@ -660,7 +662,7 @@ export class Emulator {
         if (this.cpuConfig.backend === 'wasm') this.memory.enableWasmMemory(false)
         if (edram) this.memory.writeBytes(Memory.DEFAULT_FRAME_ADDRESS, edram);
         this.memory.setDataCacheEnabled(this.cpuConfig.emulateDataCache);
-        this.context = new EmulatorContext()
+        this.context = new EmulatorContext(this.onInfraredTransmission)
         this.context.setPowerDevice(armAlarm => this.enterPowerSuspend(armAlarm), () => this.leavePowerSuspend(), () => this.enterPowerStandby());
         this.context.setRegistryStorage(() => this.registryDatabase ??=
             indexedDbOpenAsync(this.storageKey + '_registry', 3, ['items']).catch(error => {

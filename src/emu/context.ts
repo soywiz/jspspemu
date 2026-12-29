@@ -22,6 +22,7 @@ import type {sceUsb, sceUsbCam} from "../hle/module/sceUsbCam";
 import type {CameraPort} from "../core/camera";
 import type {MicrophonePort} from "../core/microphone";
 import type {GpsPort} from "../core/gps";
+import type {InfraredTransmission} from "../core/infrared";
 import type {sceUsbGps} from "../hle/module/sceUsbGps";
 import type {sceAudiocodec} from "../hle/module/sceAudiocodec";
 import type {sceAac} from "../hle/module/sceAac";
@@ -104,11 +105,14 @@ export class EmulatorContext {
     private static readonly registryDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly httpCookieDatabases = new WeakMap<EmulatorContext, () => Promise<MyStorage>>();
     private static readonly wlanProfileStores = new WeakMap<EmulatorContext, WlanProfileStore>();
+    private static readonly infraredOutputs = new WeakMap<EmulatorContext, Signal1<InfraredTransmission>>();
     private static readonly powerDevices = new WeakMap<EmulatorContext, {
         suspend: (armAlarm: boolean) => boolean; resume: () => number; standby: () => boolean;
     }>();
     // Dismissed diagnostics belong to the current launch and stay outside save states.
     private static readonly reportedUnlinkedImports = new WeakMap<EmulatorContext, Set<string>>();
+
+    get onInfraredTransmission() { return EmulatorContext.infraredOutputs.get(this)!; }
 
     inheritUnlinkedImportReports(previous: EmulatorContext) {
         const reported = EmulatorContext.reportedUnlinkedImports.get(previous);
@@ -229,8 +233,9 @@ export class EmulatorContext {
     loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array, apiType?: number) => Promise<number>;
     showSystemMessage?: (message: string, options?: SystemMessageOptions) => SystemMessageResult | Promise<SystemMessageResult>;
 
-	constructor() {
-	}
+    constructor(infraredOutput = new Signal1<InfraredTransmission>()) {
+        EmulatorContext.infraredOutputs.set(this, infraredOutput);
+    }
 	
 	get currentThread() { return this.threadManager.current; }
 	get currentState() { return this.currentThread.state; }
