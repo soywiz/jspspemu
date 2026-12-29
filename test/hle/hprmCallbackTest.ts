@@ -8,6 +8,60 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP headset callbacks', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`latches virtual remote key transitions across user and driver imports on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('Headphone remote latch', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const latch = 0x08831000, peek = 0x2BCEC83E, read = 0x40D2F9F0, driverRead = 0xE9B776BE;
+                const driver = fixture.modules.getByName('sceHprm_driver');
+                const user = fixture.modules.getByName('sceHprm');
+                for (const nid of [read, driverRead, 0xF0AA1FB9, 0x8C728076, 0xA6E8D4F0, 0x605DEA7A, 0x5FC5E53B, 0xA3A87975]) {
+                    assert.equal(driver.getByNid(nid), user.getByNid(nid));
+                }
+                const checkLatch = (library: string, nid: number, expected: number[]) => {
+                    assert.equal(fixture.call(library, nid, latch), 0);
+                    assert.equal([0, 4, 8, 12].map(offset => memory.lwu(latch + offset)).join(), expected.join());
+                    assert.equal(memory.lwu(latch + 16), 0xfeedface);
+                };
+                const setKeys = (keys: number) => emulator.setHeadphoneRemoteInput({keys, wakeup: false});
+                const power = (control: number) => assert.equal(fixture.call('sceSyscon_driver', 0xBB7260C8, control), 0);
+                memory.sw(latch + 16, 0xfeedface);
+                setKeys(0x41);
+                checkLatch('sceHprm', peek, [0, 0, 0, 0]);
+                power(1);
+                checkLatch('sceHprm', peek, [1, 0, 1, 0xbc]);
+                setKeys(0x44);
+                setKeys(0x48);
+                checkLatch('sceHprm_driver', peek, [0xd, 5, 0xd, 0xbd]);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(fixture.call('sceHprm', read, latch + 1), 0);
+                checkLatch('sceHprm_driver', driverRead, [0xd, 5, 0xd, 0xbd]);
+                checkLatch('sceHprm', read, [0, 0, 0, 0]);
+                setKeys(0x08);
+                checkLatch('sceHprm', peek, [0, 0, 0, 0]);
+                power(0);
+                checkLatch('sceHprm', read, [0, 8, 0, 0xbd]);
+
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                checkLatch('sceHprm_driver', driverRead, [0xd, 5, 0xd, 0xbd]);
+                emulator.setHeadphoneRemoteInput(undefined);
+                checkLatch('sceHprm', read, [0, 8, 0, 0xbd]);
+                checkLatch('sceHprm_driver', peek, [0, 0, 0, 0]);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`delivers independent wired remote power and wake edges on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

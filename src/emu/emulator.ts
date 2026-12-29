@@ -658,7 +658,7 @@ export class Emulator {
 
     setHeadphoneRemoteInput(input: HeadphoneRemoteInput | undefined) {
         const previousWakeup = this.context.headphoneRemote?.wakeup ?? false;
-        this.context.headphoneRemote = input && {...input};
+        this.context.setHeadphoneRemoteInput(input);
         const wakeup = input?.wakeup ?? false;
         if (wakeup === previousWakeup || !this.threadManager?.running) return;
         if (this.moduleManager.initializedModules.includes('sceSyscon_driver')) {

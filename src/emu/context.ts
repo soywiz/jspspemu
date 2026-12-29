@@ -86,6 +86,8 @@ export interface HeadphoneRemoteInput {
     wakeup: boolean;
 }
 
+const headphoneRemoteKeyMask = 0xbd;
+
 export interface PspGameParameters {
     product: string;
     parental: number;
@@ -227,6 +229,7 @@ export class EmulatorContext {
     headphoneConnected = false;
     headphoneRemote?: HeadphoneRemoteInput;
     headphoneRemotePowerControl = 0;
+    private headphoneRemoteLatch?: {make: number; break: number; press: number; release: number};
     powerSwitchPressed = false;
     umdMedia?: {inserted: boolean};
     usb?: sceUsb;
@@ -245,6 +248,38 @@ export class EmulatorContext {
 
     constructor(infraredOutput = new Signal1<InfraredTransmission>()) {
         EmulatorContext.infraredOutputs.set(this, infraredOutput);
+    }
+
+    get headphoneRemoteKeys() {
+        return this.headphoneRemotePowerControl ? (this.headphoneRemote?.keys ?? 0) & headphoneRemoteKeyMask : 0;
+    }
+
+    setHeadphoneRemoteInput(input: HeadphoneRemoteInput | undefined) {
+        const previous = this.headphoneRemoteKeys;
+        this.headphoneRemote = input && {...input};
+        this.latchHeadphoneRemoteKeys(previous);
+    }
+
+    setHeadphoneRemotePower(control: number) {
+        const previous = this.headphoneRemoteKeys;
+        this.headphoneRemotePowerControl = control;
+        this.latchHeadphoneRemoteKeys(previous);
+    }
+
+    readHeadphoneRemoteLatch(clear: boolean) {
+        const latch = this.headphoneRemoteLatch;
+        if (clear) this.headphoneRemoteLatch = undefined;
+        return latch;
+    }
+
+    private latchHeadphoneRemoteKeys(previous: number) {
+        const keys = this.headphoneRemoteKeys;
+        if (previous === keys) return;
+        const latch = this.headphoneRemoteLatch ??= {make: 0, break: 0, press: 0, release: 0};
+        latch.make |= keys & ~previous;
+        latch.break |= previous & ~keys;
+        latch.press |= keys;
+        latch.release |= ~keys & headphoneRemoteKeyMask;
     }
 	
 	get currentThread() { return this.threadManager.current; }

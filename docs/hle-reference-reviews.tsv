@@ -121,17 +121,28 @@ sceGameUpdate	0xBB4B68DE	Reference placeholder	PPSSPP logs an unimplemented oper
 sceGameUpdate	0xCBE69FB3	Reference placeholder	PPSSPP logs an unimplemented operation and returns zero. Jpcsp marks this update lifecycle call unimplemented.
 sceHprm	0x1910B327	Partial local behavior	Writes the supported key bits from the powered virtual remote. Guest tests observe the keys, power gating and detach behavior. Physical sampling and remote latch behavior remain unverified.
 sceHprm	0x208DB1BD	Verified local behavior	Reports whether a virtual wired remote is attached. Guest code checks that the headphone jack and remote presence are independent.
+sceHprm	0x2BCEC83E	Partial local behavior	Copies accumulated virtual remote key edges and sampled levels into the four-word latch without consuming them. The controller latch word order and input sampling need a physical PSP capture.
+sceHprm	0x40D2F9F0	Partial local behavior	Returns and consumes accumulated virtual remote key edges and sampled levels. Guest tests verify that peek preserves the record and that pending input survives a save state. The word order and sampling on a physical PSP remain unverified.
 sceHprm	0x444ED0B7	Partial local behavior	The SDK removal import frees a slot for reuse. Guest code verifies that the slot receives no further headphone notifications. Physical PSP error behavior remains unverified.
 sceHprm	0x71B5FB67	Verified local behavior	Reports the virtual headphone jack state through both HPRM libraries. Guest calls verify attachment and removal independently of the wired remote and microphone.
 sceHprm	0x7E69EDA4	Verified local behavior	Reports whether headphones are connected to the virtual jack. Guest tests observe the same state through Syscon and HPRM.
 sceHprm	0xC7154136	Partial local behavior	Registers a real guest callback UID in a requested or automatic slot and delivers headphone connection changes on its owner thread. The PSP accessory mask, debounce and error rules remain unverified on hardware.
+sceHprm	0xE9B776BE	Partial local behavior	The compatibility entry reads and consumes the virtual remote latch. The hardware word order and sampling remain unverified.
 sceHprm	0xFD7DE6CD	Partial local behavior	The alternate user removal import clears the same slot. Guest code verifies release and reuse. Hardware error behavior and the relationship between the two firmware entry points remain unverified.
+sceHprm_driver	0x40D2F9F0	Partial local behavior	Reads and consumes the same virtual remote latch as the user library. The hardware word order and sampling remain unverified.
 sceHprm_driver	0x444ED0B7	Partial local behavior	The older driver removal import releases the shared HPRM callback slot. The physical PSP removal rules remain unverified.
+sceHprm_driver	0x5FC5E53B	Partial local behavior	The 6.00-era driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
+sceHprm_driver	0x605DEA7A	Partial local behavior	The 5.03-era driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
 sceHprm_driver	0x748FC3C8	Reference placeholder	PPSSPP aliases this import to its unimplemented DC895B2B handler.
+sceHprm_driver	0x8C728076	Partial local behavior	The 3.72-era driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
+sceHprm_driver	0xA3A87975	Partial local behavior	The 6.31-era driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
+sceHprm_driver	0xA6E8D4F0	Partial local behavior	The 3.95-era driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
 sceHprm_driver	0xC7154136	Partial local behavior	The older driver registration import shares the user library's callback slots and headphone notifications. The physical PSP accessory mask and debounce remain unverified.
 sceHprm_driver	0xDC895B2B	Reference placeholder	Both pinned handlers change no remote controller state.
 sceHprm_driver	0xDFC57C88	Partial local behavior	The 6.60 driver registration import shares the HPRM callback slots and delivers headphone notifications under guest scheduling. The physical PSP accessory mask and debounce remain unverified.
+sceHprm_driver	0xE9B776BE	Partial local behavior	The 6.60 driver alias reads and consumes the shared virtual remote latch. Guest tests verify that both libraries see the same transitions. The hardware word order and sampling remain unverified.
 sceHprm_driver	0xEB0CFCCC	Partial local behavior	The 6.60 driver removal import clears the shared HPRM callback slot. Guest code verifies that another slot continues receiving notifications. The physical PSP removal rules remain unverified.
+sceHprm_driver	0xF0AA1FB9	Partial local behavior	The 3.71 driver alias shares the pending virtual remote latch. The hardware word order and sampling remain unverified.
 sceHttp	0x0809C831	Verified local behavior	The guest option enables bounded HTTP redirects on a template or connection. The guest regression follows a real Location response over the virtual TCP stack.
 sceHttp	0x0B12ABFB	Verified local behavior	Disables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests confirm that re-enabling preserves the earlier session cookies.
 sceHttp	0x0DAFA58F	Verified local behavior	Enables automatic cookie transmission and acceptance on the template or connection. Guest TCP tests verify domain and path scope, expiration on the PSP clock, redirects, and save-state restoration.

@@ -324,7 +324,7 @@ export class sceSyscon_driver {
     @nativeFunction(0xBB7260C8, 660)
     @I32 sceSysconCtrlHRPower(@I32 control: number) {
         const previous = this.sceSysconGetHRPowerStatus();
-        this.context.headphoneRemotePowerControl = (control << 24) >> 24;
+        this.context.setHeadphoneRemotePower((control << 24) >> 24);
         const powered = this.sceSysconGetHRPowerStatus();
         if (powered !== previous) this.scheduleStateCallback('headphoneRemotePowerCallback', powered);
         return 0;

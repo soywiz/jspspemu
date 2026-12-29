@@ -4,7 +4,6 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, U32} from "../utils";
 
 const hprmCallbackSlots = 32;
-const hprmKeyMask = 0xbd;
 
 export class sceHprm {
     private callbackSlots?: Uint32Array;
@@ -56,12 +55,7 @@ export class sceHprm {
 
     @nativeFunction(0x2BCEC83E, 150)
     @U32 sceHprmPeekLatch(@U32 address: number) {
-        // The remote's hardware latch is not modeled.
-        const memory = this.context.memory;
-        if (!(address & 3) && memory.isValidAddress(address) && memory.isValidAddress(address + 15)) {
-            memory.memset(address, 0, 16);
-        }
-        return 0;
+        return this.writeLatch(address, false);
     }
 
     @nativeFunction(0x40D2F9F0, 150)
@@ -73,14 +67,23 @@ export class sceHprm {
     @nativeFunction(0xA3A87975, 631)
     @nativeFunction(0xE9B776BE, 660)
     @U32 sceHprmReadLatch(@U32 address: number) {
-        return this.sceHprmPeekLatch(address);
+        return this.writeLatch(address, true);
+    }
+
+    private writeLatch(address: number, clear: boolean) {
+        const memory = this.context.memory;
+        if ((address & 3) || !memory.isValidRange(address, 16)) return 0;
+        const latch = this.context.readHeadphoneRemoteLatch(clear);
+        // The virtual remote uses the four-word order of the controller latch.
+        memory.getPointerStream(address, 16)!.writeUInt32(latch?.make ?? 0).writeUInt32(latch?.break ?? 0)
+            .writeUInt32(latch?.press ?? 0).writeUInt32(latch?.release ?? 0);
+        return 0;
     }
 
     @nativeFunction(0x1910B327, 150)
     @U32 sceHprmPeekCurrentKey(@PTR output: Stream | null) {
         if (!output || output.available < 4) return SceKernelErrors.ERROR_INVALID_POINTER;
-        const {headphoneRemote, headphoneRemotePowerControl} = this.context;
-        output.writeUInt32(headphoneRemotePowerControl ? (headphoneRemote?.keys ?? 0) & hprmKeyMask : 0);
+        output.writeUInt32(this.context.headphoneRemoteKeys);
         return 0;
     }
 }
