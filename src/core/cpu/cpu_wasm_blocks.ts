@@ -20,7 +20,7 @@ const pendingComparePc = sourceLatch + 4;
 const previousVectorCondition = pendingComparePc + 1;
 const useVramFastPath = previousVectorCondition + 1;
 const vramWriteBase = useVramFastPath + 1, vramWriteMask = vramWriteBase + 1;
-const pendingHandoff = vramWriteMask + 2; // The mask holds 64 halfword positions.
+const pendingHandoff = vramWriteMask + 4; // Two i64 masks cover the 128-byte write group.
 const vfpuControl = pendingHandoff + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
 const scalarExceptions = vfpuControl + VFPU_CTRL.MAX;
@@ -49,7 +49,8 @@ const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
 const scalarImport = trigImport + 1;
 const exponentFunction = 8; // Last helper in the dispatcher module without the shared VRAM store.
 const vramWordLoadFunction = exponentFunction + 2; // The shared VRAM store shifts the exponent helper by one.
-const vramHalfStoreFunction = vramWordLoadFunction + 1;
+const vramNarrowStoreFunction = vramWordLoadFunction + 1;
+const vramByteStoreFunction = vramNarrowStoreFunction + 1;
 const enum ScalarMode { Fast, Nearest, Host }
 const scalarModeFor = (state: CpuState) => state.fastScalar ? ScalarMode.Fast :
     state.fcr31_rm === 0 ? ScalarMode.Nearest : ScalarMode.Host;
@@ -682,23 +683,34 @@ class BlockEmitter {
         ];
     }
 
-    vramStore(halfword = false) {
+    vramStore(width: 1 | 2 | 4 = 4) {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
-        const align = halfword ? 1 : 2;
-        const storeOp = halfword ? Op.Store16 : Op.Store;
+        const align = width === 4 ? 2 : width - 1;
+        const storeOp = width === 4 ? Op.Store : width === 2 ? Op.Store16 : Op.Store8;
         // Keep the MMIO bit in the bounds check. The bus must also handle
         // translated banks and any page the GE can still supply.
         const address = [...get(0), ...constant(ramBusMask & (-1 << align)), Op.And];
         const offset = [...address, ...constant(base), Op.Sub];
         const group = [...address, ...constant(-vramWriteGroupSize), Op.And];
-        const mask = [Op.Const, 0, Op.I64Load, 2, ...this.offsets[vramWriteMask]];
-        const widthCheck = halfword ? [...get(2), ...constant(Op.Store16), Op.Eq, Op.And] : [];
+        const maskOffset = this.offsets[vramWriteMask];
+        const groupMask = [
+            Op.Const, 0, Op.I64Load, 2, ...maskOffset,
+            Op.Const, 0, Op.I64Load, 2, ...this.offsets[vramWriteMask + 2], Op.I64Or,
+        ];
+        const maskHalf = [...address, ...constant(vramWriteGroupSize / 2), Op.And, ...constant(3), Op.ShrU];
+        // Guest byte and halfword stores share one import. A word store
+        // already calls its dedicated guard.
+        const byteStore = width === 2 ? [
+            ...get(2), ...constant(Op.Store8), Op.Eq, Op.If, voidType,
+            ...get(0), ...get(1), ...get(2), Op.Call, vramByteStoreFunction, Op.Return, Op.End,
+        ] : [];
+        const widthCheck = width === 2 ? [...get(2), ...constant(Op.Store16), Op.Eq, Op.And] : [];
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         return [
-            0,
+            0, ...byteStore,
             ...this.read(useVramFastPath), ...offset, ...constant(Memory.EDRAM_SIZE), Op.LtU, Op.And, ...widthCheck,
             Op.If, i32,
-            ...mask, Op.I64Eqz, ...this.read(vramWriteBase), ...group, Op.Eq, Op.Or,
+            ...groupMask, Op.I64Eqz, ...this.read(vramWriteBase), ...group, Op.Eq, Op.Or,
             ...offset, ...constant(pageShift), Op.ShrU, ...constant(2), Op.Shl,
             0xfe, 0x10, 2, ...unsignedLeb(this.vramPagesOffset), // i32.atomic.load
             Op.Eqz, Op.And,
@@ -706,10 +718,10 @@ class BlockEmitter {
             Op.If, voidType,
             ...address, ...get(1), storeOp, align, ...unsignedLeb(guestMemoryBase),
             ...this.write(vramWriteBase, group),
-            // The six low bits of the halfword index select its position in the mask.
-            Op.Const, 0, ...mask, Op.I64Const, halfword ? 1 : 3, ...address, ...constant(1), Op.ShrU,
-            Op.ExtendU, Op.I64Shl, Op.I64Or, Op.I64Store, 2, ...this.offsets[vramWriteMask],
-            Op.Else, ...get(0), ...get(1), ...(halfword ? get(2) : constant(Op.Store)), Op.Call, 1, Op.End, Op.End,
+            // The aligned address selects the mask half and its byte lanes.
+            ...maskHalf, ...maskHalf, Op.I64Load, 2, ...maskOffset,
+            Op.I64Const, (1 << width) - 1, ...address, Op.ExtendU, Op.I64Shl, Op.I64Or, Op.I64Store, 2, ...maskOffset,
+            Op.Else, ...get(0), ...get(1), ...(width === 2 ? get(2) : constant(storeOp)), Op.Call, 1, Op.End, Op.End,
         ];
     }
 
@@ -2420,7 +2432,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const firstBlockFunction = importsVramStore ? 8 : 7;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
         [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic(), emitter.exponent2(), ...(shared ? [emitter.vramWordLoad(), emitter.vramStore(true)] : [])];
+            emitter.scalarArithmetic(), emitter.exponent2(), ...(shared ? [emitter.vramWordLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -2438,13 +2450,13 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
                 ...field('env'), ...field('scalarArithmetic'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2] : [3, 4, 1, 1, 4, 1])]),
+        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2, 2] : [3, 4, 1, 1, 4, 1])]),
         ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
             section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
                 ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
                 ...field('scalarArithmetic'), 0, shared ? 8 : 7,
-                ...(shared ? [...field('vramWordLoad'), 0, vramWordLoadFunction, ...field('vramHalfStore'), 0, vramHalfStoreFunction] : [])])),
+                ...(shared ? [...field('vramWordLoad'), 0, vramWordLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : [])])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -2733,7 +2745,7 @@ export class WasmBlockCache {
         };
         this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        const {run, vramStore, vramWordLoad, vramHalfStore, random, root, trig, scalarArithmetic} =
+        const {run, vramStore, vramWordLoad, vramNarrowStore, random, root, trig, scalarArithmetic} =
             new WebAssembly.Instance(module, this.imports).exports;
         this.run = run as typeof this.run;
         env.random = random;
@@ -2745,7 +2757,7 @@ export class WasmBlockCache {
             // The dispatcher already bound the original bus imports. Guest
             // blocks bind the Wasm guards, which can still call that bus.
             env.load = vramWordLoad;
-            env.store = vramHalfStore;
+            env.store = vramNarrowStore;
         }
     }
 
@@ -3040,23 +3052,26 @@ export class WasmBlockCache {
     }
 
     private publishVramStores() {
-        // Publish only the halfwords written by this batch before a bus call can
+        // Publish only the bytes written by this batch before a bus call can
         // send a command, or before the scheduler runs a different thread.
         const r = this.registers;
-        const low = r[vramWriteMask], high = r[vramWriteMask + 1];
-        if (!(low | high)) return;
+        const first = r[vramWriteMask], second = r[vramWriteMask + 1];
+        const third = r[vramWriteMask + 2], fourth = r[vramWriteMask + 3];
+        if (!(first | second | third | fourth)) return;
         const group = r[vramWriteBase];
-        r[vramWriteMask] = r[vramWriteMask + 1] = 0;
-        this.publishVramHalfwords(group, low);
-        this.publishVramHalfwords(group + vramWriteGroupSize / 2, high);
+        r[vramWriteMask] = r[vramWriteMask + 1] = r[vramWriteMask + 2] = r[vramWriteMask + 3] = 0;
+        this.publishVramBytes(group, first);
+        this.publishVramBytes(group + 32, second);
+        this.publishVramBytes(group + 64, third);
+        this.publishVramBytes(group + 96, fourth);
     }
 
-    private publishVramHalfwords(base: number, mask: number) {
+    private publishVramBytes(base: number, mask: number) {
         while (mask) {
             const first = 31 - Math.clz32(mask & -mask);
             const gaps = ~(mask | ((1 << first) - 1));
             const end = gaps ? 31 - Math.clz32(gaps & -gaps) : 32;
-            this.memory.markVramWrite(base + first * 2, (end - first) * 2);
+            this.memory.markVramWrite(base + first, end - first);
             mask = end < 32 ? mask & (-1 << end) : 0;
         }
     }
