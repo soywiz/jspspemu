@@ -42,6 +42,18 @@ The 4× replay with additional steering measured 600 vblanks after a 60-vblank l
 
 The production build, all 1,292 unit tests and 12 serving tests passed. Seven PSP display-list, GE queue, transfer and palette fixtures passed in Wasm and the interpreter.
 
+A separate paired profile compared ages 180–300 and 300–420 in the same replay. With sampling active, the windows took 2.20 s and 2.33 s. The CPU worker attributed 814 and 986 ms of wait samples to `sceGeListSync`. On the GE worker, draw preparation rose from 66 to 90 ms and palette loads from 94 to 108 ms. The two workers overlap. The profile windows generated no JavaScript CPU regions and showed no gameplay error dialog.
+
+Four Wasm integration shards pinned to `c3af1700` passed 815 of 816 tests on their first run. `threads/scheduling/costs` reported a different PSPLink scheduling phase at `checkpoint(NULL)`. It passed all three targeted retries on `c3af1700` and all three on the preceding `b41a6ba3`. [Earlier scheduling variance](2026-12-28-hle-videocodec-memory-full-integration.md)
+
+The bundled Sprite demo launched through the player hash link with Wasm in Chromium. The WebGPU canvas presented frames and the page reported no error or dialog.
+
+## Compare further palette changes
+
+Separate builds stored the palette reuse table on `ClutState`, reused immutable palettes in local draw submissions, or used a direct range check for complete loads from main RAM. A synthetic test exercised partial loads, changed bytes, cache writeback, and restoration across 900 steps. All four builds produced the same palette and serialized draw data. The local variant left the palettes out of the temporary packed buffer and serialized them on demand.
+
+Each of the 16 gameplay windows presented 599 frames at 4× and generated zero JavaScript CPU regions. Warm controls took 9.999–10.077 s and the slowest section took 2.196–2.213 s. The reuse table took 10.107–10.126 s, local palette references took 9.996–10.126 s and the RAM range check took 10.049–10.069 s. The longest section in those builds never fell below 2.195 s. None of the three variants improved the matched replay consistently, so the renderer kept the published path.
+
 ## Execution metadata
 
 - Date 2026-12-29
