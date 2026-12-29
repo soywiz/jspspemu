@@ -491,9 +491,9 @@ describe('shared worker CPU blocks', () => {
         const hint = (pc: number) => ({start: pc, words: Int32Array.of(0x2402002a, 0x03e00008, 0), entries: [pc]});
         const compiles: Promise<unknown>[] = [];
         state.config.backend = 'wasm';
-        state.config.compileWasmRegions = (settings, regions, optional) => {
+        state.config.compileWasmRegions = (settings, regions, options) => {
             const result = new WasmRegionCompiler(settings).compile(regions);
-            if (optional) compiles.push(result);
+            if (options?.optional) compiles.push(result);
             return result;
         };
         const signal = new AbortController().signal;
@@ -584,15 +584,57 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.usesCompilerWorker, true);
     });
 
+    it('marks captured demand batches for artifact storage without making them optional', async () => {
+        const words = [0x2402002a, 0x03e00008, 0];
+        const {state, memory} = setup(words);
+        const requests: WasmCompilerRequest[] = [];
+        let terminated = false;
+        const worker = {
+            onmessage: (_event: MessageEvent) => {},
+            postMessage: (request: WasmCompilerRequest) => requests.push(request),
+            terminate: () => { terminated = true; },
+        };
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = connectWasmCompiler(worker as unknown as Worker);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        blocks.onDemandRegions = () => true;
+        state.icache.prepareWasmRegion(entry, blocks);
+        const captured = blocks.flush();
+        const capturedRequest = requests[0];
+        assert.equal(capturedRequest.cacheForResume, true);
+        assert.equal(capturedRequest.cancelled, undefined);
+        worker.onmessage({data: {id: capturedRequest.id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
+        await captured;
+
+        const next = entry + 0x100;
+        words.forEach((word, index) => memory.sw(next + index * 4, word));
+        blocks.onDemandRegions = () => false;
+        state.icache.prepareWasmRegion(next, blocks);
+        const uncaptured = blocks.flush();
+        assert.ok(!requests[1].cacheForResume);
+        worker.onmessage({data: {id: requests[1].id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
+        await uncaptured;
+
+        blocks.onDemandRegions = () => true;
+        state.icache.invalidateLine(entry);
+        state.icache.prepareWasmRegion(entry, blocks);
+        const failure = blocks.flush();
+        worker.onmessage({data: {id: requests[2].id, error: 'Demand compilation failed'}} as MessageEvent);
+        await failure;
+        assert.ok(terminated);
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+    });
+
     it('folds a cached prefix and move across resume batches and validates the appended word', async () => {
         const {state, memory} = setup([]);
         const prefix = 0xdc0003e4, move = 0xd0000088; // vpfxs, vmov.p
         const stale = entry + 0x100;
         const compiles: Promise<unknown>[] = [];
         state.config.backend = 'wasm';
-        state.config.compileWasmRegions = (settings, regions, optional) => {
+        state.config.compileWasmRegions = (settings, regions, options) => {
             const result = new WasmRegionCompiler(settings).compile(regions);
-            if (optional) compiles.push(result);
+            if (options?.optional) compiles.push(result);
             return result;
         };
         const hint = (start: number, ...words: number[]) => ({start, words: Int32Array.of(...words), entries: [start]});
@@ -630,9 +672,9 @@ describe('shared worker CPU blocks', () => {
         const warmupQueued = new Promise<void>(resolve => { compileWarmup = resolve; });
         const demandQueued = new Promise<void>(resolve => { compileDemand = resolve; });
         let warmup!: Promise<unknown>;
-        state.config.compileWasmRegions = (settings, regions, optional) => {
-            const result = (optional ? warmupQueued : demandQueued).then(() => new WasmRegionCompiler(settings).compile(regions));
-            if (optional) warmup = result;
+        state.config.compileWasmRegions = (settings, regions, options) => {
+            const result = (options?.optional ? warmupQueued : demandQueued).then(() => new WasmRegionCompiler(settings).compile(regions));
+            if (options?.optional) warmup = result;
             return result;
         };
         const apply = state.icache.prepareWasmResume([[{start: entry, words: Int32Array.from(words), entries: [entry]}]],
@@ -744,7 +786,7 @@ describe('shared worker CPU blocks', () => {
             terminate: () => { terminated = true; },
         };
         const compile = connectWasmCompiler(worker as unknown as Worker);
-        const warmup = assert.catchExceptionAsync(() => compile(settings, [], true));
+        const warmup = assert.catchExceptionAsync(() => compile(settings, [], {optional: true}));
         const demand = compile(settings, []);
         worker.onmessage({data: {id: requests[0].id, error: 'invalid resume region'}});
         worker.onmessage({data: {id: requests[1].id, build: wasmCompilerBuild, modules: []}});

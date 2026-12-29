@@ -9,6 +9,7 @@ export interface WasmCompilerRequest {
     settings: WasmCompilerSettings;
     regions: WasmCompileRegion[];
     cancelled?: Int32Array<SharedArrayBuffer>;
+    cacheForResume?: boolean;
 }
 
 export type WasmCompilerReply =
@@ -48,7 +49,7 @@ export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
     };
     worker.onerror = event => fail(new Error(event.message || 'The Wasm compiler worker could not start.'));
     worker.onmessageerror = () => fail(new Error('Could not receive the compiled Wasm modules.'));
-    return (settings, regions, optional = false, signal) => new Promise<CompiledWasmModule[]>((resolve, reject) => {
+    return (settings, regions, {optional = false, signal, cacheForResume} = {}) => new Promise<CompiledWasmModule[]>((resolve, reject) => {
         if (failure) {
             reject(failure);
             return;
@@ -65,7 +66,7 @@ export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
             cancellations.set(signal, flag);
             cancelled = flag;
         }
-        const request: WasmCompilerRequest = {id: ++id, build: wasmCompilerBuild, settings, regions, cancelled};
+        const request: WasmCompilerRequest = {id: ++id, build: wasmCompilerBuild, settings, regions, cancelled, cacheForResume};
         pending.set(id, {resolve, reject, optional});
         // Keep the CPU's copy of the instruction words for cache invalidation.
         try { worker.postMessage(request); }

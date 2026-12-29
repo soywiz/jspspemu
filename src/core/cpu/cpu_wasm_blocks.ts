@@ -306,8 +306,14 @@ export interface WasmModuleBytes {
     entries: number[];
 }
 
+interface WasmCompileOptions {
+    optional?: boolean;
+    signal?: AbortSignal;
+    cacheForResume?: boolean;
+}
+
 export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[],
-                                  optional?: boolean, signal?: AbortSignal) => Promise<CompiledWasmModule[]>;
+                                  options?: WasmCompileOptions) => Promise<CompiledWasmModule[]>;
 
 export const wasmRegionsPerRequest = 24;
 
@@ -2802,7 +2808,7 @@ export class WasmBlockCache {
         return this.usesCompilerWorker && (this.compilingRegions > 0 || this.pendingRegions.length > 0);
     }
 
-    onDemandRegions?: (regions: WasmCompileRegion[]) => void;
+    onDemandRegions?: (regions: WasmCompileRegion[]) => boolean;
 
     prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
                   remember: (region: WasmCompileRegion) => void, signal: AbortSignal) {
@@ -2812,7 +2818,7 @@ export class WasmBlockCache {
         let activated = false;
         const compile = async (regions: WasmCompileRegion[]) => {
             try {
-                const modules = await worker(settings, regions, true, signal);
+                const modules = await worker(settings, regions, {optional: true, signal});
                 if (!isCurrent() || this.disabled) return;
                 if (activated) this.installResume(regions, modules, remember);
                 else ready.push({regions, modules});
@@ -2912,8 +2918,8 @@ export class WasmBlockCache {
                 let modules: CompiledWasmModule[] | undefined;
                 if (worker) {
                     try {
-                        this.onDemandRegions?.(regions);
-                        modules = await worker(settings, regions);
+                        const cacheForResume = this.onDemandRegions?.(regions);
+                        modules = await worker(settings, regions, cacheForResume ? {cacheForResume} : undefined);
                     }
                     catch { this.compileRegions = undefined; }
                 }

@@ -9,7 +9,7 @@ const artifacts = new WasmResumeArtifacts(wasmCompilerBuild);
 const reply = (message: WasmCompilerReply) => self.postMessage(message);
 
 self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest>) => {
-    const {id, build, settings, regions, cancelled} = data;
+    const {id, build, settings, regions, cancelled, cacheForResume} = data;
     try {
         if (build !== wasmCompilerBuild) throw new Error('The Wasm compiler worker does not match the emulator build.');
         if (cancelled && Atomics.load(cancelled, 0)) {
@@ -23,7 +23,7 @@ self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest
         }
         const activeCompiler = compiler;
         let modules: CompiledWasmModule[] | undefined;
-        // Resume jobs carry a cancellation flag. Demand jobs always use the live compiler.
+        // Only resume jobs look up stored artifacts. Demand jobs never wait for IndexedDB.
         const artifactKey = cancelled && artifacts.key(key, regions);
         if (artifactKey && cancelled) {
             const cached = artifacts.read(artifactKey, regions);
@@ -41,12 +41,13 @@ self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest
                 }
             }
         }
+        const emitted: WasmModuleBytes[] | undefined = !modules && (artifactKey || cacheForResume) ? [] : undefined;
         if (!modules) {
-            const emitted: WasmModuleBytes[] | undefined = artifactKey ? [] : undefined;
             modules = await activeCompiler.compile(regions, emitted && (binary => { emitted.push(binary); }));
-            if (artifactKey && emitted && cancelled && !Atomics.load(cancelled, 0)) artifacts.remember(artifactKey, regions, emitted);
         }
-        reply({id, build: wasmCompilerBuild, modules: cancelled && Atomics.load(cancelled, 0) ? [] : modules});
+        const obsolete = cancelled && Atomics.load(cancelled, 0);
+        reply({id, build: wasmCompilerBuild, modules: obsolete ? [] : modules});
+        if (emitted?.length && !obsolete) artifacts.remember(artifactKey || artifacts.key(key, regions), regions, emitted);
     } catch (error) {
         reply({id, error: error instanceof Error ? error.message : String(error)});
     }

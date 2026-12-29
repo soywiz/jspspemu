@@ -93,11 +93,12 @@ export function captureWasmResumeProfile(key: string, cache: InstructionCache, d
         const size = batch.reduce((sum, region) => sum + region.words.length, 0);
         if (words + size > maxWords || batches.length === maxBatches) {
             finish();
-            return;
+            return false;
         }
         words += size;
         count += batch.length;
         batches.push(batch);
+        return true;
     };
     const vblank = display.vblank.add(frame => {
         if (frame >= boundary) finish();
