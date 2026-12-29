@@ -31,6 +31,8 @@ Final canvas captures matched byte for byte between the warm runs at 4× within 
 
 An instrumented turbo replay of the final build took 8.56 s in WebKit and 7.34 s in Chrome. The CPU worker spent 2.50 s waiting for GE stall-address updates in WebKit and 0.85 s in Chrome across roughly 23,500 waits in each run. GE enqueue waits took 0.63 s and 0.91 s respectively. The measurements capture the worker round trip and its work together. WWE remains in `5. slow` while the WebKit result is below 30 FPS.
 
+A scratch WebKit build let the GE offer shared stall updates for 2 ms and poll for up to 32,768 iterations, compared with the production limits of 1 ms and 8,192 iterations. About 550 more updates stayed on the shared path. Two turbo replays still spent 2.54–2.55 s waiting for updates and reached 26.91–27.31 FPS, compared with 28.03 FPS in the instrumented production run. The first final image matched byte for byte. The change did not improve throughput and stayed outside the shipping path.
+
 ## Execution metadata
 
 - Date 2026-12-29
