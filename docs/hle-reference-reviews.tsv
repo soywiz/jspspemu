@@ -11,6 +11,8 @@ ExceptionManagerForKernel	0xFBC2353A	Partial local behavior	Registers a cause-sp
 InterruptManager	0x0C5F7AE3	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x4D6E7305	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x58DD8978	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
+InterruptManager	0x5CB5A78B	Partial local behavior	Suspends a subinterrupt on a modeled built-in line and writes its previous enable state. Guest VBlank and nested suspension verify delivery and the saved value. Physical driver flag encoding and user permission tables remain open.
+InterruptManager	0x7860E0DC	Partial local behavior	Restores the saved enable state of a modeled built-in subinterrupt. Guest VBlank verifies that restoring a disabled state leaves delivery suspended and restoring the enabled state resumes it. Physical PSP driver behavior remains open.
 InterruptManager	0x8B61808B	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xA0F88036	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xD2E8363F	Firmware rejection	The public firmware wrapper returns 0x80020001 without writing guest memory. The guest regression checks that result and the untouched buffer. The 6.60 kernel query has a different NID.
@@ -28,14 +30,17 @@ InterruptManagerForKernel	0x1839852A	Different firmware library	The operation re
 InterruptManagerForKernel	0x19596CD3	Verified local behavior	Removes both subinterrupt monitor callbacks. The registered subhandler continues to run and its existing call count survives monitor removal.
 InterruptManagerForKernel	0x1FC64E09	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x293B45B8	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x2980AE03	Partial local behavior	The 6.60 export passes the saved driver token to a real guest resume callback while CPU interrupts are suspended. Virtual built-in lines restore their own enable state. Resident firmware driver callbacks remain unmodeled.
 InterruptManagerForKernel	0x30C08374	Partial local behavior	Reads the main CPU's emulated COP0 Count and shares writes across guest threads. Instruction and import tests cover advancement and frequency changes. The physical PSP count rate and halted-core behavior remain unverified.
 InterruptManagerForKernel	0x35634A64	Verified alias	The older import shares the 6.60 CPU counter's two-word return and rollover logic. The 6.60 implementation's timing limits apply.
 InterruptManagerForKernel	0x37431849	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x43A7BBDC	Verified alias	The older per-line logging import toggles the same flag as AB1FC793.
 InterruptManagerForKernel	0x47A0B729	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x4AC57943	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
+InterruptManagerForKernel	0x5CB5A78B	Verified alias	The earlier kernel import uses the same suspend path as C495F536.
 InterruptManagerForKernel	0x68B5CA51	Partial local behavior	The 6.60 query reports primary counts and measured Count ticks and subinterrupt counts collected by the guest monitor in the firmware's 56-byte record. Built-in handler descriptors and precise hardware timing remain open.
 InterruptManagerForKernel	0x6FCBA912	Verified local behavior	Sets the initial logging flag for future primary registrations. Existing handler flags and counts persist until explicitly changed.
+InterruptManagerForKernel	0x7860E0DC	Verified alias	The earlier kernel import uses the same resume path as 2980AE03.
 InterruptManagerForKernel	0x7A05D976	Verified alias	The earlier import installs the same before and after subinterrupt callbacks as DBD52A5D.
 InterruptManagerForKernel	0x7EF7500F	Verified alias	The earlier import clears the same subinterrupt monitor as 19596CD3 and retains the call count.
 InterruptManagerForKernel	0x8DC2BAEF	Verified alias	The older remove import disables the same primary profiling wrapper as 1373F20E.
@@ -47,6 +52,7 @@ InterruptManagerForKernel	0xAF799F96	Partial local behavior	Runs the four-argume
 InterruptManagerForKernel	0xB55249D2	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xBEA46419	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xC1734599	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xC495F536	Partial local behavior	The 6.60 export runs the registered guest suspend callback with the line, slot and output address. It restores the CPU interrupt mask and propagates the driver's result. Virtual built-in lines save their enable state. Physical PSP callback GP and resident driver behavior remain open.
 InterruptManagerForKernel	0xCD36EB65	Verified local behavior	Returns the registered stack top or the guest stack pointer inside a user interrupt handler. A guest callback queries both paths through the 6.60 import.
 InterruptManagerForKernel	0xD13BDE95	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xDBD52A5D	Partial local behavior	Installs independent guest callbacks for monitored subinterrupts. Direct calls and automatic VBlank verify the handler address or result, arguments, inherited logging flag and nested user stack depth. Physical PSP callback GP and the individual firmware drivers' arguments remain open.

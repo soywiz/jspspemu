@@ -21,6 +21,7 @@ export class InterruptHandler {
     registrationGp?: number;
     encodedAddressFlags?: number;
     subInterruptCount?: number;
+    subInterruptCallbacks?: number;
     logging?: boolean;
     firstArgument?: number;
     onEnter?: () => void;

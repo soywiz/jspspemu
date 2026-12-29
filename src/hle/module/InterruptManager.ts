@@ -9,6 +9,9 @@ import {Kernel_Library} from "./Kernel_Library";
 import {Integer64} from "../../global/int64";
 
 const SUB_INTERRUPT_COUNT = 32;
+const SUB_INTERRUPT_CALLBACKS_SIZE = 44;
+const SUB_INTERRUPT_SUSPEND_OFFSET = 32;
+const SUB_INTERRUPT_RESUME_OFFSET = 36;
 const HANDLER_INFO_SIZE = 56;
 const CLEARED_LOG_MIN = Integer64.fromInt(-1);
 const KERNEL_SUB_INTERRUPTS = new Set<number>([4, 6, 21]);
@@ -71,12 +74,16 @@ export class InterruptManager {
     }
 
     setHandlerTarget(handler: InterruptHandler, thread: Thread, address: number, argument: number) {
-        const modules = this.context.moduleManager;
-        const id = modules.findGuestModuleIdBySegment(address);
         handler.address = address;
         handler.argument = argument;
         handler.cpuState = thread.state;
-        handler.registrationGp = id === undefined ? thread.state.GP : modules.getGuestModule(id)!.moduleInfo.gp;
+        handler.registrationGp = this.moduleGp(address, thread.state.GP);
+    }
+
+    private moduleGp(address: number, fallback: number) {
+        const modules = this.context.moduleManager;
+        const id = modules.findGuestModuleIdBySegment(address);
+        return id === undefined ? fallback : modules.getGuestModule(id)!.moduleInfo.gp;
     }
 
     @nativeFunction(0xFB8E22EC, 150)
@@ -102,6 +109,61 @@ export class InterruptManager {
     @nativeFunction(0xD61E6961, 150)
     @U32 sceKernelReleaseSubIntrHandler(@U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
         return this.releaseSubHandler(interrupt, handlerIndex, false);
+    }
+
+    @nativeFunction(0x5CB5A78B, 150)
+    @I32 sceKernelSuspendSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number, @U32 output: number) {
+        return this.setSubInterruptState(state, interrupt, index, output, 'suspend');
+    }
+
+    @nativeFunction(0x7860E0DC, 150)
+    @I32 sceKernelResumeSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number, @U32 flags: number) {
+        return this.setSubInterruptState(state, interrupt, index, flags, 'resume');
+    }
+
+    setSubInterruptState(state: CpuState, interrupt: PspInterrupts, index: number, argument: number,
+                         operation: 'suspend' | 'resume', kernel = false) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const {interruptManager, memory} = this.context;
+        const userMode = !kernel && !state.thread?.isKernelMode;
+        const suspend = operation === 'suspend';
+        if (suspend && argument && ((argument & 3) || (userMode && (argument | 0) < 0) || !memory.isValidRange(argument, 4))) {
+            return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        const line = interruptManager.interruptHandlers[interrupt];
+        const primary = line?.primary;
+        const vblank = interrupt === PspInterrupts.PSP_VBLANK_INT;
+        const kernelOnly = KERNEL_SUB_INTERRUPTS.has(interrupt);
+        const builtIn = vblank || kernelOnly || interrupt === PspInterrupts.PSP_GE_INT;
+        const slots = primary?.subInterruptCount ?? (builtIn ? SUB_INTERRUPT_COUNT : 0);
+        if (index >= slots || (userMode && (primary || kernelOnly || (vblank && index >= 16)))) {
+            return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        }
+
+        if (primary) {
+            const table = primary.subInterruptCallbacks ?? 0;
+            if (table && ((table & 3) || !memory.isValidRange(table, SUB_INTERRUPT_CALLBACKS_SIZE))) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+            const offset = suspend ? SUB_INTERRUPT_SUSPEND_OFFSET : SUB_INTERRUPT_RESUME_OFFSET;
+            const callback = table ? memory.lwu(table + offset) : 0;
+            if (!callback) {
+                if (suspend && argument) memory.sw(argument, 0);
+                return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+            }
+            if ((callback & 3) || !memory.isValidRange(callback, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+            const previous = interruptManager.suspend();
+            try {
+                const gp = this.moduleGp(callback, primary.registrationGp ?? state.GP);
+                return interruptManager.callGuestHandler(state, callback, [interrupt, index, argument], gp);
+            } finally {
+                interruptManager.resume(previous);
+            }
+        }
+
+        const handler = line?.handlers[index];
+        if (suspend && argument) memory.sw(argument, Number(!!handler?.enabled));
+        if (!suspend && argument) interruptManager.enableSubInterrupt(interrupt, index);
+        else if (handler) handler.enabled = false;
+        return 0;
     }
 
     releaseSubHandler(interrupt: PspInterrupts, handlerIndex: number, kernel: boolean) {
@@ -201,8 +263,11 @@ export class InterruptManagerForKernel {
         const handler = new InterruptHandler(interrupt, interrupt, true);
         this.subInterrupts.setHandlerTarget(handler, thread, address, argument);
         handler.encodedAddressFlags = flags ? 2 : 0;
-        handler.subInterruptCount = options && options.available >= 12 && options.clone().readUInt32() === 12 ?
-            options.sliceFrom(4).readUInt8() : 0;
+        if (options && options.available >= 12 && options.clone().readUInt32() === 12) {
+            const descriptor = options.sliceFrom(4);
+            handler.subInterruptCount = descriptor.readUInt32() & 0xff;
+            handler.subInterruptCallbacks = descriptor.readUInt32();
+        } else handler.subInterruptCount = 0;
         line.logging = this.context.interruptManager.defaultLogging;
         line.subInterruptCalls = undefined;
         line.primary = handler;
@@ -277,6 +342,18 @@ export class InterruptManagerForKernel {
     @nativeFunction(0xD61E6961, 150)
     @U32 sceKernelReleaseSubIntrHandler(@U32 interrupt: PspInterrupts, @U32 index: number) {
         return this.subInterrupts.releaseSubHandler(interrupt, index, true);
+    }
+
+    @nativeFunction(0x5CB5A78B, 150)
+    @nativeFunction(0xC495F536, 660)
+    @I32 sceKernelSuspendSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number, @U32 output: number) {
+        return this.subInterrupts.setSubInterruptState(state, interrupt, index, output, 'suspend', true);
+    }
+
+    @nativeFunction(0x7860E0DC, 150)
+    @nativeFunction(0x2980AE03, 660)
+    @I32 sceKernelResumeSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number, @U32 flags: number) {
+        return this.subInterrupts.setSubInterruptState(state, interrupt, index, flags, 'resume', true);
     }
 
     @nativeFunction(0xFB8E22EC, 150)

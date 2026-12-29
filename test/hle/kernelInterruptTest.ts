@@ -307,6 +307,97 @@ describe('Kernel interrupt imports', () => {
             }
         });
 
+        it(`suspends and resumes subinterrupts with saved state and driver callbacks on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {interruptManager, threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = 'InterruptManagerForKernel', user = 'InterruptManager';
+                const thread = threadManager.create('Suspend subinterrupt', 0, 0x20);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                interruptManager.stateForInterrupt = () => state;
+                const vblank = PspInterrupts.PSP_VBLANK_INT, gpio = PspInterrupts.PSP_GPIO_INT;
+                const suspend = 0x5CB5A78B, resume = 0x7860E0DC;
+                const kernelSuspend = 0xC495F536, kernelResume = 0x2980AE03;
+                const code = 0x08830000, flags = code + 0x100, marker = flags + 16, options = flags + 64;
+                const driver = flags + 0x60, driverState = 0x08830300, primary = code + 0x20;
+                const before = code + 0x40, after = code + 0xc0;
+                const install = (address: number, words: number[]) => {
+                    words.forEach((value, index) => memory.sw(address + index * 4, value));
+                };
+                install(code, [0x8ca80000, 0x25080001, 0x03e00008, 0xaca80000]); // Increment the guest counter.
+                assert.equal(call(user, suspend, 68, 0, flags), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(user, suspend, vblank, 16, flags), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(user, suspend, vblank, 1, flags + 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(user, suspend, vblank, 1, flags | 0x80000000), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(call(user, suspend, vblank, 1, flags), 0);
+                assert.equal(memory.lwu(flags), 0);
+                assert.equal(call(user, 0xCA04A2B9, vblank, 1, code, marker), 0);
+                assert.equal(call(user, resume, vblank, 1, 1), 0);
+                interruptManager.interrupt(vblank);
+                assert.equal(memory.lwu(marker), 1);
+                assert.equal(call(user, suspend, vblank, 1, flags), 0);
+                assert.equal(memory.lwu(flags), 1);
+                assert.equal(call(kernel, suspend, vblank, 1, flags + 4), 0);
+                assert.equal(memory.lwu(flags + 4), 0);
+                assert.equal(call(kernel, resume, vblank, 1, memory.lwu(flags + 4)), 0);
+                interruptManager.interrupt(vblank);
+                assert.equal(memory.lwu(marker), 1);
+                assert.equal(call(user, resume, vblank, 1, memory.lwu(flags)), 0);
+                interruptManager.interrupt(vblank);
+                assert.equal(memory.lwu(marker), 2);
+
+                const cpuSuspend = state.syscallManager.register(modules.getByName(kernel).getByNid(0x092968F4));
+                install(primary, [0x03e00008, 0]);
+                install(before, [
+                    0x3c080883, 0x35080300, 0xad040000, 0xad050004, 0xad1c0008, // Save line, slot and GP.
+                    0xad060014,                                                 // Save the output pointer as received by the driver.
+                    0x27bdfff0, 0xafb00000, 0xafb10004, 0x00c08021, 0x01008821,  // Preserve pointers across the nested syscall.
+                    cpuSuspend << 6 | 0x0c, 0xae22000c,                          // Record CPU interrupt flags during the callback.
+                    0x24094141, 0xae090000,                                      // Write the driver token.
+                    0x8fb00000, 0x8fb10004, 0x27bd0010, 0x03e00008, 0x24020009,
+                ]);
+                install(after, [
+                    0x3c080883, 0x35080300, 0xad060010,                          // Save the supplied driver token.
+                    0x03e00008, 0x2402fff9,                                     // Return -7.
+                ]);
+                memory.sw(options, 12);
+                memory.sw(options + 4, 4);
+                memory.sw(options + 8, driver);
+                memory.sw(driver + 32, before);
+                memory.sw(driver + 36, after);
+                state.GP = 0x1234;
+                assert.equal(call(kernel, 0x58DD8978, gpio, 0, primary, 0, options), 0);
+                state.GP = 0xbeef;
+                assert.equal(call(kernel, kernelSuspend, gpio, 4, flags), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(memory.lwu(flags), 1);
+                assert.equal(call(kernel, kernelSuspend, gpio, 3, flags | 0x80000000), 9);
+                assert.equal(memory.lwu(driverState + 20), (flags | 0x80000000) >>> 0);
+                assert.equal(memory.lwu(flags | 0x80000000), 0x4141);
+                assert.equal(memory.lwu(driverState), gpio);
+                assert.equal(memory.lwu(driverState + 4), 3);
+                assert.equal(memory.lwu(driverState + 8), 0x1234);
+                assert.equal(memory.lwu(driverState + 12), 0);
+                assert.equal(state.GP, 0xbeef);
+                assert.ok(interruptManager.enabled);
+                assert.equal(call(kernel, 0x092968F4), 1);
+                assert.equal(call(kernel, kernelResume, gpio, 3, memory.lwu(flags | 0x80000000)), (-7 >>> 0));
+                assert.equal(memory.lwu(driverState + 16), 0x4141);
+                assert.ok(!interruptManager.enabled);
+                call(kernel, 0x5F10D406, 1);
+                assert.ok(interruptManager.enabled);
+                memory.sw(driver + 32, 0);
+                assert.equal(call(kernel, kernelSuspend, gpio, 3, flags), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                assert.equal(memory.lwu(flags), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`reports the registered interrupt handler record on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
