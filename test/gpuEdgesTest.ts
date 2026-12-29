@@ -55,6 +55,74 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('preserves blends at and around an occluding depth when using a depth snapshot', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.ZBUFPTR] = 0xcc000;
+        data[Op.ZBUFWIDTH] = 512;
+        data[Op.ZTESTENABLE] = 1;
+        data[Op.PMSKA] = 255;
+        data[Op.ALPHA] = 0x32;
+        const quad = (left: number, right: number, depth: number, textured: boolean) => {
+            data[Op.TEXTUREMAPENABLE] = Number(textured);
+            const vertices = new Float32Array(30);
+            for (const [index, [x, y]] of [[left, 0], [right, 0], [left, 24], [left, 24], [right, 0], [right, 24]].entries()) {
+                vertices.set([x === left ? 2 : 12, 4, x, y, depth], index * 5);
+            }
+            const bytes = new Uint8Array(vertices.buffer);
+            buffer.addVertices(bytes, 6, bytes.length);
+            return buffer.createBatch(state, PrimitiveType.Triangles);
+        };
+        const address = Memory.MAIN_OFFSET + 0x100;
+        for (let x = 0; x < 16; x++) memory.sw((address + (4 * 16 + x) * 4) | 0x40000000, 0x80000000 | x * 16 | (255 - x * 16) << 8);
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        const base = quad(0, 48, 0x3000, false);
+        data[Op.ALPHABLENDENABLE] = data[Op.ZMSK] = 1;
+        data[Op.ZTST] = TestFunctionEnum.LessOrEqual;
+        const blends = [0x2fff, 0x3000, 0x3001].map((depth, index) => quad(index * 12, (index + 1) * 12, depth, true));
+        data[Op.ALPHABLENDENABLE] = data[Op.ZMSK] = 0;
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        const farther = quad(36, 48, 0x3200, false);
+        data[Op.ALPHABLENDENABLE] = data[Op.ZMSK] = 1;
+        data[Op.ZTST] = TestFunctionEnum.LessOrEqual;
+        const afterWrite = quad(36, 48, 0x3100, true);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [base, ...blends, farther, afterWrite]);
+
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false).finally(() => {
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
+        try {
+            const commands = driver['commands'], device = driver['device'];
+            const compile = device.createRenderPipelineAsync.bind(device);
+            let scheduled: Promise<GPURenderPipeline> | undefined;
+            device.createRenderPipelineAsync = descriptor => scheduled = compile(descriptor);
+            const copy = commands.copyDepthStencil.bind(commands);
+            let copies = 0;
+            commands.copyDepthStencil = (...args) => { if (!commands['depthCopied']) copies++; copy(...args); };
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(copies, 0);
+            assert.ok(scheduled, 'The fixture must request a depth-tested blend pipeline');
+            await scheduled;
+            const control = await pixels(driver);
+            assert.notEqual(control(24, 40), control(120, 40), 'A blend in front of the occluder must be visible');
+            assert.equal(control(24, 40), control(72, 40), 'Equal depth must pass the native test');
+            assert.equal(control(24, 40), control(168, 40), 'A depth write must expose a formerly occluded fragment');
+
+            await driver.reset();
+            await driver.drawBatchesTransfer(transfer);
+            const optimized = await pixels(driver);
+            assert.equal(copies, 2, 'Read-only blends share the copy until the next depth write');
+            for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) {
+                assert.equal(optimized(x, y), control(x, y));
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('draws packed byte morph targets with the same lighting, textures and coverage as decoded targets', async () => {
         const render = async (target: number, packed: boolean) => {
             const {state, memory, buffer} = atlas();

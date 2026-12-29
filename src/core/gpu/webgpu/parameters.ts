@@ -46,6 +46,8 @@ export class DrawParameters {
         this.words.subarray(0, offsets.lights + count * ((offsets.bones - offsets.lights) / 4)));
     private floats = new Float32Array(this.words.buffer);
 
+    get effects() { return this.words[offsets.geometry + 3]; }
+
     linearMeshSampling() {
         const {words} = this;
         const filter = offsets.filterMode, bias = offsets.bias;
@@ -56,7 +58,7 @@ export class DrawParameters {
 
     packedWords(lightingEffect: number, environmentEffect: number) {
         if (this.words[offsets.weights]) return this.words;
-        const effects = this.words[offsets.geometry + 3];
+        const effects = this.effects;
         let lights = effects & lightingEffect ? this.words[offsets.lighting + 3] : 0;
         if (effects & environmentEffect) lights |= (1 << this.words[offsets.shade]) | (1 << this.words[offsets.shade + 1]);
         return this.lightWords[32 - Math.clz32(lights)];

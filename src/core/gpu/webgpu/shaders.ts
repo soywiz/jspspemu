@@ -13,7 +13,7 @@ export enum Effect {
 export const texturePlaneWords = 28;
 export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
 
-export function geShader(primitiveIndex: boolean, dynamicEffects = false) {
+export function geShader(primitiveIndex: boolean, dynamicEffects = false, rejectOccludedBlend = false) {
     const qualifier = dynamicEffects ? 'const' : 'override';
     const bufferedPlanes = dynamicEffects ? (primitiveIndex ? '(p.expansion.w != 0.0)' : 'false') : 'bufferedTexturePlanes';
     return /* wgsl */ `
@@ -829,7 +829,10 @@ struct Fragment {
     if (!${bufferedPlanes} && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
     var depthFog = v.depthFog * q;
     if (linearMeshSampling == 0u) { depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y; }
-    let depth = floor(depthFog.x);
+    let depth = floor(depthFog.x);${rejectOccludedBlend ? `
+    // The native less-or-equal test still decides near a quantization boundary.
+    let opaqueDepth = textureLoad(previousDepth,vec2i(v.position.xy),0) * 65535.0;
+    if (depth > opaqueDepth + 1.0) { discard; }` : ''}
     var color = select(v.color,v.flatColor,has(Flat));
     var specular = select(v.secondary,v.flatSpecular,has(Flat));
     if (has(Triangle) && !has(Flat)) {

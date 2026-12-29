@@ -16,6 +16,7 @@ const mappedUploadThreshold = 256 * 1024;
 const maxReusableUploadSize = 4 * 1024 * 1024;
 const maxRetainedUploadBytes = 32 * 1024 * 1024;
 const maxRetainedUploads = 12;
+const maxOcclusionPipelines = 8;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -332,6 +333,9 @@ export class Commands {
     private readonly pipelines = new Map<string | number, GPURenderPipeline>();
     private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
     private compilingLinearMesh = false;
+    private readonly occlusionPipelines = new Map<string | number, GPURenderPipeline | null>();
+    private occlusionModule?: GPUShaderModule;
+    private compilingOcclusion = false;
     private readonly constants: GPUBuffer;
     private readonly uniforms: GPUBuffer;
     private readonly uniformData = new Uint32Array(512 * 1024);
@@ -430,13 +434,38 @@ export class Commands {
         return pipeline;
     }
 
-    private pipelineDescriptor(state: PipelineState, linearMeshSampling = 0): GPURenderPipelineDescriptor {
+    private occlusionPipeline(state: PipelineState, rect: Rect) {
+        // The extra depth copy is worthwhile only for large blends at high render scales.
+        const frame = this.frame;
+        if (!this.dynamicEffects || frame.ratio < 4 || !state.blend || !state.writeMask || state.depthWriteEnabled ||
+            state.depthCompare !== 'less-equal' || state.stencilWriteMask || frame.stencilLoadPending ||
+            !(this.params.effects & Effect.Depth) || rect.width < frame.width / 2 || rect.height < frame.height / 2 ||
+            typeof this.device.createRenderPipelineAsync !== 'function') return;
+        const key = pipelineKey(state);
+        const ready = this.occlusionPipelines.get(key);
+        if (ready) return ready;
+        if (ready === null || this.compilingOcclusion || this.occlusionPipelines.size >= maxOcclusionPipelines) return;
+        this.device.pushErrorScope('validation');
+        const module = this.occlusionModule ??= this.device.createShaderModule({
+            label: 'PSP GE occlusion-tested blend', code: geShader(this.canBufferTexturePlanes, true, true),
+        });
+        this.compilingOcclusion = true;
+        this.occlusionPipelines.set(key, null);
+        const pipeline = this.device.createRenderPipelineAsync(this.pipelineDescriptor(state, 0, module));
+        const validation = this.device.popErrorScope();
+        void Promise.all([pipeline, validation]).then(
+            ([compiled, error]) => { if (!error) this.occlusionPipelines.set(key, compiled); },
+            () => {},
+        ).finally(() => { this.compilingOcclusion = false; });
+    }
+
+    private pipelineDescriptor(state: PipelineState, linearMeshSampling = 0, fragmentModule = this.module): GPURenderPipelineDescriptor {
         const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
         const base = shader && shaderVariants[shader].constants;
         const constants = linearMeshSampling ? {...base, linearMeshSampling} : base;
         return {
             layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
-            fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{
+            fragment: {module: fragmentModule, entryPoint: 'fragmentMain', constants, targets: [{
                 format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
             }]},
             primitive: {topology, cullMode},
@@ -550,6 +579,8 @@ export class Commands {
             this.endPass();
             this.frame.ensureStencil(this.encoder);
         }
+        const occlusion = this.occlusionPipeline(state, rect);
+        if (occlusion) this.copyDepthStencil();
         const mirrorStencil = readsDestinationAlpha(state.blend);
         // A mirrored draw leaves alpha synchronized across its scissor. The
         // following draw can reuse it anywhere inside that rectangle.
@@ -580,7 +611,7 @@ export class Commands {
         const words = this.params.packedWords(Effect.Lighting, Effect.Environment);
         this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
-        const pipeline = this.pipeline(state);
+        const pipeline = occlusion ?? this.pipeline(state);
         if (pipeline !== this.boundPipeline) {
             pass.setPipeline(pipeline);
             this.boundPipeline = pipeline;
