@@ -1052,6 +1052,65 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('keeps all scalar compare conditions and the immediately following COP1 branch in Wasm', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (let condition = 0; condition < 16; condition++) {
+            const pc = entry + condition * 32;
+            const branch = 0x45000002 | ((condition & 3) << 16); // bc1f, bc1t, bc1fl or bc1tl
+            [0x46020830 | condition, branch, 0x4446f800, 0, 0, 0x03e00008, 0].forEach((word, i) => memory.sw(pc + i * 4, word));
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+        const values = [[NaN, 1], [1, NaN], [0, -0], [1, 2], [4, -2]];
+        for (let condition = 0; condition < 16; condition++) for (const [left, right] of values) {
+            const pc = entry + condition * 32;
+            const conditionBit = Number.isNaN(left) || Number.isNaN(right) ? !!(condition & 1) :
+                !!((condition & 2) && left === right || (condition & 4) && left < right);
+            for (const oldBit of [false, true]) {
+                const taken = oldBit === !!(condition & 1);
+                state.setPC(pc);
+                state.fcr31 = 0x1042 | (Number(oldBit) << 23);
+                state.fpr[1] = left;
+                state.fpr[2] = right;
+                state.setGPR(6, -1);
+                assert.ok(blocks.execute(state, 3));
+                assert.equal(state.PC, pc + (taken ? 16 : 12));
+                assert.equal(state.fcr31, 0x1042 | (Number(conditionBit) << 23));
+                assert.equal(state.getGPR(6), taken || !(condition & 2) ? state.fcr31 : -1);
+            }
+        }
+    });
+
+    it('retires a scalar compare in a delay slot before a linked COP1 branch', async () => {
+        const {state} = setup([
+            0x03e00008, // jr ra
+            0x46020831, // c.un.s f1, f2
+            0x45010002, // bc1t entry + 20
+            0, 0, 0,
+        ]);
+        state.config.backend = 'wasm';
+        state.RA = entry + 8;
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(entry + 8, blocks);
+        await blocks.flush();
+        for (const oldBit of [false, true]) {
+            state.setPC(entry);
+            state.fcr31 = Number(oldBit) << 23;
+            state.fpr[1] = oldBit ? 1 : NaN;
+            state.fpr[2] = 2;
+            assert.ok(blocks.execute(state, 20));
+            assert.equal(state.PC, entry + 8);
+            assert.equal(state.fcr31_cc, !oldBit);
+            assert.equal(blocks.execute(state, 20), false);
+            interpretCpuInstruction(state);
+            interpretCpuInstruction(state);
+            assert.equal(state.PC, oldBit ? entry + 20 : entry + 16);
+        }
+    });
+
     it('keeps blocks linked across directed rounding and matches the live scalar result and flags', async () => {
         const {state} = setup([
             0x24010001, // li r1, 1

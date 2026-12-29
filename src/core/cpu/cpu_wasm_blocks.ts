@@ -111,13 +111,10 @@ const reverseBits = [0x55555555, 0x33333333, 0x0f0f0f0f, 0x00ff00ff].flatMap((ma
 ]).concat(constant(16), Op.Rotr);
 
 const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul.s': Op.F32Mul, 'div.s': Op.F32Div};
-const compares: Record<string, Op[]> = {
-    'c.eq.s': [Op.F32Eq], 'c.seq.s': [Op.F32Eq],
-    'c.lt.s': [Op.F32Lt], 'c.olt.s': [Op.F32Lt], 'c.le.s': [Op.F32Le], 'c.ole.s': [Op.F32Le],
-    // Negate the ordered comparison so NaNs also set the condition bit.
-    'c.ult.s': [Op.F32Ge, Op.Eqz], 'c.nge.s': [Op.F32Ge, Op.Eqz],
-    'c.ule.s': [Op.F32Gt, Op.Eqz], 'c.ngt.s': [Op.F32Gt, Op.Eqz],
-};
+const isScalarCompare = ({instruction}: DecodedInstruction) => (instruction.IDATA & 0xffe00030) === 0x46000030;
+const isCop1Branch = (di?: DecodedInstruction) => di !== undefined && (di.instruction.IDATA & 0xffe00000) === 0x45000000;
+const needsScalarCompareHandoff = (next?: DecodedInstruction) =>
+    !next || isCop1Branch(next) || next.type.isSyscall || next.type.isBreak || next.type.name === 'eret';
 const vectorComparisons: Partial<Record<VCondition, Op>> = {
     [VCondition.EQ]: Op.F32Eq, [VCondition.NE]: Op.F32Ne,
     [VCondition.LT]: Op.F32Lt, [VCondition.LE]: Op.F32Le,
@@ -139,7 +136,7 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLef
     LoadQuadLeft, LoadQuadRight, StoreQuadLeft, StoreQuadRight,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
-    ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition }
+    ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition, WriteScalarComparison }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -1728,6 +1725,24 @@ class BlockEmitter {
         ];
     }
 
+    private scalarComparison(di: DecodedInstruction) {
+        const {fs, ft, IDATA} = di.instruction;
+        const left = this.read(fs + 32, Op.F32Load), right = this.read(ft + 32, Op.F32Load);
+        const ordered = (op: Op) => [...left, ...right, op];
+        let result: number[];
+        switch (IDATA & 7) {
+            case 0: result = constant(0); break;
+            case 1: result = [...left, ...left, Op.F32Ne, ...right, ...right, Op.F32Ne, Op.Or]; break;
+            case 2: result = ordered(Op.F32Eq); break;
+            case 3: result = [...ordered(Op.F32Lt), ...ordered(Op.F32Gt), Op.Or, Op.Eqz]; break;
+            case 4: result = ordered(Op.F32Lt); break;
+            case 5: result = [...ordered(Op.F32Ge), Op.Eqz]; break;
+            case 6: result = ordered(Op.F32Le); break;
+            default: result = [...ordered(Op.F32Gt), Op.Eqz]; break;
+        }
+        return this.write(cc, result);
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
@@ -1743,11 +1758,10 @@ class BlockEmitter {
             ], Op.F32Store),
             Op.End,
         ];
-        // Only a COP1 branch at the next PC observes the old condition bit.
-        // A compare in a delay slot can resume at a dynamic target.
-        if (compares[op] && next && !next.type.name.startsWith('bc1') && !next.type.isSyscall &&
-            !next.type.isBreak && next.type.name !== 'eret') {
-            return this.write(cc, [...this.read(fs + 32, Op.F32Load), ...this.read(ft + 32, Op.F32Load), ...compares[op]]);
+        if (isScalarCompare(di)) {
+            return needsScalarCompareHandoff(next)
+                ? transfer(Transfer.WriteScalarComparison, di.PC, constant(di.instruction.IDATA))
+                : this.scalarComparison(di);
         }
         const vector = vectorIndex.get(op);
         if (vector !== undefined) {
@@ -1939,7 +1953,7 @@ class BlockEmitter {
         return [...this.read(di.instruction.rs), ...this.read(right), comparison];
     }
 
-    private branch(di: DecodedInstruction, delay: number[], body: number[]) {
+    private branch(di: DecodedInstruction, delay: number[], body: number[], compare?: DecodedInstruction) {
         const {rs, rd} = di.instruction;
         const name = di.type.name;
         const fall = di.PC + 8;
@@ -1965,6 +1979,9 @@ class BlockEmitter {
         else if (name === 'bc1t' || name === 'bc1tl') body.push(...this.read(cc));
         else return;
         body.push(...put(3));
+        // An immediately preceding comparison publishes its new bit after
+        // the branch samples the old bit and before the delay slot reads it.
+        if (compare) body.push(...this.scalarComparison(compare));
         // Test the old rs (possibly ra), then link even on fallthrough.
         if (link) body.push(...this.write(31, constant(fall)));
         if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
@@ -1994,19 +2011,23 @@ class BlockEmitter {
         let prefixesClear: boolean | undefined;
         for (let j = start; j < instructions.length && count < 64; j++) {
             const di = instructions[j];
-            if (di.type.hasDelayedBranch) {
-                const slot = instructions[j + 1];
-                const syscall = this.compileSyscalls && di.type.name === 'jr' && !!slot?.type.isSyscall;
+            const next = instructions[j + 1];
+            const compareBeforeBranch = isCop1Branch(next) && isScalarCompare(di);
+            if (di.type.hasDelayedBranch || compareBeforeBranch) {
+                const branch = compareBeforeBranch ? next : di;
+                const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
+                const syscall = this.compileSyscalls && branch.type.name === 'jr' && !!slot?.type.isSyscall;
                 const integer: number[] = [];
                 const delay = syscall ? this.write(pendingSyscall, constant(slot.instruction.IDATA)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
-                if (delay) target = this.branch(di, delay, body);
-                else if (slot?.type.name === 'break') target = this.branchWithBreak(di, count, body);
+                if (delay) target = this.branch(branch, delay, body, compareBeforeBranch ? di : undefined);
+                else if (!compareBeforeBranch && slot?.type.name === 'break') target = this.branchWithBreak(branch, count, body);
                 if (target) {
-                    count += 2;
-                    stopsDispatch = syscall || writesDelayedVectorCondition(slot);
+                    count += compareBeforeBranch ? 3 : 2;
+                    stopsDispatch = syscall || writesDelayedVectorCondition(slot) || (slot !== undefined && isScalarCompare(slot));
+                    break;
                 }
-                break;
+                if (!compareBeforeBranch) break;
             }
             if (this.compileSyscalls && di.type.isSyscall) {
                 body.push(...this.write(pendingSyscall, constant(di.instruction.IDATA)));
@@ -2070,7 +2091,7 @@ class BlockEmitter {
                 j += 3;
                 continue;
             }
-            const bytes = this.instruction(di, instructions[j + 1], j > start ? instructions[j - 1] : undefined, prefixesClear);
+            const bytes = this.instruction(di, next, j > start ? instructions[j - 1] : undefined, prefixesClear);
             if (!bytes) break;
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
@@ -2094,7 +2115,7 @@ class BlockEmitter {
             }
             body.push(...bytes);
             count++;
-            if (writesDelayedVectorCondition(di)) {
+            if (writesDelayedVectorCondition(di) || (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
             }
@@ -2410,6 +2431,12 @@ export class WasmBlockCache {
                         this.registers[cc] = +state.fcr31_cc;
                         this.registers[scalarExceptions] = state.fcr31Exceptions;
                         this.registers[scalarMode] = scalarModeFor(state);
+                        break;
+                    case Transfer.WriteScalarComparison:
+                        scalar.IDATA = value;
+                        state.fcr31_cc = !!this.registers[cc];
+                        state.compareFpu(floats[scalar.fs], floats[scalar.ft], value & 7, reg);
+                        this.registers[cc] = +state.fcr31_cc;
                         break;
                     case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
