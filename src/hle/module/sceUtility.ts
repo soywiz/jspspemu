@@ -1,6 +1,6 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 
-import {AcceptCallbacks} from "../../global/utils";
+import {AcceptCallbacks, mac2string} from "../../global/utils";
 import {Stream} from "../../global/stream";
 import {
     Int32,
@@ -11,8 +11,8 @@ import {
 } from "../../global/struct";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {PspCtrlButtons} from "../../core/controller";
-import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
-import {gameSharingMaxBytes, newGameSharingCode, sendSharedGame} from "../../emu/game_sharing";
+import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult, type SystemProgressRow} from "../../emu/context";
+import {gameSharingMaxBytes, sendSharedGame} from "../../emu/game_sharing";
 import {Psf} from "../../format/psf";
 import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanAuthCredentialSize, wlanAuthOptionMax,
     wlanProxyCredentialSize, type WlanAuthCredential, type WlanAuthOption, type WlanIpv4Settings, type WlanProfile} from "../config";
@@ -825,7 +825,6 @@ export class sceUtility {
         }
         if (sceUtility.pendingGameSharing.has(this.context)) return 0;
         const transfer = new AbortController();
-        const code = newGameSharingCode();
         sceUtility.pendingGameSharing.set(this.context, transfer);
         const finish = (result: number) => {
             if (sceUtility.pendingGameSharing.get(this.context) !== transfer) return;
@@ -833,19 +832,65 @@ export class sceUtility {
             if (this.gameSharing === dialog) this.finishGameSharing(dialog, result);
         };
         const language = dialog.pointer.sliceFrom(4).readInt32();
-        if (showSystemMessage) {
-            const invitation = code.match(/.{4}/g)!.join('-');
-            const message = language === PspLanguages.SPANISH ?
-                `Abre «Game Sharing: Recibir un juego» en Configuración e introduce este código.\n\n${invitation}` :
-                `Open “Game Sharing: Receive a game” in Settings and enter this code.\n\n${invitation}`;
-            void Promise.resolve(showSystemMessage(message, {language, signal: transfer.signal, selectableText: true,
-                swapButtons: dialog.cancelButton === PspCtrlButtons.cross})).then(answer => {
-                if (answer === null) finish(2);
+        const spanish = language === PspLanguages.SPANISH;
+        const dialogOptions = {language, swapButtons: dialog.cancelButton === PspCtrlButtons.cross};
+        const players = new Map<string, SystemProgressRow>();
+        const playerName = (nickname: string) => nickname.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 32) || 'JSPspEmu';
+        let waiting: AbortController | undefined;
+        let progressPort: MessagePort | undefined;
+        let prompting = false;
+        const closeWaiting = () => {
+            waiting?.abort();
+            waiting = undefined;
+            progressPort?.close();
+            progressPort = undefined;
+        };
+        transfer.signal.addEventListener('abort', closeWaiting, {once: true});
+        const showWaiting = () => {
+            if (!showSystemMessage || waiting || prompting || transfer.signal.aborted) return;
+            const view = waiting = new AbortController();
+            const progress = players.size ? new MessageChannel() : undefined;
+            if (progress) {
+                progressPort = progress.port1;
+                progressPort.postMessage([...players.values()]);
+            }
+            const message = progress ?
+                (spanish ? 'Enviando el juego compartido…' : 'Sending the shared game…') :
+                (spanish ? 'Esperando una solicitud de Game Sharing…' : 'Waiting for a Game Sharing request…');
+            void Promise.resolve(showSystemMessage(message, {...dialogOptions, signal: view.signal,
+                cancelOnly: true, progress: progress?.port2})).then(answer => {
+                if (!view.signal.aborted && answer === null) finish(2);
             }, () => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
-        }
+        };
         void this.readSharePayload(dialog, thread).then(async data => {
             const room = this.context.netManager?.getGameSharingRoom();
-            const sent = !!data && await sendSharedGame(factory, code, dialog.name, data, dialog.recipients, transfer.signal, room);
+            if (!data || transfer.signal.aborted) return finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
+            showWaiting();
+            const {gameTitle, config} = this.context;
+            const sent = await sendSharedGame(factory, {name: dialog.name, title: gameTitle === 'unknown' ? dialog.name : gameTitle,
+                player: config.nickname, data, limit: dialog.recipients, room}, transfer.signal, async (peer, signal) => {
+                if (!showSystemMessage || signal.aborted) return false;
+                closeWaiting();
+                prompting = true;
+                const player = playerName(peer.nickname);
+                try {
+                    return await showSystemMessage(spanish ? `¿Compartir el juego con «${player}»?` :
+                        `Share the game with “${player}”?`, {...dialogOptions, yesNo: true, defaultNo: true, signal}) === true;
+                } finally {
+                    prompting = false;
+                    showWaiting();
+                }
+            }, (peer, bytes, total) => {
+                const key = mac2string(peer.mac);
+                const percent = Math.floor(bytes * 100 / total);
+                if (players.get(key)?.percent === percent) return;
+                players.set(key, {label: playerName(peer.nickname), percent});
+                if (progressPort) progressPort.postMessage([...players.values()]);
+                else {
+                    closeWaiting();
+                    showWaiting();
+                }
+            });
             finish(sent ? 0 : SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
         }).catch(() => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
         return 0;

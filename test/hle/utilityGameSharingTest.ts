@@ -1,6 +1,6 @@
 import * as nodeCrypto from 'node:crypto';
 import {Emulator} from '../../src/emu/emulator';
-import {normalizeGameSharingCode, receiveSharedGame, sendSharedGame} from '../../src/emu/game_sharing';
+import {discoverSharedGames, receiveSharedGame, sendSharedGame, type SharedGameListing} from '../../src/emu/game_sharing';
 import {mac2string} from '../../src/global/utils';
 import {NetManager, type AdhocEndpoint, type AdhocFactory, type AdhocNetwork, type GameSharingRoom} from '../../src/hle/manager/net';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -19,16 +19,17 @@ const sharedRoom: GameSharingRoom = {
 };
 
 function testAdhoc(): AdhocFactory {
-    const hosts = new Map<string, AdhocNetwork>();
+    const hosts = new Map<AdhocEndpoint, AdhocNetwork>();
     const subscribers = new Map<AdhocEndpoint, (networks: AdhocNetwork[]) => void>();
-    const joined = new Set<AdhocEndpoint>();
+    const joined = new Map<AdhocEndpoint, string>();
     const discover = (product: string) => {
-        const host = hosts.get(product);
-        for (const [peer, receive] of subscribers) if (peer.product === product) receive(host ? [host] : []);
+        const rooms = [...hosts].filter(([host]) => host.product === product).map(([, room]) => room);
+        for (const [peer, receive] of subscribers) if (peer.product === product) receive(rooms);
     };
     const updatePeers = (product: string) => {
-        for (const peer of joined) if (peer.product === product) {
-            peer.peers(Array.from(joined).filter(other => other !== peer && other.product === product));
+        for (const [peer, room] of joined) if (peer.product === product) {
+            peer.peers([...joined].filter(([other, target]) => other !== peer && other.product === product && room === target)
+                .map(([other]) => other));
         }
     };
     return endpoint => ({
@@ -39,55 +40,150 @@ function testAdhoc(): AdhocFactory {
         },
         watch() { return () => {}; },
         join(network, create) {
-            joined.add(endpoint);
-            if (create) hosts.set(endpoint.product, network);
+            joined.set(endpoint, mac2string(network.bssid));
+            if (create) hosts.set(endpoint, network);
             queueMicrotask(() => { discover(endpoint.product); updatePeers(endpoint.product); });
         },
         send(packet, mac) {
-            const peer = Array.from(joined).find(candidate => candidate.product === endpoint.product &&
+            const peer = [...joined.keys()].find(candidate => candidate.product === endpoint.product &&
+                joined.get(candidate) === joined.get(endpoint) &&
                 mac2string(candidate.mac) === mac2string(mac));
             if (peer) queueMicrotask(() => { if (joined.has(peer)) peer.packet(packet); });
         },
         close() {
             joined.delete(endpoint);
             subscribers.delete(endpoint);
-            if (hosts.get(endpoint.product)?.bssid === endpoint.mac) hosts.delete(endpoint.product);
-            queueMicrotask(() => updatePeers(endpoint.product));
+            hosts.delete(endpoint);
+            queueMicrotask(() => { discover(endpoint.product); updatePeers(endpoint.product); });
         },
     });
 }
 
+function findShare(factory: AdhocFactory, signal: AbortSignal, title: string) {
+    return new Promise<SharedGameListing>((resolve, reject) => {
+        const abort = () => { stop(); reject(new Error('Game Sharing discovery timed out')); };
+        const stop = discoverSharedGames(factory, list => {
+            const found = list.find(entry => entry.gameSharing.title === title);
+            if (!found) return;
+            stop();
+            signal.removeEventListener('abort', abort);
+            resolve(found);
+        });
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, {once: true});
+    });
+}
+
 describe('PSP Game Sharing utility', () => {
-    it('shares multiple chunks with four invited peers and propagates a receiver launch failure', async () => {
+    it('discovers a sender and shares multiple chunks with four accepting peers', async () => {
         const factory = testAdhoc();
-        const code = '000011112222333344445555';
         const active = new AbortController();
         const limit = setTimeout(() => active.abort(), 2500);
         const program = Uint8Array.from({length: 60001}, (_, index) => index % 251);
         program.set([0x7f, 0x45, 0x4c, 0x46]);
         try {
             let deliveries = 0;
-            const receiver = () => receiveSharedGame(factory, code, active.signal, async () => true,
-                async (_name, data, room) => {
+            const sent = new Map<string, number[]>();
+            const progress = [16384, 32768, 49152, program.length];
+            const game = {name: 'PSP', title: 'Share test', player: 'Host', data: program.buffer, limit: 4 as const, room: sharedRoom};
+            const discovery = findShare(factory, active.signal, game.title);
+            const sending = sendSharedGame(factory, game, active.signal, async () => true, (peer, bytes, total) => {
+                assert.equal(total, program.length);
+                const key = mac2string(peer.mac);
+                const entries = sent.get(key) ?? [];
+                entries.push(bytes);
+                sent.set(key, entries);
+            });
+            const listing = await discovery;
+            assert.equal(listing.gameSharing.player, game.player);
+            const receiver = () => {
+                const received: number[] = [];
+                return receiveSharedGame(factory, listing, 'Player', active.signal, async (_name, data, room) => {
                     assert.equal(data.byteLength, program.length);
                     assert.ok(new Uint8Array(data).every((byte, index) => byte === program[index]));
                     assert.equal(room?.product, sharedRoom.product);
                     assert.equal(room?.network.group, sharedRoom.network.group);
                     assert.equal(room?.network.bssid.join(), sharedRoom.network.bssid.join());
+                    assert.equal(received.join(), progress.join());
                     deliveries++;
                     return true;
+                }, (bytes, total) => {
+                    assert.equal(total, program.length);
+                    received.push(bytes);
                 });
+            };
             const receivers = Array.from({length: 4}, receiver);
-            assert.equal(await sendSharedGame(factory, code, 'PSP', program.buffer, 4, active.signal, sharedRoom), true);
+            assert.equal(await sending, true);
             assert.equal((await Promise.all(receivers)).join(), 'true,true,true,true');
             assert.equal(deliveries, 4);
+            assert.equal(sent.size, 4);
+            for (const entries of sent.values()) assert.equal(entries.join(), [0, ...progress].join());
 
-            const failed = receiveSharedGame(factory, code, active.signal, async () => true, async () => false);
-            assert.equal(await sendSharedGame(factory, code, 'PSP', program.buffer, 1, active.signal), false);
+            const failedDiscovery = findShare(factory, active.signal, game.title);
+            const failedSend = sendSharedGame(factory, {...game, limit: 1}, active.signal, async () => true);
+            const failed = receiveSharedGame(factory, await failedDiscovery, 'Player', active.signal, async () => false);
+            assert.equal(await failedSend, false);
             assert.equal(await failed, false);
         } finally {
             active.abort();
             clearTimeout(limit);
+        }
+    });
+
+    it('selects one discovered host and does not deliver a program when the host declines', async () => {
+        const factory = testAdhoc();
+        const active = new AbortController();
+        const limit = setTimeout(() => active.abort(), 2000);
+        const game = {name: 'PSP', title: 'First game', player: 'First host', data: Uint8Array.of(0x7f, 0x45, 0x4c, 0x46).buffer,
+            limit: 1 as const};
+        let first = 0, second = 0, loads = 0;
+        const firstHost = sendSharedGame(factory, game, active.signal, async () => { first++; return true; });
+        const secondHost = sendSharedGame(factory, {...game, title: 'Second game', player: 'Second host'}, active.signal,
+            async peer => { second++; assert.equal(peer.nickname, 'Guest'); return false; });
+        try {
+            const listing = await findShare(factory, active.signal, 'Second game');
+            assert.equal(listing.gameSharing.player, 'Second host');
+            assert.equal(await receiveSharedGame(factory, listing, 'Guest', active.signal,
+                async () => { loads++; return true; }), false);
+            assert.equal(first, 0);
+            assert.equal(second, 1);
+            assert.equal(loads, 0);
+        } finally {
+            active.abort();
+            clearTimeout(limit);
+            assert.equal(await firstHost, false);
+            assert.equal(await secondHost, false);
+        }
+    });
+
+    it('disconnects without loading when the receiver cancels during a transfer', async () => {
+        const factory = testAdhoc();
+        const active = new AbortController();
+        const deadline = setTimeout(() => active.abort(), 2000);
+        const receiver = new AbortController();
+        const program = new Uint8Array(32768);
+        program.set([0x7f, 0x45, 0x4c, 0x46]);
+        const game = {name: 'PSP', title: 'Share test', player: 'Host', data: program.buffer, limit: 1 as const};
+        const discovery = findShare(factory, active.signal, game.title);
+        const acknowledged: number[] = [];
+        const sending = sendSharedGame(factory, game, active.signal, async () => true, (_peer, bytes) => acknowledged.push(bytes));
+        try {
+            let loaded = false;
+            let received = 0;
+            const result = await receiveSharedGame(factory, await discovery, 'Player', receiver.signal,
+                async () => { loaded = true; return true; }, bytes => {
+                    received = bytes;
+                    receiver.abort();
+                });
+            assert.equal(result, false);
+            assert.equal(await sending, false);
+            assert.equal(received, 16384);
+            assert.equal(loaded, false);
+            assert.equal(acknowledged.join(), '0');
+        } finally {
+            active.abort();
+            receiver.abort();
+            clearTimeout(deadline);
         }
     });
 
@@ -199,14 +295,11 @@ describe('PSP Game Sharing utility', () => {
                     assert.equal(utility(0x0251B134, address), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
                     assert.equal(update(), 0);
                     assert.equal(update(), 0);
-                    const code = normalizeGameSharingCode(messages[messages.length - 1].split('\n\n')[1]);
-                    assert.ok(code);
-                    const received = receiveSharedGame(factory, code!, receiver.signal, async name => {
+                    const listing = await findShare(factory, AbortSignal.timeout(2000), 'TESTPSP');
+                    assert.ok(messages[messages.length - 1].includes('Waiting for a Game Sharing request'));
+                    const received = receiveSharedGame(factory, listing, 'Receiver', receiver.signal, async (name, data) => {
                         assert.equal(name, 'TESTPSP');
                         assert.equal(status(), 2);
-                        return true;
-                    }, async (name, data) => {
-                        assert.equal(name, 'TESTPSP');
                         assert.equal(new Uint8Array(data).join(), payload.join());
                         deliveries++;
                         return true;

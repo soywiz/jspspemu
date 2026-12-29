@@ -71,13 +71,44 @@ async function run() {
             args: ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--enable-features=Vulkan', '--use-vulkan=swiftshader',
                 '--disable-background-timer-throttling', '--disable-renderer-backgrounding']});
         const settings = await browser.newPage({serviceWorkers: 'block'});
+        await settings.addInitScript(() => {
+            const NativeSocket = WebSocket;
+            window.WebSocket = class extends NativeSocket {
+                constructor(url, protocols) {
+                    super(/^wss:\/\//.test(url) ? 'ws://' + location.host : url, protocols);
+                }
+            };
+        });
         await settings.goto(origin);
         await settings.click('[aria-controls="settings"]');
         const settingsEntries = settings.locator('#settings > button.entry:visible');
         assert.deepEqual(await settingsEntries.evaluateAll(entries => entries.slice(0, 2).map(entry => entry.id)),
             ['show-cloud', 'receive-game']);
         await settingsEntries.nth(1).click();
-        await settings.locator('#game-sharing-dialog[open] #game-sharing-code').waitFor();
+        await settings.locator('#game-sharing-dialog[open] #game-sharing-search').waitFor();
+        assert.equal(await settings.locator('#game-sharing-dialog input').count(), 0);
+        if (!local) {
+            const {finalizeEvent, generateSecretKey} = await import('nostr-tools/pure');
+            const key = generateSecretKey();
+            const since = Math.floor(Date.now() / 1000);
+            const topic = 'jspspemu-v1-GameSharing-v2';
+            const advertise = state => {
+                const event = finalizeEvent({kind: 30078, tags: [['t', topic], ['d', topic]],
+                    created_at: since + Number(state === 'closed'), content: JSON.stringify({
+                        group: 'SHARING', bssid: '02:00:00:00:01:02', channel: 1, state, since, byName: false,
+                        gameSharing: {title: 'Shared PSP Demo', player: 'Ada'},
+                    })}, key);
+                ads.set(event.pubkey, event);
+                for (const client of relay.clients) client.deliver?.(event);
+            };
+            advertise('open');
+            const offer = settings.locator('#game-sharing-list button', {hasText: 'Shared PSP Demo'});
+            await offer.waitFor();
+            assert.deepEqual(await offer.locator('bdi').allTextContents(), ['Shared PSP Demo', 'Ada']);
+            advertise('closed');
+            await offer.waitFor({state: 'detached'});
+            await settings.locator('#game-sharing-search').waitFor();
+        }
         await settings.keyboard.press('Escape');
         await settings.locator('#game-sharing-dialog[open]').waitFor({state: 'detached'});
         await settings.click('#show-developer-tools');

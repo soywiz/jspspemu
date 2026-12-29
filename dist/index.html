@@ -78,6 +78,7 @@
           </section>
           <div class="psp-dialog-panel">
             <p class="psp-dialog-message" id="psp-dialog-message"></p>
+            <ul class="psp-dialog-progress" hidden></ul>
             <div class="psp-keyboard" hidden>
               <input type="text" aria-label="PSP text" aria-describedby="psp-dialog-message" autocomplete="off" spellcheck="false">
               <div class="psp-keys"></div>
@@ -382,11 +383,18 @@
   </dialog>
   <dialog id="game-sharing-dialog" aria-labelledby="game-sharing-heading">
     <h2 id="game-sharing-heading">Game Sharing: Recibir un juego</h2>
-    <label for="game-sharing-code">Código del emulador que envía el juego</label>
-    <form id="game-sharing-form" class="share-field">
-      <input id="game-sharing-code" type="text" autocomplete="off" autocapitalize="none" maxlength="32" spellcheck="false" required>
-      <button type="submit" class="button primary">Recibir</button>
-    </form>
+    <p id="game-sharing-search" role="status">Buscando jugadores…</p>
+    <div id="game-sharing-results" hidden>
+      <div class="game-sharing-columns" aria-hidden="true"><span>Juego</span><span>Jugador</span></div>
+      <ul id="game-sharing-list" class="game-list" aria-label="Juegos compartidos"></ul>
+    </div>
+    <div id="game-sharing-transfer" hidden>
+      <p id="game-sharing-transfer-status" role="status"></p>
+      <div class="game-sharing-progress">
+        <progress id="game-sharing-transfer-progress" max="100" aria-labelledby="game-sharing-transfer-status"></progress>
+        <span id="game-sharing-transfer-percent" aria-hidden="true"></span>
+      </div>
+    </div>
     <form method="dialog"><button type="submit" class="button secondary">Cancelar</button></form>
   </dialog>
   </main>

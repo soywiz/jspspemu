@@ -18,6 +18,7 @@ export interface AdhocNetwork {
 	channel: number;
 	bssid: Uint8Array;
 	mode?: number;
+	gameSharing?: {title: string; player: string};
 }
 
 export interface GameSharingRoom {
@@ -390,10 +391,18 @@ function validMac(value: unknown): value is string {
 
 export function readAdhocNetwork(value: unknown): AdhocNetwork | undefined {
 	if (!value || typeof value !== 'object') return;
-	const {group, channel, bssid, mode} = value as {group?: unknown; channel?: unknown; bssid?: unknown; mode?: unknown};
+	const {group, channel, bssid, mode, gameSharing} = value as {group?: unknown; channel?: unknown; bssid?: unknown; mode?: unknown; gameSharing?: unknown};
 	if (typeof group !== 'string' || !/^[a-zA-Z0-9]{0,8}$/.test(group) ||
 		typeof channel !== 'number' || ![1, 6, 11].includes(channel) || !validMac(bssid)) return;
-	return {group, channel, bssid: string2mac(bssid), mode: mode === 1 ? 1 : 0};
+	const network: AdhocNetwork = {group, channel, bssid: string2mac(bssid), mode: mode === 1 ? 1 : 0};
+	if (gameSharing && typeof gameSharing === 'object') {
+		const {title, player} = gameSharing as {title?: unknown; player?: unknown};
+		if (typeof title === 'string' && typeof player === 'string' && title.length <= 64 && player.length <= 32 &&
+			!/[\p{Cc}\p{Cf}]/u.test(title + player) && title.trim() && player.trim()) {
+			network.gameSharing = {title, player};
+		}
+	}
+	return network;
 }
 
 function readAdhocPeer(value: unknown): AdhocPeer | undefined {

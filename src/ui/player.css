@@ -380,7 +380,7 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 }
 .psp-dialog-panel {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr);
     gap: .55em;
     width: 100%;
     max-height: 100%;
@@ -402,6 +402,12 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     -webkit-user-select: text;
     user-select: text;
 }
+.psp-dialog-progress { list-style: none; padding: 0; margin: 0; overflow: auto; font-size: .73em; }
+.psp-dialog-progress li { grid-template-columns: minmax(0, 1fr) minmax(4em, 1.5fr) 4ch; }
+.psp-dialog-progress bdi { text-align: start; overflow-wrap: anywhere; }
+.game-sharing-progress { display: grid; grid-template-columns: minmax(0, 1fr) 4ch; align-items: center; gap: .65em; }
+.game-sharing-progress progress { width: 100%; accent-color: #77dcff; }
+.game-sharing-progress span { text-align: end; font-variant-numeric: tabular-nums; }
 .psp-dialog-choices, .psp-dialog-controls {
     display: flex;
     align-items: center;
@@ -596,6 +602,14 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 kbd { display: inline-block; padding: 2px 5px; border: 1px solid #40414c; border-radius: 4px; background: #272831; font-size: 12px; }
 .share-field .button { flex-shrink: 0; }
 #share-status { min-height: 1.2em; }
+#game-sharing-results, #game-sharing-transfer { max-width: 32em; margin-inline: auto; }
+.game-sharing-columns, #game-sharing-list .button {
+    display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: .75em; text-align: start;
+}
+.game-sharing-columns { padding: .3em .95em; color: #b7eaff; }
+#game-sharing-list { max-height: 42dvh; }
+#game-sharing-list .button { width: 100%; }
+#game-sharing-list bdi { min-width: 0; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 dialog.developer-panel { max-width: calc(100vw - 24px); overflow: auto; }

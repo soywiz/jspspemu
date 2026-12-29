@@ -1,5 +1,5 @@
 import {PspCtrlButtons} from "../core/controller";
-import type {SystemMessageOptions, SystemMessageResult} from "../emu/context";
+import type {SystemMessageOptions, SystemMessageResult, SystemProgressRow} from "../emu/context";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {PspLanguages} from "../hle/structs";
 import {normalizeOskText} from "../hle/osk";
@@ -39,6 +39,7 @@ export class SystemDialogs {
     private readonly saveView = this.dialog.querySelector<HTMLElement>('.psp-save-view')!;
     private picker?: SavedataView;
     private readonly text = this.dialog.querySelector<HTMLElement>('.psp-dialog-message')!;
+    private readonly progress = this.dialog.querySelector<HTMLElement>('.psp-dialog-progress')!;
     private readonly accept = this.dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!;
     private readonly decline = this.dialog.querySelector<HTMLButtonElement>('[data-answer="no"]')!;
     private readonly browserLink = this.dialog.querySelector<HTMLAnchorElement>('[data-answer="browser"]')!;
@@ -81,13 +82,17 @@ export class SystemDialogs {
     }
 
     show(message: string, options: SystemMessageOptions = {}): Promise<SystemMessageResult> {
-        if (options.signal?.aborted) return Promise.resolve(undefined);
+        if (options.signal?.aborted) {
+            options.progress?.close();
+            return Promise.resolve(undefined);
+        }
         return new Promise(resolve => {
             const abort = () => request.finish();
             const request: DialogRequest = {
                 message, options,
                 finish: answer => {
                     options.signal?.removeEventListener('abort', abort);
+                    options.progress?.close();
                     if (this.active === request) {
                         this.active = undefined;
                         this.close();
@@ -124,13 +129,13 @@ export class SystemDialogs {
         const request = this.requests.shift();
         if (!request) return;
         this.active = request;
-        const {yesNo, defaultNo, canCancel, swapButtons, browser, language = PspLanguages.ENGLISH} = request.options;
+        const {yesNo, defaultNo, canCancel, cancelOnly, swapButtons, browser, progress, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
         this.text.textContent = request.options.overwriteSavedata ? overwriteQuestion(language, request.message) : request.message;
         this.text.classList.toggle('selectable', request.options.selectableText === true);
         const {input, savedata} = request.options;
         if (savedata) this.picker = new SavedataView(this.saveView, savedata, language, request.finish);
-        this.enterHint.hidden = (browser !== undefined && !browser.url) ||
+        this.enterHint.hidden = !!cancelOnly || (browser !== undefined && !browser.url) ||
             (!!savedata && (!savedata.entries.length || savedata.phase !== 'list'));
         this.keyboard.hidden = !input;
         if (input) {
@@ -140,7 +145,7 @@ export class SystemDialogs {
             this.renderKeys(input.type);
         }
         this.accept.textContent = yesNo ? yesLabel : okLabel;
-        this.accept.hidden = browser !== undefined;
+        this.accept.hidden = !!cancelOnly || browser !== undefined;
         this.decline.textContent = noLabel;
         this.decline.hidden = !yesNo;
         this.browserLink.hidden = !browser?.url;
@@ -152,6 +157,9 @@ export class SystemDialogs {
         this.back.querySelector('use')!.setAttribute('href', swapButtons ? '#psp-cross' : '#psp-circle');
         this.enterHint.querySelector('span')!.textContent = enterLabel;
         this.back.querySelector('span')!.textContent = backLabel;
+        this.progress.hidden = !progress;
+        this.progress.replaceChildren();
+        if (progress) progress.onmessage = ({data}: MessageEvent<SystemProgressRow[]>) => this.renderProgress(data);
         this.position();
         this.dialog.showModal();
         if (this.picker) {
@@ -162,6 +170,8 @@ export class SystemDialogs {
             this.input.select();
         } else if (browser) {
             (browser.url ? this.browserLink : this.back).focus();
+        } else if (cancelOnly) {
+            this.back.focus();
         } else (yesNo && defaultNo ? this.decline : this.accept).focus();
         this.captureInput(true);
         this.resize.observe(this.screen);
@@ -181,6 +191,23 @@ export class SystemDialogs {
         this.resize.disconnect();
         this.dialog.close();
         this.captureInput(false);
+    }
+
+    private renderProgress(rows: SystemProgressRow[]) {
+        this.progress.replaceChildren(...rows.map(({label, percent}) => {
+            const row = document.createElement('li');
+            row.className = 'game-sharing-progress';
+            const player = document.createElement('bdi');
+            player.textContent = label;
+            const bar = document.createElement('progress');
+            bar.max = 100;
+            bar.value = percent;
+            bar.setAttribute('aria-label', label);
+            const text = document.createElement('span');
+            text.textContent = `${percent}%`;
+            row.append(player, bar, text);
+            return row;
+        }));
     }
 
     private cancel() {

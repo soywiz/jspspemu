@@ -223,7 +223,8 @@ class WorkerRuntime {
                 resolve(answer);
             });
             reply({kind: 'dialog', token, message, options: {language: this.emulator.config.language,
-                swapButtons: this.emulator.config.buttonPreference === ButtonPreference.JAP, ...options}});
+                swapButtons: this.emulator.config.buttonPreference === ButtonPreference.JAP, ...options}},
+                options.progress ? [options.progress] : []);
         });
     }
 

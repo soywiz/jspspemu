@@ -70,13 +70,20 @@ export interface SystemMessageOptions {
     yesNo?: boolean;
     defaultNo?: boolean;
     canCancel?: boolean;
+    cancelOnly?: boolean;
     swapButtons?: boolean;
     input?: {value: string, maxLength: number, type: number, password: boolean};
     savedata?: SavedataPicker;
     overwriteSavedata?: boolean;
     browser?: {url?: string};
     selectableText?: boolean;
+    progress?: MessagePort;
     signal?: AbortSignal;
+}
+
+export interface SystemProgressRow {
+    label: string;
+    percent: number;
 }
 
 export type SystemMessageResult = boolean | string | null | undefined;
