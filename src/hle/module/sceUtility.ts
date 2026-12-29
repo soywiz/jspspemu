@@ -11,6 +11,7 @@ import {
 } from "../../global/struct";
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {PspCtrlButtons} from "../../core/controller";
+import {Memory} from "../../core/memory";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult, type SystemProgressRow} from "../../emu/context";
 import {gameSharingMaxBytes, sendSharedGame} from "../../emu/game_sharing";
 import {Psf} from "../../format/psf";
@@ -50,6 +51,7 @@ const npSigninCloseDelay = 501000;
 const npAuthServiceDown = 0x80550401;
 const installedTitleRequestSize = 0x64;
 const gameSharingRequestSize = 0x64;
+const legacyGameSharingRequestSize = 0x54;
 
 const moduleLoadErrors = {
 	general: {
@@ -85,6 +87,57 @@ export class sceUtility {
         this.pendingGameSharing.delete(context);
         request?.abort();
     }
+
+    private static readonly beginGameSharingUpload = registerStateCallback('utility.beginGameSharingUpload', (
+        {utility, dialog, thread, upload, output}: GameSharingUploadCall,
+    ) => {
+        const {memory, moduleManager} = utility.context;
+        const id = moduleManager.findGuestModuleIdBySegment(upload.entry);
+        const gp = id === undefined ? thread.state.GP : moduleManager.getGuestModule(id)!.moduleInfo.gp;
+        memory.sw(output, 0);
+        memory.sw(output + 4, 0);
+        thread.beginCallback(upload.entry, [upload.argument, output, output + 4],
+            sceUtility.completeGameSharingUpload({utility, dialog, thread, upload, output}));
+        thread.state.SP = output - 16;
+        thread.state.GP = gp;
+    });
+
+    private static readonly completeGameSharingUpload = registerStateCallback('utility.completeGameSharingUpload', (
+        {utility, dialog, thread, upload, output}: GameSharingUploadCall, result: number,
+    ) => {
+        upload.pending = undefined;
+        thread.state.V0 = 0;
+        if (utility.gameSharing !== dialog || dialog.status !== DialogStepEnum.PROCESSING) return;
+        if (result !== 0) {
+            utility.finishGameSharing(dialog, result);
+            return;
+        }
+        const {memory} = utility.context;
+        const address = memory.lwu(output), size = memory.lwu(output + 4);
+        if (size === 0) {
+            if (!upload.buffer || upload.written < 4) {
+                utility.finishGameSharing(dialog, SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+                return;
+            }
+            dialog.program = upload.buffer.slice(0, upload.written);
+            dialog.upload = undefined;
+            return;
+        }
+        const end = upload.written + size;
+        if (end > gameSharingMaxBytes || !memory.isValidRange(address, size)) {
+            utility.finishGameSharing(dialog, SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+            return;
+        }
+        if (!upload.buffer || upload.buffer.length < end) {
+            const capacity = Math.min(gameSharingMaxBytes, Math.max(end, (upload.buffer?.length ?? 0) * 2));
+            const buffer = new Uint8Array(capacity);
+            if (upload.buffer) buffer.set(upload.buffer.subarray(0, upload.written));
+            upload.buffer = buffer;
+        }
+        // The guest can reuse its output buffer for the next chunk.
+        upload.buffer.set(memory.getPointerU8Array(address, size), upload.written);
+        upload.written = end;
+    });
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
     ) => {
@@ -756,31 +809,41 @@ export class sceUtility {
 
     @nativeFunction(0xC492F751, 150)
     @U32 sceUtilityGameSharingInitStart(@PTR pointer: Stream | null) {
-        const error = this.validateDialogRequest(pointer, [0x50, 0x54, gameSharingRequestSize]);
+        const error = this.validateDialogRequest(pointer, [0x50, legacyGameSharingRequestSize, gameSharingRequestSize]);
         if (error || !pointer) return error;
         if (pointer.byteOffset & 3) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
-        if (pointer.clone().readUInt32() !== gameSharingRequestSize || pointer.sliceFrom(0x48).readUInt32()) {
-            return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
-        }
-        const request = pointer.sliceFrom(0x50);
-        const file = request.readUInt32();
-        const mode = request.readUInt32();
-        const type = request.readUInt32();
-        const address = request.readUInt32();
-        const size = request.readUInt32();
+        const requestSize = pointer.clone().readUInt32();
+        const entry = pointer.sliceFrom(0x48).readUInt32();
         const {controller, memory, threadManager} = this.context;
-        if ((mode !== 1 && mode !== 2) || (type !== 1 && type !== 2)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
-        if (type === 2 && (size < 4 || size > gameSharingMaxBytes || !memory.isValidRange(address, size))) {
-            return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        let file = 0, mode = 1, address = 0, size = 0;
+        let upload: GameSharingUpload | undefined;
+        if (requestSize === legacyGameSharingRequestSize) {
+            if (!entry || (entry & 3) || !memory.isValidRange(entry, 4)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+            upload = {entry, argument: pointer.sliceFrom(0x44).readUInt32(), written: 0};
+        } else {
+            if (requestSize !== gameSharingRequestSize || entry) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+            const request = pointer.sliceFrom(0x50);
+            const pathAddress = request.readUInt32();
+            mode = request.readUInt32();
+            const type = request.readUInt32();
+            address = request.readUInt32();
+            size = request.readUInt32();
+            if ((mode !== 1 && mode !== 2) || (type !== 1 && type !== 2)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+            if (type === 1) {
+                if (!pathAddress) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+                file = pathAddress;
+            } else if (size < 4 || size > gameSharingMaxBytes || !memory.isValidRange(address, size)) {
+                return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+            }
         }
-        const fileLength = type === 1 ? Math.min(1024, memory.validRangeSize(file)) : 0;
+        const fileLength = file ? Math.min(1024, memory.validRangeSize(file)) : 0;
         const path = fileLength ? memory.getPointerStream(file, fileLength)?.readStringz(fileLength) : undefined;
-        if (type === 1 && !path) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        if (file && !path) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
         const name = pointer.sliceFrom(0x38).readStringz(8).replace(/[^\x20-\x7e]/g, '').trim();
         const buttonSwap = pointer.sliceFrom(8).readInt32();
         this.gameSharing = {
-            pointer: pointer.sliceWithLength(0, gameSharingRequestSize), name: name || 'EBOOT', path,
-            address, size, recipients: mode === 1 ? 1 : 4,
+            pointer: pointer.sliceWithLength(0, requestSize), name: name || 'EBOOT', path,
+            address, size, upload, recipients: mode === 1 ? 1 : 4,
             status: DialogStepEnum.INIT, transition: threadManager.clock.microseconds + 200000,
             cancelButton: buttonSwap === ButtonPreference.JAP ? PspCtrlButtons.cross : PspCtrlButtons.circle,
             previousButtons: controller.data.buttons,
@@ -824,6 +887,7 @@ export class sceUtility {
             return this.finishGameSharing(dialog, SceKernelErrors.ERROR_NET_ADHOCCTL_WLAN_SWITCH_OFF);
         }
         if (sceUtility.pendingGameSharing.has(this.context)) return 0;
+        if (dialog.upload) return this.requestGameSharingUpload(dialog, thread, dialog.upload);
         const transfer = new AbortController();
         sceUtility.pendingGameSharing.set(this.context, transfer);
         const finish = (result: number) => {
@@ -896,7 +960,24 @@ export class sceUtility {
         return 0;
     }
 
+    private requestGameSharingUpload(dialog: GameSharingDialog, thread: Thread, upload: GameSharingUpload) {
+        if (upload.pending) {
+            return upload.pending.inCallback ? 0 : this.finishGameSharing(dialog, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+        }
+        if (thread.state.insideInterrupt || !thread.state.IC || !thread.manager.dispatchEnabled) {
+            return this.finishGameSharing(dialog, SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT);
+        }
+        // Keep the output words above the callback's four argument home slots.
+        const output = (thread.state.SP - 8) & ~7;
+        if (!thread.stackPartition.contains((output - 16) & Memory.MASK) || !thread.stackPartition.contains((output + 7) & Memory.MASK)) {
+            return this.finishGameSharing(dialog, SceKernelErrors.ERROR_KERNEL_ILLEGAL_STACK_SIZE);
+        }
+        upload.pending = thread;
+        return thread.state.continueAfterSyscall(sceUtility.beginGameSharingUpload({utility: this, dialog, thread, upload, output}));
+    }
+
     private async readSharePayload(dialog: GameSharingDialog, thread: Thread) {
+        if (dialog.program) return dialog.program.buffer;
         if (!dialog.path) return this.context.memory.getPointerU8Array(dialog.address, dialog.size).slice().buffer;
         const files = this.context.fileManager;
         const uri = files.resolveGuestPath(dialog.path, thread.workingDirectory);
@@ -915,6 +996,8 @@ export class sceUtility {
     private finishGameSharing(dialog: GameSharingDialog, result: number) {
         dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
         dialog.pointer.sliceFrom(0x4c).writeUInt32(result);
+        dialog.upload = undefined;
+        dialog.program = undefined;
         dialog.status = DialogStepEnum.SUCCESS;
         return 0;
     }
@@ -2584,11 +2667,29 @@ interface GameSharingDialog {
     path?: string;
     address: number;
     size: number;
+    upload?: GameSharingUpload;
+    program?: Uint8Array<ArrayBuffer>;
     recipients: 1 | 4;
     status: DialogStepEnum;
     transition: number;
     cancelButton: PspCtrlButtons;
     previousButtons: PspCtrlButtons;
+}
+
+interface GameSharingUpload {
+    entry: number;
+    argument: number;
+    pending?: Thread;
+    written: number;
+    buffer?: Uint8Array<ArrayBuffer>;
+}
+
+interface GameSharingUploadCall {
+    utility: sceUtility;
+    dialog: GameSharingDialog;
+    thread: Thread;
+    upload: GameSharingUpload;
+    output: number;
 }
 
 interface InstalledTitleDialog {

@@ -1,4 +1,5 @@
 import * as nodeCrypto from 'node:crypto';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Emulator} from '../../src/emu/emulator';
 import {discoverSharedGames, receiveSharedGame, sendSharedGame, type SharedGameListing} from '../../src/emu/game_sharing';
 import {mac2string} from '../../src/global/utils';
@@ -242,6 +243,110 @@ describe('PSP Game Sharing utility', () => {
     });
 
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`shares every chunk from the 84-byte upload callback on ${backend}`, async () => {
+            const originalFactory = NetManager.gameSharingFactory;
+            const factory = NetManager.gameSharingFactory = testAdhoc();
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.showSystemMessage = () => true;
+            emulator.start();
+            const {fileManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                let thread = threadManager.create('legacy game sharing', 0, 0x20, 0x2000);
+                thread.start();
+                let fixture = syscallFixture(emulator.interpreted, emulator.context, thread.state);
+                const {memory} = fixture;
+                const utility = (nid: number, ...args: number[]) => fixture.call('sceUtility', nid, ...args);
+                const params = 0x08830000, payloadAddress = params + 0x100, pathAddress = params + 0x200;
+                const upload = params + 0x300, context = params + 0x400;
+                const payload = Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 2, 3, 4, 5, 6, 7, 8);
+                const disc = new MemoryVfs();
+                fileManager.mount('disc0', disc);
+                await disc.writeAllAsync('/SHARE.BIN', payload.slice(0, 4).buffer);
+                memory.getPointerU8Array(payloadAddress, 4).set(payload.subarray(0, 4));
+                memory.getPointerStream(pathAddress, 0x40)!.writeStringz('disc0:/SHARE.BIN');
+                const table = context + 0x40;
+                memory.sw(context, table);
+                memory.getPointerStream(table, 24)!.writeUInt32(payloadAddress).writeUInt32(4)
+                    .writeUInt32(payloadAddress).writeUInt32(8).writeUInt32(0).writeUInt32(0);
+                const instructions = [
+                    0x8c880000, // lw t0, 0(a0)
+                    0x8d090000, // lw t1, 0(t0)
+                    0xaca90000, // sw t1, 0(a1)
+                    0x8d090004, // lw t1, 4(t0)
+                    0xacc90000, // sw t1, 0(a2)
+                    0x25080008, // addiu t0, t0, 8
+                    0xac880000, // sw t0, 0(a0)
+                    0x03e00008, // jr ra
+                    0x00001021, // addu v0, zero, zero
+                ];
+                instructions.forEach((word, index) => memory.sw(upload + index * 4, word));
+                const request = memory.getPointerStream(params, 0x58)!;
+                request.writeUInt32(0x54);
+                request.sliceFrom(0x38).writeStringz('LEGACY');
+                request.sliceFrom(0x44).writeUInt32(context).writeUInt32(upload).writeUInt32(0).writeUInt32(pathAddress);
+                request.sliceFrom(0x54).writeUInt32(0xfeedface);
+
+                const start = () => {
+                    assert.equal(utility(0xC492F751, params), 0);
+                    threadManager.clock.advanceMicroseconds(250000);
+                };
+                const requestChunk = () => {
+                    utility(0x7853182D, 1);
+                    for (let step = 0; thread.inCallback && step < 4; step++) CpuExecutor.executeAtPCAsync(thread.state);
+                    assert.equal(thread.inCallback, false);
+                    assert.equal(thread.state.V0, 0);
+                };
+                const end = (expected: number) => {
+                    assert.equal(memory.lwu(params + 0x1c), expected);
+                    assert.equal(memory.lwu(params + 0x4c), expected);
+                    assert.equal(memory.lwu(params + 0x54), 0xfeedface);
+                    assert.equal(utility(0x946963F3), 3);
+                    assert.equal(utility(0xEFC6F80F), 0);
+                    threadManager.clock.advanceMicroseconds(50000);
+                };
+
+                start();
+                requestChunk();
+                assert.equal(memory.lwu(context), table + 8);
+                assert.equal(utility(0x946963F3), 2);
+                emulator.context.symbolLookup = {getSymbolAt: () => null};
+                const threadId = thread.id;
+                await emulator.saveState();
+                await emulator.loadState();
+                thread = threadManager.threads.elements.find(candidate => candidate.id === threadId)!;
+                fixture = syscallFixture(emulator.interpreted, emulator.context, thread.state);
+                memory.getPointerU8Array(payloadAddress, 8).set(payload.subarray(4));
+                requestChunk();
+                assert.equal(memory.lwu(context), table + 16);
+                memory.memset(payloadAddress, 0, 8);
+                requestChunk();
+                assert.equal(utility(0x7853182D, 1), 0);
+                const signal = AbortSignal.timeout(2000);
+                const listing = await findShare(factory, signal, 'LEGACY');
+                assert.equal(await receiveSharedGame(factory, listing, 'Receiver', signal, async (_name, data) => {
+                    assert.equal(new Uint8Array(data).join(), payload.join());
+                    return true;
+                }), true);
+                assert.equal(memory.lwu(context), table + 24);
+                const deadline = performance.now() + 2000;
+                while (utility(0x946963F3) === 2 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
+                end(0);
+
+                memory.sw(context, table);
+                memory.sw(table, 0x1);
+                start();
+                requestChunk();
+                assert.equal(memory.lwu(context), table + 8);
+                end(SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.gameSharingFactory = originalFactory;
+            }
+        });
+
         it(`delivers a memory or file executable to an accepting receiver on ${backend}`, async () => {
             const originalFactory = NetManager.gameSharingFactory;
             const factory = NetManager.gameSharingFactory = testAdhoc();
