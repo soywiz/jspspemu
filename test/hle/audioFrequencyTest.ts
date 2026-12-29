@@ -198,6 +198,82 @@ describe('PSP audio driver lifecycle', () => {
     }
 });
 
+describe('PSP audio driver reexports', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`shares PCM, SRC and capture through the firmware driver imports on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('audio driver aliases', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const driver = (nid: number, ...args: number[]) => fixture.call('sceAudio_driver', nid, ...args);
+                const audio = (nid: number, ...args: number[]) => fixture.call('sceAudio', nid, ...args);
+                const buffer = 0x08830000;
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+                assert.equal(driver(0x4A0FE97D, 48000), 0);
+                assert.equal(driver(0x5EC81C55, 0, 64, 0), 0);
+                assert.equal(audio(0x5EC81C55, 0, 64, 0), SceKernelErrors.ERROR_AUDIO_INVALID_CHANNEL);
+                let pcm: {channels: number, sample: number, rate: number} | undefined;
+                emulator.audio.onPlayDataAsync.add((id, channels, samples) => {
+                    pcm = {channels, sample: samples[0], rate: emulator.audio.getChannelFrequency(id)};
+                    return Promise.resolve(0);
+                });
+                memory.sh(buffer, -1234);
+                assert.equal(driver(0x671E97E8, 0, 0x8000, buffer), 64);
+                assert.equal(pcm!.sample, -1234);
+                assert.equal(pcm!.rate, 48000);
+                advance(2500);
+                assert.equal(driver(0x63B5A460, 0, 0x10), 0);
+                assert.equal(driver(0x093C7A46, 0, 128), 0);
+                assert.equal(driver(0xE2D56B2D, 0, 0x8000, 0x8000, buffer), 128);
+                assert.equal(pcm!.channels, 1);
+                advance(3500);
+                assert.equal(driver(0xDA16FF61, 0), 0);
+
+                assert.equal(driver(0x837701CC, 64, 22050, 2), 0);
+                assert.equal(driver(0xAC81DE4F, 0x8000, buffer), 64);
+                assert.equal(pcm!.rate, 22050);
+                advance(3500);
+                assert.equal(driver(0x8A7CD9C6), 0);
+                assert.equal(audio(0x5C37C0AE), 0);
+
+                const recording = buffer + 0x1000;
+                assert.equal(driver(0x4AFA04D9, buffer + 0x800), 0);
+                assert.equal(driver(0x76BBA42E, 64, 44100, recording), 64);
+                assert.equal(driver(0x60B750B2), 1);
+                advance(1500);
+                assert.equal(driver(0xFA05EF51), 64);
+                assert.equal(memory.lhu(recording), 0);
+
+                const modern = fixture.modules.getByName('sceAudio_driver').getByNid(0x4F959094);
+                assert.equal(modern.nid, 0x4F959094);
+                assert.equal(modern.firmwareVersion, 660);
+                assert.ok(!fixture.modules.getByName('sceAudio').getByNid(0x4F959094));
+                assert.ok(!fixture.modules.getByName('sceAudio_driver').getByNid(0x01562BA3));
+                assert.equal(driver(0x4F959094, 1, 64, 0), 1);
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(audio(0x6FC46853, 1), 0);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                assert.equal(driver(0xDA16FF61, 1), 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
+
 describe('PSP Vaudio automatic level control', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
         it(`normalizes accepted Vaudio PCM through both firmware libraries on the ${backend}`, () => {

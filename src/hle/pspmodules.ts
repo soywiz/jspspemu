@@ -112,6 +112,33 @@ function _registerSyscall(syscallManager: SyscallManager, moduleManager: ModuleM
 	syscallManager.registerWithId(id, moduleManager.getByName(moduleName).getByName(functionName));
 }
 
+// Old driver NIDs match the user NIDs. The 6.60 driver exports use separate NIDs.
+const audioDriverNids = [
+    [0xCB2E439E, 0x093C7A46], // sceAudioSetChannelDataLen
+    [0x7DE61688, 0x10900742], // sceAudioInputInit
+    [0xE2D56B2D, 0x17D856B9], // sceAudioOutputPanned
+    [0x086E5895, 0x42CC2D83], // sceAudioInputBlocking
+    [0xA2BEAA6C, 0x4A0FE97D], // sceAudioSetFrequency
+    [0xE926D3FB, 0x4AFA04D9], // sceAudioInputInitEx
+    [0x5EC81C55, 0x4F959094], // sceAudioChReserve
+    [0x136CAF51, 0x5CDEF9A4], // sceAudioOutputBlocking
+    [0xA633048E, 0x60B750B2], // sceAudioPollInputEnd
+    [0x95FD0C2D, 0x63B5A460], // sceAudioChangeChannelConfig
+    [0x8C1009B2, 0x671E97E8], // sceAudioOutput
+    [0x6D4BEC68, 0x76BBA42E], // sceAudioInput
+    [0x38553111, 0x837701CC], // sceAudioSRCChReserve
+    [0xB011922F, 0x9D77949E], // sceAudioGetChannelRestLength
+    [0xE0727056, 0xAC81DE4F], // sceAudioSRCOutputBlocking
+    [0x13F592BC, 0xB7CCF1D7], // sceAudioOutputPannedBlocking
+    [0x5C37C0AE, 0xB7F5A1B2], // sceAudioSRCChRelease
+    [0xE9D97901, 0xCF62029E], // sceAudioGetChannelRestLen
+    [0x87B2E651, 0xD2F5A41A], // sceAudioWaitInputEnd
+    [0x6FC46853, 0xDA16FF61], // sceAudioChRelease
+    [0x41EFADE7, 0xE440DF7D], // sceAudioOneshotOutput
+    [0xA708C6A6, 0xFA05EF51], // sceAudioGetInputLength
+    [0xB7E1D8E7, 0xFAD7B114], // sceAudioChangeChannelVolume
+] as const;
+
 function registerModules(manager: ModuleManager) {
 	manager.registerModule(DmacManForKernel);
 	manager.registerModule(ExceptionManagerForKernel);
@@ -128,6 +155,11 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceAtrac3plus);
 	manager.registerAlias('sceATRAC3plus_Library', 'sceAtrac3plus');
 	manager.registerModule(sceAudio);
+	manager.registerReexports('sceAudio_driver', 'sceAudio', [
+        ...audioDriverNids.map(([nid]) => nid),
+        ...audioDriverNids.map(([sourceNid, nid]) => ({sourceNid, nid, firmwareVersion: 660})),
+        {sourceNid: 0x647CEF33, nid: 0x8A7CD9C6, firmwareVersion: 660}, // sceAudioOutput2GetRestSample
+    ]);
 	manager.registerReexports('sceAudio', 'sceAudioRouting', [0x28235C56, 0x36FD8AA9, 0x39240E7D, 0xBB548475]);
 	manager.registerAlias('sceUsbMic_driver', 'sceUsbMic');
 	manager.registerModule(sceAudiocodec);

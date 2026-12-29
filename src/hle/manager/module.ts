@@ -8,6 +8,8 @@ import {OutOfMemoryError, type MemoryPartition} from "./memory";
 const loadCoreBucketCount = 128;
 const residentLibrarySize = 80;
 
+type Reexport = number | {sourceNid: number; nid: number; firmwareVersion: number};
+
 function residentLibraryBucket(name: string) {
     let hash = name.length;
     for (let i = 0; i < name.length; i++) hash = ((hash << 5) | (hash >>> 27)) ^ name.charCodeAt(i);
@@ -67,15 +69,19 @@ export class ModuleWrapper {
         return new ModuleWrapper(name, this._modules, exports);
     }
 
-    includeExports(source: ModuleWrapper, nids?: readonly number[]) {
-        for (const nid of nids ?? Object.keys(source.nids).map(Number)) {
+    includeExports(source: ModuleWrapper, entries?: readonly Reexport[]) {
+        for (const entry of entries ?? Object.keys(source.nids).map(Number)) {
+            const nid = typeof entry === 'number' ? entry : entry.nid;
             if (this.nids[nid]) continue;
-            const fn = source.getByNid(nid);
-            if (!fn) throw new Error(`Missing export ${source.moduleName}/0x${nid.toString(16)}`);
+            const sourceNid = typeof entry === 'number' ? entry : entry.sourceNid;
+            const original = source.getByNid(sourceNid);
+            if (!original) throw new Error(`Missing export ${source.moduleName}/0x${sourceNid.toString(16)}`);
+            const fn = typeof entry === 'number' ? original :
+                Object.assign(new NativeFunction(), original, {nid, firmwareVersion: entry.firmwareVersion});
             this.nids[nid] = fn;
             this.names[fn.name] ??= fn;
         }
-        if (!nids) {
+        if (!entries) {
             for (const provider of source._modules) {
                 if (!this._modules.includes(provider)) this._modules.push(provider);
             }
@@ -87,7 +93,7 @@ const moduleInitializations = new WeakMap<ModuleManager, Signal2<string, ModuleW
 const moduleRegistrations = new WeakMap<ModuleManager, {
     aliasNids: Map<string, readonly number[]>;
     aliasWrappers: Map<string, ModuleWrapper>;
-    reexports: Map<string, {source: string, nids?: readonly number[]}[]>;
+    reexports: Map<string, {source: string, exports?: readonly Reexport[]}[]>;
 }>();
 
 export class ModuleManager {
@@ -165,8 +171,8 @@ export class ModuleManager {
         const existing = this.moduleWrappers[name];
         if (existing) return existing;
         const module = this.moduleWrappers[name] = new ModuleWrapper(name, _classes.map(moduleClass => new moduleClass(this.context)));
-        for (const {source, nids} of this.registrations.reexports.get(name) ?? []) {
-            module.includeExports(this.getByName(source), nids);
+        for (const {source, exports} of this.registrations.reexports.get(name) ?? []) {
+            module.includeExports(this.getByName(source), exports);
         }
         moduleInitializations.get(this)?.dispatch(name, module);
         return module;
@@ -182,12 +188,12 @@ export class ModuleManager {
         else aliasNids.delete(name);
     }
 
-    registerReexports(name: string, source: string, nids?: readonly number[]) {
+    registerReexports(name: string, source: string, exports?: readonly Reexport[]) {
         const {reexports} = this.registrations;
         const entries = reexports.get(name) ?? [];
-        entries.push({source, nids: nids?.slice()});
+        entries.push({source, exports: exports?.slice()});
         reexports.set(name, entries);
-        this.moduleWrappers[name]?.includeExports(this.getByName(source), nids);
+        this.moduleWrappers[name]?.includeExports(this.getByName(source), exports);
     }
 
     registerGuestModule(module: PspElfLoader) {
