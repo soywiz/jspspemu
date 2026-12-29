@@ -1778,6 +1778,66 @@ describe('shared worker CPU blocks', () => {
         assert.equal([0, 4, 8, 12, 16].map(offset => load(start + offset) >>> 0).join(), [123, 0xffc00012, 456, 42, 42].join());
     });
 
+    it('coalesces exact VRAM halfword stores across the dirty mask boundaries', async () => {
+        const words = [
+            0xac820000, // sw v0, 0(a0)
+            0xa4830006, // sh v1, 6(a0)
+            0xa486003e, // sh a2, 62(a0)
+            0xa4870040, // sh a3, 64(a0)
+            0xa486007e, // sh a2, 126(a0)
+            0xa4870080, // sh a3, 128(a0)
+            0x8ca80000, // lw t0, 0(a1)
+            0x03e00008, // jr ra
+            0xa483000a, // sh v1, 10(a0)
+        ];
+        const {state, memory} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const start = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const alias = start | 0x40000000;
+        const device = 0x10000000;
+        const pages = workerVramPages(memory)!;
+        const store = memory.sh.bind(memory), slowStores: number[] = [], owned: number[] = [];
+        store(start + 4, 0x4321);
+        memory.takeCpuVramWriteRanges();
+        memory.sh = (address, value) => { slowStores.push(address); store(address, value); };
+        memory.setVramAccessHandler((address, size, writing) => {
+            assert.equal(writing, true);
+            assert.equal(size, 2);
+            owned.push(address);
+        }, pages);
+        memory.wordMmio = {
+            readWord: address => {
+                assert.equal(address, device);
+                assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([
+                    {start, end: start + 4}, {start: start + 6, end: start + 8},
+                    {start: start + 62, end: start + 66}, {start: start + 126, end: start + 130},
+                ]));
+                Atomics.store(pages, 1, 1);
+                return 42;
+            },
+            writeWord: () => false,
+        };
+        state.setPC(entry);
+        state.setGPR(2, 0x12345678);
+        state.setGPR(3, 0xabcd7777);
+        state.setGPR(4, alias);
+        state.setGPR(5, device);
+        state.setGPR(6, 0x5678);
+        state.setGPR(7, 0x9876);
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(slowStores.join(), [alias + 128, alias + 10].join());
+        assert.equal(owned.join(), String(start + 10));
+        assert.equal(state.getGPR(8), 42);
+        assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start: start + 10, end: start + 12}]));
+        memory.setVramAccessHandler();
+        assert.equal([4, 6, 10, 62, 64, 126, 128].map(offset => memory.lhu(start + offset)).join(),
+            [0x4321, 0x7777, 0x7777, 0x5678, 0x9876, 0x5678, 0x9876].join());
+    });
+
     for (const [mnemonic, opcode, first, last] of [
         ['lh', 0x84000000, -32767, -4], ['lhu', 0x94000000, 32769, 65532],
     ] as const) {
