@@ -16,6 +16,8 @@ Both warmed 1× runs completed the same guest interval in 10.02 seconds and pres
 
 All six samples finished with zero generated JavaScript regions and zero Wasm failures. These measurements cover the same scripted fight in Playwright WebKit. Sustained 60 FPS and confirmation in the installed Safari browser are still open.
 
+The later [texture row dependency fix](2026-12-29-wwe-webkit-ge-render-dependencies.md) ran the same 4× fight in WebKit. The first pass reached 46.49 FPS and the repeated pass reached 50.70 FPS. Both generated zero JavaScript regions and reported zero Wasm failures.
+
 ## Execution metadata
 
 - Date 2026-12-29

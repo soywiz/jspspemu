@@ -1592,30 +1592,33 @@ export class PspGpu implements Component {
     private trackedTargetSprite = -1;
     private trackedTargetTranslation = -1;
 
-	private overlapsRenderTarget(start: number, end: number, reading = false) {
+	private overlapsRenderTarget(start: number, end: number, reading = false, readPitch = 0, readRowBytes = 0) {
 		// Most mip levels sit entirely above the pending color and depth buffers.
 		// Check mapped addresses here so VRAM mirrors still hit their physical rows.
 		if (start >= this.targetEnd || end <= this.targetStart) return false;
 		for (const [address, target] of this.colorTargets) {
 			const targetEnd = typeof target === 'number' ? target : target.end;
 			if (address >= end || start >= targetEnd) continue;
-			// A palette can occupy the tail of each display row. Only skip
-			// reads entirely within one such tail. Uploads still need ordering.
+			// A palette or narrow linear texture can live in the padding of
+			// a render target. Matching pitches keep every read in that padding.
 			if (reading && typeof target !== 'number') {
 				const x = (start - address) % target.pitch;
-				if (x >= target.rowBytes && x + (end - start) <= target.pitch) continue;
+				const bytes = readPitch === target.pitch ? readRowBytes : end - start;
+				if (x >= target.rowBytes && x + bytes <= target.pitch) continue;
 			}
 			return true;
 		}
 		return false;
 	}
 
-	readsRenderTarget(address: number, size: number) {
+	readsRenderTarget(address: number, size: number, readPitch = 0, readRowBytes = 0) {
 		if (!this.colorTargets.size || !size || !Memory.isVramAddress(address)) return false;
 		const offset = address & (Memory.EDRAM_SIZE - 1);
 		if (offset + size > Memory.EDRAM_SIZE) return true;
 		const range = this.memory.vramMappedRange(address, size);
-		return this.overlapsRenderTarget(range.start, range.start + range.size, true);
+		// Swizzled eDRAM mirrors do not preserve linear row offsets.
+		return this.overlapsRenderTarget(range.start, range.start + range.size, true,
+			address & Memory.EDRAM_SIZE ? 0 : readPitch, readRowBytes);
 	}
 
     // A nearest in-place channel lookup needs only the matching byte at
@@ -1662,11 +1665,16 @@ export class PspGpu implements Component {
 	textureReadsRenderTarget(state: GpuState, forceTexture = false, footprint?: TextureFootprint) {
 		if (!this.colorTargets.size || (!forceTexture && !state.isTextured)) return false;
 		const texture = state.texture;
+		const format = texture.pixelFormat;
+		const linear = !footprint && !texture.swizzled && format <= PixelFormat.RGBA_8888;
         if (footprint?.wrappedRow !== undefined &&
             this.readsRenderTarget(texture.mipmap.address + footprint.wrappedRow, texture.mipmap.rowStride * 4)) return true;
 		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
 			const mipmap = texture.mipmaps[level];
-			if (this.readsRenderTarget(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes)) return true;
+			const narrow = linear && mipmap.sampledWidth < mipmap.rowStride;
+			const pitch = narrow ? PixelConverter.getSizeInBytes(format, mipmap.rowStride) : 0;
+			const rowBytes = narrow ? PixelConverter.getSizeInBytes(format, mipmap.sampledWidth) : 0;
+			if (this.readsRenderTarget(mipmap.address, footprint?.bytes ?? mipmap.sizeInBytes, pitch, rowBytes)) return true;
 		}
 		return false;
 	}

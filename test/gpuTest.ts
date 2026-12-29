@@ -7129,6 +7129,38 @@ describe('gpu', () => {
         }
     });
 
+    it('samples a linear texture in framebuffer row padding without flushing queued draws', () => {
+        const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const state = new GpuState(), data = state.data, op = GpuOpCodes;
+        const base = Memory.DEFAULT_FRAME_ADDRESS, padding = 480 * 2;
+        data[op.FRAMEBUFWIDTH] = 512;
+        data[op.PSM] = PixelFormat.RGBA_5551;
+        data[op.SCISSOR2] = (271 << 10) | 479;
+        data[op.TEXTUREMAPENABLE] = 1;
+        data[op.TSIZE0] = (6 << 8) | 5;
+        data[op.TPSM] = PixelFormat.RGBA_5551;
+        data[op.TEXBUFWIDTH0] = (base >>> 8) | 512;
+        data[op.TEXADDR0] = 64 * 1024 + padding;
+        gpu.trackRenderTargets(data, PrimitiveType.TriangleStrip);
+        assert.equal(gpu.textureReadsRenderTarget(state), false);
+
+        data[op.TEXADDR0] += 16;
+        assert.equal(gpu.textureReadsRenderTarget(state), true);
+        data[op.TEXADDR0] -= 16;
+        data[op.TEXBUFWIDTH0] = (base >>> 8) | 496;
+        assert.equal(gpu.textureReadsRenderTarget(state), true);
+        data[op.TEXBUFWIDTH0] = (base >>> 8) | 512;
+        data[op.TMODE] = 1;
+        assert.equal(gpu.textureReadsRenderTarget(state), true);
+        data[op.TMODE] = 0;
+        data[op.TEXADDR0] += Memory.EDRAM_SIZE;
+        assert.equal(gpu.textureReadsRenderTarget(state), true);
+        data[op.TEXADDR0] -= Memory.EDRAM_SIZE;
+        data[op.SCISSOR2] = (271 << 10) | 480;
+        gpu.trackRenderTargets(data, PrimitiveType.TriangleStrip);
+        assert.equal(gpu.textureReadsRenderTarget(state), true);
+    });
+
     it('skips RAM-only batches across uploads and snapshots newly queued VRAM mipmaps', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
