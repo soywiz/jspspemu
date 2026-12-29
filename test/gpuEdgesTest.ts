@@ -2,7 +2,7 @@ import '../src/emu/global';
 import {assert, describe, it} from './@microtest';
 import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
-import {GpuState, NumericEnum, PrimitiveType, StencilOperationEnum, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
+import {ColorEnum, GpuState, NumericEnum, PrimitiveType, StencilOperationEnum, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
@@ -55,6 +55,74 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('draws packed byte morph targets with the same lighting, textures and coverage as decoded targets', async () => {
+        const render = async (target: number, packed: boolean) => {
+            const {state, memory, buffer} = atlas();
+            const data = state.data;
+            const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+            data[Op.VERTEXTYPE] = NumericEnum.Byte | (ColorEnum.Color5650 << 2) | (NumericEnum.Byte << 5) |
+                (NumericEnum.Byte << 7) | (1 << 18);
+            data[Op.VIEWPORTX1] = data[Op.VIEWPORTY1] = data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(24);
+            data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+            data[Op.TFUNC] = 0;
+            data[Op.LIGHTINGENABLE] = data[Op.LIGHTENABLE0] = 1;
+            data[Op.MATERIALUPDATE] = 3;
+            data[Op.MATERIALALPHA] = data[Op.AMBIENTALPHA] = 255;
+            data[Op.AMBIENTCOLOR] = 0x777777;
+            data[Op.LZP0] = float24(1);
+            data[Op.DLC0] = 0x999999;
+            const firstWeight = [1, 0, 0.25][target];
+            data[Op.MORPHWEIGHT0] = float24(firstWeight);
+            data[Op.MORPHWEIGHT0 + 1] = float24(1 - firstWeight);
+            state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+            state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+            state.viewMatrix.set(state.worldMatrix);
+            const format = new VertexInfo().setState(state);
+            const bytes = new Uint8Array(3 * format.size * 2);
+            const view = new DataView(bytes.buffer);
+            for (const [vertex, [x, y]] of [[-90,-70],[100,-56],[-70,111]].entries()) {
+                for (let targetIndex = 0; targetIndex < 2; targetIndex++) {
+                    const start = (vertex * 2 + targetIndex) * format.size;
+                    view.setUint8(start + format.textureOffset, [0,74,164][vertex] + 8 * targetIndex);
+                    view.setUint8(start + format.textureOffset + 1, [14,205,127][vertex] + 7 * targetIndex);
+                    view.setUint16(start + format.colorOffset, [0xffff,0xaffb,0x77ae][vertex] - (targetIndex ? 0x4084 : 0), true);
+                    view.setInt8(start + format.normalOffset + 1, targetIndex ? 90 : -17);
+                    view.setInt8(start + format.normalOffset + 2, targetIndex ? 65 : 121);
+                    view.setInt8(start + format.positionOffset, x + targetIndex * 12);
+                    view.setInt8(start + format.positionOffset + 1, y - targetIndex * 10);
+                }
+            }
+            buffer.addVertices(bytes, 3, bytes.byteLength);
+            const batch = buffer.createBatch(state, PrimitiveType.Triangles);
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+            try {
+                if (!packed) driver['morphVertices'].selectPackedTarget = () => false;
+                const sizes: number[] = [];
+                const load = driver['commands'].load.bind(driver['commands']);
+                driver['commands'].load = (vertices, ...args) => { sizes.push(vertices.byteLength); return load(vertices, ...args); };
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                const color = await pixels(driver, 192);
+                const colors = Uint32Array.from({length: 192 * 192}, (_, index) => color(index % 192, Math.floor(index / 192)));
+                return {colors, sizes, sourceBytes: bytes.byteLength};
+            } finally {
+                driver.dispose();
+            }
+        };
+        let first = new Uint32Array(0);
+        for (const target of [0, 1, 2]) {
+            const decoded = await render(target, false);
+            const packed = await render(target, true);
+            assert.ok(decoded.colors.some(color=>color !== 0), 'Fixture must produce pixels');
+            const distinct = new Set(decoded.colors);
+            assert.ok(distinct.size > 10, 'Fixture must use both texture and interpolated vertex color');
+            if (!target) first = decoded.colors;
+            else assert.ok(decoded.colors.some((pixel,index)=>pixel !== first[index]), 'Targets must differ');
+            const mismatches = decoded.colors.reduce((count,color,index)=>count+Number(color !== packed.colors[index]),0);
+            assert.equal(mismatches, 0, `Mismatched pixels for morph target ${target}`);
+            assert.equal(packed.sizes.join(), target === 2 ? decoded.sizes.join() : String(packed.sourceBytes));
+        }
+    });
+
     it('keeps clear depth through a clipped draw and invalidates it for an encoded draw', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data, offset = 0xcc000;

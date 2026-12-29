@@ -1162,7 +1162,9 @@ export class WebGpuPspDrawDriver {
         const morph = vs.realMorphingVertexCount > 1;
         let input: Uint8Array = verticesData.subarray(batch.dataLow, batch.dataHigh);
         if (morph) {
-            input = this.morphVertices.blend(input, vs, state);
+            const packed = textured && !batch.immediate && primType >= PrimitiveType.Triangles && primType <= PrimitiveType.TriangleFan &&
+                this.morphVertices.selectPackedTarget(input, vs, state);
+            if (!packed) input = this.morphVertices.blend(input, vs, state);
             vs = this.morphVertices.format;
         }
         const bones = this.enableSkinning ? state.skinning.boneMatrices : undefined;

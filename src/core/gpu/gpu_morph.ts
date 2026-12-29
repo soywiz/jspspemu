@@ -4,10 +4,36 @@ import {readVertexComponent} from './gpu_vertex';
 
 const clampByte = (value: number) => Math.min(255, Math.max(0, value));
 
+function selectedByteMorphOffset(source: VertexInfo, state: GpuState) {
+    // A zero-weight target contributes exactly zero in this integer layout.
+    if (source.realMorphingVertexCount !== 2 || source.transform2D || source.hasWeight ||
+        source.texture !== NumericEnum.Byte || source.normal !== NumericEnum.Byte ||
+        source.position !== NumericEnum.Byte || source.color !== ColorEnum.Color5650) return;
+    const first = state.getMorphWeight(0), second = state.getMorphWeight(1);
+    if (first === 1 && second === 0) return 0;
+    if (first === 0 && second === 1) return source.size;
+}
+
 export class MorphVertexBuffer {
     readonly format = new VertexInfo();
     private vertices = new Uint8Array(0);
     private weights = new Float32Array(8);
+
+    selectPackedTarget(input: Uint8Array, source: VertexInfo, state: GpuState) {
+        const offset = selectedByteMorphOffset(source, state);
+        const stride = source.size * 2;
+        if (offset === undefined || input.byteLength % stride !== 0) return false;
+        const format = this.format.copyFrom(source);
+        // Each vertex still spans both records. Point into the selected record.
+        format.size = stride;
+        format.morphingVertexCount = 0;
+        format.value &= ~(7 << 18);
+        format.textureOffset += offset;
+        format.normalOffset += offset;
+        format.positionOffset += offset;
+        format.colorOffset += offset;
+        return true;
+    }
 
     blend(input: Uint8Array, source: VertexInfo, state: GpuState) {
         const format = this.format.copyFrom(source);
@@ -26,20 +52,10 @@ export class MorphVertexBuffer {
         const length = count * format.size;
         if (this.vertices.byteLength < length) this.vertices = new Uint8Array(length);
         const from = new DataView(input.buffer, input.byteOffset, input.byteLength);
+        const offset = selectedByteMorphOffset(source, state);
+        if (offset !== undefined) return this.decodeByteTarget(input, from, source, count, offset);
         const weights = this.weights;
         for (let target = 0; target < targets; target++) weights[target] = state.getMorphWeight(target);
-
-        // For this integer layout a zero-weight target contributes exactly zero.
-        // Keep the full blend for floating-point attributes and mixed weights.
-        if (targets === 2 && !source.transform2D && !source.hasWeight && source.texture === NumericEnum.Byte &&
-            source.normal === NumericEnum.Byte && source.position === NumericEnum.Byte && source.color === ColorEnum.Color5650) {
-            if (weights[0] === 1 && weights[1] === 0) {
-                return this.decodeByteTarget(input, from, source, count, 0);
-            }
-            if (weights[0] === 0 && weights[1] === 1) {
-                return this.decodeByteTarget(input, from, source, count, source.size);
-            }
-        }
 
         const to = new DataView(this.vertices.buffer);
         const attributes = [
