@@ -161,6 +161,23 @@ describe('PSP on-screen keyboard', () => {
         assert.equal(output.sliceFrom(14).readUInt16(), 0x1234);
     });
 
+    it('shows OSK input when the guest sets the visible-text flag alongside hide', () => {
+        for (const [showInputText, password] of [[1, false], [0, true]] as const) {
+            const {context, field, init, advance, update} = keyboard();
+            // Driver 76 uses type 13 and sets both visibility words to one.
+            field.sliceFrom(12).writeInt32(1).writeInt32(13).writeInt32(1).writeInt32(showInputText);
+            let masked: boolean | undefined;
+            context.showSystemMessage = (_, options) => {
+                masked = options?.input?.password;
+                return null;
+            };
+            assert.equal(init(), 0);
+            advance(300000);
+            assert.equal(update(), 0);
+            assert.equal(masked, password);
+        }
+    });
+
     it('rejects invalid field and output ranges before opening the dialog', () => {
         const {utility, params, field, init, update} = keyboard();
         assert.equal(update(), SceKernelErrors.ERROR_UTILITY_WRONG_TYPE);

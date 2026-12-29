@@ -514,6 +514,7 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 .psp-keyboard input[type]:not([disabled]) {
     font: inherit;
     font-size: max(16px, 1em);
+    max-width: 100%;
     text-align: center;
     background: #202636;
     padding: .3em;
@@ -521,13 +522,13 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
 }
 .psp-keys {
     display: grid;
-    grid-template-columns: repeat(10, 1fr);
+    grid-template-columns: repeat(10, minmax(0, 1fr));
     gap: .22em;
     margin-top: .55em;
 }
-.psp-keys button {
+.psp-system-dialog .psp-keys button {
     min-width: 0;
-    min-height: 1.65em;
+    min-height: max(28px, 1.65em);
     padding: 0;
     background: #20263688;
     font: inherit;

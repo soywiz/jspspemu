@@ -431,9 +431,11 @@ export class sceUtility {
             this.context.threadManager.eventOcurred?.();
         };
         const show = this.context.showSystemMessage;
+        // Jpcsp calls the word at offset 24 showInputText. Driver 76 sets both visibility words to one.
+        const showInputText = field.reserved === 1;
         const response = show ? show(this.readOskText(field.description, 1024), {
             language: base.language, swapButtons: base.buttonSwap === ButtonPreference.JAP,
-            input: {value, maxLength, type: field.type, password: !!field.hide},
+            input: {value, maxLength, type: field.type, password: !!field.hide && !showInputText},
         }) : null;
         if (response instanceof Promise) void response.then(complete, () => complete(null));
         else complete(response);

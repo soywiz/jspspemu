@@ -59,3 +59,31 @@ export async function checkDialogs() {
         dialogs.dismissAll();
     }
 }
+
+export async function checkKeyboardLayout() {
+    const pending = dialogs.show('NOMBRE DEL PERFIL', {
+        language: PspLanguages.SPANISH,
+        input: {value: 'H', maxLength: 12, type: 8, password: false},
+    });
+    try {
+        await Promise.all(dialog.getAnimations({subtree: true}).map(animation => animation.finished));
+        const bounds = dialog.getBoundingClientRect();
+        const keys = Array.from(dialog.querySelectorAll<HTMLButtonElement>('.psp-keys button'));
+        const last = keys[9];
+        if (last.textContent !== 'J') throw new Error('Expected J in the last column');
+        for (const key of keys) {
+            const rect = key.getBoundingClientRect();
+            if (rect.left < bounds.left || rect.right > bounds.right || document.elementFromPoint(
+                rect.left + rect.width / 2, rect.top + rect.height / 2) !== key) {
+                throw new Error('Keyboard key is outside the visible dialog: ' + key.textContent);
+            }
+        }
+        const input = dialog.querySelector<HTMLInputElement>('.psp-keyboard input')!;
+        input.setSelectionRange(1, 1);
+        last.click();
+        dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!.click();
+        if (await pending !== 'HJ') throw new Error('The final column must insert its letter');
+    } finally {
+        dialogs.dismissAll();
+    }
+}
