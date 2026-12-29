@@ -12,7 +12,9 @@ After [retaining the resume cache misses](2026-12-29-infected-wasm-resume-cache-
 
 For the worker trial, installed each optional resume module in a private WebAssembly memory and table in the compiler worker. Called each installed table entry with a zero-cycle budget. The guard returned the original guest PC and the stop result without entering the guest body. The compiler posted the module before this work and cleared each scratch table entry after the call. The same renderer process ran the restored module substantially faster inside the dispatcher. The time between vblanks remained high while less time was spent inside guest thread execution.
 
-An initial scratch server served bundles with different build identifiers. In those runs the emulator rejected the dedicated compiler and generated blocks locally. The experiments in the table all used the dedicated compiler worker. The compiler worker probe and Chromium flag remained local diagnostics. The next comparison needs to account for the host work outside guest thread steps between the first and second vblanks.
+Two further eager traces measured 47.8 and 59.3 ms from posting `drawSync` to receiving the GE worker's reply in the second interval. In the 59 ms trace, 22 calls to `createRenderPipeline` took 0.38 ms in total and 11 calls to `queue.submit` took 0.13 ms. Those synchronous timings leave queue execution and scheduler delays open. A separate trace had a 0.25 ms GE wait and a longer CPU thread interval, so the two GE-dominated runs do not describe every cold replay.
+
+An initial scratch server served bundles with different build identifiers. In those runs the emulator rejected the dedicated compiler and generated blocks locally. The experiments in the table all used the dedicated compiler worker. The compiler worker probe and Chromium flag remained local diagnostics.
 
 ## Execution metadata
 
