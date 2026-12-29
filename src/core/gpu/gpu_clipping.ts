@@ -21,7 +21,7 @@ interface ClipCacheEntry {
     trackNear: boolean;
     input: Uint8Array;
     copiedInput: boolean;
-    indices: Uint32Array;
+    indices: Uint32Array<ArrayBuffer>;
     bounds?: Float32Array;
     result: ReturnType<typeof clipPrimitives>;
 }
@@ -75,13 +75,32 @@ export class GeClipCache {
         }
         const bounds = entry ? entry.bounds ?? vertexBounds(vertex, input) : undefined;
         const result = clipPrimitives(state, matrix, vertex, input, primitive, indices, trackNear, bounds);
-        // The GE worker can overwrite submitted geometry. Reuse an independent
-        // copy when only the transform, indices, or clipping registers changed.
+        // The GE worker can overwrite submitted geometry. Reuse independent
+        // vertex and index snapshots only while their contents still match.
         const persistentInput = this.copyInput ? (entry?.copiedInput ? entry.input : input.slice()) : input;
-        const persistentIndices = this.copyInput ? indices.slice() : indices;
-        this.entries[slot] = {vertexType: vertex.value, transform: matrix.slice(), registers: clipRegisters.map(op => state.data[op]),
-            primitive, trackNear, input: persistentInput, copiedInput: this.copyInput, indices: persistentIndices, bounds,
-            result: result?.indices === indices && this.copyInput ? {...result, indices: persistentIndices} : result};
+        let persistentIndices = indices;
+        if (this.copyInput) {
+            persistentIndices = previous?.copiedInput && equalWords(indices, previous.indices) ? previous.indices : indices.slice();
+        }
+        const transform = previous?.transform.length === matrix.length ? previous.transform : new Float32Array(matrix.length);
+        transform.set(matrix);
+        const registers = previous?.registers ?? new Array<number>(clipRegisters.length);
+        for (let i = 0; i < clipRegisters.length; i++) registers[i] = state.data[clipRegisters[i]];
+        const cachedResult = result?.indices === indices && this.copyInput ? {...result, indices: persistentIndices} : result;
+        if (previous) {
+            previous.transform = transform;
+            previous.vertexType = vertex.value;
+            previous.primitive = primitive;
+            previous.trackNear = trackNear;
+            previous.input = persistentInput;
+            previous.copiedInput = this.copyInput;
+            previous.indices = persistentIndices;
+            previous.bounds = bounds;
+            previous.result = cachedResult;
+        } else {
+            this.entries[slot] = {vertexType: vertex.value, transform, registers, primitive, trackNear,
+                input: persistentInput, copiedInput: this.copyInput, indices: persistentIndices, bounds, result: cachedResult};
+        }
         return result;
     }
 }

@@ -3216,10 +3216,14 @@ describe('gpu', () => {
         const vertices = Float32Array.of(2, 0, 0, 2, 0.5, 0, 2.5, 0, 0);
         const input = new Uint8Array(vertices.buffer), indices = Uint32Array.of(0, 1, 2);
         const cache = new GeClipCache();
-        let copies = 0;
+        let copies = 0, indexCopies = 0;
         input.slice = function (...args) {
             copies++;
             return Uint8Array.prototype.slice.apply(this, args);
+        };
+        indices.slice = function (...args) {
+            indexCopies++;
+            return Uint32Array.prototype.slice.apply(this, args);
         };
         const clip = (copyInput = true) => {
             cache.begin(1, copyInput);
@@ -3231,9 +3235,15 @@ describe('gpu', () => {
         matrix[12] = 0;
         assert.equal(clip()?.indices.length, 0);
         assert.equal(copies, 1);
+        assert.equal(indexCopies, 1);
         assert.equal(clip(false)?.indices.length, 0);
         assert.equal(clip()?.indices.length, 0);
         assert.equal(copies, 2);
+        assert.equal(indexCopies, 2);
+        const previous = clip();
+        indices[1] = 0;
+        assert.notEqual(clip(), previous);
+        assert.equal(indexCopies, 3);
         vertices[0] = 0;
         assert.equal(clip(), undefined);
         assert.equal(copies, 3);
