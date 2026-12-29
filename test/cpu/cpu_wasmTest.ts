@@ -3062,6 +3062,62 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    it('folds a prefix into an always-executed branch slot and preserves it when a likely slot is annulled', async () => {
+        const {state, memory, clock} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const prefix = 0xdd0003e4; // Absolute values in T.x and T.y.
+        const dot = 0x64840088; // vdot.p S200, C000, C100
+        const nops = Array<number>(63).fill(0);
+        const branches = [0x08000000 | ((entry + 0x800) >>> 2), 0x10800002, 0x50800002]; // J, BEQ, BEQL
+        for (const [index, branch] of branches.entries()) {
+            const pc = entry + index * 0x200;
+            [...nops, prefix, branch, dot].forEach((word, i) => memory.sw(pc + i * 4, word));
+            state.icache.prepareWasmRegion(pc, blocks);
+            if (index === 2) state.icache.prepareWasmRegion(pc + 64 * 4, blocks);
+        }
+        await blocks.flush();
+        const setTarget = state.setVpfxt.bind(state), hostDot = state.vfpuDot.bind(state);
+        let hostCalls = 0;
+        state.setVpfxt = value => { hostCalls++; setTarget(value); };
+        state.vfpuDot = (...args) => { hostCalls++; hostDot(...args); };
+        const result = () => [state.PC, state.vfpr_i[8], ...state.vfprc, +state.hasVfpuPrefix].join();
+        for (let index = 0; index < branches.length; index++) for (const test of [0, 1]) for (const inherited of [false, true]) {
+            const pc = entry + index * 0x200;
+            const annulled = index === 2 && test !== 0;
+            const reset = () => {
+                state.setPC(pc);
+                state.eatPrefixes();
+                state.setGPR(4, test);
+                state.vfpr[0] = 2;
+                state.vfpr[32] = 3;
+                state.vfpr[4] = -4;
+                state.vfpr[36] = -5;
+                state.vfpr[8] = 77;
+                if (inherited) state.setVpfxs(0xf055);
+            };
+            reset();
+            for (let i = 0; i < 66 - Number(annulled); i++) interpretCpuInstruction(state);
+            const expected = result();
+            assert.equal(state.vfpr[8], annulled ? 77 : inherited ? 9 : 23);
+            reset();
+            hostCalls = 0;
+            const before = clock.microseconds;
+            if (index === 2) {
+                assert.ok(blocks.execute(state, 64));
+                assert.ok(blocks.execute(state, 2));
+            } else {
+                assert.equal(blocks.execute(state, 65), false);
+                assert.equal(state.PC, pc);
+                assert.equal(clock.microseconds, before);
+                assert.ok(blocks.execute(state, 66));
+            }
+            assert.equal(result(), expected);
+            assert.equal(Math.round((clock.microseconds - before) * 222), 66);
+            assert.equal(hostCalls, index === 2 ? (annulled ? 1 : 2) : inherited ? 2 : 0);
+        }
+    });
+
     it('checks inherited VFPU prefixes at entry and across links including branch delay slots', async () => {
         const words = [
             0x66048088, // vhdp.q S200, C000, C100

@@ -1887,18 +1887,30 @@ class BlockEmitter {
             if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
                 let end = j + 1;
                 while (end - j < 3 && instructions[end] && vectorPrefix.has(instructions[end].type.name)) end++;
-                const op = instructions[end];
+                const next = instructions[end];
+                const branch = next?.type.hasDelayedBranch && !next.type.isLikely ? next : undefined;
+                const op = branch ? instructions[end + 1] : next;
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
                 const sequence = op && (this.shared || op.type.name === 'vdiv' ||
                     vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) || vectorConversions.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
-                    body.push(...sequence);
-                    prefixesClear = true;
-                    count += end - j + 1;
-                    j = end;
-                    continue;
+                    if (branch) {
+                        // The branch cannot observe a prefix write and always
+                        // executes the consumer in its delay slot.
+                        target = this.branch(branch, sequence, body);
+                        if (target) {
+                            count += end - j + 2;
+                            break;
+                        }
+                    } else {
+                        body.push(...sequence);
+                        prefixesClear = true;
+                        count += end - j + 1;
+                        j = end;
+                        continue;
+                    }
                 }
             }
             if (this.shared && di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
