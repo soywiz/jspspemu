@@ -224,15 +224,20 @@ const commonEffects = Effect.Depth | Effect.ClampDepth | Effect.Magnify | Effect
 const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog | Effect.CullStrip | Effect.Projection |
     Effect.Dither;
 const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
-const litDitheredMesh = meshRequired | Effect.Lighting | Effect.Fog | Effect.Dither | Effect.Depth;
+const litDepthMesh = Effect.Triangle | Effect.Lighting | Effect.Fog | Effect.Depth;
+const litDitheredMesh = litDepthMesh | Effect.Textured | Effect.Dither;
 const litDitheredStrip = litDitheredMesh | Effect.CullStrip | Effect.ClampDepth;
 const litDitheredMagnifiedMesh = litDitheredMesh | Effect.Magnify;
+const litUntexturedMesh = litDepthMesh | Effect.ClampDepth;
+const litUntexturedStrip = litUntexturedMesh | Effect.CullStrip;
 const shaderVariants = {
     mesh: {id: 1, constants: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired}},
     sprite: {id: 2, constants: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired}},
     texturePlanes: {id: 3, constants: {bufferedTexturePlanes: 1}},
     litDitheredStrip: {id: 4, constants: {effectMask: 0, requiredEffects: litDitheredStrip}},
     litDitheredMagnifiedMesh: {id: 5, constants: {effectMask: 0, requiredEffects: litDitheredMagnifiedMesh}},
+    litUntexturedMesh: {id: 6, constants: {effectMask: 0, requiredEffects: litUntexturedMesh}},
+    litUntexturedStrip: {id: 7, constants: {effectMask: 0, requiredEffects: litUntexturedStrip}},
 };
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {
@@ -251,6 +256,8 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         shader: effects === litDitheredStrip ? 'litDitheredStrip' :
             effects === litDitheredMagnifiedMesh ? 'litDitheredMagnifiedMesh' :
+            effects === litUntexturedMesh ? 'litUntexturedMesh' :
+            effects === litUntexturedStrip ? 'litUntexturedStrip' :
             (effects & meshRequired) === meshRequired && !(effects & ~meshEffects) ? 'mesh' :
             (effects & spriteRequired) === spriteRequired && !(effects & ~spriteEffects) ? 'sprite' : undefined,
         cullMode: cull ? (culling.direction === CullingDirection.ClockWise ? 'front' : 'back') : 'none',

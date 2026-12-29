@@ -2344,6 +2344,29 @@ describe('gpu', () => {
         }
     });
 
+    it('specializes untextured lit meshes with fog while preserving their depth and culling effects', () => {
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},
+        });
+        const state = new GpuState();
+        const mesh = Effect.Triangle | Effect.Lighting | Effect.Fog | Effect.Depth | Effect.ClampDepth;
+        const strip = mesh | Effect.CullStrip;
+        const pipeline = (effects: number) => commands['pipeline'](
+            pipelineState(state, PrimitiveType.TriangleStrip, undefined, effects)) as unknown as GPURenderPipelineDescriptor;
+        const plain = pipeline(mesh), culled = pipeline(strip);
+        assert.notEqual(plain, culled);
+        for (const [descriptor, effects] of [[plain, mesh], [culled, strip]] as const) {
+            assert.equal(descriptor.vertex.constants!.effectMask, 0);
+            assert.equal(descriptor.fragment!.constants!.effectMask, 0);
+            assert.equal(descriptor.vertex.constants!.requiredEffects, effects);
+            assert.equal(descriptor.fragment!.constants!.requiredEffects, effects);
+            assert.equal(pipeline(effects), descriptor);
+        }
+        assert.equal(pipeline(mesh | Effect.Feedback), pipeline(0));
+        assert.equal(pipeline(mesh & ~Effect.ClampDepth), pipeline(0));
+        assert.notEqual(pipeline(mesh | Effect.Textured), plain);
+    });
+
     it('uploads each geometry range once across uniform wraps and starts over on a new list', () => {
         const writes: string[] = [];
         const geometry = {}, stats = new GpuStats(), params = new DrawParameters();
