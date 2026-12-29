@@ -2367,8 +2367,18 @@ export class Framebuffer {
         const packedDepthRows = deferred ? depthRows : this.capacity;
         const format = this.target?.format ?? PixelFormat.RGBA_8888;
         const alpha = this.depthSurface.deferredStencil === this.surface ? packAlphaFromColor : 0;
-        this.packRowData.set([deferred ? rows.firstColorRow : 0, colorRows, packedDepthRows, format | alpha]);
-        this.device.queue.writeBuffer(this.packRows, 0, this.packRowData);
+        const firstColorRow = deferred ? rows.firstColorRow : 0;
+        const packFormat = format | alpha;
+        const rowData = this.packRowData;
+        // Consecutive snapshots can use the same rectangle and format even
+        // when they pack different surfaces or write to different buffers.
+        if (rowData[0] !== firstColorRow || rowData[1] !== colorRows || rowData[2] !== packedDepthRows || rowData[3] !== packFormat) {
+            rowData[0] = firstColorRow;
+            rowData[1] = colorRows;
+            rowData[2] = packedDepthRows;
+            rowData[3] = packFormat;
+            this.device.queue.writeBuffer(this.packRows, 0, rowData);
+        }
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);
         pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));

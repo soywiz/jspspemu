@@ -3905,6 +3905,7 @@ describe('gpu', () => {
         const snapshots: FramebufferReadbackRows[] = [];
         const packRows: number[] = [];
         const packColumns: number[] = [];
+        const packUniformWrites: number[][] = [];
         const encoder = {
             beginRenderPass: () => ({end() {}}),
             beginComputePass: () => ({setPipeline() {}, setBindGroup() {},
@@ -3926,7 +3927,9 @@ describe('gpu', () => {
             createShaderModule: () => ({}), createBindGroup: () => ({}),
             createComputePipeline: () => ({getBindGroupLayout: () => ({})}),
             createCommandEncoder: () => encoder,
-            queue: {submit() {}, writeBuffer() {}, writeTexture() { uploads++; }},
+            queue: {submit() {}, writeBuffer(buffer: GPUBuffer, _offset: number, data: Uint32Array) {
+                if (buffer.size === 16 && data.length === 4) packUniformWrites.push(Array.from(data));
+            }, writeTexture() { uploads++; }},
         } as unknown as GPUDevice;
         const lazyReadback = {capture(size: number, rows: FramebufferReadbackRows) {
             snapshots.push(rows);
@@ -3954,6 +3957,16 @@ describe('gpu', () => {
         frame.stage(encoder);
         assert.equal(frame.readback(), true);
         assert.equal(stagingCopies, 0);
+
+        const previousUniformWrites = packUniformWrites.length;
+        const previousPacks = packRows.length;
+        assert.ok(previousUniformWrites > 0);
+        frame.markColorRows(0, frame.height);
+        frame.stage(encoder);
+        assert.equal(frame.readback(), true);
+        assert.equal(packUniformWrites.length, previousUniformWrites);
+        assert.equal(packRows.length, previousPacks + 1);
+
         select(0x88000);
         assert.ok(front !== frame.color);
         const back = frame.color;
@@ -3968,6 +3981,8 @@ describe('gpu', () => {
         frame.markColorRows(0, frame.height);
         frame.stage(encoder);
         assert.equal(await frame.readback(), false);
+        assert.equal(packUniformWrites.length, previousUniformWrites + 1);
+        assert.equal(packUniformWrites[packUniformWrites.length - 1][2], 272);
         const backDisplay = {...display, address: display.address + 0x88000};
         assert.equal(frame.presentDisplay(backDisplay), true);
         assert.equal(frame.presentDisplay(display), true);
