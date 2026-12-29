@@ -45,6 +45,7 @@ export class Device {
 }
 
 function isUmdDevice(name: string) { return /^(disc|umd)[01]$/.test(name); }
+function isMemoryStickDevice(name: string) { return name === 'ms0' || name === 'fatms0' || name === 'mscmhc0'; }
 function deviceKey(name: string) { return name.replace(/:\/*$/, '').toLowerCase(); }
 
 function assignmentKey(name: string) {
@@ -60,7 +61,7 @@ export class HleFile {
 	constructor(public entry: VfsEntry, public flags: FileOpenFlags, readonly device = '') {
 	}
 
-    get onMemoryStick() { return this.device === 'ms0' || this.device === 'fatms0' || this.device === 'mscmhc0'; }
+    get onMemoryStick() { return isMemoryStickDevice(this.device); }
     get onUmd() { return isUmdDevice(this.device); }
 
 	close() {
@@ -121,8 +122,16 @@ export class FileManager {
 	cwd: Uri = new Uri('ms0:/');
     host0Directory?: Uri;
 
+    private normalizeSeparators(name: string, directory: Uri) {
+        if (!name.includes('\\')) return name;
+        const colon = name.indexOf(':');
+        const device = deviceKey(colon >= 0 ? name.slice(0, colon) : directory.device);
+        const target = this.assignments?.get(device)?.device ?? device;
+        return isMemoryStickDevice(target) ? name.replace(/\\/g, '/') : name;
+    }
+
     resolvePath(name: string, directory = this.cwd) {
-        const path = new Uri(name);
+        const path = new Uri(this.normalizeSeparators(name, directory));
         const host0Directory = this.host0Directory;
         // LoadExec redirects device-relative host0 paths to the loaded module's directory.
         if (host0Directory && path.device.toLowerCase() === 'host0' && path.isAbsolute && !path.pathWithoutDevice.startsWith('/')) {
@@ -137,12 +146,12 @@ export class FileManager {
         if (name.includes(':')) return this.resolvePath(name);
         const base = directory ?? (isUmdDevice(this.cwd.device) ? undefined : this.cwd);
         // A leading slash without a device is still relative to the guest working directory.
-        return base && this.resolvePath(name.replace(/^\/+/, ''), base);
+        return base?.append(new Uri(this.normalizeSeparators(name, base).replace(/^\/+/, '')));
     }
 
 	chdir(cwd:string) {
 		// The kernel resolves paths without a device prefix relative to the current directory.
-		this.cwd = this.resolvePath(cwd.replace(/^\/+/, ''));
+		this.cwd = this.resolvePath(this.normalizeSeparators(cwd, this.cwd).replace(/^\/+/, ''));
 	}
 
 	getDevice(name: string, writable = false) {

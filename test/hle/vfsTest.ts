@@ -367,6 +367,23 @@ describe('vfs', async () => {
         assert.equal(await samples.existsAsync('/PSP/GAME/virtual2'), false);
     });
 
+    it('opens Memory Stick files through PSP paths with backslash separators', async () => {
+        const card = new StorageVfs('memory-stick-path-separators', ['PSP', 'PSP/SAVEDATA']);
+        const files = new FileManager().mount('ms0', card).mount('fatms0', card);
+        files.assignDevice('stick:', 'fatms0:', false);
+        await card.writeDirectoryAsync('PSP/SAVEDATA/GAMEDATA', [{name: 'DATA.BIN', data: Uint8Array.of(42).buffer}]);
+
+        const open = await files.openAsync('ms0:PSP\\SAVEDATA\\GAMEDATA\\DATA.BIN', FileOpenFlags.Read, 0);
+        try {
+            assert.equal(new Uint8Array(await open.entry.readAllAsync())[0], 42);
+        } finally {
+            open.close();
+        }
+        assert.equal((await files.getStatAsync('stick:\\PSP/SAVEDATA\\GAMEDATA/DATA.BIN')).size, 1);
+        files.chdir('fatms0:/PSP/SAVEDATA/GAMEDATA');
+        assert.equal(files.resolveGuestPath('\\..\\GAMEDATA\\DATA.BIN')?.path, 'fatms0:/PSP/SAVEDATA/GAMEDATA/DATA.BIN');
+    });
+
 	it('iso', async () => {
         const asyncStream = new MemoryAsyncStream(ArrayBufferUtils.fromUInt8Array(isoData))
         const iso = await Iso.fromStreamAsync(asyncStream)
