@@ -37,6 +37,7 @@ import {GeListProcessor} from "../src/emu/ge_list_processor";
 import {GeListClient} from "../src/emu/ge_list_client";
 import {EmulatorContext} from "../src/emu/context";
 import {sceDisplay} from "../src/hle/module/sceDisplay";
+import {sceGe_user} from "../src/hle/module/sceGe_user";
 import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
@@ -122,6 +123,46 @@ describe('gpu', () => {
             gpu.unregister();
             assert.equal(draws.join(';'), `${float24(1)}/0,1,2,3,4,5;${float24(2)}/0,1,2,3,4,5`);
             assert.equal(gpu.state.data[cursor], 6);
+        }
+    });
+
+    it('keeps projection overflow out of draws while wrapping CPU-visible reads', () => {
+        const memory = new TestMemory(0x20000), start = 0x10000;
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const context = new EmulatorContext();
+        context.gpu = gpu;
+        const ge = new sceGe_user(context);
+        const op = GpuOpCodes, emit = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const one = 0x3f8000, two = 0x400000, three = 0x404000;
+        const commands = [
+            emit(op.PROJMATRIXNUMBER), emit(op.PROJMATRIXDATA, one),
+            emit(op.PROJMATRIXNUMBER, 15), emit(op.PROJMATRIXDATA, two),
+            emit(op.PROJMATRIXDATA, 0), emit(op.PROJMATRIXDATA, three),
+            emit(op.FINISH), emit(op.END),
+        ];
+        commands.forEach((value, index) => memory.sw(start + index * 4, value));
+        try {
+            gpu.listEnqueue(start, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            assert.equal(gpu.state.projectionMatrix[0], 1);
+            assert.equal(gpu.state.projectionMatrix[1], 0);
+            assert.equal(gpu.state.projectionMatrix[15], 2);
+            assert.equal(ge.sceGeGetCmd(op.PROJMATRIXNUMBER), emit(op.PROJMATRIXNUMBER, 2));
+
+            const readback = Stream.fromSize(16 * 4);
+            assert.equal(ge.sceGeGetMtx(10, readback), 0);
+            assert.equal(readback.sliceWithLength(0, 4).readUInt32(), 0);
+            assert.equal(readback.sliceWithLength(4, 4).readUInt32(), three);
+
+            const saved = Stream.fromSize(GpuState.contextSize);
+            gpu.state.saveContext(saved);
+            const restored = new GpuState().writeData(gpu.state.readData());
+            restored.restoreContext(saved);
+            assert.equal(restored.projectionMatrix[0], 0);
+            assert.equal(restored.projectionMatrix[1], 3);
+            assert.equal(restored.projectionMatrix[15], 2);
+        } finally {
+            gpu.unregister();
         }
     });
 

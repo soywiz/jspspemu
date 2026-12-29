@@ -875,6 +875,12 @@ export class GpuState {
 	writeData(data:Uint32Array) { this.data.set(data); return this; }
 	readData():Uint32Array { return ArrayBufferUtils.cloneUint32Array(this.data); }
 
+	getProjectionMatrixElement24(index: number) {
+		// Zero denotes a slot whose CPU-visible value matches the drawing matrix.
+		const readback = this.data[Op.MAT_PROJ_READBACK + index];
+		return readback ? readback - 1 : this.data[Op.MAT_PROJ + index] >>> 8;
+	}
+
 	saveContext(destination: Stream) {
 		const context = destination.slice();
 		context.position = 5 * 4;
@@ -890,7 +896,9 @@ export class GpuState {
 		for (const matrix of contextMatrices) {
 			context.writeUInt32(matrix.cursor << 24);
 			for (let index = 0; index < matrix.count; index++) {
-				context.writeUInt32((matrix.value << 24) | (this.data[matrix.offset + index] >>> 8));
+				const value = matrix.offset === Op.MAT_PROJ ? this.getProjectionMatrixElement24(index) :
+					this.data[matrix.offset + index] >>> 8;
+				context.writeUInt32((matrix.value << 24) | value);
 			}
 		}
 		for (const matrix of contextMatrices) {
@@ -918,6 +926,7 @@ export class GpuState {
 			}
 		}
 		for (const matrix of contextMatrices) this.data[matrix.cursor] = context.readUInt32() & matrix.mask;
+		this.data.fill(0, Op.MAT_PROJ_READBACK, Op.MAT_PROJ_READBACK + 16);
 	}
 	
 	frameBuffer = new GpuFrameBufferState(this.data);

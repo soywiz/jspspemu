@@ -70,4 +70,5 @@
 	MAT_VIEW = 256 + 16 * 3,
 	MAT_WORLD = 256 + 16 * 4,
 	MAT_BONES = 256 + 16 * 5,
+	MAT_PROJ_READBACK = MAT_BONES + 8 * 12,
 }

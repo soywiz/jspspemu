@@ -105,6 +105,10 @@ export class sceGe_user {
 		])[type];
 		if (!matrix) return SceKernelErrors.ERROR_INVALID_INDEX;
 		if (!destination || destination.available < matrix.length * 4) return SceKernelErrors.ERROR_INVALID_POINTER;
+		if (matrix === state.projectionMatrix) {
+			for (let index = 0; index < matrix.length; index++) destination.writeUInt32(state.getProjectionMatrixElement24(index));
+			return 0;
+		}
 		const bits = new Uint32Array(matrix.buffer, matrix.byteOffset, matrix.length);
 		for (const value of bits) destination.writeUInt32(value >>> 8);
 		return 0;

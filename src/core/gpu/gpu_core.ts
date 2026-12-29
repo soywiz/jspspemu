@@ -649,8 +649,13 @@ export class PspGpuList {
 				case Op.FINISH: break;
 				case Op.SIGNAL: break;
 				
-				//case Op.PROJMATRIXNUMBER: console.log(state.projectionMatrix); break;
-				case Op.PROJMATRIXDATA: this.writeMatrixValue(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, 16, 0xF, p); break;
+				case Op.PROJMATRIXDATA: {
+					const index = state.data[Op.PROJMATRIXNUMBER];
+					// Excess words wrap for CPU reads while the transform unit ignores them.
+					state.data[Op.MAT_PROJ_READBACK + (index & 0xF)] = index < 16 ? 0 : p + 1;
+					this.writeMatrixValue(Op.PROJMATRIXNUMBER, Op.MAT_PROJ, 16, 0xFFFFFF, p);
+					break;
+				}
 				case Op.VIEWMATRIXDATA: this.writeMatrixValue(Op.VIEWMATRIXNUMBER, Op.MAT_VIEW, 12, 0xF, p); break;
 				case Op.WORLDMATRIXDATA: this.writeMatrixValue(Op.WORLDMATRIXNUMBER, Op.MAT_WORLD, 12, 0xF, p); break;
 				case Op.BONEMATRIXDATA: this.writeMatrixValue(Op.BONEMATRIXNUMBER, Op.MAT_BONES, 96, 0x7F, p); break;
@@ -660,8 +665,10 @@ export class PspGpuList {
                 case Op.BONEMATRIXNUMBER:
                 case Op.WORLDMATRIXNUMBER:
                 case Op.VIEWMATRIXNUMBER:
-                case Op.PROJMATRIXNUMBER:
                 case Op.TGENMATRIXNUMBER: break;
+                case Op.PROJMATRIXNUMBER:
+                    state.data[op] = p & 0xF;
+                    continue;
 
 				// No invalidate prim
 				case Op.BASE: break;
