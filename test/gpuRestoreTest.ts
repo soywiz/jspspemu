@@ -14,6 +14,90 @@ import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} fro
 import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
 describe('WebGPU framebuffer restore', () => {
+    it('maps native RGB565 for a pitched GE transfer into RAM and preserves the source row padding', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory();
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const destination = Memory.MAIN_OFFSET + 0x4000;
+        const pitch = drawWidth * 4;
+        const first = 2, rows = 4, left = 32, width = 32, height = 3;
+        let downloads = 0;
+        const lazy = {capture(size: number) {
+            const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+            const snapshot = new FramebufferSnapshot(() => {
+                downloads++;
+                return new Uint32Array(drawWidth * 272);
+            }, () => buffer.destroy(), buffer);
+            return {buffer, snapshot};
+        }};
+        const state = new GpuState(), data = state.data, scale = 2;
+        data[GpuOpCodes.FRAMEBUFPTR] = address & (Memory.EDRAM_SIZE - 16);
+        data[GpuOpCodes.FRAMEBUFWIDTH] = drawWidth * 2;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), scale, false,
+            lazy as unknown as LazyFramebufferReadback);
+        try {
+            const init = device.createCommandEncoder();
+            frame.select(state, false, init);
+            device.queue.submit([init.finish()]);
+            const colors = new Uint32Array(frame.width * rows * scale);
+            for (let y = 0; y < rows * scale; y++) {
+                for (let x = 0; x < frame.width; x++) {
+                    colors[y * frame.width + x] = y < scale ? 0xff0000ff : (x < 100 ? 0xff00ff00 : 0xffff0000);
+                }
+            }
+            device.queue.writeTexture({texture: frame.color, origin: [0, first * scale]}, colors,
+                {bytesPerRow: frame.width * 4}, [frame.width, rows * scale]);
+            const transfer = {src: address + first * pitch + left * 2, srcPitch: pitch, dst: destination,
+                dstPitch: width * 2, widthBytes: width * 2, height};
+            data[GpuOpCodes.TRXSBP] = address & 0x00ffffff;
+            // TRXKICK can copy four bytes at a time from an RGB565 target.
+            data[GpuOpCodes.TRXSBW] = 0x040000 | (pitch / 4);
+            data[GpuOpCodes.TRXSPOS] = (first << 10) | (left / 2);
+            data[GpuOpCodes.TRXDBP] = destination & 0x00ffffff;
+            data[GpuOpCodes.TRXDBW] = 0x080000 | (width / 2);
+            data[GpuOpCodes.TRXSIZE] = ((height - 1) << 10) | (width / 2 - 1);
+            const renderer = {notePitchedDownload: (read: typeof transfer) => frame.notePitchedDownload(read)};
+            copyGeTransfer(memory, data, 1, renderer);
+            copyGeTransfer(memory, data, 1, renderer);
+            for (let y = 0; y < rows; y++) memory.sh(address + (first + y) * pitch + drawWidth * 2, 0x6eed);
+            frame.markColorRows(first * scale, rows * scale);
+            const commands = device.createCommandEncoder();
+            frame.stage(commands);
+            device.queue.submit([commands.finish()]);
+            const mapped = frame.readback();
+            assert.ok(mapped instanceof Promise);
+            await mapped;
+
+            assert.equal(copyGeTransfer(memory, data, 1, renderer), width * height * 2);
+            for (let y = 0; y < height; y++) {
+                for (let x = 0; x < width; x++) {
+                    const expected = y === 0 ? 0x001f : left + x < 50 ? 0x07e0 : 0xf800;
+                    assert.equal(memory.lhu((destination + (y * width + x) * 2) | 0x40000000), expected);
+                }
+                assert.equal(memory.lhu(address + (first + y) * pitch + drawWidth * 2), 0x6eed);
+            }
+            assert.equal(memory.lhu(address + (first + rows - 1) * pitch + (drawWidth - 1) * 2), 0xf800);
+            assert.equal(downloads, 0);
+
+            frame.markColorRows(first * scale, rows * scale);
+            const outside = device.createCommandEncoder();
+            const partial = {...transfer, src: address + (first + rows - 1) * pitch};
+            frame.notePitchedDownload(partial);
+            frame.notePitchedDownload(partial);
+            frame.stage(outside);
+            device.queue.submit([outside.finish()]);
+            assert.equal(frame.readback(), true);
+            memory.flushVramWrites();
+            assert.equal(downloads, 1);
+        } finally {
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('maps complete color copies together without replacing concurrent reads or partial snapshots', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

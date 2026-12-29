@@ -480,6 +480,7 @@ export interface VramTransfer {
 
 export interface TransferRenderer {
     copyVram?(transfer: VramTransfer): boolean;
+    notePitchedDownload?(transfer: VramTransfer): void;
     applyDepthMask?(scene: number, depth: number, scratch: number, clut: StripClut): boolean;
 }
 
@@ -522,6 +523,7 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
         const span = (height - 1) * srcPitch + widthBytes;
         if (src + span <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE &&
             dst >= Memory.MAIN_OFFSET && dst + bytes <= Memory.MAIN_OFFSET + memory.mainRamSize) {
+            renderer?.notePitchedDownload?.({src, srcPitch, dst, dstPitch: widthBytes, widthBytes, height});
             // Resolve the pitched source once. Only the copied columns can
             // need a readback, and all destination rows form one RAM range.
             const pixels = memory.readDisplay(src, span, srcPitch, widthBytes);

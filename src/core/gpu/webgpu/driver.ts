@@ -567,6 +567,10 @@ export class WebGpuPspDrawDriver {
         return !this.disposed && this.enableLazyReadback && !this.preciseBlending && this.frame.copyVram(transfer);
     }
 
+    notePitchedDownload(transfer: VramTransfer) {
+        if (!this.disposed && this.enableLazyReadback) this.frame.notePitchedDownload(transfer);
+    }
+
     applyDepthMask(scene: number, depth: number, scratch: number, clut: TextureState['clut']) {
         return !this.disposed && this.enableLazyReadback && !this.preciseBlending &&
             this.frame.applyDepthMask(scene, depth, scratch, clut);
