@@ -13,6 +13,7 @@ export class CpuExecutor {
         //while (this.PC != this.RA) {
         try {
             if (state.interpreted) {
+                state.syncSequentialPC();
                 // noinspection InfiniteLoopJS
                 while (true) {
                     if (CpuExecutor.handleReturn(state)) continue;
@@ -86,6 +87,7 @@ export class CpuExecutor {
         state.startThreadStep();
         try {
             if (state.interpreted) {
+                state.syncSequentialPC();
                 for (let n = 0; n < 100000; n++) {
                     if (state.PC == CpuSpecialAddresses.EXIT_INTERRUPT) state.throwInterruptBreakException();
                     if (state.PC == CpuSpecialAddresses.EXIT_THREAD) state.throwCpuBreakException();

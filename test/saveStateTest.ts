@@ -200,16 +200,26 @@ describe('save states', () => {
                     assert.equal(memory.lw(address), 0x24420001);
                     CpuExecutor.executeAtPC(current);
                     assert.equal(current.getGPR(2), index + 1);
+                    if (backend === 'interpreter') {
+                        await emulator.loadState(4);
+                        CpuExecutor.executeAtPCAsync(current);
+                        assert.equal(current.getGPR(2), index + 1);
+                    }
                 } else {
                     memory.sw(address, 0x24420001); // addiu v0, v0, 1
                     memory.sw(address + 4, 0x03e00008); // jr ra
                     memory.sw(address + 8, 0);
+                    memory.sw(address + 12, 0x24420010); // addiu v0, v0, 16
+                    memory.sw(address + 16, 0x03e00008); // jr ra
+                    memory.sw(address + 20, 0);
                     current.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
                     current.setGPR(2, 1);
                     current.fpr_i[3] = 0x7fc01234;
                     current.vfpr_i[37] = 0x80000000;
                 }
                 current.setPC(address);
+                // Older compiled states could keep an unrelated next PC at a sequential boundary.
+                if (backend === 'wasm') current.nPC = address + 12;
                 await emulator.saveState(4);
                 const saved = root + id + '/' + game + '-slot-4.state';
                 commonPath ||= saved;
