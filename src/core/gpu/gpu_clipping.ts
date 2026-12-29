@@ -183,6 +183,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const step = strip || fan || lineStrip ? 1 : group;
     const viewport = state.viewport;
     const depthClamp = state.clipPlane.enabled;
+    const clipBehindNear = depthClamp && !sprites;
     const safeViewport = viewport.x > Math.abs(viewport.width) + 1 &&
         viewport.x + Math.abs(viewport.width) < guardBandLimit - 1 &&
         viewport.y > Math.abs(viewport.height) + 1 &&
@@ -228,7 +229,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         const start = index * vertex.size + vertex.positionOffset;
         const x = position(start), y = position(start + vertex.positionSize), z = position(start + 2 * vertex.positionSize);
         if (safeViewport) {
-            const mask = coarseClipMask(matrix, x, y, z, linear, translation, guard, depthClamp);
+            const mask = coarseClipMask(matrix, x, y, z, linear, translation, guard, depthClamp, clipBehindNear);
             if (mask >= 0) {
                 flags[index] = mask || inside;
                 boundary ||= mask !== 0;
@@ -241,16 +242,14 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
         coordinates ??= new Float32Array(4);
         transform(coordinates, x, y, z);
         const clipX = coordinates[0], clipY = coordinates[1], clipZ = coordinates[2], w = coordinates[3];
-        let mask = Number(clipX > w) | Number(-clipX > w) << 1 |
-            Number(clipY > w) << 2 | Number(-clipY > w) << 3 |
-            Number(clipZ > w) << 4 | Number(-clipZ > w) << 5;
-        if (depthClamp && !sprites && clipZ < -w) {
+        let mask = clipPlaneMask(clipX, clipY, clipZ, w);
+        if (clipBehindNear && clipZ < -w) {
             flags[index] = mask;
             boundary ||= mask !== 0;
             crossesNear = trackNear;
             continue;
         }
-        const onNearPlane = depthClamp && !sprites && clipZ === -w && w < 0;
+        const onNearPlane = clipBehindNear && clipZ === -w && w < 0;
         const reciprocal = geReciprocal(w);
         const screenX = screen(clipX, reciprocal, viewport.width, viewport.x);
         const screenY = screen(clipY, reciprocal, viewport.height, viewport.y);
@@ -461,8 +460,13 @@ export function projectTriangles(state: GpuState, matrix: Float32Array, format: 
     return {vertices: output.subarray(0, dest), fog: fog?.subarray(0, dest / format.size)};
 }
 
+function clipPlaneMask(x: number, y: number, z: number, w: number) {
+    return Number(x > w) | Number(-x > w) << 1 | Number(y > w) << 2 |
+        Number(-y > w) << 3 | Number(z > w) << 4 | Number(-z > w) << 5;
+}
+
 function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, linear: number, translation: number,
-                        guard: number, depthClamp: boolean) {
+                        guard: number, depthClamp: boolean, clipBehindNear: boolean) {
     // Use the full float24 transform whenever rounding could change a plane
     // comparison. The magnitude bound includes terms that cancel in the dot.
     const margin = clipMargin(Math.max(Math.abs(x), Math.abs(y), Math.abs(z), 1), linear, translation);
@@ -472,6 +476,12 @@ function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, l
     const w = matrix[3] * x + matrix[7] * y + matrix[11] * z + matrix[15];
     const xy = Math.max(Math.abs(cx), Math.abs(cy));
     if (Math.max(xy, Math.abs(cz)) + margin < w) return 0;
+    // Depth-clamped points, lines and triangles use plane flags behind the near plane.
+    // Keep every signed plane flag, including when W is negative.
+    const planeMargin = 2 * margin, absW = Math.abs(w);
+    if (clipBehindNear && cz + w < -planeMargin &&
+        Math.abs(Math.abs(cx) - absW) > planeMargin && Math.abs(Math.abs(cy) - absW) > planeMargin &&
+        Math.abs(Math.abs(cz) - absW) > planeMargin) return clipPlaneMask(cx, cy, cz, w);
     // Outside X or Y the same Z guarantee as for an interior vertex
     // still applies. Without depth clamping keep the precise screen-Z
     // test for points at or beyond either depth plane.
@@ -479,6 +489,5 @@ function coarseClipMask(matrix: Float32Array, x: number, y: number, z: number, l
     if (!(w > margin && xy + margin < (w - margin) * guard &&
         Math.abs(Math.abs(cx) - w) > margin && Math.abs(Math.abs(cy) - w) > margin &&
         Math.abs(Math.abs(cz) - w) > margin)) return -1;
-    return Number(cx > w) | Number(-cx > w) << 1 | Number(cy > w) << 2 |
-        Number(-cy > w) << 3 | Number(cz > w) << 4 | Number(-cz > w) << 5;
+    return clipPlaneMask(cx, cy, cz, w);
 }

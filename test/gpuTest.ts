@@ -3355,6 +3355,39 @@ describe('gpu', () => {
         });
     });
 
+    it('keeps the side-plane flags of vertices behind the near plane', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        state.data[GpuOpCodes.CLIPENABLE] = 1;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,-0.5,1);
+        const vertices = Float32Array.of(2.5,0,-2, -2.5,0,-2, 1.5,0.25,0, 1.5,-0.25,0, 0,0.25,-2);
+        const input = new Uint8Array(vertices.buffer);
+        // The first triangle has a common right-plane flag. The last lies behind the near plane.
+        const indices = Uint32Array.of(0,2,3, 1,2,3, 0,1,4);
+        const clip = () => clipPrimitives(state, matrix, format, input, PrimitiveType.Triangles, indices, true);
+        let transforms = 0;
+        const exponents = new Proxy(Float64Array, {construct(target, args, newTarget) {
+            if (args[0] === 16) transforms++;
+            return Reflect.construct(target, args, newTarget);
+        }});
+        Object_definePropertyTemporarilly(globalThis, 'Float64Array', {configurable: true, value: exponents}, () => {
+            const result = clip();
+            assert.equal(result?.indices.join(), '1,2,3');
+            assert.equal(result?.crossesNear, true);
+            assert.equal(transforms, 0);
+
+            // W is negative and this X touches one of its side planes.
+            vertices[0] = 1;
+            assert.equal(clip()?.indices.join(), '1,2,3');
+            assert.equal(transforms, 1);
+        });
+    });
+
     it('classifies depth-clamped sprites inside the guard band without a precise transform', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
