@@ -8,7 +8,7 @@ const chunkSize = 16 * 1024;
 const group = 'SHARING';
 const product = 'GameSharing-v2';
 const timeout = 90000;
-const enum Message { Offer, Accept, Chunk, Next, Receipt, Room, Declined }
+const enum Message { Offer, Accept, Chunk, Next, Receipt, Room, Declined, LegacyHost }
 
 export function sharedGameExtension(data: ArrayBuffer) {
     if (data.byteLength < 4) return;
@@ -35,6 +35,7 @@ export type SharedGameListing = AdhocNetwork & {gameSharing: NonNullable<AdhocNe
 export interface SharedGameLaunch {
     // A standalone shared demo can boot before either console joins a gameplay room.
     room?: GameSharingRoom;
+    legacyHost?: {mac: Uint8Array; name: string};
 }
 
 export function discoverSharedGames(factory: AdhocFactory, receive: (list: SharedGameListing[]) => void) {
@@ -85,12 +86,13 @@ interface SharedGameOffer {
     data: ArrayBuffer;
     limit: 1 | 4;
     room?: GameSharingRoom;
+    legacyHostMac?: Uint8Array;
 }
 
 export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, signal: AbortSignal,
     approve: (peer: AdhocPeer, signal: AbortSignal) => Promise<boolean>,
     progress?: (peer: AdhocPeer, bytes: number, total: number) => void) {
-    const {data, limit, room} = game;
+    const {data, limit, room, legacyHostMac} = game;
     const name = new TextEncoder().encode(game.name);
     if (signal.aborted || !name.length || name.length > 8 || data.byteLength > gameSharingMaxBytes || !sharedGameExtension(data)) {
         return Promise.resolve(false);
@@ -103,6 +105,7 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
         offer[0] = Message.Offer;
         new DataView(offer.buffer).setUint32(1, data.byteLength);
         offer.set(name, 5);
+        const legacyHost = legacyHostMac?.length === 6 ? Uint8Array.of(Message.LegacyHost, ...legacyHostMac) : undefined;
         let peers = new Map<string, AdhocPeer>();
         const recipients = new Map<string, Recipient>();
         const requests = new Map<string, AbortController>();
@@ -178,6 +181,7 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
                     recipients.set(key, transfer);
                     progress?.(peer, 0, data.byteLength);
                     if (room) send(transport, endpoint.mac, peer.mac, roomPacket(room));
+                    if (legacyHost) send(transport, endpoint.mac, peer.mac, legacyHost);
                     chunk(transfer, peer.mac);
                 });
             } else if (recipient?.awaitingReply && !recipient.done) {
@@ -205,7 +209,7 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
 }
 
 export function receiveSharedGame(factory: AdhocFactory, network: SharedGameListing, nickname: string, signal: AbortSignal,
-    load: (name: string, data: ArrayBuffer, room?: GameSharingRoom) => Promise<boolean>,
+    load: (name: string, data: ArrayBuffer, launch: SharedGameLaunch) => Promise<boolean>,
     progress?: (bytes: number, total: number) => void) {
     if (signal.aborted) return Promise.resolve(false);
     return new Promise<boolean>(resolve => {
@@ -215,6 +219,7 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
         let offer: {name: string; size: number} | undefined;
         let program: Uint8Array<ArrayBuffer> | undefined;
         let room: GameSharingRoom | undefined;
+        let legacyHost: SharedGameLaunch['legacyHost'];
         let offset = 0;
         let connected = false;
         let loading = false;
@@ -254,6 +259,11 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
                 finish(false);
             } else if (payload[0] === Message.Room && program && offset === 0) {
                 room = readRoom(payload);
+            } else if (payload[0] === Message.LegacyHost && offer && offset === 0 && !legacyHost && payload.length === 7) {
+                const mac = payload.slice(1);
+                if (!(mac[0] & 1) && mac.some(byte => byte !== 0) && /^[\x20-\x7e]{1,8}$/.test(offer.name)) {
+                    legacyHost = {mac, name: offer.name};
+                }
             } else if (payload[0] === Message.Chunk && program && offer) {
                 const length = Math.min(chunkSize, program.length - offset);
                 if (payload.length !== length + 1) return finish(false);
@@ -265,7 +275,7 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
                 else {
                     loading = true;
                     const data = program.buffer;
-                    finish(!!sharedGameExtension(data) && await load(offer.name, data, room).catch(() => false));
+                    finish(!!sharedGameExtension(data) && await load(offer.name, data, {room, legacyHost}).catch(() => false));
                 }
             }
         };

@@ -930,9 +930,11 @@ export class sceUtility {
             const room = this.context.netManager?.getGameSharingRoom();
             if (!data || transfer.signal.aborted) return finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
             showWaiting();
-            const {gameTitle, config} = this.context;
+            const {gameTitle, config, netManager} = this.context;
+            // The game uses the PSP station address, distinct from the transfer endpoint.
+            const legacyHostMac = dialog.pointer.length === legacyGameSharingRequestSize ? netManager?.mac : undefined;
             const sent = await sendSharedGame(factory, {name: dialog.name, title: gameTitle === 'unknown' ? dialog.name : gameTitle,
-                player: config.nickname, data, limit: dialog.recipients, room}, transfer.signal, async (peer, signal) => {
+                player: config.nickname, data, limit: dialog.recipients, room, legacyHostMac}, transfer.signal, async (peer, signal) => {
                 if (!showSystemMessage || signal.aborted) return false;
                 closeWaiting();
                 prompting = true;

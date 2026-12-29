@@ -30,12 +30,13 @@ describe('PSP boot chunks', () => {
             const sfo = Psf.encode({TITLE: {value: 'Shared boot test'}, CATEGORY: {value: 'WG'}});
             const file = makePbp(executable, sfo);
             const room = {product: '00000000544553543030303031', network: {group: 'TEST', channel: 1, bssid: Uint8Array.of(2, 1, 2, 3, 4, 5)}};
+            const legacyHost = {mac: Uint8Array.of(2, 6, 7, 8, 9, 10), name: 'TEST'};
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             let resumeScheduler: (() => void) | undefined;
             emulator.onRuntimeStarted = () => { resumeScheduler = emulator.context.threadManager.pauseForSnapshot(); };
             try {
-                for (const sharedGame of [{room}, {}, undefined]) {
+                for (const sharedGame of [{room, legacyHost}, {room}, {}, undefined]) {
                     await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(file), 'shared.pbp', undefined, undefined, sharedGame);
                     const {context} = emulator;
                     const owner = context.threadManager.create('Shared boot test', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
@@ -47,6 +48,14 @@ describe('PSP boot chunks', () => {
                     assert.equal(init(0x7233B5BC), 0x200);
                     assert.equal(init(0xA6E71B93) === 0, !!sharedGame);
                     assert.equal(context.netManager.gameSharingRoom, sharedGame?.room);
+                    const main = context.threadManager.threads.elements.find(thread => thread.name === 'main')!;
+                    const argumentSize = main.state.getGPR(4), argumentAddress = main.state.getGPR(5);
+                    const argumentsBytes = context.memory.readBytes(argumentAddress, argumentSize);
+                    const bootPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP';
+                    const strings = new TextDecoder().decode(argumentsBytes).split('\0');
+                    const expected = sharedGame?.legacyHost ? [bootPath, '02:06:07:08:09:0a', 'TEST', ''] : [bootPath, ''];
+                    assert.equal(strings.join('|'), expected.join('|'));
+                    assert.equal(context.fileManager.cwd.path, 'ms0:/PSP/GAME/virtual');
                     emulator.stop();
                     resumeScheduler?.();
                 }

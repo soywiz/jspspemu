@@ -4,7 +4,7 @@ import { GpuStats } from '../core/gpu/gpu_stats';
 import {
     DomHelp,
     logger,
-    loggerPolicies, Microtask, PromiseFast,
+    loggerPolicies, mac2string, Microtask, PromiseFast,
     Signal1,
     Signal2
 } from "../global/utils";
@@ -93,6 +93,13 @@ const stateRoot = 'PSP/SAVESTATES/';
 const virtualGameDirectory = 'ms0:/PSP/GAME/virtual';
 const discGameDirectory = 'disc0:/PSP_GAME/USRDIR';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
+
+interface ExecutableBootOptions {
+    guestArguments?: Uint8Array;
+    fromBuffer?: boolean;
+    replacing?: boolean;
+    wrappedModuleAttributes?: number;
+}
 
 export class Emulator {
     private static readonly finishStartup = registerStateCallback('emulator.finishStartup',
@@ -895,7 +902,7 @@ export class Emulator {
             this.fileManager.host0Directory = boot.cwd;
         }
         try {
-            await this._loadAndExecuteAsync(stream, path, args, !boot.fromBuffer);
+            await this._loadAndExecuteAsync(stream, path, {guestArguments: args, fromBuffer: boot.fromBuffer, replacing: true});
             return 0;
         } catch (error) {
             console.error('sceKernelLoadExec:', error);
@@ -970,8 +977,7 @@ export class Emulator {
 		this.onPic1.dispatch(data.toUInt8Array());
 	}
 
-    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, guestArguments?: Uint8Array,
-                                       hasBootFileName = true, wrappedModuleAttributes?: number): Promise<any> {
+    private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, boot: ExecutableBootOptions = {}): Promise<any> {
         const fileFormat = await detectFormatAsync(asyncStream)
         console.info(`File:: size: ${asyncStream.size}, format: "${fileFormat}", name: "${asyncStream.name}", pathToFile: "${pathToFile}"`);
         switch (fileFormat) {
@@ -985,13 +991,13 @@ export class Emulator {
                 this.processParamsPsf(pbp.get(PbpNames.ParamSfo));
                 this.loadIcon0(pbp.get(PbpNames.Icon0Png));
                 this.loadPic1(pbp.get(PbpNames.Pic1Png));
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, guestArguments, hasBootFileName);
+                return await this._loadAndExecuteAsync(new MemoryAsyncStream(pbp.get(PbpNames.PspData).toArrayBuffer()), pathToFile, boot);
             }
             case 'psp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
                 const {executable, moduleAttributes} = await unwrapPspExecutable(Stream.fromArrayBuffer(executableArrayBuffer));
                 const stream = new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP");
-                return await this._loadAndExecuteAsync(stream, pathToFile, guestArguments, hasBootFileName, moduleAttributes);
+                return await this._loadAndExecuteAsync(stream, pathToFile, {...boot, wrappedModuleAttributes: moduleAttributes});
             }
             case 'zip': {
                 const zip = await Zip.fromStreamAsync(asyncStream)
@@ -1048,7 +1054,7 @@ export class Emulator {
             }
             case 'elf': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
-                const replacing = guestArguments !== undefined;
+                const {guestArguments, replacing, wrappedModuleAttributes} = boot;
                 const init = this.moduleManager.getByName('InitForKernel').getInstance(InitForKernel)!;
                 init.initializeBootChunks();
 
@@ -1097,7 +1103,7 @@ export class Emulator {
                         throw new Error(`Cannot start the PSP module (${result >>> 0})`);
                     }
                 }
-                if (hasBootFileName) init.setBootFileName(pathToFile);
+                if (!boot.fromBuffer) init.setBootFileName(pathToFile);
                 thread.onExit = Emulator.finishStartup({thread, init});
                 thread.state.GP = moduleInfo.gp
                 // LoadExec builds a fresh runtime. Its callbacks and slots belong
@@ -1108,7 +1114,7 @@ export class Emulator {
                 if (context !== this.context || !this.threadManager.running) return;
                 // While IndexedDB was pending the scheduler could observe zero
                 // runnable threads. Only enable automatic exit at thread start.
-                this.threadManager.exitWhenThreadsFinish = replacing;
+                this.threadManager.exitWhenThreadsFinish = !!replacing;
                 thread.start();
                 if (replacing) this.onStateSlotsChanged?.();
                 return;
@@ -1193,7 +1199,9 @@ export class Emulator {
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            return await this._loadAndExecuteAsync(asyncStream, guestPath, undefined, sharedGame === undefined);
+            const host = sharedGame?.legacyHost;
+            const guestArguments = host && new TextEncoder().encode(`${guestPath}\0${mac2string(host.mac)}\0${host.name}\0`);
+            return await this._loadAndExecuteAsync(asyncStream, guestPath, {guestArguments, fromBuffer: sharedGame !== undefined});
         } catch (e) {
 			console.error(e);
 			if (e instanceof Error && e.stack) console.error(e.stack);

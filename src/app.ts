@@ -804,11 +804,11 @@ async function acceptSharedGame(listing: SharedGameListing) {
     const reception = gameSharingReceiver = new AbortController();
     receiveGame.setAttribute('aria-pressed', 'true');
     try {
-        const received = await receiveSharedGame(factory, listing, 'JSPspEmu', reception.signal, async (name, data, room) => {
+        const received = await receiveSharedGame(factory, listing, 'JSPspEmu', reception.signal, async (name, data, launch) => {
             gameSharingCancel.disabled = true;
             gameSharingStatus.textContent = t('Cargando juego…');
             const filename = name.replace(/[^\w-]/g, '_') + '.' + sharedGameExtension(data);
-            return await load(new File([data], filename), reception.signal, {room}) === true;
+            return await load(new File([data], filename), reception.signal, launch) === true;
         }, (bytes, total) => {
             if (!gameSharingProgress.hasAttribute('value')) gameSharingStatus.textContent = t('Recibiendo el juego compartido…');
             const percent = Math.floor(bytes * 100 / total);

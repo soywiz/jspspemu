@@ -99,9 +99,11 @@ describe('PSP Game Sharing utility', () => {
             assert.equal(listing.gameSharing.player, game.player);
             const receiver = () => {
                 const received: number[] = [];
-                return receiveSharedGame(factory, listing, 'Player', active.signal, async (_name, data, room) => {
+                return receiveSharedGame(factory, listing, 'Player', active.signal, async (_name, data, launch) => {
+                    const {room, legacyHost} = launch;
                     assert.equal(data.byteLength, program.length);
                     assert.ok(new Uint8Array(data).every((byte, index) => byte === program[index]));
+                    assert.equal(legacyHost, undefined);
                     assert.equal(room?.product, sharedRoom.product);
                     assert.equal(room?.network.group, sharedRoom.network.group);
                     assert.equal(room?.network.bssid.join(), sharedRoom.network.bssid.join());
@@ -325,8 +327,10 @@ describe('PSP Game Sharing utility', () => {
                 assert.equal(utility(0x7853182D, 1), 0);
                 const signal = AbortSignal.timeout(2000);
                 const listing = await findShare(factory, signal, 'LEGACY');
-                assert.equal(await receiveSharedGame(factory, listing, 'Receiver', signal, async (_name, data) => {
+                assert.equal(await receiveSharedGame(factory, listing, 'Receiver', signal, async (_name, data, launch) => {
                     assert.equal(new Uint8Array(data).join(), payload.join());
+                    assert.equal(launch.legacyHost?.name, 'LEGACY');
+                    assert.equal(launch.legacyHost?.mac.join(), emulator.context.netManager.mac.join());
                     return true;
                 }), true);
                 assert.equal(memory.lwu(context), table + 24);
