@@ -1257,28 +1257,36 @@ class BlockEmitter {
     private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
-        const count = di.type.name === 'vhdp' ? size - 1 : size;
+        const prefixed = source !== 0xe4 || target !== 0xe4;
         const code: number[] = [];
-        // Accumulate left to right in double precision, rounding only on store.
-        if (source === 0xe4 && target === 0xe4) {
-            for (let lane = 0; lane < size; lane++) {
-                if (lane < count) code.push(...this.vectorOperand(s[lane]), ...this.vectorOperand(t[lane]), Op.F64Mul);
-                else code.push(...this.vectorOperand(t[lane]));
-                if (lane) code.push(Op.F64Add);
-            }
-        } else {
-            // A prefix can select a register or a constant outside the
-            // written width. Even zero times a non-finite value must retry.
-            for (let lane = 0; lane < VectorSize.Quad; lane++) {
-                const a = this.vectorLaneBits(s, source, lane);
-                const b = this.vectorLaneBits(t, target, lane);
-                if (lane >= size && !a && !b) continue;
-                code.push(...this.floatFromVectorBits(a ?? constant(0), false), Op.F64PromoteF32,
-                    ...this.floatFromVectorBits(b ?? constant(0), false), Op.F64PromoteF32, Op.F64Mul);
-                if (lane) code.push(Op.F64Add);
-            }
+        const zeroTerms: number[] = [];
+        const isZero = (bits: number[]) => [...bits, ...constant(0x7f800000), Op.And, Op.Eqz];
+        // Prefixes can select a register or constant beyond the written width.
+        // Accumulate left to right and retain zero times infinity or NaN.
+        for (let lane = 0; lane < (prefixed ? VectorSize.Quad : size); lane++) {
+            const addend = !prefixed && di.type.name === 'vhdp' && lane === size - 1;
+            const left = this.vectorLaneBits(s, source, lane);
+            const right = this.vectorLaneBits(t, target, lane);
+            if (lane >= size && !left && !right) continue;
+            if (!addend) code.push(...this.floatFromVectorBits(left ?? constant(0), false), Op.F64PromoteF32);
+            code.push(...this.floatFromVectorBits(right ?? constant(0), false), Op.F64PromoteF32);
+            if (!addend) code.push(Op.F64Mul);
+            if (lane) code.push(Op.F64Add);
+            if (!right || (!addend && !left)) continue;
+            const previousTerms = zeroTerms.length > 0;
+            if (!addend) zeroTerms.push(...isZero(left!));
+            zeroTerms.push(...isZero(right));
+            if (!addend) zeroTerms.push(Op.Or);
+            if (previousTerms) zeroTerms.push(Op.And);
         }
-        return this.writeNormalDot(code, VD, fallback);
+        const retry = [
+            ...get(this.firstFloatLocal), ...f64Zero, Op.F64Eq,
+            Op.If, i32, ...(zeroTerms.length ? zeroTerms : constant(1)), Op.Else, ...constant(0), Op.End,
+            // A zero sum with no nonzero products is +0. Other zero sums
+            // can cancel differently in the PSP's narrower accumulator.
+            Op.If, voidType, ...this.write(vfpuBase + VD, constant(0)), Op.Else, ...fallback, Op.End,
+        ];
+        return this.writeNormalDot(code, VD, retry);
     }
 
     private vectorSum(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4, destination = 0) {

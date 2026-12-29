@@ -3397,6 +3397,50 @@ describe('shared worker CPU blocks', () => {
         assert.equal(destinations.join(), '24');
     });
 
+    it('stores exact positive zero for dots with no products after the VFPU input flush', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const programs = [
+            [0x64848088], // vdot.q S200, C000, C100
+            [0xdc0010e4, 0x64848008], // vdot.t with a forced zero in the first source lane
+            [0x66048088], // vhdp.q S200, C000, C100
+        ];
+        for (const [index, words] of programs.entries()) {
+            const pc = entry + index * 32;
+            [...words, 0x03e00008, 0].forEach((word, i) => memory.sw(pc + i * 4, word));
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+        const dot = state.vfpuDot;
+        let hostCalls = 0;
+        state.vfpuDot = function (...args) { hostCalls++; dot.apply(this, args); };
+        for (const [index, words] of programs.entries()) for (const nonfinite of [false, true]) {
+            const reset = () => {
+                state.setPC(entry + index * 32);
+                state.eatPrefixes();
+                state.vfpr_i.fill(0);
+                state.vfpr_i[0] = index === 1 ? 0x40000000 : 0x80000000;
+                state.vfpr[32] = -2;
+                state.vfpr_i[64] = 0x80000001;
+                state.vfpr[4] = nonfinite ? Infinity : -4;
+                state.vfpr[68] = -8;
+                state.vfpr_i[100] = 0x80000000;
+                state.vfpr[8] = 42;
+            };
+            reset();
+            for (const _ of words) interpretCpuInstruction(state);
+            const expected = state.vfpr_i[8];
+            assert.equal(expected, nonfinite ? 0x7f800001 : 0);
+            reset();
+            hostCalls = 0;
+            assert.ok(blocks.execute(state, words.length + 2));
+            assert.equal(state.vfpr_i[8], expected);
+            assert.equal(state.hasVfpuPrefix, false);
+            assert.equal(hostCalls, Number(nonfinite));
+        }
+    });
+
     it('inlines normal fast dots and delegates prefixes, cancellation, tiny and non-finite results', async () => {
         const words = [
             0x64848008, // vdot.t S200, C000, C100 with an inherited mask
