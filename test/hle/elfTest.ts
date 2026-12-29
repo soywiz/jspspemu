@@ -21,7 +21,7 @@ import {PspThreadAttributes} from '../../src/hle/manager/thread';
 import {ModuleMgrForUser} from "../../src/hle/module/ModuleMgrForUser";
 import {IoFileMgrForUser} from "../../src/hle/module/iofilemgr/IoFileMgrForUser";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
-import {FileOpenFlags, VfsEntryStream} from "../../src/hle/vfs/vfs";
+import {FileOpenFlags, Vfs, VfsEntryStream} from "../../src/hle/vfs/vfs";
 import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
 import {syscallFixture} from './syscallFixture';
 import {ElfHeader, ElfLoader, ElfMachine, ElfProgramHeader, ElfProgramHeaderType, ElfPspModuleNids, ElfRelocType,
@@ -923,6 +923,160 @@ describe('elf', () => {
     }
 
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`loads and splits a caller-owned PRX block on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {fileManager, memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const callerEntry = 0x08830000, name = callerEntry + 0x300, path = name + 0x40, out = path + 0x100;
+            const options = out + 0x10, result = out + 0x30;
+            const thread = threadManager.create('Module block caller', callerEntry, 0x20, 0x2000, PspThreadAttributes.Kernel);
+            try {
+                const {call, state} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const kernel = 'ModuleMgrForKernel', sysmem = 'SysMemForKernel';
+                const loadNids = [0xD4EE2D26, 0x3E4FEDDC, 0xEF4B241D, 0xD0F3018A, 0x7E6628EB, 0x31757B4D,
+                    0x558B2274, 0x07290699, 0xAFBC3911];
+                for (const [slot, nid] of loadNids.entries()) {
+                    const load = moduleManager.getByName(kernel).getByNid(nid);
+                    assert.ok(load);
+                    const syscall = state.syscallManager.register(load!);
+                    // Store the syscall's v0 and return using the normal thread exit path.
+                    [((syscall << 6) | 0x0c), 0xae020000, 0x03e00008, 0].forEach((word, i) => memory.sw(callerEntry + slot * 16 + i * 4, word));
+                }
+                const run = (block: number, destination = out, option = 0, slot = 0) => {
+                    thread.prepareStart(0, 0);
+                    state.setPC(callerEntry + slot * 16);
+                    [path, block, destination, 0, option].forEach((value, i) => state.setGPR(4 + i, value));
+                    state.setGPR(16, result);
+                    return new Promise<number>(resolve => {
+                        thread.onExit = () => resolve(memory.lwu(result));
+                        thread.start();
+                    });
+                };
+                const image = Stream.fromSize(0x200);
+                image.writeBytes(Uint8Array.of(0x7f, 0x45, 0x4c, 0x46, 1, 1, 1));
+                image.position = 16;
+                image.writeUInt16(ElfType.Prx).writeUInt16(ElfMachine.ALLEGREX).writeUInt32(1)
+                    .writeUInt32(0x80).writeUInt32(ElfHeader.struct.length).writeUInt32(0).writeUInt32(0)
+                    .writeUInt16(ElfHeader.struct.length).writeUInt16(ElfProgramHeader.struct.length).writeUInt16(2);
+                image.position = ElfHeader.struct.length;
+                ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+                    type: ElfProgramHeaderType.Load, offset: 0x100, psysicalAddress: 0x80000100,
+                    fileSize: 0x100, memorySize: 0x280, alignment: 64,
+                }));
+                ElfProgramHeader.struct.write(image, Object.assign(new ElfProgramHeader(), {
+                    type: ElfProgramHeaderType.Reloc1, offset: 0xf0, fileSize: 8,
+                }));
+                image.sliceFrom(0xf0).writeUInt32(0xc0).writeUInt32(ElfRelocType.Mips32);
+                image.sliceFrom(0x100).writeUInt16(0x1000).writeUInt16(0x100).writeStringz('KernelBlockFixture');
+                image.sliceFrom(0x180).writeUInt32(0x03e00008).writeUInt32(0x24020071);
+                image.sliceFrom(0x1c0).writeUInt32(0x80);
+                const good = image.toArrayBuffer(), malformed = good.slice(0);
+                const invalidImports = new DataView(malformed);
+                invalidImports.setUint32(0x12c, 0x88010000, true);
+                invalidImports.setUint32(0x130, 0x88010014, true);
+                let permission = true, canReadPlain = true, reads = 0, closes = 0;
+                const commands: number[] = [];
+                fileManager.mount('modulefixture', new class extends Vfs {
+                    async openPromiseAsync(file: string, flags: FileOpenFlags, mode: number) {
+                        assert.equal(flags, FileOpenFlags.Read | FileOpenFlags.Encrypted);
+                        assert.equal(mode, 0o777);
+                        return new class extends VfsEntryStream {
+                            ioctl(command: number) {
+                                commands.push(command);
+                                if (command === 0x208007 && permission) return 0;
+                                if (command === 0x208082 && canReadPlain) return 0;
+                                return SceKernelErrors.ERROR_ERRNO_FUNCTION_NOT_SUPPORTED;
+                            }
+                            readChunkAsync(offset: number, length: number) { reads++; return super.readChunkAsync(offset, length); }
+                            close() { closes++; }
+                        }(new MemoryAsyncStream(file.endsWith('invalid.prx') ? malformed : good));
+                    }
+                });
+                const setPath = (filename: string) => memory.getPointerStream(path, 256)!.writeStringz(filename);
+                setPath('modulefixture:/valid.prx');
+                memory.getPointerStream(name)!.writeStringz('caller PRX block');
+                const allocate = (size: number, partition = 1) => call(sysmem, 0x7158CE7E, partition, name, 0, size, 0);
+                const head = (id: number) => call(sysmem, 0xF12A62F7, id);
+                const free = (id: number) => assert.equal(call(sysmem, 0xB6D61D02, id), 0);
+                const block = allocate(0x1000);
+                const original = head(block), marker = 0x9ba7412f;
+                memory.sw(original, marker);
+                memory.sw(out, marker);
+                for (const slot of loadNids.keys()) {
+                    assert.equal(await run(block, 0, 0, slot), SceKernelErrors.ERROR_KERNEL_INVALID_ARGUMENT);
+                }
+                memory.sw(options, 0x14);
+                memory.sb(options + 0x10, 4);
+                assert.equal(await run(block, out, options), SceKernelErrors.ERROR_KERNEL_INVALID_ARGUMENT);
+                thread.attributes = PspThreadAttributes.User;
+                assert.equal(await run(block), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL);
+                thread.attributes = PspThreadAttributes.Kernel;
+                assert.equal(commands.length, 0);
+
+                permission = false;
+                assert.equal(await run(block), SceKernelErrors.ERROR_KERNEL_PROHIBIT_LOADMODULE_DEVICE);
+                assert.equal(commands.join(','), String(0x208007));
+                assert.equal(reads, 0);
+                assert.equal(closes, 1);
+                permission = true;
+                canReadPlain = false;
+                assert.equal(await run(block), SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE);
+                assert.equal(reads, 0);
+                assert.equal(closes, 2);
+                canReadPlain = true;
+
+                setPath('modulefixture:/invalid.prx');
+                assert.equal(await run(block), SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
+                assert.equal(memory.lwu(out), marker);
+                assert.equal(memory.lwu(original), marker);
+                assert.equal(memoryManager.memoryBlocks.get(block)!.size, 0x1000);
+                assert.equal(moduleManager.getGuestModuleIds().length, 0);
+                setPath('modulefixture:/valid.prx');
+
+                const wrongPartition = allocate(0x1000, 2);
+                assert.equal(await run(wrongPartition), SceKernelErrors.ERROR_KERNEL_PARTITION_MISMATCH);
+                free(wrongPartition);
+                assert.equal(await run(0x78ff), SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID);
+                assert.equal(memory.lwu(out), marker);
+                memory.sb(options + 0x10, 1);
+                const id = await run(block, out, options);
+                const remainder = memory.lwu(out);
+                const module = moduleManager.getGuestModule(id);
+                assert.equal(module?.moduleInfo.name, 'KernelBlockFixture');
+                assert.equal(head(remainder), original);
+                assert.equal(head(block), original + 0xd00);
+                assert.equal(module?.moduleInfo.pc, original + 0xe00);
+                assert.equal(memory.lwu(original + 0xe40), original + 0xe00);
+                assert.equal(memory.lwu(original), marker);
+                const descriptor = call('LoadCoreForKernel', 0xCCE4A157, id);
+                assert.equal(memory.lhu(descriptor + 36) & 0x1000, 0x1000);
+                assert.equal(memory.lwu(descriptor + 52), block);
+                state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                state.setPC(module!.moduleInfo.pc);
+                CpuExecutor.executeAtPC(state);
+                assert.equal(state.V0, 0x71);
+                assert.equal(call(kernel, 0x2E0911AA, id), id);
+                assert.equal(head(block), original + 0xd00);
+                assert.equal(head(remainder), original);
+                free(block);
+                free(remainder);
+
+                const exact = allocate(0x300);
+                const exactAddress = head(exact);
+                const lowId = await run(exact, out, 0, 1);
+                assert.equal(moduleManager.getGuestModule(lowId)?.moduleInfo.pc, exactAddress + 0x80);
+                assert.equal(memory.lwu(exactAddress + 0xc0), exactAddress + 0x80);
+                assert.equal(memory.lwu(out), SceKernelErrors.ERROR_KERNEL_MEMBLOCK_CANNOT_SEPARATE);
+                assert.equal(call(kernel, 0x2E0911AA, lowId), lowId);
+                free(exact);
+                assert.equal(reads, 5);
+                assert.equal(closes, 7);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`uses the loaded MT19937 library ahead of its HLE fallback on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

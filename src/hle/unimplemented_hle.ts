@@ -43,7 +43,6 @@ export const unimplementedHle = [
         [0xAA5FC85B, "sceKernelLoadExecNpDrm"],
     ]],
     ["ModuleMgrForKernel", [
-        [0xD4EE2D26, "sceKernelLoadModuleToBlock"],
     ]],
     ["ModuleMgrForUser", [
         [0x22BDBEFF, "sceKernelQueryModuleInfo"],

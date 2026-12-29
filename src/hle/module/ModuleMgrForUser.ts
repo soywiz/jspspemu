@@ -6,7 +6,7 @@ import {Pbp, PbpNames} from "../../format/pbp";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
-import {ElfPspModuleInfoAtributesEnum, KernelModuleInUserLoadError, PspElfLoader, PspModuleState} from "../elf_psp";
+import {ElfPspModuleInfoAtributesEnum, KernelModuleInUserLoadError, PspElfLoader, PspModuleLoadError, PspModuleState} from "../elf_psp";
 import {decrypt, isWrappedPspExecutable} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
@@ -22,6 +22,12 @@ interface ModuleThreadOptions {
 	attributes: number;
 }
 
+interface ModuleBlockTarget {
+	id: number;
+	output: number;
+	dataPartition: number;
+}
+
 export class ModuleMgrForUser {
 	private startModuleHandler = 0;
 	private static readonly finishStartModuleHandler = registerStateCallback('modules.finishStartModuleHandler', () => {})(undefined);
@@ -30,9 +36,9 @@ export class ModuleMgrForUser {
 		{module, data, fromTop, thread}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean, thread: Thread},
 	) => module.loadModuleData(data, fromTop, thread));
 	private static readonly finishModuleRead = registerStateCallback('modules.finishRead', (
-		{module, data, fromTop, thread, resolve}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean,
-			thread: Thread, resolve: (value: number) => void},
-	) => resolve(module.loadModuleData(data, fromTop, thread)));
+		{module, data, fromTop, thread, resolve, block}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean,
+			thread: Thread, resolve: (value: number) => void, block?: ModuleBlockTarget},
+	) => resolve(module.loadModuleData(data, fromTop, thread, false, block)));
 	private static readonly cancelModuleRead = registerStateCallback('modules.cancelRead', (read: {cancelled: boolean, cancelTimer?: () => void}) => {
 		read.cancelled = true;
 		read.cancelTimer?.();
@@ -140,6 +146,31 @@ export class ModuleMgrForUser {
 		return this.waitForModuleLoad('sceKernelLoadModule', path, () => this.readModuleFile(path), position === 1, thread, openUs);
 	}
 
+	loadModuleToBlock(pathAddress: number, id: number, output: number, options: number, thread: Thread) {
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.isKernelMode) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL;
+		const {memory} = this.context;
+		const limit = Math.min(1023, memory.validRangeSize(pathAddress));
+		if (!limit) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		const pathBytes = memory.readBytes(pathAddress, limit);
+		const end = pathBytes.indexOf(0);
+		if (end < 0) return limit < 1023 ? SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR : SceKernelErrors.ERROR_KERNEL_FILENAME_TOO_LONG;
+		const path = String.fromCharCode(...pathBytes.subarray(0, end));
+		if (path.includes('%')) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
+		if (options && !memory.isValidRange(options, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (options && (this.context.compiledSdkVersion >>> 16) >= 0x0208 && memory.readUInt32(options) !== 0x14) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
+		}
+		const position = options ? memory.readUInt8(options + 0x10) : 0;
+		if (!output || position > 1) return SceKernelErrors.ERROR_KERNEL_INVALID_ARGUMENT;
+		if ((output & 3) || !memory.isValidRange(output, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (!this.canWaitForLoad(thread)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		const dataPartition = options ? memory.readInt32(options + 8) : 0;
+		const openUs = /^(disc0|umd0):/i.test(path) ? 4000 : 10000;
+		return this.waitForModuleLoad('sceKernelLoadModuleToBlock', path, () => this.readModuleBlockFile(path), position === 1,
+			thread, openUs, {id, output, dataPartition});
+	}
+
 	@nativeFunction(0xA1A78C58, 150)
 	@U32 sceKernelLoadModuleForLoadExecVSHDisc(@STRING path: string | null, @U32 flags: number, @U32 optionAddress: number, @THREAD thread: Thread) {
 		return this.sceKernelLoadModule(path, flags, optionAddress, thread);
@@ -214,7 +245,7 @@ export class ModuleMgrForUser {
 	}
 
 	private waitForModuleLoad(name: string, source: string | number, readModule: () => Promise<{data: Stream, fileSize: number}>,
-		fromTop: boolean, thread: Thread, openUs: number) {
+		fromTop: boolean, thread: Thread, openUs: number, block?: ModuleBlockTarget) {
 		const manager = thread.manager;
 		const canWait = this.canWaitForLoad(thread);
 		const read: {cancelled: boolean, cancelTimer?: () => void} = {cancelled: false};
@@ -222,14 +253,14 @@ export class ModuleMgrForUser {
 			PromiseFast.fromPromise(readModule()).thenFast(({data, fileSize}) => {
 				if (read.cancelled || !manager.running) return;
 				if (!canWait) {
-					resolve(this.loadModuleData(data, fromTop, thread));
+					resolve(this.loadModuleData(data, fromTop, thread, false, block));
 					return;
 				}
 				// The PSP waits for the file and loader work before the new module reaches guest RAM.
 				const readUs = Math.max(100, Math.floor(fileSize / 100));
 				const loadUs = 1000 + Math.floor(fileSize / 34);
 				read.cancelTimer = manager.clock.schedule(openUs + readUs + loadUs,
-					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop, thread, resolve}));
+					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop, thread, resolve, block}));
 				manager.eventOcurred();
 			}, error => {
 				if (!read.cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
@@ -247,6 +278,24 @@ export class ModuleMgrForUser {
 			file.close();
 		}
 		return this.prepareModuleFile(data);
+	}
+
+	private async readModuleBlockFile(path: string) {
+		const file = await this.context.fileManager.openAsync(path, FileOpenFlags.Read | FileOpenFlags.Encrypted, 0o777);
+		try {
+			const permission = await file.entry.ioctl(0x208007, null, null, 0);
+			if ((permission | 0) < 0) throw new VfsError(SceKernelErrors.ERROR_KERNEL_PROHIBIT_LOADMODULE_DEVICE, path);
+			await file.entry.ioctl(0x208081, null, null, 0);
+			const signaturePolicy = await file.entry.ioctl(0x208082, null, null, 0);
+			if ((signaturePolicy | 0) < 0) throw new VfsError(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE, path);
+			const bytes = await file.entry.readAllAsync();
+			if (!bytes.byteLength) throw new VfsError(SceKernelErrors.ERROR_KERNEL_FILE_READ_ERROR, path);
+			const data = Stream.fromArrayBuffer(bytes);
+			if (isWrappedPspExecutable(data)) throw new VfsError(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE, path);
+			return {data, fileSize: data.length};
+		} finally {
+			file.close();
+		}
 	}
 
 	private async readModuleDescriptor(file: HleFile) {
@@ -285,15 +334,22 @@ export class ModuleMgrForUser {
 		return data.available >= 4 && data.clone().readUInt32() === 0x50425000 ? Pbp.fromStream(data).get(PbpNames.PspData) : data;
 	}
 
-	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread, userOnly = false) {
+	private loadModuleData(data: Stream, fromTop: boolean, thread: Thread, userOnly = false, block?: ModuleBlockTarget) {
 		const {memory, memoryManager, moduleManager} = this.context;
 		try {
 			const icache = thread.state.icache;
 			const module = new PspElfLoader(memory, memoryManager, moduleManager, icache.syscallManager);
+			if (block) {
+				const {id, remainder} = module.loadToBlock(data, block.id, fromTop, block.dataPartition);
+				icache.invalidateRange(module.partition.low, module.partition.high);
+				memory.writeInt32(block.output, remainder);
+				return id;
+			}
 			const id = module.load(data, fromTop ? 'high' : 'low', userOnly);
 			icache.invalidateRange(module.partition.low, module.partition.high);
 			return id;
 		} catch (error) {
+			if (error instanceof PspModuleLoadError) return error.code;
 			if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
 			if (error instanceof KernelModuleInUserLoadError) return SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE;
 			return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
@@ -526,5 +582,19 @@ export class ModuleMgrForKernel {
 	@nativeFunction(0xCE0A74A5, 660)
 	@U32 sceKernelLoadModuleForLoadExecVSHDisc(@STRING path: string | null, @U32 _flags: number, @U32 options: number, @THREAD thread: Thread) {
 		return this.loader.loadModule(path, options, thread, thread.isKernelMode);
+	}
+
+	@nativeFunction(0x3E4FEDDC, 200)
+	@nativeFunction(0xEF4B241D, 380)
+	@nativeFunction(0xD0F3018A, 395)
+	@nativeFunction(0x7E6628EB, 420)
+	@nativeFunction(0x31757B4D, 500)
+	@nativeFunction(0x558B2274, 570)
+	@nativeFunction(0x07290699, 600)
+	@nativeFunction(0xAFBC3911, 630)
+	@nativeFunction(0xD4EE2D26, 660)
+	@U32 sceKernelLoadModuleToBlock(@U32 path: number, @I32 blockId: number, @U32 output: number,
+		@U32 _flags: number, @U32 options: number, @THREAD thread: Thread) {
+		return this.loader.loadModuleToBlock(path, blockId, output, options, thread);
 	}
 }

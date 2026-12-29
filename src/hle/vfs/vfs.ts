@@ -229,6 +229,7 @@ export enum FileOpenFlags {
 	NoWait = 0x8000,
 	Unknown2 = 0xf0000, // seen on Wipeout Pure and Infected
 	Unknown3 = 0x2000000, // seen on Puzzle Guzzle, Hammerin' Hero
+	Encrypted = 0x04000000,
 }
 
 export const enum FileMode {

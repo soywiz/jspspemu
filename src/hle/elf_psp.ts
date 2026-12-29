@@ -16,11 +16,11 @@ import {
     ElfProgramHeader,
     ElfSectionHeader,
     ElfSectionHeaderFlags,
-    ElfSectionHeaderType
+    ElfSectionHeaderType, ElfType
 } from "../format/elf";
 import {MipsAssembler} from "../core/cpu/cpu_assembler";
 import {ElfDwarfLoader, ElfSymbol} from "../format/elf_dwarf";
-import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./manager/memory";
+import {memoryBlockAlignment, MemoryManager, MemoryPartition, OutOfMemoryError} from "./manager/memory";
 import {ModuleManager} from "./manager/module";
 import {CpuState, NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
 import {Instruction} from "../core/cpu/cpu_instruction";
@@ -28,6 +28,7 @@ import {ModuleKnownFunctionNamesDatabase} from "./pspmodules_database";
 import {ISymbol, ISymbolLookup} from "../emu/context";
 import {registerStateTypes} from "../global/state_callback";
 import {createUnlinkedImport} from "./unlinked_import";
+import {SceKernelErrors} from "./SceKernelErrors";
 
 const console = logger.named('elf.psp');
 
@@ -82,6 +83,10 @@ export class KernelModuleInUserLoadError extends Error { }
 
 export const enum PspModuleState { Loaded, Starting, Started, Stopping, Stopped, Unloading }
 export type PspModulePlacement = 'root' | 'low' | 'high';
+
+export class PspModuleLoadError extends Error {
+    constructor(readonly code: SceKernelErrors) { super(`PSP module load failed (0x${code.toString(16)})`); }
+}
 const moduleControlStates = [3, 4, 5, 6, 7, 6];
 const kernelModuleDescriptorSize = 228;
 
@@ -154,6 +159,7 @@ export class PspElfLoader implements ISymbolLookup {
     state = PspModuleState.Loaded;
     secondaryId?: number;
     private kernelDescriptor?: MemoryPartition;
+    private externalMemoryBlock?: MemoryPartition;
 
 	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager,
                 private reportUnresolvedImports = true) {
@@ -163,29 +169,76 @@ export class PspElfLoader implements ISymbolLookup {
 		this.elfLoader = ElfLoader.fromStream(stream);
 		this.allocateMemory(placement, userOnly);
 		try {
-			this.writeToMemory();
-			this.relocateFromHeaders();
-			this.readModuleInfo();
-			if (userOnly && (this.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode)) {
-				throw new KernelModuleInUserLoadError('Kernel module in a user module load');
-			}
-			this.readExports();
-			if (this.moduleInfo.pc === 0) this.moduleInfo.pc = this.getLifecycleEntry(true);
-			this.updateModuleImports();
-			this.elfDwarfLoader = new ElfDwarfLoader();
-			this.elfDwarfLoader.parseElfLoader(this.elfLoader);
-			return this.moduleManager.registerGuestModule(this);
+			return this.loadModule(userOnly);
 		} catch (error) {
 			this.release();
 			throw error;
 		}
 	}
 
+    loadToBlock(stream: Stream, blockId: number, fromTop: boolean, dataPartition: number) {
+        const block = this.memoryManager.memoryBlocks.get(blockId);
+        if (!block?.guestAllocation || !block.allocated) throw new PspModuleLoadError(SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID);
+        this.elfLoader = ElfLoader.fromStream(stream);
+        if (this.elfLoader.header.type !== ElfType.Prx) throw new PspModuleLoadError(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE);
+        const {lowest, highest} = this.loadRegion();
+        const extent = highest - lowest;
+        const retainedSize = MathUtils.nextAligned(extent, memoryBlockAlignment);
+        if (Math.max(retainedSize, stream.length) > block.size) throw new PspModuleLoadError(SceKernelErrors.ERROR_ERROR);
+
+        const loadAddress = fromTop ? block.high - MathUtils.nextAligned(extent, 64) : block.low;
+        const low = fromTop ? block.high - retainedSize : block.low;
+        this.baseAddress = loadAddress - lowest;
+        this.externalMemoryBlock = block;
+        this.partition = new MemoryPartition('Elf', low, low + retainedSize, true, block);
+        const previous = this.memory.readArrayBuffer(low, retainedSize);
+        try {
+            const id = this.loadModule(false, dataPartition);
+            const remainder = this.memoryManager.separateMemoryBlock(blockId, fromTop, extent);
+            return {id, remainder};
+        } catch (error) {
+            try {
+                const id = this.moduleManager.getGuestModuleIds().find(id => this.moduleManager.getGuestModule(id) === this);
+                if (id !== undefined) this.moduleManager.unregisterGuestModule(id);
+                this.release();
+            } finally {
+                this.memory.writeBytes(low, previous);
+            }
+            throw error;
+        }
+    }
+
+    private loadModule(userOnly: boolean, dataPartition = 0) {
+        this.writeToMemory();
+        this.relocateFromHeaders();
+        this.readModuleInfo();
+        const kernel = !!(this.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode);
+        if (userOnly && kernel) throw new KernelModuleInUserLoadError('Kernel module in a user module load');
+        if (this.externalMemoryBlock) {
+            const kernelPartition = this.memoryManager.kernelPartition;
+            const data = this.memoryManager.memoryPartitionsUid[dataPartition];
+            if (kernel !== (this.externalMemoryBlock.parent === kernelPartition) ||
+                (dataPartition && (!data || kernel !== (data === kernelPartition)))) {
+                throw new PspModuleLoadError(SceKernelErrors.ERROR_KERNEL_PARTITION_MISMATCH);
+            }
+            const entry = this.moduleInfo.pc;
+            if (entry && entry !== 0xffffffff && ((entry & 3) || !this.containsRange(entry, 4))) {
+                throw new PspModuleLoadError(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE);
+            }
+        }
+        this.readExports();
+        if (this.moduleInfo.pc === 0) this.moduleInfo.pc = this.getLifecycleEntry(true);
+        this.updateModuleImports();
+        this.elfDwarfLoader = new ElfDwarfLoader();
+        this.elfDwarfLoader.parseElfLoader(this.elfLoader);
+        return this.moduleManager.registerGuestModule(this);
+    }
+
     release() {
         for (const id of this.importSyscalls) this.syscallManager.unregister(id);
         this.importSyscalls.length = 0;
         this.releaseKernelDescriptor();
-        this.partition.deallocate();
+        if (!this.externalMemoryBlock) this.partition.deallocate();
     }
 
     get kernelDescriptorAddress() { return this.kernelDescriptor?.low ?? 0; }
@@ -202,10 +255,11 @@ export class PspElfLoader implements ISymbolLookup {
         const info = this.moduleInfo;
         const layout = Stream.fromSize(kernelModuleDescriptorSize);
         layout.sliceFrom(4).writeUInt16(info.moduleAtributes).writeUInt16(info.moduleVersion).writeStringz(info.name.slice(0, 27));
-        const partitionId = this.partition.root === this.memoryManager.kernelPartition ? 1 : 2;
+        const block = this.externalMemoryBlock ?? this.partition;
+        const partitionId = block.guestAllocation?.partition ?? (block.root === this.memoryManager.kernelPartition ? 1 : 2);
         layout.sliceFrom(36).writeUInt16(this.kernelStatus).writeUInt16(0)
             .writeUInt32(this.secondaryId ?? 0).writeUInt32(id).writeUInt32(0)
-            .writeUInt32(this.memoryManager.getMemoryBlockId(this.partition) ?? 0)
+            .writeUInt32(this.memoryManager.getMemoryBlockId(block) ?? 0)
             .writeUInt32(partitionId).writeUInt32(partitionId)
             .writeUInt32(info.exportsStart).writeUInt32(info.exportsEnd - info.exportsStart)
             .writeUInt32(info.importsStart).writeUInt32(info.importsEnd - info.importsStart)
@@ -248,10 +302,12 @@ export class PspElfLoader implements ISymbolLookup {
 
     private get kernelStatus() {
         const user = (this.moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) === 0;
-        return moduleControlStates[this.state] | (user ? 0x100 : 0);
+        return moduleControlStates[this.state] | (user ? 0x100 : 0) | (this.externalMemoryBlock ? 0x1000 : 0);
     }
 
     clearUnloadedMemory() {
+        const block = this.externalMemoryBlock;
+        if (block && (!block.allocated || block.low > this.partition.low || block.high < this.partition.high)) return;
         const address = this.textAddress;
         const textSize = this.textSize;
         const dataSize = this.dataSize + this.bssSize;
@@ -443,7 +499,7 @@ export class PspElfLoader implements ISymbolLookup {
         };
     }
 
-	private allocateMemory(placement: PspModulePlacement, userOnly: boolean) {
+    private loadRegion() {
         let lowest = 0xFFFFFFFF;
         let highest = 0;
         this.elfLoader.sectionHeaders.filter(section => ((section.flags & ElfSectionHeaderFlags.Allocate) != 0)).forEach(section => {
@@ -457,12 +513,17 @@ export class PspElfLoader implements ISymbolLookup {
 			highest = Math.max(highest, program.virtualAddress + program.memorySize);
 		});
 
+        if (highest <= lowest) throw new Error('Empty PSP load region');
+        return {lowest, highest, segments};
+    }
+
+	private allocateMemory(placement: PspModulePlacement, userOnly: boolean) {
+        const {lowest, highest, segments} = this.loadRegion();
         // The first load segment marks kernel PRXs in the high bit of p_paddr.
         // The remaining bits still locate the module information in the file.
         const kernel = placement !== 'root' && !!(segments[0]?.psysicalAddress & 0x80000000);
         if (kernel && userOnly) throw new KernelModuleInUserLoadError('Kernel load segment in a user module load');
         const memory = kernel ? this.memoryManager.kernelPartition : this.memoryManager.userPartition;
-        if (highest <= lowest) throw new Error('Empty PSP load region');
         if (!this.elfLoader.needsRelocation) {
             this.partition = memory.allocateSet(highest - lowest, lowest, 'Elf');
             return;
@@ -627,6 +688,9 @@ export class PspElfLoader implements ISymbolLookup {
 
 			// Address of data to relocate
             const RelocatedPointerAddress = (baseAddress + reloc.pointerAddress + pointerBaseOffset);
+            if (this.externalMemoryBlock && (!this.containsRange(RelocatedPointerAddress, 4) || (RelocatedPointerAddress & 3))) {
+                throw new Error('PSP relocation points outside the supplied memory block');
+            }
 
 			// Value of data to relocate
             const instruction = instructionReader.read(RelocatedPointerAddress);
