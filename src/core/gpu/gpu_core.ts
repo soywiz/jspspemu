@@ -918,12 +918,11 @@ export class PspGpuList {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
 			} else if (joinStrip) {
 				for (let i = 0; i < vertex2Count; i += 3) {
-					drawBuffer.joinTriangleStrip(reverse);
-					drawBuffer.addVerticesIndices(3);
+					drawBuffer.addVerticesIndices(3, reverse);
 				}
 			} else {
-				if (drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0) drawBuffer.joinTriangleStrip(reverse);
-				drawBuffer.addVerticesIndices(vertex2Count);
+				drawBuffer.addVerticesIndices(vertex2Count,
+					drawType === PrimDrawType.BATCH_DRAW_DEGENERATE && batchPrimCount > 0 ? reverse : undefined);
 			}
 			totalVertexCount += vertex2Count;
 			current4++;

@@ -851,9 +851,25 @@ export class OptimizedDrawBuffer {
 		}
 	}
 
-	addVerticesIndices(vertexCount:number) {
-		this.reserveIndices(vertexCount);
-		for (let n = 0; n < vertexCount; n++) this.indices[this.indexOffset++] = this.vertexIndex++;
+	addVerticesIndices(vertexCount: number, stripReverse?: boolean) {
+        let index = this.indexOffset;
+        let vertex = this.vertexIndex;
+        const count = index - this.batchIndexOffset;
+        const connectors = stripReverse !== undefined && count > 0
+            ? 2 + Number((count & 1) !== Number(stripReverse)) : 0;
+        this.reserveIndices(vertexCount + connectors);
+        const indices = this.indices;
+        if (connectors) {
+            indices[index++] = vertex - 1;
+            indices[index++] = vertex;
+            // An odd start flips winding without changing the last vertex of
+            // each triangle. Use it when the guest switched front faces.
+            if (connectors === 3) indices[index++] = vertex;
+        }
+        const end = vertex + vertexCount;
+        for (; vertex < end; vertex++) indices[index++] = vertex;
+        this.indexOffset = index;
+        this.vertexIndex = vertex;
 	}
 
 	addTriangleFanIndices(vertexCount: number) {
@@ -868,6 +884,7 @@ export class OptimizedDrawBuffer {
 	}
 
     repeatNextIndex() {
+        this.reserveIndices(1);
         this.indices[this.indexOffset++] = this.vertexIndex;
     }
 
@@ -1034,14 +1051,7 @@ export class OptimizedDrawBuffer {
     }
 
     joinTriangleStrip(reverse = false) {
-        const count = this.indexOffset - this.batchIndexOffset;
-        if (!count) return;
-        this.reserveIndices(3);
-        this.indices[this.indexOffset++] = this.vertexIndex - 1;
-        this.indices[this.indexOffset++] = this.vertexIndex;
-        // An odd start flips winding without changing the last vertex of
-        // each triangle. Use it when the guest switched front faces.
-        if ((count & 1) !== Number(reverse)) this.repeatNextIndex();
+        this.addVerticesIndices(0, reverse);
     }
 }
 

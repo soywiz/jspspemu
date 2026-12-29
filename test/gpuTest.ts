@@ -7552,6 +7552,15 @@ describe('gpu', () => {
         assert.equal(batch.mipBiases.join(), '-128,0,127');
     });
 
+    it('retains the extra strip index at the exact end of the index buffer', () => {
+        const draw = new OptimizedDrawBuffer();
+        draw.indices = new Uint32Array(2);
+        draw.addVerticesIndices(2);
+        draw.repeatNextIndex();
+        draw.addVerticesIndices(3);
+        assert.equal(draw.getIndices().join(), '0,1,2,2,3,4');
+    });
+
     it('joins complete mesh triangles to long strips without changing GE winding or continuation', () => {
         const run = (fastMeshBatching: boolean, stripCount = 19, triangleCount = 6, through = false) => {
             const memory = new TestMemory(0x11000);
