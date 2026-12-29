@@ -1629,12 +1629,65 @@ describe('shared worker CPU blocks', () => {
             [123, 321, 456, 123, 456, 123, 0, 456].join());
     });
 
+    it('keeps clean VRAM word loads in Wasm and observes live GE ownership', async () => {
+        const words = [
+            0xac820000, // sw v0, 0(a0)
+            0x8c880000, // lw t0, 0(a0)
+            0xc4810004, // lwc1 f1, 4(a0)
+            0x8c890008, // lw t1, 8(a0)
+            0x8caa0000, // lw t2, 0(a1)
+            0x03e00008, // jr ra
+            0x8c8b0000, // lw t3, 0(a0)
+        ];
+        const {state, memory} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const start = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const alias = (start | 0x40000000) + 1;
+        const pages = workerVramPages(memory)!;
+        const load = memory.lw.bind(memory), owned: number[] = [], bus: number[] = [];
+        memory.sw(start + 4, 0xffc00012);
+        memory.sw(start + 8, 456);
+        memory.takeCpuVramWriteRanges();
+        const backing = memory.physicalViewRange(start, 4);
+        memory.setVramAccessHandler((address, size, writing) => {
+            assert.equal(writing, false);
+            assert.equal(size, 4);
+            owned.push(address);
+            new DataView(backing.buffer, backing.start, 4).setUint32(0, 789, true);
+        }, pages);
+        memory.lw = address => { bus.push(address); return load(address); };
+        const device = 0x10000000;
+        memory.wordMmio = {
+            readWord: address => {
+                assert.equal(address, device);
+                assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start, end: start + 4}]));
+                Atomics.store(pages, 1, 1);
+                return 42;
+            },
+            writeWord: () => false,
+        };
+        state.setPC(entry);
+        state.setGPR(2, 123);
+        state.setGPR(4, alias);
+        state.setGPR(5, device);
+        assert.equal(blocks.execute(state, words.length), true);
+        assert.equal(state.PC, state.RA);
+        assert.equal(bus.join(), [device, alias].join());
+        assert.equal(owned.join(), String(start));
+        assert.equal([8, 9, 10, 11].map(register => state.getGPR(register)).join(), [123, 456, 42, 789].join());
+        assert.equal(state.fpr_i[1] >>> 0, 0xffc00012);
+    });
+
     it('keeps grouped VRAM stores direct until the GE takes ownership', async () => {
         const {state, memory} = setup([
             0xac820000, // sw r2, 0(r4)
             0xe4800004, // swc1 f0, 4(r4)
             0xac830008, // sw r3, 8(r4)
-            0x8c85000c, // lw r5, 12(r4)
+            0x8cc5000c, // lw r5, 12(r6), through the mirrored VRAM bank
             0xac850010, // sw r5, 16(r4)
             0x03e00008, // jr ra
             0,          // nop
@@ -1656,8 +1709,9 @@ describe('shared worker CPU blocks', () => {
             assert.ok(writing);
             owned.push(address);
         }, pages);
+        const mirror = alias + 2 * Memory.EDRAM_SIZE;
         memory.lw = address => {
-            assert.equal(address, alias + 12);
+            assert.equal(address, mirror + 12);
             assert.equal(JSON.stringify(memory.takeCpuVramWriteRanges()), JSON.stringify([{start, end: start + 12}]));
             const value = load(address);
             Atomics.store(pages, 1, 1);
@@ -1670,6 +1724,7 @@ describe('shared worker CPU blocks', () => {
         memory.takeCpuVramWriteRanges();
         state.setPC(entry);
         state.setGPR(4, alias);
+        state.setGPR(6, mirror);
         state.setGPR(2, 123);
         state.setGPR(3, 456);
         state.fpr_i[0] = 0xffc00012;

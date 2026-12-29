@@ -373,7 +373,7 @@ export abstract class Memory {
         this.#beforeVramAccess = handler;
     }
 
-    canStoreVramWithPages(pages: Int32Array) {
+    canAccessVramWithPages(pages: Int32Array) {
         const active = this.#pendingGePages;
         return active?.buffer === pages.buffer && active.byteOffset === pages.byteOffset && !this.pendingVramWrites.size;
     }
