@@ -434,7 +434,4 @@ export const unimplementedHle = [
         [0x5328B431, "sctrlHENGetMinorVersion"],
         [0xB47C9D77, "sctrlSEGetVersion"],
     ]],
-    ["UtilsForUser", [
-        [0x4FD31C9D, "sceKernelIcacheProbe"],
-    ]],
 ] as const;

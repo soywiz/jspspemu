@@ -386,7 +386,7 @@ export class SystemCtrlForKernel {
 
     @nativeFunction(0x17691875, 150)
     @I32 sctrlFlushCache(@CPUSTATE state: CpuState) {
-        state.icache.invalidateAll();
+        state.icache.invalidateGuestAll();
         state.memory.maintainDataCache(DataCacheOperation.WritebackInvalidate);
         state.memory.invalidateDataAll.dispatch();
         return 0;

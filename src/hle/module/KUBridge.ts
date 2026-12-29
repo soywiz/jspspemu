@@ -27,7 +27,7 @@ export class KUBridge {
 
     @nativeFunction(0x219DE4D2, 150)
     @I32 kuKernelIcacheInvalidateAll(@CPUSTATE state: CpuState) {
-        state.icache.invalidateAll();
+        state.icache.invalidateGuestAll();
         return 0;
     }
 

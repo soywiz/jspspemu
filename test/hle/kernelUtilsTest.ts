@@ -1,6 +1,7 @@
 import {deflateRawSync, gzipSync} from 'node:zlib';
 import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {create as createMemory, Memory} from '../../src/core/memory';
 import {kirkCmac} from '../../src/core/kirk/kirk';
 import {EmulatorContext} from '../../src/emu/context';
@@ -8,6 +9,105 @@ import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
+
+describe('PSP instruction cache probe', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports runtime instruction fetches on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            let observedCompilation = false;
+            if (backend === 'wasm') emulator.cpuConfig.compileWasmRegions = (settings, regions) => {
+                observedCompilation ||= settings.observesFetches === true;
+                return new WasmRegionCompiler(settings).compile(regions);
+            };
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                const thread = emulator.context.threadManager.create('Cache probe', 0, 0x20, 0x2000);
+                emulator.context.threadManager.current = thread;
+                const {call, memory, state} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const probe = (address: number, library = 'UtilsForUser') => call(library, 0x4FD31C9D, address);
+                const first = 0x08850440, second = first + 0x2000, third = second + 0x2000;
+                const prefetch = 0x08900000, lock = prefetch + 0x40, invalidate = lock + 0x40, indirectCall = invalidate + 0x40;
+                const write = (address: number, words: number[]) => words.forEach((word, i) => memory.sw(address + i * 4, word));
+                for (const address of [first, second, third]) {
+                    // Enter the next cache line before returning the fixture's result.
+                    write(address, [...Array<number>(16).fill(0), 0x2402002a, 0x03e00008, 0]);
+                }
+                write(prefetch, [0xbc8a0000, 0x03e00008, 0]);
+                write(lock, [0xbc8b0000, 0x03e00008, 0]);
+                write(invalidate, [0xbc880000, 0x03e00008, 0]);
+                write(indirectCall, [0x03e08021, 0x0080f809, 0, 0x02000008, 0]); // Save RA, call A0, return via S0.
+                const execute = (entry: number, address = 0) => {
+                    thread.manager.clock.runDue();
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setPC(entry);
+                    state.setGPR(4, address);
+                    CpuExecutor.executeAtPC(state);
+                };
+
+                assert.equal(probe(first), 0);
+                state.icache.functionGenerator.getFunctionInfo(first, 0);
+                let ranCompiledFirst = false;
+                if (backend === 'wasm') {
+                    const blocks = state.icache.prepareWasmBlocks()!;
+                    for (const address of [first, second, third, prefetch, lock, invalidate, indirectCall]) {
+                        state.icache.prepareWasmRegion(address, blocks);
+                    }
+                    await blocks.flush();
+                    const executeBlock = blocks.execute.bind(blocks);
+                    blocks.execute = (state, budget) => {
+                        const pc = state.PC;
+                        const executed = executeBlock(state, budget);
+                        if (pc === first && executed) ranCompiledFirst = true;
+                        return executed;
+                    };
+                }
+                assert.equal(probe(first), 0);
+                execute(first | 0x40000000);
+                assert.equal(state.V0, 42);
+                assert.equal(probe(first), 0);
+                execute(indirectCall, first | 0x40000000);
+                assert.equal(state.V0, 42);
+                assert.equal(probe(first), 0);
+                execute(first);
+                assert.equal(state.V0, 42);
+                if (backend === 'wasm') {
+                    assert.ok(observedCompilation);
+                    assert.ok(ranCompiledFirst);
+                }
+                assert.equal(probe(first + 63), 1);
+                assert.equal(probe(first + 64), 1);
+                execute(second);
+                assert.equal(probe(first | 0x80000000, 'UtilsForKernel'), 1);
+                assert.equal(probe(second + 64), 1);
+                execute(third);
+                assert.equal(probe(first), 0);
+                assert.equal(probe(second), 1);
+                assert.equal(probe(third), 1);
+
+                assert.equal(call('UtilsForKernel', 0x920F104A), 0);
+                assert.equal(probe(third), 0);
+                execute(lock, first);
+                assert.equal(probe(first), 1);
+                assert.equal(probe(first + 64), 0);
+                execute(prefetch, second);
+                execute(prefetch, third);
+                assert.equal(probe(first), 1);
+                assert.equal(probe(second), 0);
+                assert.equal(probe(third), 1);
+                execute(invalidate, first + 63);
+                assert.equal(probe(first), 0);
+                assert.equal(probe(third), 1);
+                assert.equal(call('UtilsForUser', 0xC2DF770E, third + 63, 2), 0);
+                assert.equal(probe(third), 0);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+});
 
 describe('PSP kernel utility exports', () => {
     for (const interpreted of [false, true]) {

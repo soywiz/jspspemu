@@ -19,7 +19,7 @@ const switchCode = DecodingTable.createSwitch(Instructions.instance.instructionT
 // noinspection UnnecessaryLocalVariableJS
 export const interpretCpuInstruction: (s: CpuState) => void = (0, eval)(`(function switchFunction(state) {
     "use strict";
-    const value = state.memory.fetchInstruction(state.PC)
+    const value = state.fetchCpuInstruction(state.PC)
     state.IDATA = value
     ${switchCode}
 })`)

@@ -16,7 +16,7 @@ export class LoadCoreForKernel {
 
 	@nativeFunction(0xD8779AC6, 150)
 	@VOID sceKernelIcacheClearAll() {
-		this.context.currentInstructionCache.invalidateAll();
+		this.context.currentInstructionCache.invalidateGuestAll();
 	}
 
 	@nativeFunction(0xCCE4A157, 150)

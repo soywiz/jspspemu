@@ -114,6 +114,7 @@ class VfpuPrefixBase {
 
 export interface IEmulatorContext {
     interruptManager?: {enabled: boolean; interruptSequence?: number};
+    memory?: Memory;
     reportUnlinkedImport?(name: string): void;
 }
 
@@ -123,6 +124,7 @@ export class NativeFunction {
 	firmwareVersion: number = 0;
     declare preferGuestExport?: boolean;
     declare unimplemented?: boolean;
+    declare observesInstructionCache?: boolean;
     // @ts-ignore
     call: (context: IEmulatorContext, state: CpuState, native?: NativeFunction) => void;
     // @ts-ignore
@@ -141,6 +143,7 @@ export class SyscallManager {
     }
 
     registerWithId(id: number, nativeFunction: NativeFunction) {
+        if (nativeFunction.observesInstructionCache) this.context.memory?.instructionCacheTags?.observe();
         this.calls[id] = nativeFunction;
         return id;
     }
@@ -1346,14 +1349,35 @@ export class CpuState extends Instruction {
 
 	cache(rs: number, type: number, offset: number) {
 		const address = (rs + offset) | 0;
+		const tags = this.memory.instructionCacheTags;
 		switch (type) {
-			case 0x08: this.icache.invalidateLine(address); break;
+			case 0x04: {
+				const line = tags?.invalidateIndex(address);
+				if (line) this.icache.invalidateLine(line);
+				break;
+			}
+			case 0x06: tags?.unlockIndex(address); break;
+			case 0x08: tags?.invalidateLine(address & Memory.MASK); this.icache.invalidateLine(address); break;
+			case 0x0a: case 0x0b:
+				if (this.memory.isValidAddress(address)) tags?.fill(address & Memory.MASK, type === 0x0b);
+				break;
 			case 0x19: this.memory.maintainDataCacheLine(DataCacheOperation.Invalidate, address); break;
 			case 0x1a: this.memory.maintainDataCacheLine(DataCacheOperation.Writeback, address); break;
 			case 0x1b: this.memory.maintainDataCacheLine(DataCacheOperation.WritebackInvalidate, address); break;
 			case 0x1e: this.memory.fillDataCacheLine(address); break;
 		}
 	}
+
+    observeInstructionFetch(address: number) {
+        if (!(address & 0x40000000) && this.memory.isValidAddress(address)) {
+            this.memory.instructionCacheTags?.fill(address & Memory.MASK);
+        }
+    }
+
+    fetchCpuInstruction(address: number) {
+        if (this.memory.instructionCacheTags?.observed) this.observeInstructionFetch(address);
+        return this.memory.fetchInstruction(address);
+    }
 
     private syscallContinuation?: () => void;
 
@@ -1363,10 +1387,14 @@ export class CpuState extends Instruction {
         return this.throwEndCycles(true);
     }
 
-    static createSyscallStub(register: number, syscallId: number): ICpuFunction {
+    static createSyscallStub(register: number, syscallId: number, fetchPc?: number): ICpuFunction {
         return state => {
             state.checkCompiledCycles(state.kernelClock, 0,
                 !state.insideInterrupt && state.executionDeadline !== Infinity, 0);
+            if (fetchPc !== undefined) {
+                state.observeInstructionFetch(fetchPc);
+                state.observeInstructionFetch(fetchPc + 4);
+            }
             state.PC = (register ? state.gpr[register] : 0) & ~3;
             state.jumpCall = null;
             state.syscall(syscallId);
@@ -1424,6 +1452,7 @@ export class CpuState extends Instruction {
             this.syscallContinuation = undefined;
             continuation?.();
         }
+		this.icache.syncFetchObservation();
 		this.checkCyclesSyscall(id);
 	}
 
@@ -2875,7 +2904,7 @@ export class CpuState extends Instruction {
         this.jumpCall = null;
         let cycles = 0;
         do {
-            this.IDATA = this.memory.fetchInstruction(this.PC);
+            this.IDATA = this.fetchCpuInstruction(this.PC);
             const name = 'int_' + Instructions.instance.decodeForExecution(this.IDATA).name;
             const execute = (this as unknown as Record<string, (() => void) | undefined>)[name];
             if (execute) execute.call(this);
@@ -3033,6 +3062,7 @@ export class InstructionCache {
     private wasmLoops = new Map<number, WasmLoop>();
     blocks?: WasmBlockCache;
     private blockModeUsesBus?: boolean;
+    observesFetches = false;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, private config?: CpuConfig) {
 		this.functionGenerator = new FunctionGenerator(memory, syscallManager, this);
@@ -3045,6 +3075,20 @@ export class InstructionCache {
         this.compiledRegions.clear();
         this.pendingWasmCalls.clear();
         for (const pc in this.cache) this.cache[pc].invalidate();
+    }
+
+    invalidateGuestAll() {
+        this.memory.instructionCacheTags?.invalidateAll();
+        this.invalidateAll();
+    }
+
+    syncFetchObservation() {
+        const observes = this.memory.instructionCacheTags?.observed ?? false;
+        if (this.observesFetches === observes) return;
+        this.observesFetches = observes;
+        this.invalidateAll();
+        this.blocks = undefined;
+        this.blockModeUsesBus = undefined;
     }
 
     invalidateLine(address: number) {
@@ -3089,6 +3133,7 @@ export class InstructionCache {
     }
 
     invalidateGuestRange(address: number, size: number) {
+        this.memory.instructionCacheTags?.invalidateRange(address & Memory.MASK, size);
         this.invalidateRange(address, address + size);
         // Games can replace a much larger overlay and only flush the first
         // 16 KiB. Compiled blocks survive beyond the PSP I-cache capacity.
@@ -3117,7 +3162,7 @@ export class InstructionCache {
     }
 
     getWasmLoop(address: number, info: FunctionInfo) {
-        if (this.config?.backend !== 'wasm' || this.blocks || typeof WebAssembly === 'undefined') return undefined;
+        if (this.config?.backend !== 'wasm' || this.blocks || this.observesFetches || typeof WebAssembly === 'undefined') return undefined;
         const cached = this.wasmLoops.get(address);
         if (cached) {
             if (cached.end - 4 > info.max) return undefined;
@@ -3147,10 +3192,10 @@ export class InstructionCache {
         const onIdle = (blocks: WasmBlockCache) => this.prepareWasmCalls(blocks);
         try {
             if (ram) {
-                this.blocks = new WasmBlockCache(memory, ram, explicitWasm, config.compileWasmRegions, onIdle);
+                this.blocks = new WasmBlockCache(memory, ram, explicitWasm, config.compileWasmRegions, onIdle, undefined, this.observesFetches);
             } else if (usesBus && typeof SharedArrayBuffer !== 'undefined' &&
                 memory.physicalViewRange(Memory.MAIN_OFFSET, 0).buffer instanceof SharedArrayBuffer) {
-                this.blocks = WasmBlockCache.createWithWorkerBus(memory, config.compileWasmRegions, onIdle);
+                this.blocks = WasmBlockCache.createWithWorkerBus(memory, config.compileWasmRegions, onIdle, this.observesFetches);
             }
         } catch {
             config.compilation.wasmFailures++;
@@ -3455,7 +3500,8 @@ export class FunctionGenerator {
             const syscallId = instructions[1].instruction.vsyscall;
             const register = instructions[0].instruction.rs;
             const args = DEBUG_FUNCGEN && {register, syscallId, name: this.syscallManager.getName(syscallId)};
-            return new FunctionCode(CpuState.createSyscallStub(register, syscallId), args);
+            const fetchPc = this.instructionCache.observesFetches ? info.start : undefined;
+            return new FunctionCode(CpuState.createSyscallStub(register, syscallId, fetchPc), args);
         }
 
         const args: any = {};
@@ -3486,6 +3532,8 @@ export class FunctionGenerator {
         let loops: WasmLoop[] | undefined;
 
 		let cycles = 0;
+        const observesFetches = this.instructionCache.observesFetches;
+        const observeFetch = (pc: number) => ast.raw(`state.observeInstructionFetch(${pc});`);
 
 		function createCycles(PC: number, afterCheck = 0) {
 			const out = ast.raw(`${state_PC} = ${addressToHex(PC)}; state.checkCompiledCycles(clock, ${cycles}, countHostCycles, ${afterCheck});`);
@@ -3530,10 +3578,12 @@ export class FunctionGenerator {
 
             if (type === reservedInstruction || type.name === 'eret' || type.name === 'break') {
                 func.add(createCycles(PC, 1));
+                if (observesFetches) func.add(observeFetch(PC));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
 				if (di.accessesCpuCounter && !labels[PC]) func.add(createCycles(PC));
 				if (type.name !== 'syscall') cycles++;
+                if (observesFetches) func.add(observeFetch(PC));
 				func.add(ins);
 			} else {
                 const di2 = instructions[(PC - info.start) / 4 + 1];
@@ -3545,9 +3595,12 @@ export class FunctionGenerator {
                     PC += 4;
                     continue;
                 }
+                if (observesFetches) func.add(observeFetch(PC));
                 delayedSlotInstruction = di2.type === reservedInstruction ? this.generateReservedInstruction(di2, true) : di2.type.name === 'break'
                     ? new PspInstructionStm(di2, ast.raw(`return state.${CpuStateFields.break}(${di2.PC}, true);`))
                     : this.generatePspInstruction(di2);
+                if (observesFetches) delayedSlotInstruction = new PspInstructionStm(di2,
+                    ast.stms([observeFetch(di2.PC), delayedSlotInstruction.code]));
                 let isLikely = di.type.isLikely;
                 const delay = di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction;
                 const delayedCode = timedSlot ? ast.stms([delay, ast.raw('clock?.advance(1);')]) : ast.stm(delay);
@@ -3590,6 +3643,9 @@ export class FunctionGenerator {
 					func.add(ins);
 					func.add(delayedCode);
 					func.add(ast.raw('if (BRANCHFLAG) {'));
+                    if (observesFetches && type.isRegister) {
+                        func.add(ast.raw(`if (BRANCHPC & 0x40000000) { ${state_PC} = BRANCHPC; ${state_jumpCall} = null; return; }`));
+                    }
 					func.add(ast.raw(`${state_PC} = ${type.isRegister ? `BRANCHPC & ${Memory.MASK}` : targetAddressHex};`));
 					func.add(ast.raw(`expectedRA = ${nextAddressHex};`));
 					func.add(ast.raw(`if (args.${cacheaddrName} != ${state_PC}) args.${cachefuncName} = state.${CpuStateFields.getFunction}(args.${cacheaddrName} = ${state_PC});`));
@@ -3671,6 +3727,7 @@ export interface CreateOptions {
 	disableInsideInterrupt?: boolean;
     preferGuestExport?: boolean;
     unimplemented?: boolean;
+    observesInstructionCache?: boolean;
 	doNotWait?: boolean
 }
 
@@ -3815,6 +3872,7 @@ export function createNativeFunction(
     nativeFunction.firmwareVersion = firmwareVersion;
     if (options.preferGuestExport) nativeFunction.preferGuestExport = true;
     if (options.unimplemented) nativeFunction.unimplemented = true;
+    if (options.observesInstructionCache) nativeFunction.observesInstructionCache = true;
 	
 	if (DEBUG_FUNCGEN) {
 		console.log(code);

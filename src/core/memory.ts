@@ -4,6 +4,7 @@ import {IType, Pointer} from "../global/struct";
 import {Stream} from "../global/stream";
 import {MathUtils} from "../global/math";
 import {CpuDataCache, DataCacheOperation} from './cpu_data_cache';
+import {CpuInstructionCache, instructionCacheTagsOffset} from './cpu_instruction_cache';
 
 function saveAs(data: Blob, fileName: string): void {
     const a = document.createElement("a");
@@ -162,6 +163,7 @@ export abstract class Memory {
     protected directRamEnd = 0;
     get coherentRam() { return this.directRamEnd !== 0; }
     get wasmLayout() { return wasmLayouts.get(this); }
+    get instructionCacheTags(): CpuInstructionCache | undefined { return undefined; }
     wordMmio?: WordMmio;
     enableWasmMemory(_preserve = true) { }
     setDataCacheEnabled(_enabled: boolean) { }
@@ -1026,7 +1028,9 @@ class FastMemory extends Memory {
 	private u32!: Uint32Array;
 	private f32!: Float32Array;
     private dataCache!: CpuDataCache;
+    #instructionCacheTags!: CpuInstructionCache;
     #triedWasmMemory = false;
+    get instructionCacheTags() { return this.#instructionCacheTags; }
 
 	get mainRamSize() { return Math.max(0, this.size - Memory.MAIN_OFFSET - 4); }
 
@@ -1046,6 +1050,7 @@ class FastMemory extends Memory {
         this.u32 = new Uint32Array(buffer, 0, size / 4);
         this.f32 = new Float32Array(buffer, 0, size / 4);
         this.dataCache = new CpuDataCache(this.u8, guestMemoryBase);
+        this.#instructionCacheTags = new CpuInstructionCache(buffer, instructionCacheTagsOffset);
     }
 
     enableWasmMemory(preserve = true) {

@@ -59,9 +59,16 @@ export class UtilsForUser {
 
 	@nativeFunction(0x920F104A, 150)
 	@I32 sceKernelIcacheInvalidateAll() {
-		this.context.currentInstructionCache.invalidateAll();
+		this.context.currentInstructionCache.invalidateGuestAll();
 		return 0;
 	}
+
+    @nativeFunction(0x4FD31C9D, 150, {observesInstructionCache: true})
+    @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
+        const tags = state.memory.instructionCacheTags;
+        tags?.observe();
+        return Number(tags?.hasLine(address & Memory.MASK) ?? false);
+    }
 
 	@nativeFunction(0x91E4F6A7, 150)
 	@U32 sceKernelLibcClock(@CPUSTATE state: CpuState) {

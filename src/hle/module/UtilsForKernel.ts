@@ -30,8 +30,13 @@ export class UtilsForKernel {
 
     @nativeFunction(0x920F104A, 150)
     @I32 sceKernelIcacheInvalidateAll(@CPUSTATE state: CpuState) {
-        state.icache.invalidateAll();
+        state.icache.invalidateGuestAll();
         return 0;
+    }
+
+    @nativeFunction(0x4FD31C9D, 150, {observesInstructionCache: true})
+    @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
+        return this.user.sceKernelIcacheProbe(address, state);
     }
 
     @nativeFunction(0x3EE30821, 150)

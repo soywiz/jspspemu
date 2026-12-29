@@ -9,6 +9,7 @@ export class CpuExecutor {
         const previousDeadline = state.executionDeadline;
         state.executionDeadline = deadline;
         state.startThreadStep();
+        state.icache.syncFetchObservation();
         //const expectedRA = this.RA;
         //while (this.PC != this.RA) {
         try {
@@ -45,6 +46,14 @@ export class CpuExecutor {
         }
     }
 
+    private static interpretUncached(state: CpuState) {
+        state.syncSequentialPC();
+        do {
+            interpretCpuInstruction(state);
+            state.checkCycles(1);
+        } while ((state.PC & 0x40000000) || state.inBranchDelaySlot);
+    }
+
     private static handleReturn(state: CpuState) {
         switch (state.PC) {
             case CpuSpecialAddresses.EXIT_INTERRUPT: state.throwInterruptBreakException();
@@ -68,11 +77,13 @@ export class CpuExecutor {
         state.jumpCall = null;
         state.syncSequentialPC();
         while (remaining-- > 0) {
-            if (blocks?.execute(state, clock)) continue;
+            const activeBlocks = blocks === state.icache.blocks ? blocks : undefined;
+            if (activeBlocks?.execute(state, clock)) continue;
             if (CpuExecutor.handleReturn(state)) continue;
             const start = state.PC & Memory.MASK;
             if (!start) throw new ProgramExitException('Trying to execute 0x00000000');
-            const end = blocks && state.canRunWasmBlocks ? state.icache.prepareWasmRegion(start, blocks) : start + 4;
+            const end = activeBlocks && state.canRunWasmBlocks && !(state.icache.observesFetches && (state.PC & 0x40000000))
+                ? state.icache.prepareWasmRegion(start, activeBlocks) : start + 4;
             // Interpret the uncovered part of a region while its Wasm blocks
             // compile. Each instruction still fetches the current guest word.
             do {
@@ -85,6 +96,10 @@ export class CpuExecutor {
     private static dispatch(state: CpuState) {
         const clock = state.kernelClock;
         while (true) {
+            if (state.icache.observesFetches && (state.PC & 0x40000000)) {
+                CpuExecutor.interpretUncached(state);
+                continue;
+            }
             if (clock && state.icache.blocks?.execute(state, clock)) continue;
             const linked = state.jumpCall;
             const next = linked?.PC === state.PC ? linked : state.getFunction(state.PC);
@@ -94,6 +109,7 @@ export class CpuExecutor {
 
     static executeAtPCAsync(state: CpuState) {
         state.startThreadStep();
+        state.icache.syncFetchObservation();
         try {
             if (state.interpreted) {
                 state.syncSequentialPC();
@@ -111,6 +127,10 @@ export class CpuExecutor {
                 CpuExecutor.runWasm(state, 100000);
             } else {
                 CpuExecutor.finishDelaySlots(state);
+                if (state.icache.observesFetches && (state.PC & 0x40000000)) {
+                    CpuExecutor.interpretUncached(state);
+                    return;
+                }
                 state.getFunction(state.PC).execute(state);
             }
         } catch (e) {

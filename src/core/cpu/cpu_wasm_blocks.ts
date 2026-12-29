@@ -147,7 +147,7 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLef
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
     ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition, WriteScalarComparison,
-    ReadCop0, WriteCop0, ReadCop0Control, WriteCop0Control, ReadInterruptControl, WriteInterruptControl, CpuCounter }
+    ReadCop0, WriteCop0, ReadCop0Control, WriteCop0Control, ReadInterruptControl, WriteInterruptControl, CpuCounter, InstructionFetch }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -288,6 +288,7 @@ export interface WasmCompilerSettings {
     pages: number;
     link: boolean;
     shared: boolean;
+    observesFetches?: boolean;
 }
 
 export interface WasmCompileRegion {
@@ -372,7 +373,7 @@ class BlockEmitter {
     private floatLocals = 2;
     constructor(private readonly scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
                 private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean,
-                private readonly tableBytes: number) {
+                private readonly tableBytes: number, private readonly observesFetches = false) {
         this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -2253,6 +2254,13 @@ class BlockEmitter {
     block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
+        const observe = this.observesFetches ? (offset: number, firstPc: number, count: number) => {
+            const fetches = transfer(Transfer.InstructionFetch, 0, constant(firstPc));
+            for (let line = (firstPc & ~63) + 64; line < firstPc + count * 4; line += 64) {
+                fetches.push(...transfer(Transfer.InstructionFetch, 0, constant(line)));
+            }
+            body.splice(offset, 0, ...fetches);
+        } : undefined;
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
         let stopsDispatch = false;
@@ -2261,6 +2269,7 @@ class BlockEmitter {
         let prefixesClear: boolean | undefined;
         for (let j = start; j < instructions.length && count < 64; j++) {
             const di = instructions[j];
+            const offset = body.length;
             const next = instructions[j + 1];
             const compareBeforeBranch = isCop1Branch(next) && isScalarCompare(di);
             if (di.type.hasDelayedBranch || compareBeforeBranch) {
@@ -2270,19 +2279,23 @@ class BlockEmitter {
                 const breakInDelaySlot = slot?.type.name === 'break';
                 const hasBreakpoint = slot?.type.isBreak;
                 const integer: number[] = [];
-                const delay = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
+                const slotCode = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
                     breakInDelaySlot ? this.writeBreakHandoff(slot.PC, true) :
                     slot?.accessesCpuCounter ? this.cpuCounter(slot, count + (compareBeforeBranch ? 2 : 1)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
+                const delay = this.observesFetches && slotCode ?
+                    transfer(Transfer.InstructionFetch, 0, constant(slot.PC)).concat(slotCode) : slotCode;
                 if (hasBreakpoint && delay && !compareBeforeBranch) {
                     target = this.likelyBranchWithHandoff(branch, delay, count + 2, body);
                     if (target) {
+                        observe?.(offset, di.PC, 1);
                         count += 2;
                         break;
                     }
                 }
                 if (delay) target = this.branch(branch, delay, body, compareBeforeBranch ? di : undefined);
                 if (target) {
+                    observe?.(offset, di.PC, compareBeforeBranch ? 2 : 1);
                     count += compareBeforeBranch ? 3 : 2;
                     stopsDispatch = syscall || hasBreakpoint || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
                         (slot !== undefined && isScalarCompare(slot));
@@ -2292,12 +2305,14 @@ class BlockEmitter {
             }
             if (this.compileSyscalls && di.type.isSyscall) {
                 body.push(...this.write(pendingHandoff, constant(di.instruction.IDATA)));
+                observe?.(offset, di.PC, 1);
                 target = [di.PC + 4];
                 stopsDispatch = true;
                 count++;
                 break;
             }
             if (this.emitInteger(di, body)) {
+                observe?.(offset, di.PC, 1);
                 count++;
                 continue;
             }
@@ -2306,6 +2321,7 @@ class BlockEmitter {
                 : isWordAccess(di.type.name) ? this.wordAccessRun(instructions, j, 64 - count) : undefined;
             if (accessRun) {
                 body.push(...accessRun.code);
+                observe?.(offset, di.PC, accessRun.count);
                 count += accessRun.count;
                 j += accessRun.count - 1;
                 continue;
@@ -2313,11 +2329,13 @@ class BlockEmitter {
             const accessOp = loads[di.type.name] || stores[di.type.name];
             if (accessOp) {
                 this.access(di, accessOp, body);
+                observe?.(offset, di.PC, 1);
                 count++;
                 continue;
             }
             if (di.accessesCpuCounter) {
                 body.push(...this.cpuCounter(di, count));
+                observe?.(offset, di.PC, 1);
                 count++;
                 continue;
             }
@@ -2337,13 +2355,16 @@ class BlockEmitter {
                     if (branch) {
                         // The branch cannot observe a prefix write and always
                         // executes the consumer in its delay slot.
-                        target = this.branch(branch, sequence, body);
+                        const delay = this.observesFetches ? transfer(Transfer.InstructionFetch, 0, constant(op.PC)).concat(sequence) : sequence;
+                        target = this.branch(branch, delay, body);
                         if (target) {
+                            observe?.(offset, di.PC, end - j + 1);
                             count += end - j + 2;
                             break;
                         }
                     } else {
                         body.push(...sequence);
+                        observe?.(offset, di.PC, end - j + 1);
                         prefixesClear = true;
                         count += end - j + 1;
                         j = end;
@@ -2360,6 +2381,7 @@ class BlockEmitter {
                     else body.push(...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End);
                 }
                 prefixesClear = true;
+                observe?.(offset, di.PC, 4);
                 count += 4;
                 j += 3;
                 continue;
@@ -2389,6 +2411,7 @@ class BlockEmitter {
                 case 'vexp2': case 'vrexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
             }
             body.push(...bytes);
+            observe?.(offset, di.PC, 1);
             count++;
             if (di.type.isBreak || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
                 (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
@@ -2543,7 +2566,7 @@ export class WasmRegionCompiler {
     constructor(private settings: WasmCompilerSettings) {
         const {scratch, ramSize, vramPagesOffset, simd, pages, shared} = settings;
         const tableBytes = pages * 65536 - scratch - mathTablesOffset;
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, shared, tableBytes);
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, shared, tableBytes, settings.observesFetches);
     }
 
     compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void) {
@@ -2614,17 +2637,17 @@ export class WasmBlockCache {
     private remainingClockBudget = 0;
 
     static createWithWorkerBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
-                               onCompilerIdle: (cache: WasmBlockCache) => void) {
+                               onCompilerIdle: (cache: WasmBlockCache) => void, observesFetches = false) {
         // The GE still shares guest RAM with the CPU. This page only holds
         // the dispatcher's registers and tables, with all PSP accesses on the bus.
         const scratchMemory = new WebAssembly.Memory({initial: 1, maximum: 1});
-        return new WasmBlockCache(memory, scratchMemory, true, compileRegions, onCompilerIdle, 0);
+        return new WasmBlockCache(memory, scratchMemory, true, compileRegions, onCompilerIdle, 0, observesFetches);
     }
 
     constructor(private readonly memory: Memory, ram: WebAssembly.Memory, compileSyscalls = false,
                 private compileRegions?: CompileWasmRegions,
                 private readonly onCompilerIdle?: (cache: WasmBlockCache) => void,
-                scratch = savedBufferLength(ram.buffer)) {
+                scratch = savedBufferLength(ram.buffer), private readonly observesFetches = false) {
         this.pages = ram.buffer.byteLength / 65536;
         this.usesMemoryBus = ram.buffer instanceof ArrayBuffer;
         let tableOffset = scratch + mathTablesOffset;
@@ -2657,9 +2680,9 @@ export class WasmBlockCache {
         const vector = new Instruction(0, 0);
         this.vramPages = this.usesMemoryBus ? undefined : workerVramPages(memory);
         const ramSize = memory.mainRamSize, vramPagesOffset = this.vramPages?.byteOffset ?? 0, simd = supportsWasmSimd();
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus, tableBytes);
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus, tableBytes, observesFetches);
         if (compileRegions && compileSyscalls) {
-            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link, shared: !this.usesMemoryBus};
+            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link, shared: !this.usesMemoryBus, observesFetches};
         }
         const env: WebAssembly.ModuleImports = {
             ram, table: this.table,
@@ -2673,6 +2696,7 @@ export class WasmBlockCache {
                 const state = this.active!;
                 const v = state.vfpr_i;
                 switch (op) {
+                    case Transfer.InstructionFetch: state.observeInstructionFetch(value); break;
                     case Transfer.LoadHalfwords: case Transfer.LoadUnsignedHalfwords: {
                         const read = op === Transfer.LoadHalfwords ? memory.lh : memory.lhu;
                         const count = reg >>> 20;
@@ -3158,7 +3182,7 @@ export class WasmBlockCache {
 
     execute(state: CpuState, cycleLimit: number | KernelClock = maxDispatchCycles): boolean {
         const pc = state.PC;
-        if (this.disabled || !pc) return false;
+        if (this.disabled || !pc || this.observesFetches !== state.icache.observesFetches) return false;
         const entryMatches = this.entries[slot(pc)] === pc;
         if (!entryMatches && !this.displaced.size) return false;
         const budget = typeof cycleLimit === 'number' ? cycleLimit : cycleLimit.boundedCyclesUntilDeadline(maxDispatchCycles);
