@@ -22,6 +22,7 @@ export class CpuExecutor {
                 }
             } else {
                 if (state.config.backend === 'wasm') return CpuExecutor.runWasm(state);
+                CpuExecutor.finishDelaySlots(state);
                 const blocks = state.icache.blocks;
                 if (blocks && state.kernelClock && state.canRunWasmBlocks) {
                     return blocks.withRegisters(state, () => CpuExecutor.dispatch(state));
@@ -33,6 +34,14 @@ export class CpuExecutor {
             throw e;
         } finally {
             state.executionDeadline = previousDeadline;
+        }
+    }
+
+    private static finishDelaySlots(state: CpuState) {
+        // A saved interpreter state can start inside a branch pair. A block entry has no branch context.
+        while (state.inBranchDelaySlot) {
+            interpretCpuInstruction(state);
+            state.checkCycles(1);
         }
     }
 
@@ -101,6 +110,7 @@ export class CpuExecutor {
             } else if (state.config.backend === 'wasm') {
                 CpuExecutor.runWasm(state, 100000);
             } else {
+                CpuExecutor.finishDelaySlots(state);
                 state.getFunction(state.PC).execute(state);
             }
         } catch (e) {

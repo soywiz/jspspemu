@@ -89,6 +89,9 @@ export class InstructionType {
 	toString() { return `InstructionType('${this.name}', ${addressToHex(this.vm.value)}, ${addressToHex(this.vm.mask)})`; }
 }
 
+// Used by CPU execution only. The assembler and disassembler keep the real instruction table.
+export const reservedInstruction = new InstructionType('reserved', {value: 0, mask: 0}, '', ADDR_TYPE_NONE, 0);
+
 export class Instructions {
 	private static _instance: Instructions;
 
@@ -539,59 +542,39 @@ export class Instructions {
 	}
 
 	findByData(i32: number, pc: number = 0) {
-		//return this.slowFindByData(i32, pc);
-		return this.fastFindByData(i32, pc);
+		const instruction = this.decodeForExecution(i32);
+		if (instruction === reservedInstruction) throw sprintf("Invalid instruction 0x%08X at 0x%08X", i32, pc);
+		return instruction;
 	}
 
-    // @ts-ignore
-	private decoder: (instructionsByName: StringDictionary<InstructionType>, i32: number, pc: number) => InstructionType;
+	private decoder?: (instructionsByName: StringDictionary<InstructionType>, i32: number) => InstructionType | undefined;
 
-	private fastFindByData(i32: number, pc: number = 0) {
+	decodeForExecution(i32: number) {
 		if (!this.decoder) {
-            const switchCode = DecodingTable.createSwitch(this.instructionTypeList, iname =>
-                `return instructionsByName[${JSON.stringify(iname)}];`
-            );
-            this.decoder = <any>(new Function('instructionsByName', 'value', 'pc', `"use strict";${switchCode}`));
+			const code = DecodingTable.createSwitch(this.instructionTypeList, name =>
+				`return instructionsByName[${JSON.stringify(name)}];`, 'return undefined;');
+			this.decoder = new Function('instructionsByName', 'value', `"use strict";${code}`) as NonNullable<typeof this.decoder>;
 		}
-		return this.decoder(this.instructionTypeListByName, i32, pc);
-		/*
-		try {
-		} catch (e) {
-			console.log(this.decoder);
-			console.log(this.instructionTypeListByName);
-			console.log(this.instructionTypeList);
-			throw (e);
-		}
-		*/
-	}
-
-	private slowFindByData(i32: number, pc: number = 0) {
-		//printf("%08X", i32);
-		for (let n = 0; n < this.instructionTypeList.length; n++) {
-            const instructionType = this.instructionTypeList[n];
-            if (instructionType.match(i32)) return instructionType;
-		}
-		throw (sprintf("Cannot find instruction 0x%08X at 0x%08X", i32, pc));
+		return this.decoder(this.instructionTypeListByName, i32) ?? reservedInstruction;
 	}
 }
 
 export const CpuInstructions = Instructions
 
 export class DecodingTable {
-	private lastId = 0;
-
 	private getCommonMask(instructions: InstructionType[], baseMask: number = 0xFFFFFFFF) {
 		return instructions.reduce<number>((left, item) => left & item.vm.mask, baseMask);
 	}
 
-	static createSwitch(instructions: InstructionType[], gen: (name: string) => string) {
+	static createSwitch(instructions: InstructionType[], gen: (name: string) => string, fallback: string) {
         const writer = new IndentStringGenerator();
         const decodingTable = new DecodingTable();
-        decodingTable._createSwitch(writer, instructions, gen);
+        decodingTable._createSwitch(writer, instructions, gen, fallback);
 		return writer.output;
 	}
 
-	private _createSwitch(writer: IndentStringGenerator, instructions: InstructionType[], gen: (name: string) => string, baseMask: number = 0xFFFFFFFF, level: number = 0) {
+	private _createSwitch(writer: IndentStringGenerator, instructions: InstructionType[], gen: (name: string) => string,
+		fallback: string, baseMask: number = 0xFFFFFFFF, level: number = 0) {
 		if (level >= 10) throw ('ERROR: Recursive detection');
         const commonMask = this.getCommonMask(instructions, baseMask);
         const groups: NumberDictionary<InstructionType[]> = {};
@@ -611,12 +594,12 @@ export class DecodingTable {
 					    writer.write(` ${gen(group[0].name)}`)
 					} else {
 						writer.write('\n');
-						this._createSwitch(writer, group, gen, ~commonMask, level + 1);
+						this._createSwitch(writer, group, gen, fallback, ~commonMask, level + 1);
 						writer.write('break;\n');
 					}
 				});
 			}
-			writer.write(`default: throw(sprintf("Invalid instruction 0x%08X at 0x%08X (${this.lastId++}) failed mask 0x%08X", value, pc, ${commonMask}));\n`);
+			writer.write(`default: ${fallback}\n`);
 		});
 		writer.write('}\n');
 	}

@@ -2,7 +2,7 @@ import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
 import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
 import {DecodedInstruction, Instruction} from './cpu_instruction';
-import {Instructions} from './cpu_instructions';
+import {Instructions, reservedInstruction} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
     vfpuIdentityMask, VfpuExponentOperation, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
 import {exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
@@ -124,7 +124,7 @@ const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul
 const isScalarCompare = ({instruction}: DecodedInstruction) => (instruction.IDATA & 0xffe00030) === 0x46000030;
 const isCop1Branch = (di?: DecodedInstruction) => di !== undefined && (di.instruction.IDATA & 0xffe00000) === 0x45000000;
 const needsScalarCompareHandoff = (next?: DecodedInstruction) =>
-    !next || isCop1Branch(next) || next.type.isSyscall || next.type.isBreak || next.type.name === 'eret';
+    !next || next.type === reservedInstruction || isCop1Branch(next) || next.type.isSyscall || next.type.isBreak || next.type.name === 'eret';
 const vectorComparisons: Partial<Record<VCondition, Op>> = {
     [VCondition.EQ]: Op.F32Eq, [VCondition.NE]: Op.F32Ne,
     [VCondition.LT]: Op.F32Lt, [VCondition.LE]: Op.F32Le,
@@ -2515,7 +2515,7 @@ export class WasmRegionCompiler {
         for (const {start, words, entries} of regions) {
             const instructions = Array.from(words, (word, index) => {
                 const pc = start + index * 4;
-                return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.findByData(word, pc));
+                return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.decodeForExecution(word));
             });
             for (const entry of entries) {
                 const block = emitter.block(instructions, (entry - start) >>> 2, start);

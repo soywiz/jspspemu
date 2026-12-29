@@ -171,7 +171,7 @@ export const branchComparisons: Record<string, Op> = {
 };
 
 function name(instruction: Instruction) {
-    return Instructions.instance.findByData(instruction.IDATA, instruction.PC).name;
+    return Instructions.instance.decodeForExecution(instruction.IDATA).name;
 }
 
 export function section(id: number, bytes: number[]) { return [id, ...unsignedLeb(bytes.length), ...bytes] }

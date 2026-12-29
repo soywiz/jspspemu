@@ -1,13 +1,90 @@
 import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {Emulator} from '../../src/emu/emulator';
+import {ProgramExitException} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {PspThreadAttributes} from '../../src/hle/manager/thread';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
-describe('PSP default exception handler', () => {
+describe('PSP exception handlers', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
+        it(`delivers reserved instructions at their guest PC on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = mode;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = threadManager.create('exception manager', 0, 0x20, 0x2000, PspThreadAttributes.Kernel);
+                const guest = threadManager.create('reserved instruction guest', 0, 0x21, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, kernel.state);
+                const {state} = syscallFixture(emulator.interpreted, context, guest.state);
+                const library = 'ExceptionManagerForKernel', result = 0x08830000, entry = result + 0x100;
+                const handler = result + 0x400, resume = entry + 0x80;
+                const reservedWord = 0x0000003f; // Unassigned Allegrex SPECIAL function.
+                const install = (address: number, words: number[]) => {
+                    words.forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                install(handler, [0, 0, 0x3c080883, 0x40097000, 0xad090000, // EPC
+                    0x40096800, 0xad090004, 0x40096000, 0xad090008, // Cause and Status
+                    0x40492000, 0xad09000c, 0x40492800, 0xad090010, // Saved v0 and v1
+                    0x40907000, 0x42000018]); // mtc0 s0, EPC; eret
+                install(entry, [0x240a0042, reservedWord]); // Complete the preceding instruction before raising RI.
+                install(entry + 0x10, [0x10000003, reservedWord]); // Taken branch.
+                install(entry + 0x20, [0x14000003, reservedWord]); // Untaken branch with an executed slot.
+                install(entry + 0x30, [0x54000003, reservedWord, 0x2402002a, 0x03e00008, 0]); // Annulled slot.
+                install(resume, [0x03e00008, 0x24020021]);
+
+                const run = (pc: number, resumeSlot = false) => {
+                    memory.memset(result, 0, 20);
+                    state.setPC(pc);
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setGPR(16, resume);
+                    state.V0 = 0x12345678;
+                    state.V1 = 0x87654321;
+                    // A stored state can resume at the slot after an interpreter step.
+                    if (resumeSlot) interpretCpuInstruction(state);
+                    CpuExecutor.executeAtPC(state);
+                };
+                const verify = (pc: number, epc: number, delayed: boolean, resumeSlot = false) => {
+                    run(pc, resumeSlot);
+                    assert.equal(memory.lwu(result), epc);
+                    assert.equal(memory.lwu(result + 4), delayed ? 0x80000028 : 0x28);
+                    assert.equal(memory.lwu(result + 8) & 2, 2);
+                    assert.equal(memory.lwu(result + 12), 0x12345678);
+                    assert.equal(memory.lwu(result + 16), 0x87654321);
+                    assert.equal(state.readCop0(12) & 2, 0);
+                    assert.equal(state.V0, 0x21);
+                };
+                assert.equal(call(library, 0x7C11759D, 10, 0, handler), 0);
+                verify(entry, entry + 4, false);
+                assert.equal(state.getGPR(10), 0x42);
+                verify(entry + 0x10, entry + 0x10, true);
+                verify(entry + 0x20, entry + 0x20, true);
+                verify(entry + 0x20, entry + 0x20, true, true);
+                run(entry + 0x30);
+                assert.equal(memory.lwu(result), 0);
+                assert.equal(state.V0, 0x2a);
+                if (mode === 'wasm') {
+                    await state.icache.blocks!.flush();
+                    verify(entry, entry + 4, false);
+                    verify(entry + 0x20, entry + 0x20, true);
+                }
+
+                assert.equal(call(library, 0x54B0CAD2, 10, handler), 0);
+                const unhandled = await assert.catchExceptionAsync(() => run(entry));
+                assert.ok(ProgramExitException.is(unhandled));
+                assert.equal(call(library, 0x565C0B0E, handler), 0);
+                verify(entry, entry + 4, false);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`chains priority handlers by exception code on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = mode;

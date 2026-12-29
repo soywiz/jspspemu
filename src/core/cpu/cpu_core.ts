@@ -15,7 +15,7 @@ import {Memory, workerWasmMemory} from "../memory";
 import {WasmBlockCache, type CompileWasmRegions, type WasmCompileRegion} from "./cpu_wasm_blocks";
 import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
-import {Instructions} from "./cpu_instructions";
+import {Instructions, reservedInstruction} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
@@ -73,6 +73,7 @@ const enum DelaySlot {
     None,
     Branch,
     Jump,
+    FallthroughBranch,
 }
 
 export const enum FpuException {
@@ -1206,7 +1207,7 @@ export class CpuState extends Instruction {
 
     get canRunWasmBlocks() {
         return ((this.config.vfpuPrecision === 'fast' && this.memory.coherentRam) || this.icache.blocks?.usesMemoryBus === true) &&
-            this.delaySlot === DelaySlot.None &&
+            !this.inBranchDelaySlot &&
             (this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) === -1;
     }
 
@@ -1498,10 +1499,19 @@ export class CpuState extends Instruction {
 	//}
 
 	break(pc: number, inDelaySlot = false) {
+        if (!this.dispatchException(9, pc, inDelaySlot)) this.throwEndCycles();
+    }
+
+    reservedInstruction(pc: number, word: number, inDelaySlot: boolean) {
+        if (!this.dispatchException(10, pc, inDelaySlot)) {
+            throw new ProgramExitException(sprintf('Reserved instruction 0x%08X at 0x%08X', word, pc));
+        }
+    }
+
+    private dispatchException(causeCode: number, pc: number, inDelaySlot: boolean) {
         this.clearLoadLink();
-        const causeCode = 9;
         const handler = this.thread?.manager.exceptionHandlerFor(causeCode);
-        if (!handler) return this.throwEndCycles();
+        if (!handler) return false;
 
         const status = this.cop0[12] | 2;
         let cause = (this.cop0[13] & ~0x7c) | (causeCode << 2);
@@ -1520,7 +1530,8 @@ export class CpuState extends Instruction {
         this.V0 = handler;
         this.jumpCall = null;
         this.setPC(handler);
-	}
+        return true;
+    }
 	
 	private cycles: number = 0;
 	executionDeadline = Infinity;
@@ -1661,10 +1672,11 @@ export class CpuState extends Instruction {
     int_sync() { this.advance_pc(); }
     int_syscall() { this.advance_pc(); this.syscall(this.vsyscall) }
     int_break() {
-        const pc = this.PC, inDelaySlot = this.delaySlot !== DelaySlot.None;
+        const pc = this.PC, inDelaySlot = this.inBranchDelaySlot;
         this.advance_pc();
         this.break(pc, inDelaySlot);
     }
+    int_reserved() { this.reservedInstruction(this.PC, this.IDATA, this.inBranchDelaySlot); }
     int_dbreak() { debugger; this.advance_pc() }
 
     // MEMORY
@@ -2775,6 +2787,7 @@ export class CpuState extends Instruction {
     // BRANCHES
 
     private delaySlot = DelaySlot.None;
+    get inBranchDelaySlot() { return this.delaySlot !== DelaySlot.None; }
 
     int__link() {
         this.RA = this.branchLinkAddress();
@@ -2785,16 +2798,20 @@ export class CpuState extends Instruction {
     }
 
     int__branchN(cond: boolean, likely = false) {
+        const redirected = this.delaySlot === DelaySlot.Branch || this.delaySlot === DelaySlot.Jump;
         if (cond) {
             const target = this.PC + 4 + this.imm16 * 4;
-            if (this.delaySlot !== DelaySlot.None) this.setPC(target);
+            if (redirected) this.setPC(target);
             else {
                 this.jump_pc(target);
                 this.delaySlot = DelaySlot.Branch;
             }
-        } else if (likely && this.delaySlot === DelaySlot.None) {
+        } else if (likely && !redirected) {
             this.skipLikelySlot();
-        } else this.advance_pc();
+        } else {
+            this.advance_pc();
+            if (!redirected) this.delaySlot = DelaySlot.FallthroughBranch;
+        }
     }
 
     private skipLikelySlot() {
@@ -2844,7 +2861,7 @@ export class CpuState extends Instruction {
         let cycles = 0;
         do {
             this.IDATA = this.memory.fetchInstruction(this.PC);
-            const name = 'int_' + Instructions.instance.findByData(this.IDATA, this.PC).name;
+            const name = 'int_' + Instructions.instance.decodeForExecution(this.IDATA).name;
             const execute = (this as unknown as Record<string, (() => void) | undefined>)[name];
             if (execute) execute.call(this);
             else this.int_unknown(name);
@@ -3269,18 +3286,15 @@ export class FunctionGenerator {
 
 	private decodeInstruction(address: number) {
         const instruction = Instruction.fromMemoryAndPC(this.memory, address);
-        const instructionType = this.getInstructionType(instruction);
+        const instructionType = this.instructions.decodeForExecution(instruction.IDATA);
         return new DecodedInstruction(instruction, instructionType);
 	}
 
-	private getInstructionType(i: Instruction) {
-		return this.instructions.findByData(i.IDATA, i.PC);
-	}
-
 	private generatePspInstruction(di: DecodedInstruction, next?: DecodedInstruction): PspInstructionStm {
+        if (di.type === reservedInstruction) return this.generateReservedInstruction(di, false);
         // Only a COP1 branch at PC + 4 can observe the old condition. If the
         // next straight-line instruction consumes that slot, no hazard survives.
-        if (next && !next.type.hasDelayedBranch && !next.type.isSyscall && !next.type.isBreak && next.type.name !== 'eret') {
+        if (next && next.type !== reservedInstruction && !next.type.hasDelayedBranch && !next.type.isSyscall && !next.type.isBreak && next.type.name !== 'eret') {
             const name = di.type.name;
             const op = name === 'c.eq.s' ? '===' : name === 'c.lt.s' || name === 'c.olt.s' ? '<' :
                 name === 'c.le.s' || name === 'c.ole.s' ? '<=' : undefined;
@@ -3292,6 +3306,10 @@ export class FunctionGenerator {
         }
 		return new PspInstructionStm(di, this.generateInstructionAstNode(di));
 	}
+
+    private generateReservedInstruction(di: DecodedInstruction, inDelaySlot: boolean) {
+        return new PspInstructionStm(di, ast.raw(`return state.${CpuStateFields.reservedInstruction}(${di.PC}, ${di.instruction.IDATA}, ${inDelaySlot});`));
+    }
 
 	private generateInstructionAstNode(di: DecodedInstruction): ANodeStm {
         const instruction = di.instruction;
@@ -3352,7 +3370,7 @@ export class FunctionGenerator {
             if (type.hasDelayedBranch && pc + 4 >= limit) break;
             instructions.push(di);
             pc += 4;
-            if (type.isBreak || type.name === 'eret' || type.isSyscall) break;
+            if (type === reservedInstruction || type.isBreak || type.name === 'eret' || type.isSyscall) break;
             if (!type.hasDelayedBranch) continue;
 
             // Always keep both words of a delay pair in the same region.
@@ -3495,7 +3513,7 @@ export class FunctionGenerator {
                 this.instructionAst.forgetPrefixes();
 			}
 
-            if (type.name === 'eret' || type.name === 'break') {
+            if (type === reservedInstruction || type.name === 'eret' || type.name === 'break') {
                 func.add(createCycles(PC, 1));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
@@ -3510,7 +3528,7 @@ export class FunctionGenerator {
                     PC += 4;
                     continue;
                 }
-                delayedSlotInstruction = di2.type.name === 'break'
+                delayedSlotInstruction = di2.type === reservedInstruction ? this.generateReservedInstruction(di2, true) : di2.type.name === 'break'
                     ? new PspInstructionStm(di2, ast.raw(`return state.${CpuStateFields.break}(${di2.PC}, true);`))
                     : this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
