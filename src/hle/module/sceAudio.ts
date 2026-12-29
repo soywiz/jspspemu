@@ -12,7 +12,8 @@ import {cancelAudioWait, outputSrc} from "../manager/audio";
 import {sceVaudio} from "./sceVaudio";
 
 const mixerBlockSize = 64;
-const defaultMixerBlockTime = mixerBlockSize * 1000000 / 44100;
+const nativeAudioRate = 44100;
+const defaultMixerBlockTime = mixerBlockSize * 1000000 / nativeAudioRate;
 
 interface AnalogInputCapture {
 	address: number;
@@ -51,7 +52,7 @@ export class sceAudio {
 			module.publishAnalogInput(count);
 			module.analogInput = undefined;
 		} else {
-			module.writeInputSamples(address, count, frequency, inputLevel);
+			module.writeInputSamples(address, count, frequency, inputLevel, module.inputUsb === false);
 			module.inputSamples = count;
 		}
 		module.inputCapture = null;
@@ -516,7 +517,7 @@ export class sceAudio {
 			const elapsed = this.context.threadManager.clock.microseconds - input.startedAt;
 			// The driver copies 64 native frames per DMA block, then downsamples.
 			const blocks = Math.floor(elapsed / defaultMixerBlockTime);
-			const samples = blocks * mixerBlockSize * input.frequency / 44100;
+			const samples = blocks * mixerBlockSize * input.frequency / nativeAudioRate;
 			this.publishAnalogInput(Math.min(input.count, samples));
 		}
 		return this.inputSamples;
@@ -525,16 +526,18 @@ export class sceAudio {
 	private publishAnalogInput(samples: number) {
 		const input = this.analogInput;
 		if (!input || samples <= this.inputSamples) return;
-		this.writeInputSamples(input.address + this.inputSamples * 2, samples - this.inputSamples, input.frequency, input.level);
+		this.writeInputSamples(input.address + this.inputSamples * 2, samples - this.inputSamples, input.frequency, input.level, true);
 		this.inputSamples = samples;
 	}
 
-	private writeInputSamples(address: number, count: number, frequency?: number, level?: AnalogInputLevel) {
+	private writeInputSamples(address: number, count: number, frequency?: number, level?: AnalogInputLevel, analog = false) {
 		const {memory, microphone} = this.context;
 		microphone?.offer();
 		if (microphone?.connected && frequency) {
-			const adjustLevel = level && adjustAnalogInputLevel(level, frequency);
-			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency, adjustLevel);
+			// The analog driver averages consecutive 44.1 kHz PCM frames to make each guest sample.
+			const framesPerSample = analog ? nativeAudioRate / frequency : 1;
+			const adjustLevel = level && adjustAnalogInputLevel(level, frequency * framesPerSample);
+			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency, adjustLevel, framesPerSample);
 		} else {
 			memory.memset(address, 0, count * 2);
 		}

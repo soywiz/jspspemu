@@ -75,19 +75,23 @@ export class MicrophonePort {
         this.queue.set(chunk.subarray(first), 0);
     }
 
-    writePcm(output: Stream, count: number, frequency: number, adjustLevel?: (sample: number) => number) {
-        const step = this.sampleRate / frequency;
+    writePcm(output: Stream, count: number, frequency: number, adjustLevel?: (sample: number) => number, framesPerSample = 1) {
+        const step = this.sampleRate / (frequency * framesPerSample);
         const capacity = this.queue.length;
         let phase = this.phase;
         let sample = 0;
-        for (; sample < count && phase < this.length; sample++, phase += step) {
-            const index = Math.floor(phase);
-            const a = this.queue[(this.head + index) % capacity];
-            const b = this.queue[(this.head + Math.min(index + 1, this.length - 1)) % capacity];
-            const interpolated = a + (b - a) * (phase - index);
-            const adjusted = adjustLevel ? adjustLevel(interpolated) : interpolated;
-            const value = Math.max(-1, Math.min(1, adjusted));
-            output.writeInt16(Math.round(value * (value < 0 ? 32768 : 32767)));
+        for (; sample < count && phase < this.length; sample++) {
+            let sum = 0;
+            for (let frame = 0; frame < framesPerSample && phase < this.length; frame++, phase += step) {
+                const index = Math.floor(phase);
+                const a = this.queue[(this.head + index) % capacity];
+                const b = this.queue[(this.head + Math.min(index + 1, this.length - 1)) % capacity];
+                const interpolated = a + (b - a) * (phase - index);
+                const adjusted = adjustLevel ? adjustLevel(interpolated) : interpolated;
+                const value = Math.max(-1, Math.min(1, adjusted));
+                sum += Math.round(value * (value < 0 ? 32768 : 32767));
+            }
+            output.writeInt16(Math.floor(sum / framesPerSample));
         }
         const consumed = Math.min(this.length, Math.floor(phase));
         if (consumed) this.head = (this.head + consumed) % capacity;

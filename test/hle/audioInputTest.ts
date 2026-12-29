@@ -9,6 +9,60 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`averages native analog input samples before publishing guest PCM on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, microphone} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Analog capture decimation', 0, 0x20, 0x2000);
+                const fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const audio = (nid: number, ...args: number[]) => fixture.call('sceAudio', nid, ...args);
+                const params = 0x08830000, output = 0x08830200;
+                let token: number | undefined;
+                microphone.onRequest = request => { token = request; };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                assert.equal(audio(0xE926D3FB, params), 0);
+
+                for (const [frequency, nativeFrames, positive, negative] of [
+                    [22050, [.25, .75, -.25, -8193 / 32768], 16383, -8193],
+                    [11025, [.75, -.75, .5, -.5, -.5, .25, .5, .25], -1, 4096],
+                ] as const) {
+                    const count = 64;
+                    memory.memset(output, 0xa5, count * 2 + 1);
+                    assert.equal(audio(0x6D4BEC68, count, frequency, output), count);
+                    assert.ok(token !== undefined);
+                    microphone.receive({token: token!, connected: true});
+                    microphone.receive({token: token!, sampleRate: 44100,
+                        samples: Float32Array.from({length: nativeFrames.length * count / 2},
+                            (_, frame) => nativeFrames[frame % nativeFrames.length])});
+                    advance(1600);
+                    const firstBlock = 64 * frequency / 44100;
+                    assert.equal(audio(0xA708C6A6), firstBlock);
+                    assert.equal(memory.lh(output), positive);
+                    assert.equal(memory.lh(output + 2), negative);
+                    assert.equal(memory.lhu(output + firstBlock * 2), 0xa5a5);
+                    memory.sh(output, 0x1234);
+                    advance(5000);
+                    assert.equal(audio(0xA708C6A6), count);
+                    assert.equal(memory.lh(output), 0x1234);
+                    assert.equal(memory.lh(output + firstBlock * 2), positive);
+                    assert.equal(memory.lh(output + (count - 1) * 2), negative);
+                    assert.equal(memory.lbu(output + count * 2), 0xa5);
+                }
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`applies USB microphone gain to blocking and asynchronous guest captures on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
