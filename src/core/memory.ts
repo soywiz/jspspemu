@@ -259,6 +259,8 @@ export abstract class Memory {
 	static MASK = 0x0FFFFFFF;
 	static isUncachedAddress(address: number) { return (address & 0x40000000) !== 0 || (address >>> 29) === 5; }
 	static MAIN_OFFSET = 0x08000000;
+    static readonly SCRATCHPAD_OFFSET = 0x00010000;
+    static readonly SCRATCHPAD_SIZE = 16 * 1024;
 	static readonly STANDARD_RAM_SIZE = 32 * 1024 * 1024;
     static readonly EXTENDED_RAM_SIZE = 64 * 1024 * 1024;
 
@@ -1301,9 +1303,7 @@ class LowMemory extends Memory {
 
 	constructor(mainRamSize: number) {
 		super();
-		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00010000, new ArrayBuffer(16 * 1024));
-		this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(16 * 1024 + 0x00010000));
-		//this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(0x00010000 + 16 * 1024));
+		this.scratchpad = new LowMemorySegment('scatchpad', 0x00000000, new ArrayBuffer(Memory.SCRATCHPAD_OFFSET + Memory.SCRATCHPAD_SIZE));
 		this.videomem = new LowMemorySegment('videomem', Memory.DEFAULT_FRAME_ADDRESS, new ArrayBuffer(Memory.EDRAM_SIZE));
 		this.mainmem = new LowMemorySegment('mainmem', Memory.MAIN_OFFSET, new ArrayBuffer(mainRamSize));
 	}

@@ -1869,6 +1869,75 @@ describe('shared worker CPU blocks', () => {
         assert.equal(load(base + 4), 0x12345678);
     });
 
+    it('counts dirty-exclusive cache instructions without making a host call in coherent mode', async () => {
+        const {state, clock} = setup([
+            0xbc980000, // cache 0x18, 0(a0)
+            0x2402002a, // addiu v0, zero, 42
+            0x03e00008, // jr ra
+            0xbc880010, // cache 0x08, 16(a0)
+        ]);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const calls: [number, number][] = [];
+        state.cache = (address, operation, offset) => { calls.push([address + offset, operation]); };
+        state.setGPR(4, entry + 256);
+        const start = clock.microseconds;
+        assert.ok(blocks.execute(state, 4));
+        assert.equal(Math.round((clock.microseconds - start) * 222), 4);
+        assert.equal(state.V0, 42);
+        assert.equal(state.PC, state.RA);
+        assert.equal(calls.join(), String([entry + 272, 8]));
+    });
+
+    it('keeps scratchpad accesses in Wasm without intercepting the MMIO alias', async () => {
+        const {state, memory} = setup([
+            0x8c820000, // lw v0, 0(a0)
+            0xac820004, // sw v0, 4(a0)
+            0x8c830004, // lw v1, 4(a0)
+            0x84880001, // lh t0, 1(a0)
+            0x90890002, // lbu t1, 2(a0)
+            0xa4890009, // sh t1, 9(a0)
+            0xa088000b, // sb t0, 11(a0)
+            0x03e00008, // jr ra
+            0x948a0009, // lhu t2, 9(a0)
+        ]);
+        const base = 0x00013ff4;
+        const read = memory.lw.bind(memory), write = memory.sw.bind(memory);
+        const bus: number[] = [];
+        memory.lw = address => { bus.push(address); return read(address); };
+        memory.sw = (address, value) => { bus.push(address); write(address, value); };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        for (const mask of [0, 0x40000000, 0x80000000]) {
+            write(base, 0x1234fedc);
+            write(base + 4, 0);
+            write(base + 8, 0);
+            state.setPC(entry);
+            state.setGPR(4, (base | mask) >>> 0);
+            assert.ok(blocks.execute(state, 9));
+            assert.equal(state.getGPR(3), 0x1234fedc);
+            assert.equal(state.getGPR(8), -292);
+            assert.equal(state.getGPR(9), 0x34);
+            assert.equal(state.getGPR(10), 0x34);
+            assert.equal(read(base + 8) >>> 0, 0xdc000034);
+        }
+        assert.equal(bus.length, 0);
+        const mmio = base | 0x10000000;
+        const writes: [number, number][] = [];
+        memory.wordMmio = {
+            readWord: address => address === mmio ? 123 : address === mmio + 4 ? 456 : undefined,
+            writeWord: (address, value) => { writes.push([address, value]); return true; },
+        };
+        state.setPC(entry);
+        state.setGPR(4, mmio | 0x40000000);
+        assert.ok(blocks.execute(state, 9));
+        assert.equal(state.getGPR(2), 123);
+        assert.equal(state.getGPR(3), 456);
+        assert.equal(writes.join(), String([mmio + 4, 123]));
+    });
+
     it('guards a run of word accesses together and preserves order on the bus', async () => {
         const {state, memory, clock} = setup([
             0x8c86fffc, // lw r6, -4(r4)

@@ -51,8 +51,8 @@ const vramStoreImport = 3;
 const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
 const scalarImport = trigImport + 1;
 const exponentFunction = 8; // Last helper in the dispatcher module without the shared VRAM store.
-const vramWordLoadFunction = exponentFunction + 2; // The shared VRAM store shifts the exponent helper by one.
-const vramNarrowStoreFunction = vramWordLoadFunction + 1;
+const busLoadFunction = exponentFunction + 2; // The shared VRAM store shifts the exponent helper by one.
+const vramNarrowStoreFunction = busLoadFunction + 1;
 const vramByteStoreFunction = vramNarrowStoreFunction + 1;
 const enum ScalarMode { Fast, Nearest, Host }
 const scalarModeFor = (state: CpuState) => state.fastScalar ? ScalarMode.Fast :
@@ -694,12 +694,24 @@ class BlockEmitter {
         ];
     }
 
-    vramWordLoad() {
+    private scratchpadOffset() {
+        return [...get(0), ...constant(ramBusMask), Op.And, ...constant(Memory.SCRATCHPAD_OFFSET), Op.Sub];
+    }
+
+    busLoad() {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         const offset = 2;
+        const scratchpadBase = unsignedLeb(guestMemoryBase + Memory.SCRATCHPAD_OFFSET);
+        const scratchpadRead = (op: Op, alignment: number) => [
+            ...get(1), ...constant(op), Op.Eq, Op.If, voidType,
+            ...get(offset), ...constant(-1 << alignment), Op.And, op, alignment, ...scratchpadBase, Op.Return, Op.End,
+        ];
         return [
             1, 1, i32,
+            ...this.scratchpadOffset(), Op.LocalTee, offset, ...constant(Memory.SCRATCHPAD_SIZE), Op.LtU, Op.If, voidType,
+            ...scratchpadRead(Op.Load, 2), ...scratchpadRead(Op.Load16S, 1), ...scratchpadRead(Op.Load16U, 1),
+            ...scratchpadRead(Op.Load8S, 0), ...scratchpadRead(Op.Load8U, 0), Op.End,
             // The first bank is already physical. Keep the MMIO bit in the bounds check.
             ...get(0), ...constant(ramBusMask & ~3), Op.And, ...constant(base), Op.Sub, Op.LocalTee, offset,
             ...constant(Memory.EDRAM_SIZE), Op.LtU, ...this.read(useVramFastPath), Op.And,
@@ -737,6 +749,9 @@ class BlockEmitter {
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         return [
             0, ...byteStore,
+            // Scratchpad is coherent and has no GE ownership to resolve.
+            ...this.scratchpadOffset(), ...constant(Memory.SCRATCHPAD_SIZE), Op.LtU, ...widthCheck, Op.If, voidType,
+            ...address, ...get(1), storeOp, align, ...unsignedLeb(guestMemoryBase), Op.Return, Op.End,
             ...this.read(useVramFastPath), ...offset, ...constant(Memory.EDRAM_SIZE), Op.LtU, Op.And, ...widthCheck,
             Op.If, i32,
             ...groupMask, Op.I64Eqz, ...this.read(vramWriteBase), ...group, Op.Eq, Op.Or,
@@ -809,18 +824,21 @@ class BlockEmitter {
         const count = end - start, span = high - low;
         if (count < 3 || span >= this.ramSize) return;
 
-        // Check the lowest address and leave room for the highest. The range
-        // then lies within one physical RAM alias with no bus boundary in between.
+        // The entire range must fit in one physical RAM alias or in scratchpad.
+        const checkScratchpad = span < Memory.SCRATCHPAD_SIZE ? [
+            Op.If, i32, ...constant(1), Op.Else, ...get(2), ...constant(Memory.SCRATCHPAD_OFFSET), Op.Sub,
+            ...constant(Memory.SCRATCHPAD_SIZE - span), Op.LtU, Op.End,
+        ] : [];
         const code = [
-            ...this.read(rs), ...constant(low), Op.Add, ...constant(ramBusMask), Op.And,
-            ...constant(Memory.MAIN_OFFSET), Op.Sub, Op.LocalTee, 2, ...constant(this.ramSize - span),
-            Op.LtU, Op.If, voidType,
+            ...this.read(rs), ...constant(low), Op.Add, ...constant(ramBusMask), Op.And, Op.LocalTee, 2,
+            ...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(this.ramSize - span),
+            Op.LtU, ...checkScratchpad, Op.If, voidType,
             ...get(2), ...constant(-4), Op.And, ...put(2),
         ];
         for (let i = start; i < end; i++) {
             const {instruction, type} = instructions[i];
             const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
-            const offset = unsignedLeb(guestMemoryBase + Memory.MAIN_OFFSET + instruction.imm16 - low);
+            const offset = unsignedLeb(guestMemoryBase + instruction.imm16 - low);
             if (loads[type.name]) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
             else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
         }
@@ -2109,7 +2127,10 @@ class BlockEmitter {
                 return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(rt));
             case 'vmtvc':
                 return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(vfpuBase + di.instruction.VS));
-            case 'cache': return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
+            case 'cache':
+                // Coherent RAM needs no dirty-exclusive data-cache allocation.
+                if (this.shared && rt === 0x18) return [];
+                return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'll': case 'sc': return transfer(op === 'll' ? Transfer.LoadLinked : Transfer.StoreConditional,
                 rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'ext': return this.write(rt, [...this.read(rs), ...constant(di.instruction.pos), Op.ShrU,
@@ -2530,7 +2551,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const firstBlockFunction = importsVramStore ? 8 : 7;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
         [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic(), emitter.exponent2(), ...(shared ? [emitter.vramWordLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
+            emitter.scalarArithmetic(), emitter.exponent2(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -2554,7 +2575,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
             section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
                 ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
                 ...field('scalarArithmetic'), 0, shared ? 8 : 7,
-                ...(shared ? [...field('vramWordLoad'), 0, vramWordLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : [])])),
+                ...(shared ? [...field('busLoad'), 0, busLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : [])])),
         10, ...unsignedLeb(length), ...count,
     ];
     const bytes = new Uint8Array(header.length + length - count.length);
@@ -2855,7 +2876,7 @@ export class WasmBlockCache {
         };
         this.imports = {env};
         const module = new WebAssembly.Module(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, []));
-        const {run, vramStore, vramWordLoad, vramNarrowStore, random, root, trig, scalarArithmetic} =
+        const {run, vramStore, busLoad, vramNarrowStore, random, root, trig, scalarArithmetic} =
             new WebAssembly.Instance(module, this.imports).exports;
         this.run = run as typeof this.run;
         env.random = random;
@@ -2866,7 +2887,7 @@ export class WasmBlockCache {
             env.vramStore = vramStore;
             // The dispatcher already bound the original bus imports. Guest
             // blocks bind the Wasm guards, which can still call that bus.
-            env.load = vramWordLoad;
+            env.load = busLoad;
             env.store = vramNarrowStore;
         }
     }
