@@ -28,6 +28,8 @@ Chrome alternated the published build with three renderer trials at 4×. The tri
 
 None improved the replay, so the rendering code stayed on the published path.
 
+An alternating scale check on the published build also presented 297 frames in each of 12 windows. At normal speed the warmed route averaged about 56.7 FPS at 1× and 55.5 FPS at 4×. The warmed turbo windows averaged 57.6 and 55.5 FPS respectively. Reducing the number of rendered pixels helped modestly and the route still fell below 60 FPS at native resolution. The browser reported the requested render scale in every run.
+
 ## Execution metadata
 
 - Date 2026-12-29
