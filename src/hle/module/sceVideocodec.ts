@@ -1,3 +1,4 @@
+import {DataCacheOperation} from '../../core/cpu_data_cache';
 import {Memory} from '../../core/memory';
 import type {MediaEngine} from '../../core/media_engine';
 import {OpenH264Decoder} from '../../core/openh264';
@@ -31,8 +32,7 @@ interface AvcPicturePlanes {
 }
 
 function prepareOutputPlanes(mediaEngine: MediaEngine, store: MemoryPartition | undefined, sizes: number[]) {
-    const padded = sizes.map(size => (size + 63) & ~63);
-    const length = padded.reduce((total, size) => total + size, 0);
+    const length = outputPlaneBytes(sizes);
     if (!store?.allocated || store.size < length) {
         // Avoid the low address range shared with the CPU's scratchpad.
         const replacement = mediaEngine.allocateMemoryBlock(length, true);
@@ -40,14 +40,24 @@ function prepareOutputPlanes(mediaEngine: MediaEngine, store: MemoryPartition | 
         if (store?.allocated) store.deallocate();
         store = replacement;
     }
-    let next = store.low;
-    const addresses = padded.map(size => {
+    return {...readOutputPlanes(mediaEngine, store.low, sizes), store};
+}
+
+function alignedPlaneSize(size: number) { return (size + 63) & ~63; }
+
+function outputPlaneBytes(sizes: number[]) {
+    return sizes.reduce((total, size) => total + alignedPlaneSize(size), 0);
+}
+
+function readOutputPlanes(mediaEngine: MediaEngine, start: number, sizes: number[]) {
+    let next = start;
+    const addresses = sizes.map(size => {
         const pointer = next;
-        next += size;
+        next += alignedPlaneSize(size);
         return pointer;
     });
     const planes = sizes.map((size, index) => mediaEngine.readLocalRam(addresses[index], size)!);
-    return {store, addresses, planes};
+    return {addresses, planes};
 }
 
 interface CodecDecode {
@@ -67,6 +77,8 @@ class VideoCodecSession {
     decoder?: OpenH264Decoder;
     pending?: CodecDecode;
     lastUnit?: AvcAccessUnitInfo;
+    initialized = false;
+    pictureMemory?: {width: number; height: number; slotSize: number; store: MemoryPartition};
     frameCount = 0;
     width = 0;
     height = 0;
@@ -84,6 +96,12 @@ class VideoCodecSession {
 
     close() {
         this.reset();
+        if (this.pictureMemory?.store.allocated) this.pictureMemory.store.deallocate();
+        this.pictureMemory = undefined;
+        this.freeDynamicStores();
+    }
+
+    freeDynamicStores() {
         for (const store of this.stores) if (store?.allocated) store.deallocate();
         this.stores.length = 0;
     }
@@ -174,9 +192,47 @@ export class sceVideocodec {
     @I32 sceVideocodecInit(@U32 address: number, @I32 type: number, @THREAD thread: Thread) {
         const {memory} = this.context;
         if (!memory.isValidRange(address, contextSize) || (type !== 0 && type !== 1)) return -1;
-        this.openSession(address, type);
+        this.openSession(address, type).initialized = true;
         memory.writeInt32(address + 12, memory.readUInt32(address + edramAddress) + 8);
         return this.wait(thread, 26600);
+    }
+
+    @nativeFunction(0x745A7B7A, 150)
+    @I32 sceVideocodecSetMemory(@U32 address: number, @I32 type: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, contextSize)) return Errors.ERROR_PRIV_REQUIRED;
+        if (type !== 0) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        const output = memory.readUInt32(address + 0x10);
+        if (!memory.isValidRange(output, 0x28)) return Errors.ERROR_PRIV_REQUIRED;
+        if (memory.readUInt32(address) > contextMagic) return Errors.ERROR_AVC_VIDEO_BAD_VERSION;
+        const result = this.configurePictureMemory(address);
+        if (result === -4) return Errors.ERROR_AVC_VIDEO_FATAL;
+        if (result !== 0) return Errors.ERROR_AVC_VIDEO_INVALID_VALUE;
+        memory.maintainDataCache(DataCacheOperation.WritebackInvalidate, output, 0x28);
+        return 0;
+    }
+
+    configurePictureMemory(address: number) {
+        const {memory, mediaEngine} = this.context;
+        const session = this.sessions.get(address & Memory.MASK);
+        if (session?.type !== 0 || session.pending || !memory.isValidRange(address, contextSize)) return -1;
+        // Earlier snapshots only recorded the instance pointer that Init wrote into the guest context.
+        if (!(session.initialized ?? Boolean(memory.readUInt32(address + 12)))) return -1;
+
+        const width = memory.readUInt32(address + 0x40), height = memory.readUInt32(address + 0x44);
+        if (!width || !height || width > 720 || height > 576 || ((width | height) & 15) ||
+            memory.readUInt32(address + 0x48) !== 2 || memory.readUInt32(address + 0x4c) !== 0) return -1;
+
+        const slotSize = outputPlaneBytes(avcTileSizes(width, height));
+        const previous = session.pictureMemory?.store;
+        const length = slotSize * pictureSlots;
+        const store = previous?.allocated && previous.size >= length ? previous : mediaEngine.allocateMemoryBlock(length, true);
+        if (!store) return -4;
+        if (previous?.allocated && previous !== store) previous.deallocate();
+        session.freeDynamicStores();
+        session.pictureMemory = {width, height, slotSize, store};
+        memory.writeInt32(address + 8, 0);
+        return 0;
     }
 
     @nativeFunction(0xDBA273FA, 150)
@@ -279,7 +335,9 @@ export class sceVideocodec {
     private openSession(address: number, type: number) {
         const key = address & Memory.MASK;
         this.sessions.get(key)?.close();
-        this.sessions.set(key, new VideoCodecSession(type));
+        const session = new VideoCodecSession(type);
+        this.sessions.set(key, session);
+        return session;
     }
 
     private completeDecode(job: CodecDecode) {
@@ -308,6 +366,8 @@ export class sceVideocodec {
 
     private frameStore(session: VideoCodecSession, sizes: number[], slots: number) {
         const slot = session.frameCount % slots;
+        const configured = session.pictureMemory;
+        if (configured) return readOutputPlanes(this.context.mediaEngine, configured.store.low + slot * configured.slotSize, sizes);
         const output = prepareOutputPlanes(this.context.mediaEngine, session.stores[slot], sizes);
         if (output) session.stores[slot] = output.store;
         return output;
@@ -317,8 +377,13 @@ export class sceVideocodec {
         const {memory} = this.context;
         const descriptors = memory.readUInt32(address + 44);
         const records = memory.readUInt32(address + 56);
+        const configured = session.pictureMemory;
+        const pictures = frames.slice(0, pictureSlots);
+        if (configured && pictures.some(frame => frame.width > configured.width || frame.height > configured.height)) {
+            throw new RangeError('Decoded picture exceeds the configured Media Engine geometry');
+        }
         let published = 0;
-        for (const frame of frames.slice(0, pictureSlots)) {
+        for (const frame of pictures) {
             const descriptor = descriptors + published * descriptorSize;
             if (!descriptors || !frame.yuv || !memory.isValidRange(descriptor, descriptorSize)) break;
             const width = (frame.width + 15) & ~15, height = (frame.height + 15) & ~15;
@@ -349,6 +414,11 @@ export class sceVideocodec {
             }
             published++;
             session.frameCount++;
+        }
+        if (!published && configured) {
+            memory.writeInt32(output + 8, configured.width);
+            memory.writeInt32(output + 12, configured.height);
+            memory.writeInt32(output + 28, 1);
         }
         memory.writeInt32(output + 32, published);
         memory.writeInt32(output + 36, published ? 0 : 1);
@@ -421,6 +491,13 @@ export class sceMeVideo_driver {
     @nativeFunction(0x4D78330C, 660)
     @I32 sceMeVideo_driver_4D78330C(@I32 type: number, @U32 address: number, @THREAD thread: Thread) {
         return this.codec.sceVideocodecStop(address, type, thread);
+    }
+
+    @nativeFunction(0x6D68B223, 660)
+    @I32 sceMeVideo_driver_6D68B223(@I32 type: number, @I32 operation: number, @U32 address: number, @THREAD thread: Thread) {
+        if (operation === 1 && type === 0) return this.codec.configurePictureMemory(address);
+        if (operation === 3 && (type === 0 || type === 1)) return this.codec.sceVideocodecGetVersion(address, type, thread);
+        return -1;
     }
 }
 

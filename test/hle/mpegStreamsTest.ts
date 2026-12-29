@@ -14,6 +14,7 @@ describe('PSP MPEG stream controls', () => {
         it(`locates sections of the private MPEG frame header on the ${backend}`, () => {
             const {memory, call} = syscallFixture(interpreted);
             const frame = 0x08830001;
+            memory.memset(frame, 0, 0x100);
             const section = (mode: number, address = frame) => call('sceMpeg', 0xC345DED2, address, mode);
             assert.equal(section(1), frame + 14);
             assert.equal(section(2), 0);
@@ -36,7 +37,10 @@ describe('PSP MPEG stream controls', () => {
             assert.equal(section(0), 0);
             assert.equal(section(5, 0x00013ff8), 0);
         });
+    }
 
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        const interpreted = backend === 'interpreter';
         it(`decodes and drains a raw AVC context into Media Engine frame buffers on the ${backend}`, async () => {
             const file = await downloadFileAsync('data/pspautotests-disabled/tests/video/mpeg/test.pmf');
             const header = readPsmfHeader(file, file.byteLength)!;
@@ -45,7 +49,7 @@ describe('PSP MPEG stream controls', () => {
             const unit = (await reader.nextUnit())!;
             assert.ok(unit.length > 0);
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {mediaEngine, threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
@@ -85,11 +89,31 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(await codec(0x2D31F5B1), 0);
                 assert.equal(await codec(0x17099F0A), 0);
                 assert.equal(memory.lwu(context + 12), memory.lwu(context + 20) + 8);
+                const setMemory = 0x745A7B7A;
+                const configure = (width: number, height: number, mode = 2) =>
+                    memory.getPointerU32Array(context + 0x40, 16).set([width, height, mode, 0]);
+                configure(480, 272);
+                memory.sw(context + 8, 0x12345678);
+                assert.equal(await codec(setMemory, 1), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+                assert.equal(memory.lwu(context + 8), 0x12345678);
+                assert.equal(await invoke('sceMeVideo_driver', 0x6D68B223, 0, 3, context), 0);
+                assert.equal(memory.lwu(context + 4), 0x78);
+                assert.equal(await invoke('sceMeVideo_driver', 0x6D68B223, 0, 1, context), 0);
+                memory.sw(context + 8, 0x12345678);
+                assert.equal(await codec(setMemory), 0);
+                assert.equal(memory.lwu(context + 8), 0);
+                configure(481, 272);
+                assert.equal(await codec(setMemory), SceKernelErrors.ERROR_AVC_VIDEO_INVALID_VALUE);
+                configure(720, 576);
+                assert.equal(await codec(setMemory), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
+
                 assert.equal(await codec(0xDBA273FA), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
                 memory.sw(context + 40, unit.length);
                 assert.equal(await codec(0xDBA273FA), 0);
                 assert.equal(await codec(0x627B7D42), 0);
                 const decoded = memory.lwu(output + 32);
+                assert.equal(memory.lwu(output + 8), 480);
+                assert.equal(memory.lwu(output + 12), 272);
                 assert.equal(await codec(0xA2F0564E), 0);
                 assert.equal(decoded + memory.lwu(output + 32), 1);
                 const width = memory.lwu(output + 8), height = memory.lwu(output + 12);
@@ -117,9 +141,24 @@ describe('PSP MPEG stream controls', () => {
                 assert.equal(await codec(0x307E6E1C), 0);
                 assert.equal(memory.lwu(context + 20), 0);
                 assert.equal(mediaEngine.allocateMemory(0x3c2c), edram);
+                const releasedPictures = mediaEngine.allocateMemoryBlock(480 * 272 * 6, true);
+                assert.equal(releasedPictures?.low, frameAddress);
+                releasedPictures?.deallocate();
                 assert.equal(await codec(0xDBA273FA), 0xffffffff);
 
+                // This picture cannot be published into a smaller configured store.
                 const inputInGameRam = 0x08a00000;
+                memory.writeUint8Array(inputInGameRam, unit);
+                memory.sw(context + 36, inputInGameRam);
+                memory.sw(context + 40, unit.length);
+                assert.equal(await codec(0xC01EC829), 0);
+                assert.equal(await codec(0x17099F0A), 0);
+                configure(128, 64);
+                assert.equal(await codec(setMemory), 0);
+                assert.equal(await codec(0xDBA273FA), 0);
+                assert.equal(await codec(0xA2F0564E), SceKernelErrors.ERROR_AVC_VIDEO_FATAL);
+                assert.equal(await codec(0x307E6E1C), 0);
+
                 memory.sw(context, 0x5a5a5a5a);
                 assert.equal(await driver(0xC441994C), 0);
                 assert.equal(memory.lwu(context), 0x5a5a5a5a);
@@ -179,7 +218,7 @@ describe('PSP MPEG stream controls', () => {
             header.setUint16(0xa2, 0xbd10);
             header.setUint16(0xb2, 0xbd21);
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
