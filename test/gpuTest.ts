@@ -9134,6 +9134,47 @@ describe('gpu', () => {
         return {device, get dispatches() { return dispatches; }, get destroyed() { return destroyed; }};
     }
 
+    it('sweeps decoded textures only when an unused entry can expire', () => {
+        const gpu = scaledTextureDevice();
+        const textures = new TextureHandler(gpu.device, new GpuStats());
+        const entries = textures['texturesByAddress'];
+        const iterate = entries[Symbol.iterator];
+        let sweeps = 0;
+        entries[Symbol.iterator] = function () {
+            sweeps++;
+            return iterate.call(this);
+        };
+        const params = new DrawParameters(), state = new GpuState(), buffer = new ArrayBuffer(64);
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 4;
+        state.data[GpuOpCodes.TSIZE0] = 0x0202;
+        state.data[GpuOpCodes.TPSM] = PixelFormat.RGBA_8888;
+        const batch = {textureLow: 0, textureHigh: 64, clutLow: 0, clutHigh: 0} as OptimizedBatchTransfer;
+        const bind = (address: number) => {
+            state.data[GpuOpCodes.TEXADDR0] = address;
+            return textures.bindTexture(params, state, true, buffer, batch);
+        };
+
+        textures.startFrame();
+        const idle = bind(16), active = bind(32);
+        for (let frame = 2; frame <= 121; frame++) {
+            textures.startFrame();
+            if (frame === 61) assert.equal(bind(32), active);
+        }
+        assert.equal(sweeps, 0);
+        assert.equal(gpu.destroyed, 0);
+
+        textures.startFrame();
+        assert.equal(sweeps, 1);
+        assert.equal(gpu.destroyed, 1);
+        assert.equal(bind(32), active);
+        assert.notEqual(bind(16), idle);
+
+        for (let frame = 123; frame <= 243; frame++) textures.startFrame();
+        assert.equal(gpu.destroyed, 3);
+        assert.equal(entries.size, 0);
+        textures.dispose();
+    });
+
     it('retains nine full 4× xBRZ pages across submissions and evicts only inactive images', () => {
         const gpu = scaledTextureDevice();
         const textures = new TextureHandler(gpu.device, new GpuStats());

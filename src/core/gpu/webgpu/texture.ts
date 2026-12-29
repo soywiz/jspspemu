@@ -9,6 +9,7 @@ import {DrawParameters} from "./parameters";
 import {TextureScaler, type ReconstructionRegion, type TextureReconstruction} from './texture_scaler';
 
 const textureVersionBudget = 24 * 1024 * 1024;
+const textureLifetime = 121;
 
 function textureFingerprint(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
     let hash = Math.imul(0x811c9dc5 ^ palette.length, 0x01000193);
@@ -26,7 +27,6 @@ function textureFingerprint(sources: readonly (Uint8Array | null)[], palette: Ui
 }
 
 class Texture {
-    valid = false;
     sources: (Uint8Array | null)[] = [];
     palette?: Uint8Array;
     decodeKey: readonly number[] = [];
@@ -36,7 +36,7 @@ class Texture {
     readonly mipRects = new Int32Array(8 * 4);
     resource?: GPUTexture;
     view!: GPUTextureView;
-    lastUsed = 0;
+    lastUsed = -1;
     fingerprint = 0;
 
     constructor(private device: GPUDevice, private stats: GpuStats, private getDecodePixels: (count: number) => Uint32Array) {}
@@ -146,6 +146,7 @@ export class TextureHandler {
     readonly scaler = new TextureScaler(this.device, this.retired);
     private decodePixels = new Uint32Array(0);
     private frame = 0;
+    private nextTextureExpiry = Infinity;
     constructor(private device: GPUDevice, public stats: GpuStats) {}
 
     private readonly getDecodePixels = (count: number) => {
@@ -155,15 +156,17 @@ export class TextureHandler {
 
     startFrame() {
         this.frame++;
+        if (this.frame < this.nextTextureExpiry) return;
+        this.nextTextureExpiry = Infinity;
         for (const [key, {current: texture}] of this.texturesByAddress) {
-            texture.valid = false;
-            if (this.frame - texture.lastUsed > 120) {
+            const expires = texture.lastUsed + textureLifetime;
+            if (this.frame >= expires) {
                 this.texturesByAddress.delete(key);
                 if (texture.resource) {
                     this.scaler.invalidate(texture.resource);
                     texture.resource.destroy();
                 }
-            }
+            } else this.nextTextureExpiry = Math.min(this.nextTextureExpiry, expires);
         }
     }
 
@@ -177,6 +180,7 @@ export class TextureHandler {
         this.endFrame();
         for (const {current} of this.texturesByAddress.values()) current.resource?.destroy();
         this.texturesByAddress.clear();
+        this.nextTextureExpiry = Infinity;
         for (const {texture} of this.versions.values()) texture.resource?.destroy();
         this.versions.clear();
         this.versionBytes = 0;
@@ -230,6 +234,7 @@ export class TextureHandler {
         if (!entry) {
             entry = {current: new Texture(this.device, this.stats, this.getDecodePixels), keepVersions: false};
             this.texturesByAddress.set(addressKey, entry);
+            this.nextTextureExpiry = Math.min(this.nextTextureExpiry, this.frame + textureLifetime);
         }
         let texture = entry.current;
 
@@ -237,7 +242,7 @@ export class TextureHandler {
         const paletteOffset = hasClut ? batch.clutLow : -1;
         // A CLUT load snapshots the palette even when its bytes are unchanged.
         // The image and all mip levels at the same offsets are immutable until startFrame().
-        const sameImage = texture.valid && texture.decodeKey === decodeKey && texture.matchesImageRanges(batch);
+        const sameImage = texture.lastUsed === this.frame && texture.decodeKey === decodeKey && texture.matchesImageRanges(batch);
         if (!sameImage || texture.paletteOffset !== paletteOffset) {
             const textureData = new Uint8Array(buffer, batch.textureLow, batch.textureHigh - batch.textureLow);
             const paletteBytes = batch.clutHigh - batch.clutLow;
@@ -281,7 +286,6 @@ export class TextureHandler {
             texture.dataOffset = batch.textureLow;
             texture.paletteOffset = paletteOffset;
             texture.mipmapRanges = batch.mipmapRanges;
-            texture.valid = true;
         }
 
         texture.lastUsed = this.frame;
