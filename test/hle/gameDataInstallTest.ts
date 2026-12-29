@@ -57,6 +57,7 @@ describe('PSP game data installation', () => {
                 assert.equal(await utility(0x4AECD179, 1), 0);
                 assert.equal(await utility(0x4AECD179, 1), 0);
                 assert.equal(params.sliceFrom(0x55c).readUInt32(), 93);
+                assert.equal((await card.readAllAsync(`${directory}/DATA.BIN`)).byteLength, source.length + 100);
                 assert.equal(await utility(0x50C4CD57, address), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
                 for (let update = 0; update < 5 && await utility(0xB57E95D9) === 2; update++) {
                     assert.equal(await utility(0x4AECD179, 1), 0);
@@ -88,7 +89,12 @@ describe('PSP game data installation', () => {
                 params.sliceFrom(0).writeUInt32(0x590);
                 params.sliceFrom(0x44).writeStringz('ABORT');
                 assert.equal(await utility(0x24AC31EB, address), 0);
+                threadManager.clock.advanceMicroseconds(201000);
+                assert.equal(await utility(0x4AECD179, 1), 0);
+                assert.equal(await utility(0x4AECD179, 1), 0);
+                assert.equal(params.sliceFrom(0x55c).readUInt32(), 93);
                 assert.equal(await utility(0x180F7B62), 0);
+                assert.equal(await card.existsAsync('PSP/SAVEDATA/TEST00001ABORT/DATA.BIN'), false);
                 assert.equal(params.sliceFrom(0x1c).readUInt32(), 1);
                 assert.equal(await utility(0xB57E95D9), 4);
                 threadManager.clock.advanceMicroseconds(3000);

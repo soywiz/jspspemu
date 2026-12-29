@@ -29,6 +29,7 @@ export function validGameInstallName(name: string | undefined): name is string {
 export class GameDataInstall {
     private static readonly pending = new WeakMap<GameDataInstall, AbortController>();
     private static readonly confirmations = new WeakMap<GameDataInstall, AbortController>();
+    private static readonly stagedFiles = new WeakMap<GameDataInstall, Uint8Array<ArrayBuffer>>();
     private confirmed = false;
     private state = InstallStatus.Init;
     private deadline = Infinity;
@@ -116,23 +117,37 @@ export class GameDataInstall {
                 if (!(error instanceof VfsError) || error.code !== SceKernelErrors.ERROR_ERRNO_FILE_ALREADY_EXISTS) throw error;
             });
         }
-        const length = Math.min(file.size - this.offset, chunkSize);
+        const nextOffset = Math.min(this.offset + chunkSize, file.size);
+        const staged = GameDataInstall.stagedFiles;
+        const buffer = staged.get(this);
+        // A restored install can recover its staged prefix from the disc.
+        const readOffset = buffer ? this.offset : 0;
+        const length = nextOffset - readOffset;
         const input = await files.openAsync(sourcePath + file.name, FileOpenFlags.Read, 0);
         let data: ArrayBuffer;
-        try { data = await input.entry.readChunkAsync(this.offset, length); }
+        try { data = await input.entry.readChunkAsync(readOffset, length); }
         finally { input.close(); }
         if (signal.aborted) return;
         if (data.byteLength !== length) throw new VfsError(SceKernelErrors.ERROR_ERRNO_IO_ERROR, file.name);
-        const output = await files.openAsync(this.directory + '/' + file.name, FileOpenFlags.Write | FileOpenFlags.Create, 0o777);
-        try {
+        const complete = nextOffset === file.size;
+        const bytes = buffer ?? (complete ? undefined : new Uint8Array(file.size));
+        if (bytes) bytes.set(new Uint8Array(data), readOffset);
+        if (complete) {
+            // Memory Stick storage persists whole files. Commit a completed file once.
+            const output = await files.openAsync(this.directory + '/' + file.name, FileOpenFlags.Write | FileOpenFlags.Create, 0o777);
+            try {
+                if (signal.aborted) return;
+                const written = await output.entry.writeAllAsync(bytes?.buffer ?? data);
+                if (written !== file.size) throw new VfsError(SceKernelErrors.ERROR_ERRNO_IO_ERROR, file.name);
+            } finally { output.close(); }
             if (signal.aborted) return;
-            const written = await output.entry.writeChunkAsync(this.offset, data, this.offset === 0);
-            if (written !== length) throw new VfsError(SceKernelErrors.ERROR_ERRNO_IO_ERROR, file.name);
-        } finally { output.close(); }
-        if (signal.aborted) return;
-        this.copied += length;
-        this.offset += length;
-        if (this.offset === file.size) {
+            staged.delete(this);
+        } else {
+            staged.set(this, bytes!);
+        }
+        this.copied += nextOffset - this.offset;
+        this.offset = nextOffset;
+        if (complete) {
             this.index++;
             this.offset = 0;
         }
@@ -175,6 +190,7 @@ export class GameDataInstall {
     }
 
     private finish(result: number) {
+        GameDataInstall.stagedFiles.delete(this);
         this.pointer.sliceFrom(resultOffset).writeInt32(result);
         if (result === 0) this.pointer.sliceFrom(progressOffset + 4).writeUInt32(this.index).writeUInt32(this.index);
         this.state = InstallStatus.Finished;
