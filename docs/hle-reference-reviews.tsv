@@ -164,15 +164,23 @@ sceHttp	0xF0F46C62	Verified local behavior	Both PSP modes route HTTP and HTTPS t
 sceHttp	0xF1657B22	Partial local behavior	Loads the console profile's persistent cookies and implements Jpcsp's heap and once-per-session checks. Browser IndexedDB and guest TCP tests verify a reload. Physical PSP cookie.dat interoperability remains unverified.
 sceHttp	0xF49934F6	Partial local behavior	The SDK malloc, realloc and free callbacks own guest-visible response headers. Guest tests verify fragmented growth, moved buffers, exhaustion, cancellation, save states and release. Internal firmware allocations and callback order on physical PSP remain unverified.
 sceHttp	0xF9D8EB63	Verified local behavior	Ends HTTPS and closes live TLS sessions while leaving the HTTP library active. Guest tests verify the uninitialized error, loss of a live response and reinitialization.
-sceImpose_driver	0x01EF0650	Reference placeholder	PPSSPP SetStatus returns success without setting status.
-sceImpose_driver	0x2462EFE4	Reference placeholder	PPSSPP SetStatus returns success without setting status.
+sceImpose_driver	0x01EF0650	Verified alias	Sets the shared status during the 6.00 firmware generation. The canonical status model is tracked under 0xBB12F974.
+sceImpose_driver	0x04BC5517	Verified alias	Reads the shared status during the 5.00 firmware generation. The canonical status model is tracked under 0xB3EAE8F0.
+sceImpose_driver	0x1B6E3400	Verified alias	Reads the shared status through the original firmware NID. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
+sceImpose_driver	0x2462EFE4	Verified alias	Sets the shared status during the 6.31 firmware generation. The canonical status model is tracked under 0xBB12F974.
+sceImpose_driver	0x2EC0246D	Verified alias	Reads the shared status during the 3.95 firmware generation. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
 sceImpose_driver	0x3FE74F52	Reference placeholder	References clear the 64-bit output without reproducing the operation.
-sceImpose_driver	0x8434B075	Reference placeholder	PPSSPP SetStatus returns success without setting status.
+sceImpose_driver	0x4EFE93B1	Verified alias	Sets the shared status during the 4.20 firmware generation. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
+sceImpose_driver	0x5B7331D7	Verified alias	Reads the shared status during the 4.20 firmware generation. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
+sceImpose_driver	0x8434B075	Verified alias	Sets the shared status during the 3.95 firmware generation. The canonical status model is tracked under 0xBB12F974.
 sceImpose_driver	0x8F1AC24D	Reference placeholder	References clear the 64-bit output without reproducing the operation.
+sceImpose_driver	0x9C8C6C81	Verified alias	Sets the shared status through the original firmware NID. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
+sceImpose_driver	0xB3EAE8F0	Partial local behavior	Returns the system status most recently set through the driver or VSH bridge. The physical PSP initialization status and firmware-defined status values are unverified.
 sceImpose_driver	0xB497314D	Reference placeholder	References clear the 64-bit output without reproducing the operation.
-sceImpose_driver	0xBB12F974	Reference placeholder	PPSSPP SetStatus returns success without setting status.
-sceImpose_driver	0xC10C3D39	Reference placeholder	PPSSPP SetStatus returns success without setting status.
-sceImpose_driver	0xC860DB52	Reference placeholder	PPSSPP SetStatus returns success without setting status.
+sceImpose_driver	0xBB12F974	Partial local behavior	Updates the system status shared by the driver and VSH bridge. Guest snapshots preserve the value. Firmware-specific mode effects and validation remain unverified.
+sceImpose_driver	0xC10C3D39	Verified alias	Sets the shared status during the 3.80 firmware generation. The canonical status model is tracked under 0xBB12F974.
+sceImpose_driver	0xC860DB52	Verified alias	Sets the shared status during the 5.00 firmware generation. The canonical status model is tracked under 0xBB12F974.
+sceImpose_driver	0xE5CC539F	Verified alias	Reads the shared status during the 3.80 firmware generation. See https://pspdev.github.io/psplibdoc/modules/impose.prx_sceImpose_driver.html.
 sceIdStorage	0x6FE062D1	Different firmware library	Firmware exports this NID in sceIdStorage_driver. Jpcsp lists it under the sceIdStorage Java class. See https://github.com/uofw/uofw/blob/master/src/kd/idstorage/exports.exp.
 sceIdStorage	0xEB00C509	Different firmware library	Firmware exports this NID in sceIdStorage_driver. Jpcsp lists it under the sceIdStorage Java class. See https://github.com/uofw/uofw/blob/master/src/kd/idstorage/exports.exp.
 sceJpeg	0x0425B986	Reference placeholder	PPSSPP logs the decompression entry as unimplemented. Jpcsp marks it unimplemented.
@@ -430,6 +438,8 @@ sceVideocodec	0x17CF7D2C	Reference placeholder	Both pinned implementations retur
 sceVideocodec	0x2F385E7F	Reference placeholder	Neither pinned implementation parses or returns video header data for this export.
 sceVideocodec	0x745A7B7A	Partial local behavior	Reserves four Media Engine slots for the requested tiled AVC geometry. Guest decode reports the actual picture size, rejects pictures larger than the allocation, and releases the slots on delete. Hardware addresses, memory modes, timing, and error mapping remain unverified. See https://github.com/fabegalo/psp-native/blob/699ecf76e0a7135b78630afb089a663c5a615522/src/psp_media.cpp#L267.
 sceVideocodec	0x893B32B1	Partial local behavior	Configures the four Media Engine slots for type-zero raw YCbCr output and writes back the 40-byte output descriptor. Physical PSP mode parameters, errors and timing remain unverified.
+sceVshBridge	0x4E4E4DA3	Verified alias	Sets the same system status as the firmware driver. See https://pspdev.github.io/psplibdoc/modules/vshbridge.prx_sceVshBridge.html.
+sceVshBridge	0xCA719C34	Verified alias	Reads the same system status as the firmware driver. See https://pspdev.github.io/psplibdoc/modules/vshbridge.prx_sceVshBridge.html.
 sceWlan	0x04DBA413	Different firmware library	The 6.60 Game Mode receive export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0x2519EAA7	Different firmware library	The WLAN drop decision resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name and always returns false.

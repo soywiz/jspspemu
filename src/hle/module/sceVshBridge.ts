@@ -6,9 +6,18 @@ import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32} from '../utils';
 import {LoadExecForUser} from './LoadExecForUser';
 import {ModuleMgrForUser} from './ModuleMgrForUser';
 import {sceCtrl} from './sceCtrl';
+import {sceImpose} from './sceImpose';
 
 export class sceVshBridge {
     constructor(private readonly context: EmulatorContext) { }
+
+    private get impose() { return this.context.moduleManager.getByName('sceImpose').getInstance(sceImpose)!; }
+
+    @nativeFunction(0x4E4E4DA3, 150)
+    @I32 vshImposeSetStatus(@I32 status: number) { return this.impose.setStatus(status); }
+
+    @nativeFunction(0xCA719C34, 150)
+    @I32 vshImposeGetStatus() { return this.impose.getStatus(); }
 
     @nativeFunction(0xC9626587, 150)
     @U32 vshKernelLoadModuleBufferVSH(@U32 size: number, @U32 address: number, @U32 flags: number, @U32 options: number,

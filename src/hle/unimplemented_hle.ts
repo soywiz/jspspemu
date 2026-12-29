@@ -123,15 +123,9 @@ export const unimplementedHle = [
         [0xEB00C509, "sceIdStorageReadLeaf"],
     ]],
     ["sceImpose_driver", [
-        [0x01EF0650, "sceImposeSetStatus"],
-        [0x2462EFE4, "sceImposeSetStatus"],
         [0x3FE74F52, "sceImpose_driver_B497314D"],
-        [0x8434B075, "sceImposeSetStatus"],
         [0x8F1AC24D, "sceImpose_driver_B497314D"],
         [0xB497314D, "sceImpose_driver_B497314D"],
-        [0xBB12F974, "sceImposeSetStatus"],
-        [0xC10C3D39, "sceImposeSetStatus"],
-        [0xC860DB52, "sceImposeSetStatus"],
     ]],
     ["sceJpeg", [
         [0x0425B986, "sceJpegDecompressAllImage"],

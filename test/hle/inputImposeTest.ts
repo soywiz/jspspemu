@@ -6,6 +6,40 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP controller interception and system settings', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`round-trips the impose status through firmware and VSH imports on ${backend}`, () => {
+            const emu = new Emulator();
+            emu.cpuConfig.backend = backend;
+            emu.start();
+            try {
+                const {context} = emu;
+                const thread = context.threadManager.create('Impose status', 0, 0x20, 0x2000);
+                const {call, modules} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const driver = (nid: number, ...args: number[]) => call('sceImpose_driver', nid, ...args);
+                const bridge = (nid: number, ...args: number[]) => call('sceVshBridge', nid, ...args);
+                const readers = [0x1B6E3400, 0xE5CC539F, 0x2EC0246D, 0x5B7331D7, 0x04BC5517, 0xB3EAE8F0];
+                const writers = [0x9C8C6C81, 0xC10C3D39, 0x8434B075, 0x4EFE93B1, 0xC860DB52, 0x01EF0650, 0x2462EFE4, 0xBB12F974];
+                assert.equal(driver(0xBB12F974, 4), 0);
+                for (const nid of readers) assert.equal(driver(nid), 4);
+                for (const [index, nid] of writers.entries()) {
+                    const status = index % 5;
+                    assert.equal(driver(nid, status), 0);
+                    assert.equal(bridge(0xCA719C34), status);
+                    assert.equal(modules.getByName('sceImpose').getByNid(nid), undefined);
+                }
+                assert.equal(bridge(0x4E4E4DA3, 4), 0);
+                assert.equal(driver(0xB3EAE8F0), 4);
+                assert.equal(driver(0x0F067E16), 0);
+                assert.equal(driver(0x3C318569, 8, 1), 0);
+                assert.equal(bridge(0xCA719C34), 4);
+                assert.equal(driver(0x0F067E16), 9);
+                assert.equal(driver(0x0F067E16), 0);
+            } finally {
+                emu.stop();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`filters positive, negative and latched reads through the controller on the ${backend}`, () => {

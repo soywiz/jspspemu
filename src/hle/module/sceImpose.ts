@@ -20,6 +20,7 @@ const enum ImposeParam {
 export class sceImpose {
     private umdPopup = 0;
     private backlightOffTime = 0;
+    private status = 0;
     private changes = 0;
     private parameters?: Map<number, number>;
 
@@ -32,6 +33,13 @@ export class sceImpose {
             [ImposeParam.DateFormat, 0], [ImposeParam.SoundReduction, 0], [0x100, 0],
             [0x20000000, 0], [0x40000000, 0], [0x80000004, 0], [0x80000006, 0], [0x80000007, 0],
         ]);
+    }
+
+    getStatus() { return this.status ?? 0; }
+
+    setStatus(status: number) {
+        this.status = status;
+        return 0;
     }
 
     @nativeFunction(0x8F6E3518, 150)
@@ -131,4 +139,28 @@ export class sceImpose {
 		buttonPreferencePtr.writeUInt32(this.context.config.buttonPreference);
 		return 0;
 	}
+}
+
+export class sceImpose_driver {
+    constructor(private readonly context: EmulatorContext) { }
+
+    private get impose() { return this.context.moduleManager.getByName('sceImpose').getInstance(sceImpose)!; }
+
+    @nativeFunction(0x9C8C6C81, 100)
+    @nativeFunction(0xC10C3D39, 380)
+    @nativeFunction(0x8434B075, 395)
+    @nativeFunction(0x4EFE93B1, 420)
+    @nativeFunction(0xC860DB52, 500)
+    @nativeFunction(0x01EF0650, 600)
+    @nativeFunction(0x2462EFE4, 631)
+    @nativeFunction(0xBB12F974, 660)
+    @I32 sceImposeSetStatus(@I32 status: number) { return this.impose.setStatus(status); }
+
+    @nativeFunction(0x1B6E3400, 100)
+    @nativeFunction(0xE5CC539F, 380)
+    @nativeFunction(0x2EC0246D, 395)
+    @nativeFunction(0x5B7331D7, 420)
+    @nativeFunction(0x04BC5517, 500)
+    @nativeFunction(0xB3EAE8F0, 660)
+    @I32 sceImposeGetStatus() { return this.impose.getStatus(); }
 }

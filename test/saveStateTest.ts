@@ -499,6 +499,9 @@ describe('save states', () => {
             const impose = original.manager.getByName('sceImpose').getInstance(sceImpose)!;
             Reflect.deleteProperty(impose, 'changes');
             Reflect.deleteProperty(impose, 'parameters');
+            Reflect.deleteProperty(impose, 'status');
+            delete original.manager['names']['sceImpose_driver'];
+            original.manager.registerAlias('sceImpose_driver', 'sceImpose');
             const modules = original.manager.initializedModules;
             modules.forEach(name => restored.manager.getByName(name));
             const powerDevice = restored.context.powerDevice;
@@ -517,6 +520,34 @@ describe('save states', () => {
             const restoredImpose = restored.manager.getByName('sceImpose').getInstance(sceImpose)!;
             assert.equal(restoredImpose.sceImposeChanges(), 0);
             assert.equal(restoredImpose.sceImposeGetParam(1), 30);
+            const thread = restored.context.threadManager.create('Legacy impose status', 0, 0x20, 0x2000);
+            const {call} = syscallFixture(false, restored.context, thread.state);
+            assert.equal(call('sceImpose_driver', 0xB3EAE8F0), 0);
+            assert.equal(call('sceImpose_driver', 0xBB12F974, 4), 0);
+            assert.equal(call('sceVshBridge', 0xCA719C34), 4);
+        } finally {
+            original.emulator.stop();
+            restored.emulator.stop();
+        }
+    });
+
+    it('restores the shared impose status in a fresh runtime', () => {
+        const original = freshHleRuntime(), restored = freshHleRuntime();
+        try {
+            const thread = original.context.threadManager.create('Saved impose status', 0, 0x20, 0x2000);
+            const {call} = syscallFixture(false, original.context, thread.state);
+            assert.equal(call('sceVshBridge', 0x4E4E4DA3, 4), 0);
+            original.context.threadManager.clock.leaveIdle();
+            restored.context.threadManager.clock.leaveIdle();
+            const modules = original.manager.initializedModules;
+            modules.forEach(name => restored.manager.getByName(name));
+            const bytes = encodeState(original.context, original.bindings, 'impose-status', 0, false, undefined, modules);
+            decodeState(bytes, restored.bindings, 'impose-status').restore();
+
+            const reader = restored.context.threadManager.create('Restored impose status', 0, 0x20, 0x2000);
+            const guest = syscallFixture(false, restored.context, reader.state);
+            assert.equal(guest.call('sceImpose_driver', 0xB3EAE8F0), 4);
+            assert.equal(guest.call('sceVshBridge', 0xCA719C34), 4);
         } finally {
             original.emulator.stop();
             restored.emulator.stop();

@@ -192,7 +192,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceParseHttp);
 	manager.registerModule(sceParseUri);
 	manager.registerModule(sceImpose);
-    manager.registerAlias('sceImpose_driver', 'sceImpose');
+    manager.registerReexports('sceImpose_driver', 'sceImpose');
 	manager.registerModule(sceJpeg);
     manager.registerModule(sceSyscon);
     manager.registerModule(sceIdStorage);
