@@ -92,6 +92,7 @@ describe('PSP instruction cache probe', () => {
                 }
                 assert.equal(probe(first + 63), 1);
                 assert.equal(probe(first + 64), 1);
+                assert.equal(call(user, 0xF0155BCA, first), 1);
                 execute(second);
                 assert.equal(probe(first | 0x80000000, kernel), 0);
                 assert.equal(probe(first, kernel), 1);
@@ -126,6 +127,7 @@ describe('PSP instruction cache probe', () => {
                     assertTags(user, nid, third + 7, validTag(first), 0);
                 }
                 assert.equal(probe(kernelCode, kernel), 1);
+                assert.equal(call(kernel, 0xF0155BCA, kernelCode), 1);
                 assert.equal(probe(second, kernel), 0);
                 assert.equal(call(user, 0xC2DF770E, 0x08A00000, 0x4000), 0);
                 assert.equal(probe(first), 1);
@@ -150,6 +152,84 @@ describe('PSP instruction cache probe', () => {
                 assert.equal(call(kernel, 0x3EE30821, kernelData, 64), 0);
                 assert.equal(call(kernel, 0x80001C4C, kernelData), 1);
                 assertTags(kernel, 0x16641D70, data, validTag(data), validTag(kernelData));
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
+});
+
+describe('PSP data cache range probe', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`walks resident tags in firmware order on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                const thread = emulator.context.threadManager.create('Data cache range', 0, 0x20, 0x2000);
+                const {call, memory, state} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const user = 'UtilsForUser', kernel = 'UtilsForKernel';
+                const load = 0x08900000, store = load + 0x40;
+                const outside = 0x08854040, inside = outside + 0x2000, replacement = inside + 0x2000;
+                const clear = () => assert.equal(call(kernel, 0xB435DEC5), 0);
+                const point = (address: number, library = kernel) => call(library, 0x740DF7F0, address);
+                const range = (address: number, size: number, library = kernel) => call(library, 0xDBBE9A46, address, size);
+                const legacyRange = (address: number, size: number, library = kernel) => call(library, 0x77DFF087, address, size);
+                const execute = (entry: number, address: number) => {
+                    thread.manager.clock.runDue();
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setPC(entry);
+                    state.setGPR(4, address);
+                    CpuExecutor.executeAtPC(state);
+                };
+                memory.setDataCacheEnabled(false);
+                [0x8c820000, 0x03e00008, 0].forEach((word, i) => memory.sw(load + i * 4, word));
+                [0x2409002a, 0xac890000, 0x03e00008, 0].forEach((word, i) => memory.sw(store + i * 4, word));
+                for (const library of [user, kernel]) {
+                    assert.equal(point(inside, library), 0);
+                    assert.equal(range(inside, 0, library), 0);
+                    assert.equal(legacyRange(inside, 1, library), 1);
+                }
+                clear();
+                assert.equal(call(kernel, 0x3EE30821, inside, 64), 0);
+                memory.setDataCacheEnabled(true);
+                if (backend === 'wasm') {
+                    const blocks = state.icache.prepareWasmBlocks()!;
+                    state.icache.prepareWasmRegion(load, blocks);
+                    state.icache.prepareWasmRegion(store, blocks);
+                    await blocks.flush();
+                }
+
+                assert.equal(range(inside, 1), 1);
+                execute(load, outside);
+                execute(store, inside);
+                assert.equal(point(inside, user), 2);
+                assert.equal(range(inside, 1, user), 0);
+                assert.equal(legacyRange(outside + 63, inside - outside - 62), 2);
+                assert.equal(range(outside, inside - outside + 1), 2);
+                assert.equal(call(kernel, 0x3EE30821, inside, 64), 0);
+                assert.equal(range(outside, inside - outside + 1), 1);
+                assert.equal(range(inside, 64), 0);
+
+                clear();
+                execute(store, inside);
+                execute(load, outside);
+                assert.equal(legacyRange(inside + 63, 1, user), 2);
+                assert.equal(range(inside, 0), 0);
+                execute(load, replacement);
+                assert.equal(point(inside), 0);
+                assert.equal(point(outside), 1);
+
+                clear();
+                const kernelAddress = (inside | 0x80000000) >>> 0;
+                execute(store, kernelAddress);
+                assert.equal(range(inside, 64), 0);
+                assert.equal(range(kernelAddress, 64), 2);
+                clear();
+                execute(store, inside);
+                assert.equal(range(0xfffffffe, inside + 3), 2);
             } finally {
                 emulator.stop();
                 resumeScheduler();

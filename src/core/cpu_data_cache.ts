@@ -84,6 +84,20 @@ export class CpuDataCache {
             ((tag & dataCacheDirty) ? AllegrexCacheTag.Dirty : 0);
     }
 
+    probeRange(address: number, size: number) {
+        if (!size) return 0;
+        const first = address & lineMask;
+        const last = (address + size - 1) | (dataCacheLineSize - 1);
+        for (const tag of this.tags) {
+            if (!tag) continue;
+            const line = (tag & lineMask) | ((tag & segmentMask) << 26);
+            // The firmware scans each set in way order and returns on the first decisive tag.
+            if (((last - line) | (line - first)) < 0) return 0;
+            if (tag & dataCacheDirty) return 2;
+        }
+        return 1;
+    }
+
     readBusAddress(physical: number) {
         const line = physical & lineMask;
         const first = ((line >>> 6) & (dataCacheSets - 1)) * 2;

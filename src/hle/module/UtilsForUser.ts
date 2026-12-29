@@ -65,6 +65,7 @@ export class UtilsForUser {
 	}
 
     @nativeFunction(0x4FD31C9D, 150, {observesInstructionCache: true})
+    @nativeFunction(0xF0155BCA, 420, {observesInstructionCache: true})
     @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
         const tags = state.memory.instructionCacheTags;
         tags?.observe();
@@ -152,6 +153,7 @@ export class UtilsForUser {
 	}
 
 	@nativeFunction(0x80001C4C, 150)
+	@nativeFunction(0x740DF7F0, 420)
 	@I32 sceKernelDcacheProbe(@U32 address: number) {
         const memory = this.context.memory;
         const mask = AllegrexCacheTag.AddressMask | AllegrexCacheTag.Valid;
@@ -159,6 +161,12 @@ export class UtilsForUser {
         const low = memory.readDataCacheTag(address, 0), high = memory.readDataCacheTag(address, 1);
         const tag = (low & mask) === key ? low : (high & mask) === key ? high : 0;
         return tag & AllegrexCacheTag.Dirty ? 2 : Number(tag !== 0);
+    }
+
+    @nativeFunction(0x77DFF087, 260)
+    @nativeFunction(0xDBBE9A46, 420)
+    @I32 sceKernelDcacheProbeRange(@U32 address: number, @U32 size: number) {
+        return this.context.memory.probeDataCacheRange(address, size);
     }
 
     @nativeFunction(0x16641D70, 150)

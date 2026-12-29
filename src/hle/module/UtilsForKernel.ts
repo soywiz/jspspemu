@@ -21,7 +21,14 @@ export class UtilsForKernel {
 	}
 
 	@nativeFunction(0x80001C4C, 150)
+	@nativeFunction(0x740DF7F0, 420)
 	@I32 sceKernelDcacheProbe(@U32 address: number) { return this.user.sceKernelDcacheProbe(address); }
+
+    @nativeFunction(0x77DFF087, 260)
+    @nativeFunction(0xDBBE9A46, 420)
+    @I32 sceKernelDcacheProbeRange(@U32 address: number, @U32 size: number) {
+        return this.user.sceKernelDcacheProbeRange(address, size);
+    }
 
     @nativeFunction(0x16641D70, 150)
     @nativeFunction(0x515B4FAF, 660)
@@ -41,6 +48,7 @@ export class UtilsForKernel {
     }
 
     @nativeFunction(0x4FD31C9D, 150, {observesInstructionCache: true})
+    @nativeFunction(0xF0155BCA, 420, {observesInstructionCache: true})
     @I32 sceKernelIcacheProbe(@U32 address: number, @CPUSTATE state: CpuState) {
         return this.user.sceKernelIcacheProbe(address, state);
     }

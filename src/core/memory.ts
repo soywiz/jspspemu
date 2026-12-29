@@ -170,6 +170,7 @@ export abstract class Memory {
     maintainDataCache(_operation: DataCacheOperation, _address = Memory.MAIN_OFFSET, _size = this.mainRamSize) { }
     maintainDataCacheLine(_operation: DataCacheOperation, _address: number) { }
     probeDataCache(_address: number) { return false; }
+    probeDataCacheRange(_address: number, size: number) { return Number(size !== 0); }
     readDataCacheTag(_address: number, _way: number) { return 0; }
     fillDataCacheLine(_address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
@@ -1152,6 +1153,10 @@ class FastMemory extends Memory {
 
     readDataCacheTag(address: number, way: number) {
         return this.coherentRam ? 0 : this.dataCache.readTag(address, way);
+    }
+
+    probeDataCacheRange(address: number, size: number) {
+        return this.coherentRam ? super.probeDataCacheRange(address, size) : this.dataCache.probeRange(address, size);
     }
 
     fillDataCacheLine(address: number) {
