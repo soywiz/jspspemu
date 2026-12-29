@@ -237,6 +237,10 @@ const vectors = {
     vsgn: (s, i) => s.vfpuSignum(i.VD, i.VS, i.ONE_TWO),
     vnrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.NegativeReciprocal),
     vrexp2: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ReciprocalExp2),
+    'vcrs.t': (s, i) => s.vfpuHalfCross(i.VD, i.VS, i.VT),
+    'vcrsp.s': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, VectorSize.Single),
+    'vcrsp.p': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, VectorSize.Pair),
+    vdet: (s, i) => s.vfpuDeterminant(i.VD, i.VS, i.VT, i.ONE_TWO),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
@@ -1359,7 +1363,9 @@ class BlockEmitter {
         const compare = name === 'vcmp';
         const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', convert = vectorConversions.has(name), initialize = vectorInitializers.has(name);
-        const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert;
+        const halfCross = name === 'vcrs.t', determinant = name === 'vdet', pairCross = name === 'vcrsp.p';
+        const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert ||
+            halfCross || determinant || pairCross;
         if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1369,7 +1375,8 @@ class BlockEmitter {
             else d = bits & 0xfff;
         }
         if (!compare && !initialize &&
-            ((!arithmetic && !setCompare && !sum && !convert && !signum && (d & 0x55)) || (d && !readsLaneBits))) return;
+            ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant && !pairCross && (d & 0x55)) ||
+                (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1389,27 +1396,37 @@ class BlockEmitter {
             compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) :
             signum ? this.vectorSignum(op, s, t, d) : minMax ? this.vectorMinMax(op, s, t, d) :
             setCompare ? this.vectorSetCompare(op, s, t, d) : sum ? this.vectorSum(op, fallback, s, t, d) :
-            move ? this.vectorMove(op, s, d) : convert ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
+            move ? this.vectorMove(op, s, d) : convert ? this.vectorConvert(op, s, d) :
+            halfCross ? this.vectorHalfCross(op, s, t, d) :
+            pairCross ? this.vectorCrossPair(op, fallback, s, t, d) :
+            determinant || name === 'vdot' ? this.vectorDot(op, fallback, s, t, d) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
         return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
     }
 
-    private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4) {
+    private vectorDot(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4, destination = 0) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        if (destination & 0x100) return [];
         const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const determinant = di.type.name === 'vdet';
+        const targetPrefix = determinant ? (target & ~0x0f) | 0x01 : target;
         const prefixed = source !== 0xe4 || target !== 0xe4;
         const code: number[] = [];
         const zeroTerms: number[] = [];
         const isZero = (bits: number[]) => [...bits, ...constant(0x7f800000), Op.And, Op.Eqz];
         // Prefixes can select a register or constant beyond the written width.
         // Accumulate left to right and retain zero times infinity or NaN.
-        for (let lane = 0; lane < (prefixed ? VectorSize.Quad : size); lane++) {
+        for (let lane = 0; lane < (prefixed || determinant ? VectorSize.Quad : size); lane++) {
             const addend = !prefixed && di.type.name === 'vhdp' && lane === size - 1;
             const left = this.vectorLaneBits(s, source, lane);
-            const right = this.vectorLaneBits(t, target, lane);
+            const right = this.vectorLaneBits(t, targetPrefix, lane);
             if (lane >= size && !left && !right) continue;
-            if (!addend) code.push(...this.floatFromVectorBits(left ?? constant(0), false), Op.F64PromoteF32);
+            if (!addend) {
+                code.push(...this.floatFromVectorBits(
+                    determinant && lane === 1 && left ? [...left, ...signBit, Op.Xor] : left ?? constant(0), false),
+                Op.F64PromoteF32);
+            }
             code.push(...this.floatFromVectorBits(right ?? constant(0), false), Op.F64PromoteF32);
             if (!addend) code.push(Op.F64Mul);
             if (lane) code.push(Op.F64Add);
@@ -1427,7 +1444,7 @@ class BlockEmitter {
             // can cancel differently in the PSP's narrower accumulator.
             Op.If, voidType, ...this.write(vfpuBase + VD, constant(0)), Op.Else, ...fallback, Op.End,
         ];
-        return this.writeNormalDot(code, VD, retry);
+        return this.writeNormalDot(code, VD, retry, destination & 3);
     }
 
     private vectorSum(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4, destination = 0) {
@@ -1517,6 +1534,45 @@ class BlockEmitter {
                 ...f64Zero, Op.F64Add, ...put(firstResult + lane));
         }
         return this.writeVectorDots(code, output, firstResult, fallback, firstProduct);
+    }
+
+    private vectorCrossPair(di: DecodedInstruction, fallback: number[], source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, VT} = di.instruction;
+        const size = VectorSize.Pair, output = getVectorRegs(VD, size);
+        const clearFirst = this.write(vfpuBase + output[0], constant(0));
+        if (destination & 0x100) return clearFirst;
+        // The pair encoding multiplies the third prefixed S lane by the third
+        // prefixed T lane, whose register selector and negate are forced to zero.
+        const left = this.vectorLaneBits(getVectorRegs(VS, size), source, 2, true)!;
+        const right = this.vectorLaneBits(getVectorRegs(VT, size), target & ~0xf00ff, 2, true)!;
+        const product = [
+            ...this.floatFromVectorBits(left, false), Op.F64PromoteF32,
+            ...this.floatFromVectorBits(right, false), Op.F64PromoteF32, Op.F64Mul,
+        ];
+        const retry = [
+            ...get(this.firstFloatLocal), ...f64Zero, Op.F64Eq, Op.If, voidType,
+            ...this.write(vfpuBase + output[1], constant(0)), Op.Else, ...fallback, Op.End,
+        ];
+        return [...this.writeNormalDot(product, output[1], retry, destination & 3), ...clearFirst];
+    }
+
+    private vectorHalfCross(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, VT} = di.instruction;
+        const size = VectorSize.Triple;
+        const input = getVectorRegs(VS, size), factors = getVectorRegs(VT, size);
+        const sourcePrefix = (source & ~0x3f) | 0x09;
+        const targetPrefix = (target & ~0x3f) | 0x12;
+        const maskedLanes = destination >>> 8;
+        const code: number[] = [];
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            // VCRS multiplies its operands before flushing a denormal result.
+            code.push(Op.Const, 0,
+                ...this.vectorLaneBits(input, sourcePrefix, lane)!, Op.F32ReinterpretI32, Op.F64PromoteF32,
+                ...this.vectorLaneBits(factors, targetPrefix, lane)!, Op.F32ReinterpretI32, Op.F64PromoteF32,
+                Op.F64Mul, ...this.arithmeticBits(), ...this.saturateVectorLane((destination >>> (lane * 2)) & 3));
+        }
+        return this.storeVector(code, getVectorRegs(VD, size), maskedLanes);
     }
 
     private vectorQuaternion(di: DecodedInstruction, fallback: number[]) {
@@ -1793,6 +1849,8 @@ class BlockEmitter {
             else if (vectorConversions.has(op)) fast = this.vectorConvert(di);
             else if (op === 'vsgn') fast = this.vectorSignum(di);
             else if (op === 'vi2s' || op === 'vi2us') fast = this.packShorts(di);
+            else if (op === 'vcrs.t') fast = this.vectorHalfCross(di);
+            else if (op === 'vcrsp.s') fast = this.write(vfpuBase + di.instruction.VD, constant(0));
             else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vcst': fast = this.vectorMove(di); break;
@@ -1805,8 +1863,9 @@ class BlockEmitter {
                 case 'vmscl': fast = this.matrixScale(di); break;
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': fast = this.vectorArithmetic(di); break;
                 case 'vmin': case 'vmax': fast = this.vectorMinMax(di); break;
-                case 'vdot': case 'vhdp': fast = this.vectorDot(di, fallback); break;
+                case 'vdot': case 'vhdp': case 'vdet': fast = this.vectorDot(di, fallback); break;
                 case 'vfad': case 'vavg': fast = this.vectorSum(di, fallback); break;
+                case 'vcrsp.p': fast = this.vectorCrossPair(di, fallback); break;
                 case 'vcrsp.t': case 'vqmul': {
                     if (op === 'vqmul' && di.instruction.ONE_TWO !== VectorSize.Quad) return fallback;
                     fast = op === 'vcrsp.t' ? this.vectorCross(di, fallback) : this.vectorQuaternion(di, fallback);
@@ -2057,7 +2116,7 @@ class BlockEmitter {
                 const op = branch ? instructions[end + 1] : next;
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && (this.shared || op.type.name === 'vdiv' || op.type.name === 'vsgn' ||
+                const sequence = op && (this.shared || op.type.name === 'vdiv' || op.type.name === 'vsgn' || op.type.name === 'vcrs.t' ||
                     vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) || vectorConversions.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
@@ -2108,6 +2167,7 @@ class BlockEmitter {
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc': case 'vi2s': case 'vi2us':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
+                case 'vcrs.t': case 'vcrsp.s': case 'vcrsp.p': case 'vdet':
                 case 'vtfm2': case 'vtfm3': case 'vtfm4': case 'vmmul':
                 case 'vrot': case 'vrcp': case 'vnrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
                 case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':

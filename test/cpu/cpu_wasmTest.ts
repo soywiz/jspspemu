@@ -2413,6 +2413,80 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    for (const shared of [true, false]) {
+        it(`executes VFPU determinants and cross products in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const forms = [
+                [0x66848020, 'vfpuHalfCross', false], // vcrs.t R000, C000, C100
+                [0xf2840000, 'vfpuCross', false], // vcrsp.s S000, S000, S100
+                [0xf2840080, 'vfpuCross', true], // vcrsp.p C000, C000, C100
+                [0x67040000, 'vfpuDeterminant', false], // vdet.s
+                [0x67040080, 'vfpuDeterminant', false], // vdet.p
+                [0x67048000, 'vfpuDeterminant', false], // vdet.t
+                [0x67048080, 'vfpuDeterminant', false], // vdet.q
+            ] as const;
+            const cases = forms.flatMap(([opcode, helper, pair]) => [false, true].map(prefixed => ({
+                opcode, helper, pair, prefixed, words: prefixed
+                    ? [0xdc02101b, 0xdd0009e4, 0xde000207, 0x03e00008, opcode]
+                    : [0x03e00008, opcode],
+            })));
+            cases.forEach(({words}, i) => {
+                const pc = entry + i * 32;
+                words.forEach((word, lane) => memory.sw(pc + lane * 4, word));
+                state.icache.prepareWasmRegion(pc, blocks);
+            });
+            await blocks.flush();
+            let hostCalls = 0;
+            for (const helper of ['vfpuHalfCross', 'vfpuCross', 'vfpuDeterminant'] as const) {
+                const run = state[helper].bind(state);
+                state[helper] = (destination: number, source: number, target: number, size: VectorSize = VectorSize.Triple) => {
+                    hostCalls++;
+                    run(destination, source, target, size);
+                };
+            }
+            const inputs = [
+                [[0x3f800000, 0x40400000, 0x40e00000, 0x41100000], [0x41300000, 0x40a00000, 0x41500000, 0x41880000]],
+                [[0x00000000, 0x80000000, 0x80000001, 0x007fffff], [0x7f7fffff, 0xff7fffff, 0x7f800123, 0xff800000]],
+                [[0x7f800123, 0x7f800000, 0xff800000, 0x00800000], [0xff800000, 0, 0x7f800000, 0x80000000]],
+            ];
+            const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch, state.hasVfpuPrefix].join();
+            for (const [index, {opcode, words, helper, pair, prefixed}] of cases.entries()) {
+                const pc = entry + index * 32;
+                for (const [sample, [left, right]] of inputs.entries()) for (const inherited of [false, true]) {
+                    const reset = () => {
+                        state.setPC(pc);
+                        state.eatPrefixes();
+                        state.vfpr_i.fill(0x3f123456);
+                        state.vfpuSourceLatch.fill(-7);
+                        left.forEach((bits, lane) => state.vfpr_i[32 * lane] = bits);
+                        right.forEach((bits, lane) => state.vfpr_i[32 * lane + 4] = bits);
+                        if (inherited) state.setVpfxs(0x100e4);
+                    };
+                    reset();
+                    for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+                    const expected = snapshot();
+                    reset();
+                    hostCalls = 0;
+                    assert.ok(blocks.execute(state, words.length));
+                    assert.equal(snapshot(), expected);
+                    if (helper === 'vfpuHalfCross') assert.equal(hostCalls, Number(inherited));
+                    if (helper === 'vfpuCross' && !pair) assert.equal(hostCalls, Number(inherited || prefixed));
+                    if (pair && sample === 0) assert.equal(hostCalls, Number(inherited || !shared));
+                    if (helper === 'vfpuDeterminant' && sample === 0 && !prefixed && (opcode & 0x8080)) {
+                        assert.equal(hostCalls, Number(inherited || !shared));
+                    }
+                }
+            }
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)
