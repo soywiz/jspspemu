@@ -379,6 +379,44 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('folds a cached prefix and move across resume batches and validates the appended word', async () => {
+        const {state, memory} = setup([]);
+        const prefix = 0xdc0003e4, move = 0xd0000088; // vpfxs, vmov.p
+        const stale = entry + 0x100;
+        const compiles: Promise<unknown>[] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions, optional) => {
+            const result = new WasmRegionCompiler(settings).compile(regions);
+            if (optional) compiles.push(result);
+            return result;
+        };
+        const hint = (start: number, ...words: number[]) => ({start, words: Int32Array.of(...words), entries: [start]});
+        const apply = state.icache.prepareWasmResume([
+            [hint(entry, prefix)], [hint(stale, prefix)],
+            [hint(entry + 4, move)], [hint(stale + 4, move)],
+        ], new AbortController().signal)!;
+        await Promise.all(compiles);
+
+        memory.sw(entry, prefix);
+        memory.sw(entry + 4, move);
+        memory.sw(stale, prefix);
+        memory.sw(stale + 4, 0);
+        apply();
+        const blocks = state.icache.blocks!;
+        assert.ok(blocks.hasPendingOrCompiledEntry(entry + 4));
+        assert.equal(blocks.hasPendingOrCompiledEntry(stale), false);
+        const writePrefix = state.setVpfxs.bind(state);
+        let hostCalls = 0;
+        state.setVpfxs = value => { hostCalls++; writePrefix(value); };
+        state.vfpr[0] = -2;
+        state.vfpr[32] = -3;
+        assert.ok(blocks.execute(state, 2));
+        assert.equal(state.PC, entry + 8);
+        assert.equal(state.vfpr[8], 2);
+        assert.equal(state.vfpr[40], 3);
+        assert.equal(hostCalls, 0);
+    });
+
     it('can populate the Wasm table while a demand batch for a resumed entry is pending', async () => {
         const words = [0x2402002a, 0x03e00008, 0];
         const {state} = setup(words);
@@ -3061,6 +3099,40 @@ describe('shared worker CPU blocks', () => {
             }
         });
     }
+
+    it('keeps a VFPU prefix with an already compiled consumer and invalidates both on modification', async () => {
+        const {state, memory, clock} = setup([]);
+        const pc = entry + 0x3c, consumer = pc + 4;
+        const words = [0xdc0003e4, 0xd0000088, 0x03e00008, 0]; // vpfxs, vmov.p, jr ra, nop
+        words.forEach((word, i) => memory.sw(pc + i * 4, word));
+        state.config.backend = 'wasm';
+        const cache = state.icache, blocks = cache.prepareWasmBlocks()!;
+        cache.prepareWasmRegion(consumer, blocks);
+        await blocks.flush();
+        assert.ok(blocks.hasPendingOrCompiledEntry(consumer));
+
+        assert.equal(cache.prepareWasmRegion(pc, blocks), consumer + 4);
+        await blocks.flush();
+        state.setPC(pc);
+        state.vfpr[0] = -2;
+        state.vfpr[32] = -3;
+        let hostCalls = 0;
+        const setSource = state.setVpfxs.bind(state);
+        state.setVpfxs = value => { hostCalls++; setSource(value); };
+        const before = clock.microseconds;
+        assert.ok(blocks.execute(state, 2));
+        assert.equal(state.PC, consumer + 4);
+        assert.equal(state.vfpr[8], 2);
+        assert.equal(state.vfpr[40], 3);
+        assert.equal(state.hasVfpuPrefix, false);
+        assert.equal(Math.round((clock.microseconds - before) * 222), 2);
+        assert.equal(hostCalls, 0);
+
+        memory.sw(consumer, 0);
+        cache.invalidateLine(consumer);
+        assert.equal(blocks.hasPendingOrCompiledEntry(pc), false);
+        assert.equal(blocks.hasPendingOrCompiledEntry(consumer), false);
+    });
 
     it('folds a prefix into an always-executed branch slot and preserves it when a likely slot is annulled', async () => {
         const {state, memory, clock} = setup([]);

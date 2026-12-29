@@ -4,7 +4,7 @@ import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} f
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
-    vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation} from './cpu_vfpu';
+    vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
 import {reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
@@ -65,7 +65,6 @@ const vectorWeightConstants = Array.from({length: 16}, (_, bits) => {
     const magnitude = vfpuPrefixConstant(bits & 3, (bits >>> 2) & 1);
     return float64Constant(Math.fround(bits & 8 ? -magnitude : magnitude));
 });
-const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
 const vectorInitializers = new Set(['vzero', 'vone', 'vidt']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
@@ -1884,9 +1883,9 @@ class BlockEmitter {
                 j += accessRun.count - 1;
                 continue;
             }
-            if (prefixesClear !== false && vectorPrefix.has(di.type.name)) {
+            if (prefixesClear !== false && isVfpuPrefixInstruction(di.type.name)) {
                 let end = j + 1;
-                while (end - j < 3 && instructions[end] && vectorPrefix.has(instructions[end].type.name)) end++;
+                while (end - j < 3 && instructions[end] && isVfpuPrefixInstruction(instructions[end].type.name)) end++;
                 const next = instructions[end];
                 const branch = next?.type.hasDelayedBranch && !next.type.isLikely ? next : undefined;
                 const op = branch ? instructions[end + 1] : next;

@@ -22,6 +22,10 @@ const QUARTER_TURN = 0x00800000;
 const prefixConstants = [0, 1, 2, 1 / 2, 3, 1 / 3, 1 / 4, 1 / 6];
 export const vfpuAverageWeights = [0, 0xf000, 0xf0ff, 0xff55, 0xffaa] as const;
 
+export function isVfpuPrefixInstruction(name: string) {
+    return name === 'vpfxs' || name === 'vpfxt' || name === 'vpfxd';
+}
+
 export function vfpuIdentityMask(destination: number, size: VectorSize) {
     return 1 << (2 * (destination & (size >= VectorSize.Triple ? 3 : 1)));
 }

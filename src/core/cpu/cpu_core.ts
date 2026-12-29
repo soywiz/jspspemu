@@ -20,7 +20,7 @@ import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
     vfpuHalfToFloatBits, vfpuIdentityMask, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
-    VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
+    VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation, isVfpuPrefixInstruction} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
 import {AnsiEscapeCodes} from "../../util/AnsiEscapeCodes";
@@ -3110,7 +3110,7 @@ export class InstructionCache {
         this.pendingWasmCalls.delete(address);
         const cached = this.compiledRegions.get(address);
         if (cached) return cached.end;
-        const info = this.functionGenerator.getFunctionInfo(address, 0);
+        const info = this.functionGenerator.getFunctionInfo(address, 0, true);
         blocks.add(info, this.trackRegion(info));
         if (blocks.usesCompilerWorker) {
             const start = Memory.MAIN_OFFSET, end = start + this.memory.mainRamSize;
@@ -3128,7 +3128,27 @@ export class InstructionCache {
 
     prepareWasmResume(batches: readonly WasmCompileRegion[][], signal: AbortSignal) {
         const blocks = this.prepareWasmBlocks();
-        return blocks?.prepareResume(batches, () => !signal.aborted && this.blocks === blocks, ({start, words}) => {
+        if (!blocks || signal.aborted) return;
+        const instructions = Instructions.instance;
+        const vmov = instructions.findByName('vmov');
+        const prefixes = ['vpfxs', 'vpfxt', 'vpfxd'].map(name => instructions.findByName(name));
+        const moves = new Map<number, number>();
+        for (const batch of batches) for (const {start, words} of batch) {
+            if (words.length && vmov.match(words[0])) moves.set(start, words[0]);
+        }
+        // Old profiles may have captured the move in a separate region. Use
+        // its recorded word and let publication validate it with the prefix.
+        const regions = batches.map(batch => batch.map(region => {
+            const {start, words} = region;
+            const move = moves.get(start + words.length * 4);
+            if (move === undefined || words.length >= FunctionGenerator.maxInstructions ||
+                !prefixes.some(prefix => prefix.match(words[words.length - 1]))) return region;
+            const extended = new Int32Array(words.length + 1);
+            extended.set(words);
+            extended[words.length] = move;
+            return {...region, words: extended};
+        }));
+        return blocks.prepareResume(regions, () => !signal.aborted && this.blocks === blocks, ({start, words}) => {
             const end = start + words.length * 4;
             const previous = this.compiledRegions.get(start);
             if (!previous || previous.end < end) this.compiledRegions.set(start, {end, words, loops: previous?.loops});
@@ -3145,7 +3165,7 @@ export class InstructionCache {
             try {
                 // A direct call may be unreachable. Decode live code once
                 // and leave speculative decode errors to real execution.
-                const info = this.functionGenerator.getFunctionInfo(target, 0);
+                const info = this.functionGenerator.getFunctionInfo(target, 0, true);
                 blocks.add(info, this.trackRegion(info));
             } catch {
                 // Speculation must not interrupt guest execution.
@@ -3280,7 +3300,7 @@ export class FunctionGenerator {
 		}
 	}
 	
-    getFunctionInfo(address: number, level: number): FunctionInfo {
+    getFunctionInfo(address: number, level: number, keepVfpuPrefixTail = false): FunctionInfo {
         if (address === 0) throw new ProgramExitException("Trying to execute 0x00000000");
         const instructions: DecodedInstruction[] = [];
         const labels: NumberDictionary<boolean> = {[address]: true};
@@ -3344,8 +3364,20 @@ export class FunctionGenerator {
         }
 
         if (continuation !== undefined) {
-            pc = continuation;
-            instructions.length = (pc - address) / 4;
+            let count = (continuation - address) / 4;
+            if (keepVfpuPrefixTail && isVfpuPrefixInstruction(instructions[count - 1].type.name)) {
+                // Include one consumer even if it already has an entry. Wasm
+                // can fold the prefix and hand off after the consumer.
+                const end = Math.min(count + 2, instructions.length);
+                let next = count;
+                while (next < end && isVfpuPrefixInstruction(instructions[next].type.name)) next++;
+                const consumer = instructions[next];
+                if (consumer && !consumer.type.isLikely && !isVfpuPrefixInstruction(consumer.type.name)) {
+                    count = next + (consumer.type.hasDelayedBranch ? 2 : 1);
+                }
+            }
+            instructions.length = count;
+            pc = address + count * 4;
         }
         // A direct target can be a delay slot. Only a nested branch at
         // the end needs its own region to fetch its missing delay slot.
