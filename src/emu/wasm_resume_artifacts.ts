@@ -1,7 +1,10 @@
 import type {WasmCompileRegion, WasmModuleBytes} from '../core/cpu/cpu_wasm_blocks';
 
 const storeName = 'batches';
-const maxBatches = 512;
+const usageStoreName = 'usage';
+const ageIndex = 'ageAndSize';
+const maxBatches = 4096;
+const maxStoredBytes = 64 * 1024 * 1024;
 const maxBatchBytes = 128 * 1024;
 const maxPendingBytes = 8 * 1024 * 1024;
 
@@ -11,6 +14,8 @@ interface Artifact {
     bytes: number;
     created: number;
 }
+
+interface ArtifactUsage { batches: number; bytes: number }
 
 function matches(artifact: Artifact | undefined, regions: WasmCompileRegion[]): artifact is Artifact {
     if (!artifact || artifact.bytes > maxBatchBytes || artifact.regions.length !== regions.length || !artifact.binaries.length) return false;
@@ -30,12 +35,17 @@ export class WasmResumeArtifacts {
     private pendingBytes = 0;
     private timer?: ReturnType<typeof setTimeout>;
 
-    constructor(private build: string) {
+    constructor(private build: string, database = 'psp_wasm_artifacts') {
         try {
             if (typeof indexedDB === 'undefined') return;
-            const request = indexedDB.open('psp_wasm_artifacts', 1);
-            request.onupgradeneeded = () => {
-                request.result.createObjectStore(storeName).createIndex('created', 'created');
+            const request = indexedDB.open(database, 2);
+            request.onupgradeneeded = event => {
+                const store = event.oldVersion === 0 ? request.result.createObjectStore(storeName) :
+                    request.transaction!.objectStore(storeName);
+                if (event.oldVersion === 1) store.deleteIndex('created');
+                // The index exposes sizes without reading the compiled modules.
+                store.createIndex(ageIndex, ['created', 'bytes']);
+                request.result.createObjectStore(usageStoreName);
             };
             request.onsuccess = () => {
                 const db = request.result;
@@ -48,7 +58,8 @@ export class WasmResumeArtifacts {
                     this.db = undefined;
                     db.close();
                 };
-                const keys = db.transaction(storeName).objectStore(storeName).getAllKeys();
+                const prefix = this.build + '/';
+                const keys = db.transaction(storeName).objectStore(storeName).getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
                 keys.onsuccess = () => {
                     for (const key of keys.result) this.keys.add(key);
                 };
@@ -114,19 +125,27 @@ export class WasmResumeArtifacts {
         this.pendingBytes = 0;
         if (!db || !pending.size) return;
         try {
-            const tx = db.transaction(storeName, 'readwrite');
+            // Serialize usage and artifact changes across compiler workers.
+            const tx = db.transaction([storeName, usageStoreName], 'readwrite');
             const store = tx.objectStore(storeName), removed: IDBValidKey[] = [];
-            for (const [key, artifact] of pending) store.put(artifact, key);
-            const count = store.count();
-            count.onsuccess = () => {
-                let excess = count.result - maxBatches;
-                if (excess <= 0) return;
-                const oldest = store.index('created').openKeyCursor();
-                oldest.onsuccess = () => {
-                    const cursor = oldest.result;
-                    if (!cursor || excess-- <= 0) return;
-                    removed.push(cursor.primaryKey);
-                    store.delete(cursor.primaryKey);
+            const usageStore = tx.objectStore(usageStoreName);
+            const saved = usageStore.get('total');
+            saved.onsuccess = () => {
+                const recorded: ArtifactUsage | undefined = saved.result;
+                if (recorded) {
+                    this.writeBatches(store, usageStore, pending, recorded, removed);
+                    return;
+                }
+                const usage: ArtifactUsage = {batches: 0, bytes: 0};
+                const existing = store.index(ageIndex).openKeyCursor();
+                existing.onsuccess = () => {
+                    const cursor = existing.result;
+                    if (!cursor) {
+                        this.writeBatches(store, usageStore, pending, usage, removed);
+                        return;
+                    }
+                    usage.batches++;
+                    usage.bytes += (cursor.key as [number, number])[1];
                     cursor.continue();
                 };
             };
@@ -135,5 +154,41 @@ export class WasmResumeArtifacts {
                 for (const key of removed) this.keys.delete(key);
             };
         } catch { }
+    }
+
+    private writeBatches(store: IDBObjectStore, usageStore: IDBObjectStore, pending: Map<string, Artifact>,
+                         usage: ArtifactUsage, removed: IDBValidKey[]) {
+        let remaining = pending.size;
+        for (const [key, artifact] of pending) {
+            const previous = store.get(key);
+            previous.onsuccess = () => {
+                const replaced: Artifact | undefined = previous.result;
+                if (!replaced) usage.batches++;
+                usage.bytes += artifact.bytes - (replaced?.bytes ?? 0);
+                store.put(artifact, key);
+                if (--remaining === 0) this.trim(store, usageStore, usage, removed);
+            };
+        }
+    }
+
+    private trim(store: IDBObjectStore, usageStore: IDBObjectStore, usage: ArtifactUsage, removed: IDBValidKey[]) {
+        const overBudget = () => usage.bytes > maxStoredBytes || usage.batches > maxBatches;
+        if (!overBudget()) {
+            usageStore.put(usage, 'total');
+            return;
+        }
+        const oldest = store.index(ageIndex).openKeyCursor();
+        oldest.onsuccess = () => {
+            const cursor = oldest.result;
+            if (!cursor || !overBudget()) {
+                usageStore.put(usage, 'total');
+                return;
+            }
+            usage.bytes -= (cursor.key as [number, number])[1];
+            usage.batches--;
+            removed.push(cursor.primaryKey);
+            store.delete(cursor.primaryKey);
+            cursor.continue();
+        };
     }
 }
