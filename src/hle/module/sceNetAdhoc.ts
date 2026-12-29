@@ -288,10 +288,12 @@ export class sceNetAdhoc {
             if (target) this.queuePdp(target, {mac: source.mac, port: source.port, data: payload});
         } else if (network.adhocGroup !== undefined && network.hasActiveRelay) {
             // The legacy relay uses an all-zero destination for broadcast.
+            // A unicast address can be overwritten by the guest before transmission.
+            const destinationMac = broadcast ? new Uint8Array(6) : mac.slice();
             const group = network.adhocGroup;
             const receiverWork = 1000 + length * 0.8;
             clock.schedule(transmittedAt + receiverWork - clock.microseconds, () => {
-                if (network.adhocGroup === group) network.send(port, PDP_PACKET_TYPE, broadcast ? new Uint8Array(6) : mac, payload, source.port);
+                if (network.adhocGroup === group) network.send(port, PDP_PACKET_TYPE, destinationMac, payload, source.port);
             });
         }
         return 0;

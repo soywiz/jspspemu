@@ -50,6 +50,7 @@ import './hle/npMatchingPoolTest';
 import './hle/kernelInterruptTest';
 import './hle/netApctlKernelTest';
 import './hle/netAdhocctlKernelTest';
+import './hle/netAdhocTest';
 import './hle/stdioPipeTest';
 import './hle/networkConfigDialogTest';
 import './hle/npSigninDialogTest';
