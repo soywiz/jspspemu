@@ -3,6 +3,7 @@ import {GpuStats} from '../core/gpu/gpu_stats';
 import {OptimizedDrawBufferTransfer} from '../core/gpu/gpu_vertex';
 import {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
 import {createSharedMemory, Memory, workerVramPages} from '../core/memory';
+import {isWebKit} from '../global/browser';
 import {Microtask} from '../global/utils';
 import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 import {GeListProcessor} from './ge_list_processor';
@@ -58,7 +59,7 @@ async function receive(request: GpuWorkerRequest) {
                 const createLists = () => {
                     const lists: GeListProcessor = new GeListProcessor(ram, stats, mailbox, reply,
                         (buffer, batches) => driver.drawBatchesTransfer(
-                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present);
+                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present, isWebKit());
                     lists.gpu.drawBuffer.setRenderer(driver);
                     lists.gpu.drawBuffer.reuseContextPages();
                     return lists;

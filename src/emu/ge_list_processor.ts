@@ -114,7 +114,8 @@ export class GeListProcessor {
     constructor(private memory: Memory, stats: GpuStats, private mailbox: GeListMailbox,
                 private reply: (message: GeListReply) => void,
                 private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[]) => Promise<void>,
-                private present: (frame: DisplayFrameBuffer) => void) {
+                private present: (frame: DisplayFrameBuffer) => void,
+                private readonly advanceAfterEnqueue = false) {
         this.interrupts = new GeWorkerInterrupts(mailbox, reply);
         this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
         this.vramPages = new Uint8Array(mailbox.pendingVram.length);
@@ -177,7 +178,17 @@ export class GeListProcessor {
                     }
                     if (request.command.kind === 'stall') {
                         this.updateStalls(request.sequence, request.command.id, request.command.address);
-                    } else this.mailbox.publish(request.sequence, this.command(request.command));
+                    } else {
+                        const result = this.command(request.command);
+                        this.mailbox.publish(request.sequence, result);
+                        // WebKit can delay the posted list-runner task by a refresh or more.
+                        // Release the CPU before advancing the newly acknowledged list.
+                        if (this.advanceAfterEnqueue && request.command.kind === 'enqueue' && !request.command.head &&
+                            this.gpu.currentList?.id === result) {
+                            try { this.gpu.advanceLists(); }
+                            catch (error) { this.reportError(error); }
+                        }
+                    }
                     break;
                 case 'wait':
                     this.updateVram(request.vram);

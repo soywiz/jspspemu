@@ -2079,6 +2079,28 @@ describe('gpu', () => {
         }
     });
 
+    it('acknowledges a WebKit enqueue before processing its ready list', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        let acknowledged = -1;
+        const worker = new GeListProcessor(memory, new GpuStats(), mailbox, data => {
+            if (data.kind === 'interrupt') acknowledged = mailbox.wait(1);
+        }, async () => {}, () => {}, true);
+        memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            await worker.handle({kind: 'callback', callback: {id: 0, signalFunction: 0, signalArgument: 0,
+                finishFunction: start, finishArgument: 0}});
+            await worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: 0,
+                callback: 0, head: false, sdk: 0, bytes: 0}, vram});
+            assert.equal(acknowledged, mailbox.wait(1));
+        } finally {
+            worker.close();
+        }
+    });
+
     it('lets a blocked list enqueue reach the GE between render barriers', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);
