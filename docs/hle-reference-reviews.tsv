@@ -5,7 +5,7 @@ InterruptManager	0x4D6E7305	Different firmware library	These NIDs resolve in Int
 InterruptManager	0x58DD8978	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0x8B61808B	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xA0F88036	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
-InterruptManager	0xD2E8363F	Firmware rejection	The public firmware wrapper returns a kernel error. PPSSPP accepts the call without filling its buffer. The working 6.60 query is a different export in InterruptManagerForKernel.
+InterruptManager	0xD2E8363F	Firmware rejection	The public firmware wrapper returns 0x80020001 without writing guest memory. The guest regression checks that result and the untouched buffer. The 6.60 kernel query has a different NID.
 InterruptManager	0xD774BA45	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xF153B371	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
 InterruptManager	0xFFA8B183	Different firmware library	These NIDs resolve in InterruptManagerForKernel. See https://github.com/uofw/uofw/blob/master/src/kd/interruptman/exports.exp.
@@ -17,6 +17,7 @@ InterruptManagerForKernel	0x293B45B8	Different firmware library	The operation re
 InterruptManagerForKernel	0x37431849	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x47A0B729	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x4AC57943	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
+InterruptManagerForKernel	0x68B5CA51	Partial local behavior	The 6.60 query reports registered primary and subinterrupt handlers in the firmware's 56-byte record. Built-in handler descriptors and hardware timing counters are unmodeled.
 InterruptManagerForKernel	0xA089ECA4	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xB55249D2	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xBEA46419	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
@@ -25,7 +26,7 @@ InterruptManagerForKernel	0xD13BDE95	Different firmware library	The operation re
 InterruptManagerForKernel	0xDC692EE3	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xFA835CDE	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 IoFileMgrForUser	0x13370001	Emulator internal helper	PPSSPP installs __IoAsyncFinish as a synthetic callback sentinel.
-LoadCoreForKernel	0x1915737F	Firmware no-op	Jpcsp and uOFW both document this zero-argument export as an inert return. It has no resident-library behavior to port.
+LoadCoreForKernel	0x1915737F	Firmware no-op	The registered 6.60 export returns zero without modifying library state, matching Jpcsp and uOFW.
 LoadExecForKernel	0x00745486	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 LoadExecForKernel	0x7CABED9B	Unsupported guest subsystem	PPSSPP identifies these as PS1 launch modes and approximates them with a general executable loader. Jpcsp leaves them unimplemented.
 ModuleMgrForUser	0x22BDBEFF	Different firmware library	QueryModuleInfo resolves in ModuleMgrForKernel as specified by the uOFW modulemgr export table.

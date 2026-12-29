@@ -4,6 +4,10 @@ import {I32, nativeFunction, STRING, U32, VOID} from "../utils";
 export class LoadCoreForKernel {
 	constructor(private context: EmulatorContext) { }
 
+	// The 6.60 loader implements this export as an inert successful call.
+	@nativeFunction(0x1915737F, 660)
+	@I32 sceKernelMaskLibraryEntries() { return 0; }
+
 	@nativeFunction(0xC99DD47A, 150)
 	@nativeFunction(0x696594C8, 660)
 	@U32 sceKernelQueryLoadCoreCB() {

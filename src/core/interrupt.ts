@@ -9,6 +9,9 @@ export class InterruptHandler {
 	address = 0;
 	argument = 0;
 	cpuState: CpuState|null = null;
+    registrationGp?: number;
+    encodedAddressFlags?: number;
+    subInterruptCount?: number;
     firstArgument?: number;
     onEnter?: () => void;
     onExit?: () => void;
@@ -148,7 +151,8 @@ export class InterruptManager {
                 if (!cpu) continue;
 				cpu.preserveRegisters(() => {
 					cpu.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
-					if (item.cpuState) cpu.GP = item.cpuState.GP;
+                    const gp = item.registrationGp ?? item.cpuState?.GP;
+                    if (gp !== undefined) cpu.GP = gp;
 					cpu.setGPR(4, item.firstArgument ?? item.no);
 					cpu.setGPR(5, item.argument);
                     if (item.primary) cpu.setGPR(6, cpu.PC);

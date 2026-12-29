@@ -7,6 +7,70 @@ import {syscallFixture} from './syscallFixture';
 
 describe('Kernel interrupt imports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports the registered interrupt handler record on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const kernel = 'InterruptManagerForKernel', user = 'InterruptManager';
+                const thread = emulator.context.threadManager.create('Interrupt record', 0, 0x20);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const address = 0x08830000, info = address + 0x40, options = info + 0x40;
+                const subArgument = options + 16;
+                const line = PspInterrupts.PSP_GPIO_INT;
+                const query = (index = -1, pointer = info) => call(kernel, 0x68B5CA51, line, index, pointer);
+                memory.sw(info, 56);
+                memory.memset(info + 4, 0xa5, 53);
+                assert.equal(call(user, 0xD2E8363F, line, 0, info), SceKernelErrors.ERROR_ERROR);
+                assert.equal(memory.lwu(info + 4), 0xa5a5a5a5);
+                assert.equal(call('LoadCoreForKernel', 0x1915737F), 0);
+                assert.equal(query(), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                memory.sw(options, 12);
+                memory.sw(options + 4, 8);
+                state.GP = 0x1234;
+                assert.equal(call(kernel, 0x58DD8978, line, 1, address, 0x3456, options), 0);
+                memory.sw(address + 0x10, 0xacbc0000); // sw $gp, 0($a1)
+                memory.sw(address + 0x14, 0x03e00008); // jr $ra
+                state.GP = 0x5678;
+                assert.equal(call(kernel, 0xFFA8B183, line, 3, address + 0x10, subArgument), 0);
+                state.GP = 0x9999;
+                assert.equal(query(), 0);
+                assert.equal(memory.lwu(info), 56);
+                assert.equal(memory.lwu(info + 4), address + 2);
+                assert.equal(memory.lwu(info + 8), 0x3456);
+                assert.equal(memory.lwu(info + 12), 0x1234);
+                assert.equal(memory.lhu(info + 16), line);
+                assert.equal(memory.lhu(info + 18), 8);
+                assert.equal(memory.lhu(info + 22), 0);
+                assert.equal(memory.lwu(info + 28), 0xa5a5a5a5);
+                assert.equal(memory.lbu(info + 56), 0xa5);
+                assert.equal(call(kernel, 0x4D6E7305, line), 0);
+                assert.equal(call(kernel, 0xFB8E22EC, line, 3), 0);
+                assert.equal(query(3), 0);
+                assert.equal(memory.lwu(info + 4), address + 0x10);
+                assert.equal(memory.lwu(info + 8), subArgument);
+                assert.equal(memory.lwu(info + 12), 0x5678);
+                assert.equal(memory.lhu(info + 18), 0);
+                assert.equal(memory.lhu(info + 22), 1);
+                call(kernel, 0x0C5F7AE3, line, 3, 0, 0);
+                assert.equal(memory.lwu(subArgument), 0x5678);
+                assert.equal(query(8), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(query(3, info + 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                memory.sw(info, 40);
+                assert.equal(query(3), 0x8002006b);
+                assert.equal(memory.lwu(info + 4), address + 0x10);
+                memory.sw(info, 56);
+                assert.equal(call(kernel, 0xD61E6961, line, 3), 0);
+                assert.equal(query(3), 0);
+                assert.equal(memory.lwu(info + 4), 0);
+                assert.equal(memory.lhu(info + 22), 0);
+                assert.equal(call(kernel, 0xF987B1F0, line), 0);
+                assert.equal(query(), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`returns from timer handlers with the guest result on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

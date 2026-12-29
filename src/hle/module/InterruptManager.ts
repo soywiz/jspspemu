@@ -1,12 +1,14 @@
 import {EmulatorContext} from "../../emu/context";
 import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
 import {CpuState} from "../../core/cpu/cpu_core";
-import {CPUSTATE, I32, nativeFunction, THREAD, U32, VOID} from "../utils";
+import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
+import type {Stream} from "../../global/stream";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {Kernel_Library} from "./Kernel_Library";
 
 const SUB_INTERRUPT_COUNT = 32;
+const HANDLER_INFO_SIZE = 56;
 const KERNEL_SUB_INTERRUPTS = new Set<number>([4, 6, 21]);
 // Drivers with a handler for the main interrupt and no sub-interrupt slots.
 const INTERRUPTS_WITHOUT_SUBS = new Set<number>([
@@ -15,6 +17,9 @@ const INTERRUPTS_WITHOUT_SUBS = new Set<number>([
 
 export class InterruptManager {
     constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0xD2E8363F, 150)
+    @I32 QueryIntrHandlerInfo() { return Errors.ERROR_ERROR; }
 
     private checkAccess(interrupt: PspInterrupts, index: number, registering: boolean, kernel: boolean) {
         if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
@@ -44,10 +49,17 @@ export class InterruptManager {
         if (error) return error;
         const handler = this.context.interruptManager.get(interrupt).get(handlerIndex);
         if (handler.address) return Errors.ERROR_KERNEL_FOUND_HANDLER;
+        this.setHandlerTarget(handler, thread, address, argument);
+        return 0;
+    }
+
+    setHandlerTarget(handler: InterruptHandler, thread: Thread, address: number, argument: number) {
+        const modules = this.context.moduleManager;
+        const id = modules.findGuestModuleIdBySegment(address);
         handler.address = address;
         handler.argument = argument;
         handler.cpuState = thread.state;
-        return 0;
+        handler.registrationGp = id === undefined ? thread.state.GP : modules.getGuestModule(id)!.moduleInfo.gp;
     }
 
     @nativeFunction(0xFB8E22EC, 150)
@@ -112,15 +124,43 @@ export class InterruptManagerForKernel {
 
     @nativeFunction(0x58DD8978, 150)
     @I32 sceKernelRegisterIntrHandler(@THREAD thread: Thread, @U32 interrupt: PspInterrupts,
-        @U32 flags: number, @U32 address: number, @U32 argument: number, @U32 options: number) {
+        @U32 flags: number, @U32 address: number, @U32 argument: number, @PTR options: Stream | null) {
         if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS || !address) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
         const line = this.context.interruptManager.get(interrupt);
         if (line.primary) return Errors.ERROR_KERNEL_FOUND_HANDLER;
         const handler = new InterruptHandler(interrupt, interrupt, true);
-        handler.address = address;
-        handler.argument = argument;
-        handler.cpuState = thread.state;
+        this.subInterrupts.setHandlerTarget(handler, thread, address, argument);
+        handler.encodedAddressFlags = flags ? 2 : 0;
+        handler.subInterruptCount = options && options.available >= 12 && options.clone().readUInt32() === 12 ?
+            options.sliceFrom(4).readUInt8() : 0;
         line.primary = handler;
+        return 0;
+    }
+
+    @nativeFunction(0x68B5CA51, 660)
+    @I32 sceKernelQueryIntrHandlerInfo(@I32 interrupt: PspInterrupts, @I32 index: number, @PTR info: Stream | null) {
+        if (interrupt < 0 || interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        if (!info || (info.byteOffset & 3) || info.available < 4) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        if (info.clone().readUInt32() !== HANDLER_INFO_SIZE) return Errors.ERROR_KERNEL_ILLEGAL_INTRPARAM;
+        if (info.available < HANDLER_INFO_SIZE) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+
+        const line = this.context.interruptManager.interruptHandlers[interrupt];
+        const primary = line?.primary;
+        const slots = primary?.subInterruptCount ?? (line && Object.keys(line.handlers).length ? SUB_INTERRUPT_COUNT : 0);
+        if (slots && (index < -1 || index >= slots)) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const isSub = slots > 0 && index >= 0;
+        const handler = isSub ? line?.handlers[index] : primary;
+        const address = handler?.address ?? 0;
+        if (!isSub && !address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        const enabled = !!address && handler?.enabled && (!isSub || !primary || primary.enabled);
+        const gp = handler?.registrationGp ?? handler?.cpuState?.GP ?? 0;
+        info.sliceFrom(4).writeUInt32(address | (handler?.encodedAddressFlags ?? 0))
+            .writeUInt32(handler?.argument ?? 0).writeUInt32(gp)
+            .writeUInt16(interrupt).writeUInt16(isSub ? 0 : slots)
+            .writeUInt16(address && (isSub || interrupt < 64) ? 3 : 0).writeUInt16(Number(!!enabled)).writeUInt32(0);
+        // The firmware leaves word 28 untouched. Timing fields use the cleared-log values.
+        const minMax = isSub ? 0 : 0xffffffff;
+        info.sliceFrom(32).writeUInt32(0).writeUInt32(0).writeUInt32(minMax).writeUInt32(minMax).writeUInt32(0).writeUInt32(0);
         return 0;
     }
 
@@ -195,6 +235,7 @@ export class InterruptManagerForKernel {
         @U32 index: number, @U32 firstArgument: number, @U32 thirdArgument: number) {
         const handler = this.context.interruptManager.interruptHandlers[interrupt]?.handlers[index];
         if (!handler?.address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
-        return this.context.interop.execute(state, handler.address, [firstArgument, handler.argument, thirdArgument], handler.cpuState?.GP);
+        return this.context.interop.execute(state, handler.address, [firstArgument, handler.argument, thirdArgument],
+            handler.registrationGp ?? handler.cpuState?.GP);
     }
 }
