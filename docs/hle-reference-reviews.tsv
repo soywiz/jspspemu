@@ -117,7 +117,7 @@ sceHttp	0xD70D4847	Verified local behavior	Reads the inherited proxy setting and
 sceHttp	0xE4D21302	Partial local behavior	Initializes the default trust store and enables real TLS for guest HTTPS with the documented zero arguments. Memory certificate lists and client authentication remain unverified.
 sceHttp	0xF0F46C62	Verified local behavior	Both PSP modes route HTTP and HTTPS through the virtual TCP proxy. HTTPS negotiates CONNECT before authenticating the destination server. Automatic mode follows the APCTL profile and uses a direct connection when the profile has no proxy.
 sceHttp	0xF1657B22	Partial local behavior	Loads the console profile's persistent cookies and implements Jpcsp's heap and once-per-session checks. Browser IndexedDB and guest TCP tests verify a reload. Physical PSP cookie.dat interoperability remains unverified.
-sceHttp	0xF49934F6	Reference placeholder	The pinned handlers omit the requested effects or return dummy values. See PPSSPP sceHttp.cpp and Jpcsp sceHttp.java.
+sceHttp	0xF49934F6	Partial local behavior	The SDK malloc, realloc and free callbacks own guest-visible response headers. Guest tests verify fragmented growth, moved buffers, exhaustion, cancellation, save states and release. Internal firmware allocations and callback order on physical PSP remain unverified.
 sceHttp	0xF9D8EB63	Verified local behavior	Ends HTTPS and closes live TLS sessions while leaving the HTTP library active. Guest tests verify the uninitialized error, loss of a live response and reinitialization.
 sceImpose_driver	0x01EF0650	Reference placeholder	PPSSPP SetStatus returns success without setting status.
 sceImpose_driver	0x2462EFE4	Reference placeholder	PPSSPP SetStatus returns success without setting status.

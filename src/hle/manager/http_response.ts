@@ -44,7 +44,8 @@ function take(input: HttpInput, length: number) {
     return bytes;
 }
 
-async function readThrough(input: HttpInput, delimiter: number[], limit: number, error: Errors, receive: Receive) {
+async function readThrough(input: HttpInput, delimiter: number[], limit: number, error: Errors, receive: Receive,
+    stage?: (bytes: Uint8Array) => Promise<void>) {
     let start = 0;
     for (;;) {
         const end = input.pending.length - delimiter.length;
@@ -52,10 +53,13 @@ async function readThrough(input: HttpInput, delimiter: number[], limit: number,
             if (!delimiter.every((byte, offset) => input.pending[start + offset] === byte)) continue;
             const length = start + delimiter.length;
             if (length > limit) throw error;
-            return take(input, length);
+            const bytes = take(input, length);
+            if (stage) await stage(bytes);
+            return bytes;
         }
         if (input.pending.length >= limit) throw error;
         if (input.eof) throw Errors.ERROR_HTTP_BAD_RESPONSE;
+        if (stage && input.pending.length) await stage(input.pending);
         await receiveMore(input, receive);
     }
 }
@@ -85,9 +89,11 @@ export function httpHeaderFields(raw: Uint8Array) {
 }
 
 export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive,
-    {connect = false, headerLimit = maxHttpResponseHeaderSize}: {connect?: boolean; headerLimit?: number} = {}): Promise<HttpResponse> {
+    {connect = false, headerLimit = maxHttpResponseHeaderSize, stageHeader}: {
+        connect?: boolean; headerLimit?: number; stageHeader?: (bytes: Uint8Array) => Promise<void>;
+    } = {}): Promise<HttpResponse> {
     for (let interim = 0; interim < 10; interim++) {
-        const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive);
+        const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive, stageHeader);
         const [statusLine, ...lines] = text(raw.subarray(0, raw.length - 4)).split('\r\n');
         const statusParts = /^HTTP\/1\.([01]) ([1-5]\d\d)(?: [^\r\n]*)?$/.exec(statusLine);
         const status = Number(statusParts?.[2]);

@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
+import {decodeState, encodeState, StateBindings} from '../../src/emu/persistent_state';
 import {waitAsync} from '../../src/global/async';
 import {SceKernelErrors as Errors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -9,6 +10,167 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP HTTP guest callbacks', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`uses guest allocation callbacks for HTTP response headers on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const {clock} = threadManager;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                clock.leaveIdle();
+                const client = threadManager.create('HTTP allocator', 0, 0x20, 0x4000);
+                const server = threadManager.create('HTTP allocator peer', 0, 0x21, 0x4000);
+                const clientCall = syscallFixture(backend === 'interpreter', context, client.state).call;
+                const serverCall = syscallFixture(backend === 'interpreter', context, server.state).call;
+                const http = (nid: number, ...args: number[]) => clientCall('sceHttp', nid, ...args);
+                const inet = (nid: number, ...args: number[]) => serverCall('sceNetInet', nid, ...args);
+                const waitFor = async (check: () => boolean, runCallbacks = true) => {
+                    for (let count = 0; !check() && count < 150; count++) {
+                        await waitAsync(0);
+                        clock.advanceMicroseconds(500);
+                        while (clock.runDue()) { }
+                        if (runCallbacks && client.inCallback) CpuExecutor.executeAtPCAsync(client.state);
+                    }
+                    assert.ok(check(), `HTTP allocator wait: ${client.waitingName}, ${server.waitingName}`);
+                };
+                const address = 0x08830000, url = 0x08830100, buffer = 0x08831000, output = 0x08833000;
+                const report = output + 0x100, malloc = 0x08834000, realloc = malloc + 0x40, free = malloc + 0x80;
+                const firstBlock = 0x08835000, finalBlock = 0x08835200;
+                const emit = (where: number, words: number[]) => words.forEach((word, index) => memory.sw(where + index * 4, word));
+                emit(malloc, [
+                    0xaf840000, // sw a0, 0(gp) — allocation size
+                    0xaf990020, // sw t9, 32(gp) — target for PIC
+                    0x03e00008, 0x8f820014, // jr ra; load allocation result
+                ]);
+                emit(realloc, [
+                    0xaf840004, 0xaf850008, // initial pointer and new capacity
+                    0x8c880000, 0xaf88001c, // read the first word of the staged header
+                    0x03e00008, 0x8f820018, // jr ra; load reallocation result
+                ]);
+                emit(free, [
+                    0xaf84000c, // release pointer
+                    0x8f880010, 0x25080001, // increment free count
+                    0x03e00008, 0xaf880010,
+                ]);
+
+                memory.getPointerStream(address, 16)!.writeUInt8(16).writeUInt8(2).writeUInt16BE(8080).writeUInt32BE(0);
+                memory.getPointerStream(url, 256)!.writeStringz('http://127.0.0.1:8080/');
+                assert.equal(inet(0x17943399), 0);
+                const listener = inet(0x8B7B220F, 2, 1, 0);
+                assert.equal(inet(0x1A33F9AE, listener, address, 16), 0);
+                assert.equal(inet(0xD10A1A7A, listener, 4), 0);
+                const setAllocator = (m: number, f: number, r: number) => http(0xF49934F6, m, f, r);
+                client.state.GP = report;
+                assert.equal(setAllocator(malloc, free, realloc), 0);
+                assert.equal(setAllocator(malloc, free + 1, realloc), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(setAllocator(malloc, 0, realloc), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                client.state.GP = 0;
+                assert.equal(http(0xAB1ABE07, 0x10000), 0);
+                const template = http(0x9B1F1F36, 0, 1, 0);
+                const connection = http(0xCDF8ECB9, template, url, 0);
+                const start = async () => {
+                    const request = http(0x47347B50, connection, 0, url, 0, 0, 0);
+                    http(0xBB70706F, request, 0, 0);
+                    inet(0xDB094E1B, listener, 0, 0);
+                    await waitFor(() => !server.waitingPromise);
+                    const peer = server.state.V0 >>> 0;
+                    inet(0xCDA85C99, peer, buffer, 4096, 0);
+                    await waitFor(() => !server.waitingPromise);
+                    assert.ok(server.state.V0 > 0);
+                    return {request, peer};
+                };
+                const reply = (peer: number, text: string) => {
+                    memory.getPointerStream(buffer, text.length)!.writeString(text);
+                    assert.equal(inet(0x7AA671BC, peer, buffer, text.length, 0), text.length);
+                };
+                const prefix = 'HTTP/1.1 200 OK\r\n', suffix = 'Content-Length: 0\r\nConnection: close\r\n\r\n';
+                const finish = async (expected: number) => {
+                    await waitFor(() => !client.waitingPromise && !client.inCallback);
+                    assert.equal(client.state.V0 >>> 0, expected);
+                };
+
+                memory.sw(report + 20, firstBlock);
+                memory.sw(report + 24, finalBlock);
+                const success = await start();
+                reply(success.peer, prefix);
+                await waitFor(() => memory.lwu(firstBlock) === 0x50545448);
+                assert.equal(memory.lwu(report), prefix.length + 1);
+                assert.equal(memory.lwu(report + 32), malloc);
+                reply(success.peer, suffix);
+                await finish(0);
+                assert.equal(memory.lwu(report + 4), firstBlock);
+                assert.ok(memory.lwu(report + 8) >= prefix.length + suffix.length + 1);
+                assert.equal(memory.lwu(report + 28), 0x50545448);
+                assert.equal(http(0xDB266CCF, success.request, output, output + 4), 0);
+                assert.equal(memory.lwu(output), finalBlock);
+                assert.equal(memory.lwu(output + 4), prefix.length + suffix.length + 1);
+                assert.equal(memory.getPointerStream(finalBlock)!.readStringz(), prefix + suffix);
+                const bindings = new StateBindings(context, emulator['stateReferences']());
+                const state = encodeState(context, bindings, 'http allocator', 0, false);
+                decodeState(state, bindings, 'http allocator').restore();
+                assert.equal(http(0xDB266CCF, success.request, output, output + 4), 0);
+                assert.equal(memory.lwu(output), finalBlock);
+                assert.equal(setAllocator(0, 0, 0), 0);
+                assert.equal(http(0xA5512E01, success.request), 0);
+                assert.equal(memory.lwu(report + 12), finalBlock);
+                assert.equal(memory.lwu(report + 16), 1);
+                assert.equal(inet(0x8D7284EA, success.peer), 0);
+
+                client.state.GP = report;
+                assert.equal(setAllocator(malloc, free, realloc), 0);
+                client.state.GP = 0;
+                memory.sw(report + 24, 0);
+                memory.sw(firstBlock, 0);
+                const exhausted = await start();
+                reply(exhausted.peer, prefix);
+                await waitFor(() => memory.lwu(firstBlock) === 0x50545448);
+                reply(exhausted.peer, suffix);
+                await finish(Errors.ERROR_HTTP_NO_MEMORY);
+                assert.equal(memory.lwu(report + 12), firstBlock);
+                assert.equal(memory.lwu(report + 16), 2);
+                assert.equal(http(0xA5512E01, exhausted.request), 0);
+                assert.equal(memory.lwu(report + 16), 2);
+                assert.equal(inet(0x8D7284EA, exhausted.peer), 0);
+
+                memory.sw(report + 24, finalBlock);
+                memory.sw(firstBlock, 0);
+                const aborted = await start();
+                reply(aborted.peer, prefix);
+                await waitFor(() => memory.lwu(firstBlock) === 0x50545448);
+                reply(aborted.peer, suffix);
+                await waitFor(() => client.inCallback, false);
+                assert.equal(serverCall('sceHttp', 0xC10B6BD9, aborted.request), 0);
+                await finish(Errors.ERROR_HTTP_ABORTED);
+                assert.equal(memory.lwu(report + 12), finalBlock);
+                assert.equal(memory.lwu(report + 16), 3);
+                assert.equal(http(0xA5512E01, aborted.request), 0);
+                assert.equal(inet(0x8D7284EA, aborted.peer), 0);
+
+                assert.equal(http(0xA6800C34, 4096), 0);
+                assert.equal(http(0x59E6D16F, connection), 0);
+                const cacheSource = await start();
+                reply(cacheSource.peer, prefix + 'Cache-Control: max-age=60\r\n' + suffix);
+                await finish(0);
+                assert.equal(inet(0x8D7284EA, cacheSource.peer), 0);
+                assert.equal(http(0xA5512E01, cacheSource.request), 0);
+                assert.equal(memory.lwu(report + 16), 4);
+                const cached = http(0x47347B50, connection, 0, url, 0, 0, 0);
+                http(0xBB70706F, cached, 0, 0);
+                await finish(0);
+                assert.equal(http(0xDB266CCF, cached, output, output + 4), 0);
+                assert.equal(memory.lwu(output), firstBlock);
+                assert.ok(memory.getPointerStream(firstBlock)!.readStringz().includes('\r\nage: '));
+                assert.equal(http(0xD1C8945E), 0);
+                assert.equal(memory.lwu(report + 12), firstBlock);
+                assert.equal(memory.lwu(report + 16), 5);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`answers Basic and Digest challenges and controls redirects on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

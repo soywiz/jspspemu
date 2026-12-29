@@ -66,6 +66,19 @@ interface HttpCallback {
     argument: number;
 }
 
+interface HttpAllocator {
+    malloc: number;
+    free: number;
+    realloc: number;
+    gp: number;
+}
+
+interface HttpHeaderAllocation {
+    allocator: HttpAllocator;
+    address: number;
+    capacity: number;
+}
+
 interface HttpTemplate extends HttpSettings {
     kind: HttpKind.Template;
     keepAlive?: boolean;
@@ -95,6 +108,7 @@ interface HttpRequest extends HttpSettings {
     cached?: boolean;
     cacheCapture?: {owner: HttpCache; capture: HttpCacheCapture};
     headerBlock?: number;
+    guestHeader?: HttpHeaderAllocation;
     error?: number;
     networkErrno?: number;
     networkPspError?: number;
@@ -109,6 +123,8 @@ interface HttpOperation {
     cancelLookup?: () => void;
     cancelCallback?: () => void;
     networkErrno?: number;
+    header?: HttpHeaderAllocation;
+    abandonHeader?: boolean;
 }
 
 interface HttpExchange {
@@ -174,6 +190,7 @@ export class sceHttp {
     private idleSockets?: Map<number, {origin: string; proxy?: WlanProxy; client: InetTcpClient}>;
     private cache?: HttpCache;
     private https?: HttpTrust;
+    private allocator?: HttpAllocator;
 
     constructor(private context: EmulatorContext) { context.http = this; }
 
@@ -186,8 +203,21 @@ export class sceHttp {
     }
 
     @nativeFunction(0xD1C8945E, 150)
-    @I32 sceHttpEnd() {
-        this.resetGuestSession();
+    @I32 sceHttpEnd(@CPUSTATE state: CpuState) {
+        this.resetGuestSession(state);
+        return 0;
+    }
+
+    @nativeFunction(0xF49934F6, 150)
+    @I32 sceHttpSetMallocFunction(@U32 malloc: number, @U32 free: number, @U32 realloc: number, @CPUSTATE state: CpuState) {
+        if (!malloc && !free && !realloc) {
+            this.allocator = undefined;
+            return 0;
+        }
+        if ([malloc, free, realloc].some(address => !address || (address & 3) || !this.context.memory.isValidRange(address, 4))) {
+            return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        }
+        this.allocator = {malloc, free, realloc, gp: state.GP};
         return 0;
     }
 
@@ -343,10 +373,8 @@ export class sceHttp {
         this.resetGuestSession();
     }
 
-    private resetGuestSession() {
-        for (const object of this.objects.values()) {
-            if (object.kind === HttpKind.Request) this.disposeRequest(object);
-        }
+    private resetGuestSession(state?: CpuState) {
+        const requests = [...this.objects.values()].filter(object => object.kind === HttpKind.Request);
         for (const connectionId of this.idleSockets?.keys() ?? []) this.closeIdleSocket(connectionId);
         this.objects.clear();
         this.cache?.clear();
@@ -356,7 +384,9 @@ export class sceHttp {
         this.systemCookiesLoaded = false;
         this.proxyAuthEnabled = false;
         this.poolSize = undefined;
+        this.allocator = undefined;
         this.initialized = false;
+        for (const request of requests) this.disposeRequest(request, state);
     }
 
     getPublicResource(url: URL, userAgent: string, limit: number, timeout: number, thread: Thread) {
@@ -476,11 +506,11 @@ export class sceHttp {
     }
 
     @nativeFunction(0xA5512E01, 150)
-    @I32 sceHttpDeleteRequest(@I32 id: number) {
+    @I32 sceHttpDeleteRequest(@I32 id: number, @CPUSTATE state: CpuState) {
         const request = this.objects.get(id);
         if (request?.kind !== HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
-        this.disposeRequest(request);
         this.objects.delete(id);
+        this.disposeRequest(request, state);
         return 0;
     }
 
@@ -775,9 +805,22 @@ export class sceHttp {
         request.cacheCapture = undefined;
     }
 
-    private disposeRequest(request: HttpRequest) {
+    private disposeRequest(request: HttpRequest, state?: CpuState) {
+        const operation = operations.get(request);
+        if (!state && operation) operation.abandonHeader = true;
         this.cancel(request);
         if (request.headerBlock !== undefined) this.context.memoryManager.freeMemoryBlock(request.headerBlock);
+        const header = request.guestHeader;
+        request.guestHeader = undefined;
+        if (state && header) {
+            const target = state.getGPR(25);
+            state.setGPR(25, header.allocator.free);
+            try {
+                this.context.interop.execute(state, header.allocator.free, [header.address], header.allocator.gp);
+            } finally {
+                state.setGPR(25, target);
+            }
+        }
     }
 
     @nativeFunction(0x47940436, 150)
@@ -885,7 +928,19 @@ export class sceHttp {
         }
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const payload = size ? body!.slice().readBytes(size).slice() : undefined;
-        return this.waitForIo(request, inet, operation => this.exchange({request, inet, thread, operation}, id, connection, url, payload));
+        const allocator = this.allocator;
+        return this.waitForIo(request, inet, operation => {
+            const exchange = {request, inet, thread, operation};
+            if (!allocator) return this.exchange(exchange, id, connection, url, payload);
+            operation.header = {allocator, address: 0, capacity: 0};
+            // Even a cache hit must enter the waiting syscall before running a guest allocator.
+            return Promise.resolve().then(() => this.exchange(exchange, id, connection, url, payload)).finally(async () => {
+                const header = operation.header;
+                if (header?.address && !operation.abandonHeader) {
+                    await this.callHeaderAllocator(thread, allocator.free, allocator.gp, [header.address]);
+                }
+            });
+        });
     }
 
     @nativeFunction(0xD081EC8F, 150)
@@ -948,6 +1003,11 @@ export class sceHttp {
         if (!output || output.available < 4 || !size || size.available < 4) return Errors.ERROR_HTTP_INVALID_PARAMETER;
         const {memory, memoryManager} = this.context;
         const raw = request.response!.headers;
+        if (request.guestHeader) {
+            output.writeUInt32(request.guestHeader.address);
+            size.writeUInt32(raw.length + 1);
+            return 0;
+        }
         let block = request.headerBlock === undefined ? undefined : memoryManager.memoryBlocks.get(request.headerBlock);
         if (!block) {
             const id = memoryManager.allocateMemoryBlock(2, 'SceHttpResponseHeader', MemoryAnchor.Low, raw.length + 1, 0);
@@ -1004,6 +1064,40 @@ export class sceHttp {
         const connection = this.objects.get(request.connectionId);
         if (connection?.kind === HttpKind.Connection) connection.networkPspError = error;
         return error;
+    }
+
+    private callHeaderAllocator(thread: Thread, address: number, gp: number, args: number[]) {
+        return new Promise<number>(resolve => {
+            thread.beginCallback(address, args, value => resolve(value >>> 0));
+            thread.state.GP = gp;
+            thread.state.setGPR(25, address);
+            thread.readyOrder = thread.manager.nextReadyOrder();
+            thread.manager.eventOcurred();
+        });
+    }
+
+    private async stageResponseHeader({request, thread, operation}: HttpExchange, bytes: Uint8Array) {
+        if (operation.error !== undefined) throw operation.error;
+        const header = operation.header!;
+        const length = bytes.length + 1;
+        const {memory} = this.context;
+        if (length > header.capacity) {
+            const limit = (request.responseHeaderLimit ?? maxHttpResponseHeaderSize) + 1;
+            const capacity = Math.min(limit, Math.max(length, header.capacity * 2));
+            const {malloc, realloc, gp} = header.allocator;
+            const previous = header.address;
+            const address = previous ? await this.callHeaderAllocator(thread, realloc, gp, [previous, capacity]) :
+                await this.callHeaderAllocator(thread, malloc, gp, [capacity]);
+            if (!address) throw Errors.ERROR_HTTP_NO_MEMORY;
+            // A non-null realloc result transfers ownership away from the previous block.
+            header.address = 0;
+            if (!memory.isValidRange(address, capacity)) throw Errors.ERROR_HTTP_NO_MEMORY;
+            header.address = address;
+            header.capacity = capacity;
+            if (operation.error !== undefined) throw operation.error;
+        }
+        memory.getPointerU8Array(header.address, length).set(bytes);
+        memory.sb(header.address + bytes.length, 0);
     }
 
     private runHttpCallback<T>({thread, operation}: HttpExchange, callback: HttpCallback, argumentCount: number, scratchSize: number,
@@ -1139,6 +1233,8 @@ export class sceHttp {
                 if (cached.headers.length > (request.responseHeaderLimit ?? maxHttpResponseHeaderSize)) {
                     throw Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER;
                 }
+                if (operation.header) await this.stageResponseHeader(exchange, cached.headers);
+                if (operation.error !== undefined) throw operation.error;
                 const length = cached.body.length;
                 const body = method === 2 ? new Uint8Array(0) : cached.body;
                 request.cached = true;
@@ -1147,6 +1243,8 @@ export class sceHttp {
                     status: 200, headers: cached.headers, contentLength: length, persistent: false,
                     mode: body.length ? 'fixed' : 'complete', remaining: body.length, chunkEndPending: false,
                 };
+                request.guestHeader = operation.header;
+                operation.header = undefined;
                 return 0;
             }
             const idle = this.takeIdleSocket(request.connectionId);
@@ -1226,6 +1324,8 @@ export class sceHttp {
             if (!next) {
                 request.input = input;
                 request.response = response;
+                request.guestHeader = operation.header;
+                operation.header = undefined;
                 if (method === 0 && cacheRequest && cache && this.cache === cache &&
                     cache.generation === generation && connection.cacheEnabled) {
                     const receivedAt = this.context.threadManager.clock.eventMicroseconds / 1000000;
@@ -1317,7 +1417,10 @@ export class sceHttp {
                 const bytes = await this.receive(request, inet, thread, operation);
                 receivedBytes ||= bytes.length > 0;
                 return bytes;
-            }, {headerLimit: request.responseHeaderLimit});
+            }, {
+                headerLimit: request.responseHeaderLimit,
+                stageHeader: operation.header && (bytes => this.stageResponseHeader(exchange, bytes)),
+            });
             return {response, input};
         } catch (error) {
             if (error === Errors.ERROR_HTTP_BAD_RESPONSE && !receivedBytes && input.eof) throw Errors.ERROR_HTTP_NETWORK;
