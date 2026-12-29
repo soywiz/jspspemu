@@ -6578,6 +6578,37 @@ describe('gpu', () => {
         }
     });
 
+    it('checks command fetch hazards when a RAM list jumps into VRAM', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const ram = Memory.MAIN_OFFSET + 0x100, vram = Memory.DEFAULT_FRAME_ADDRESS + 0x100;
+        const checks: number[] = [];
+        const write = (address: number, value: number) => memory.sw(address | 0x40000000, value);
+        let barriers = 0;
+        gpu.readsRenderTarget = address => {
+            checks.push(address);
+            return address === vram;
+        };
+        gpu.renderBarrier = () => {
+            barriers++;
+            write(vram, (GpuOpCodes.BASE << 24) | 0x080000);
+            return false;
+        };
+        write(ram, (GpuOpCodes.BASE << 24) | 0x040000);
+        write(ram + 4, (GpuOpCodes.JUMP << 24) | (vram & 0xffffff));
+        write(vram, GpuOpCodes.NOP << 24);
+        write(vram + 4, GpuOpCodes.END << 24);
+        try {
+            const list = gpu.listEnqueue(ram, 0, 0, null);
+            assert.equal(gpu.listSync(list, SyncType.Peek), DisplayListStatus.Completed);
+            assert.equal(gpu.state.data[GpuOpCodes.BASE], 0x080000);
+            assert.equal(barriers, 1);
+            assert.equal(checks.join(','), [vram, vram + 4].join(','));
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('applies a GE buffer copy after earlier draws to the destination', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());

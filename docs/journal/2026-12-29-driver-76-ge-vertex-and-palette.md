@@ -30,6 +30,18 @@ In the 4× replay the direct byte path took a median 5.318 s warm and 5.285 s in
 
 The unit test checks unsigned texture coordinates, signed normals and positions, and RGB565 colors from both selected targets and a mixed blend. The production build, all 1,291 unit tests and 12 serving tests passed. Five PSP vertex, palette and bounding-box fixtures passed in Wasm and the interpreter.
 
+A Node benchmark processed 1.26 million vertices per sample. Six alternating runs took 159.5–161.4 ms in the full blend and 12.8–14.4 ms with the direct decoder. The benchmark compared every output byte for both selected targets and the mixed blend before measuring. All checksums matched.
+
+The published changes together brought the normal-speed 4× replay from a warm median of 5.358 s to 5.145 s for 297 frames, about 55.4 to 57.7 FPS. The warm turbo median went from 5.316 s to 5.110 s. Skipping GE visibility plane calculations that could no longer affect the result gave a 5.145 s warm median, so that variant was retired.
+
+## Check render hazards only for VRAM command fetches
+
+The list runner now checks the address before entering render-target hazard handling. A command in VRAM still flushes pending strips before checking whether an earlier draw must be submitted. The regression jumps from RAM to VRAM, rewrites the first VRAM command at the barrier, and checks that the list fetches the replacement. Before the change the hazard predicate also received both RAM command addresses. The first version of the fixture wrote the program through the CPU cache, so the GE fetched stale instructions. The test uses uncached writes to publish the intended program to the GE bus.
+
+The 4× replay with additional steering measured 600 vblanks after a 60-vblank lead-in. Each warm window presented 599 frames. The original build reached 56.3 FPS, the palette and morph changes reached 58.7–59.0 FPS, and the isolated fetch change reached 59.2–59.3 FPS. The slowest 120-vblank section with the fetch change still took 2.21 s. Driver 76 remains in `5. slow`.
+
+The production build, all 1,292 unit tests and 12 serving tests passed. Seven PSP display-list, GE queue, transfer and palette fixtures passed in Wasm and the interpreter.
+
 ## Execution metadata
 
 - Date 2026-12-29

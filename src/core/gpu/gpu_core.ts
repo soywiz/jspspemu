@@ -485,11 +485,14 @@ export class PspGpuList {
         };
 		//let startTime = 0;
 		loop: while (totalCommandsLocal < 30000 && (stall4 === 0 || current4 !== stall4)) {
-            if (strips && Memory.isVramAddress(current4 << 2)) flushStrips();
-			if (this.gpu.readsRenderTarget(current4 << 2, 4)) {
-				this.finishPrimBatch();
-				if (this.gpu.renderBarrier(this)) break;
-			}
+            const address = current4 << 2;
+            if (Memory.isVramAddress(address)) {
+                if (strips) flushStrips();
+                if (this.gpu.readsRenderTarget(address, 4)) {
+                    this.finishPrimBatch();
+                    if (this.gpu.renderBarrier(this)) break;
+                }
+            }
 			totalCommandsLocal++;
 			let instructionPC4 = current4++;
 			let instruction = this.commandWord(instructionPC4);
