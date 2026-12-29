@@ -4,7 +4,7 @@ import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} f
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
-    vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
+    vfpuIdentityMask, VfpuExponentOperation, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
 import {exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
@@ -72,6 +72,7 @@ const vectorInitializers = new Set(['vzero', 'vone', 'vidt']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
 const vectorConversions = new Set(['vi2f', 'vf2in', 'vf2iz', 'vf2iu', 'vf2id']);
+const vectorExponentOps = new Set(['vsbz', 'vlgb', 'vsbn', 'vwbn']);
 
 const enum Simd {
     Load = 0x00, Store = 0x0b, Const = 0x0c, Shuffle = 0x0d, Splat32 = 0x11,
@@ -241,6 +242,10 @@ const vectors = {
     'vcrsp.s': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, VectorSize.Single),
     'vcrsp.p': (s, i) => s.vfpuCross(i.VD, i.VS, i.VT, VectorSize.Pair),
     vdet: (s, i) => s.vfpuDeterminant(i.VD, i.VS, i.VT, i.ONE_TWO),
+    vsbz: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vsbz, 0),
+    vlgb: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vlgb, 0),
+    vsbn: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vsbn, i.VT),
+    vwbn: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vwbn, i.IMM8),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
@@ -986,6 +991,63 @@ class BlockEmitter {
         return this.storeVector(code, output, maskedLanes);
     }
 
+    private vectorExponent(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, VT, ONE_TWO: size} = di.instruction;
+        const name = di.type.name;
+        const s = getVectorRegs(VS, size), t = getVectorRegs(VT, size);
+        const result: number[] = [];
+        const maskedLanes = destination >>> 8;
+        for (let lane = 0; lane < size; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            const bits = this.vectorLaneBits(s, source, lane);
+            // VLGB and VWBN zero any lane whose S or T selection is invalid.
+            const invalid = (name === 'vlgb' || name === 'vwbn') && (!bits || !this.vectorLaneBits(t, target, lane));
+            result.push(Op.Const, 0);
+            if (invalid) {
+                result.push(...constant(0));
+            } else {
+                const value = bits ?? this.vectorLaneBits(s, source, lane, true)!;
+                result.push(...(lane === 0 ? this.vectorExponentLane(di, value, t, target) : value));
+            }
+            result.push(...this.saturateVectorLane((destination >>> (lane * 2)) & 3));
+        }
+        return this.storeVector(result, getVectorRegs(VD, size), maskedLanes);
+    }
+
+    private vectorExponentLane(di: DecodedInstruction, bits: number[], target: readonly number[], prefix: number) {
+        const word = get(2);
+        const setup = [...bits, ...put(2)];
+        const exponent = [...word, ...constant(23), Op.ShrU, ...constant(255), Op.And];
+        const mantissa = [...word, ...constant(0x7fffff), Op.And];
+        const normal = [...exponent, ...constant(1), Op.Sub, ...constant(254), Op.LtU];
+        switch (di.type.name) {
+            case 'vsbz':
+                return [...setup, ...mantissa, ...constant(0x3f800000), Op.Or, ...word,
+                    ...word, ...constant(0x7f800000), Op.And, Op.Eqz, Op.Eqz,
+                    ...exponent, ...constant(255), Op.Ne, ...mantissa, Op.Eqz, Op.Or, Op.And, Op.Select];
+            case 'vlgb':
+                return [...setup, ...exponent, ...constant(127), Op.Sub, Op.F32ConvertI32S, Op.I32ReinterpretF32,
+                    ...constant(0xff800000), ...exponent, Op.Select, ...word, ...exponent, ...constant(255), Op.Ne, Op.Select];
+            case 'vsbn':
+                return [...setup, ...word, ...constant(0x807fffff), Op.And,
+                    ...this.vectorLaneBits(target, prefix, 0, true)!, ...constant(127), Op.Add,
+                    ...constant(23), Op.Shl, ...constant(0x7f800000), Op.And, Op.Or, ...word, ...normal, Op.Select];
+        }
+
+        const immediate = di.instruction.IMM8;
+        const significand = [...mantissa, ...constant(0x800000), Op.Or];
+        const replacement = constant(immediate << 23), shiftMask = constant(15), requested = constant(immediate);
+        return [...setup, ...normal, Op.If, i32,
+            ...word, ...signBit, Op.And, ...replacement, Op.Or,
+            ...requested, ...exponent, Op.GtU, Op.If, i32,
+                ...significand, ...requested, ...exponent, Op.Sub, ...shiftMask, Op.And, Op.ShrU,
+            Op.Else,
+                ...significand, ...exponent, ...requested, Op.Sub, ...shiftMask, Op.And, Op.Shl,
+            Op.End,
+            ...constant(0x7fffff), Op.And, Op.Or,
+        Op.Else, ...word, ...replacement, Op.Or, Op.End];
+    }
+
     private vectorLaneBits(registers: readonly number[], prefix: number, lane: number, missingIsZero = false) {
         const index = (prefix >>> (2 * lane)) & 3;
         const absolute = (prefix >>> (8 + lane)) & 1;
@@ -1364,8 +1426,9 @@ class BlockEmitter {
         const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', convert = vectorConversions.has(name), initialize = vectorInitializers.has(name);
         const halfCross = name === 'vcrs.t', determinant = name === 'vdet', pairCross = name === 'vcrsp.p';
+        const exponent = vectorExponentOps.has(name);
         const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert ||
-            halfCross || determinant || pairCross;
+            halfCross || determinant || pairCross || exponent;
         if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1375,7 +1438,7 @@ class BlockEmitter {
             else d = bits & 0xfff;
         }
         if (!compare && !initialize &&
-            ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant && !pairCross && (d & 0x55)) ||
+            ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant && !pairCross && !exponent && (d & 0x55)) ||
                 (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
@@ -1399,6 +1462,7 @@ class BlockEmitter {
             move ? this.vectorMove(op, s, d) : convert ? this.vectorConvert(op, s, d) :
             halfCross ? this.vectorHalfCross(op, s, t, d) :
             pairCross ? this.vectorCrossPair(op, fallback, s, t, d) :
+            exponent ? this.vectorExponent(op, s, t, d) :
             determinant || name === 'vdot' ? this.vectorDot(op, fallback, s, t, d) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
@@ -1851,6 +1915,7 @@ class BlockEmitter {
             else if (op === 'vi2s' || op === 'vi2us') fast = this.packShorts(di);
             else if (op === 'vcrs.t') fast = this.vectorHalfCross(di);
             else if (op === 'vcrsp.s') fast = this.write(vfpuBase + di.instruction.VD, constant(0));
+            else if (vectorExponentOps.has(op)) fast = this.vectorExponent(di);
             else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vcst': fast = this.vectorMove(di); break;
@@ -2117,7 +2182,8 @@ class BlockEmitter {
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
                 const sequence = op && (this.shared || op.type.name === 'vdiv' || op.type.name === 'vsgn' || op.type.name === 'vcrs.t' ||
-                    vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) || vectorConversions.has(op.type.name)) &&
+                    vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) ||
+                    vectorConversions.has(op.type.name) || vectorExponentOps.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
                     if (branch) {
@@ -2168,6 +2234,7 @@ class BlockEmitter {
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc': case 'vi2s': case 'vi2us':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
                 case 'vcrs.t': case 'vcrsp.s': case 'vcrsp.p': case 'vdet':
+                case 'vsbz': case 'vlgb': case 'vsbn': case 'vwbn':
                 case 'vtfm2': case 'vtfm3': case 'vtfm4': case 'vmmul':
                 case 'vrot': case 'vrcp': case 'vnrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
                 case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
