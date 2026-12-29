@@ -371,8 +371,9 @@ sceUsbGps_driver	0x5881C826	Verified alias	Shares the user export's static navig
 sceUsbGps_driver	0x69E4AAA8	Verified alias	Shares the user export's no-init-data result in the current host backend.
 sceUsbGps_driver	0xA259CD67	Verified alias	Restarts the same live receiver through the driver library for a cold reset.
 sceUsbGps_driver	0xA8ED0BC2	Verified alias	Applies the same live static navigation filter through the verified firmware driver library.
-sceUsbMic	0x45310F07	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
-sceUsbMic	0xB8E536EB	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
+sceUsbMic	0x45310F07	Firmware ABI unverified	Both references leave the extended setup inert. Jpcsp describes a six-word block with unknown fields. Its gain field and control layout remain unidentified.
+sceUsbMic	0xB8E536EB	Partial local behavior	Applies signed gain to USB capture without changing analog input. The model assumes decibel arguments and uses the TalkMan WM8950 gain range. The physical PSP argument encoding and other two parameters remain unverified.
+sceUsbMic_driver	0xB8E536EB	Verified alias	Shares the user library's USB capture gain through the firmware driver export. See https://pspdev.github.io/psplibdoc/modules/usbmic.prx_sceUsbMic_driver.html.
 sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented USB mass storage capacity call and changes no state.
 sceUtility	0x048BFC46	Different firmware library	The applet loader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.

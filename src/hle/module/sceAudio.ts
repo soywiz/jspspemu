@@ -545,17 +545,18 @@ export class sceAudio {
 		if (count <= 0 || (count & 63) !== 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
 		if (!address) return blocking ? -1 : 0;
-		return this.startInputCapture(count, frequency, address, thread, blocking, false);
+		return this.startInputCapture(count, frequency, address, thread, blocking, false, this.inputLevel);
 	}
 
-	captureUsbInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
+	captureUsbInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean, inputLevel?: AnalogInputLevel) {
 		if (!this.context.memory.isValidAddress(address)) return -1;
 		if (count <= 0 || count > 0x100000 || (count & 63) !== 0) return SceKernelErrors.ERROR_USBMIC_INVALID_MAX_SAMPLES;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_USBMIC_INVALID_SAMPLERATE;
-		return this.startInputCapture(count, frequency, address, thread, blocking, true);
+		return this.startInputCapture(count, frequency, address, thread, blocking, true, inputLevel);
 	}
 
-	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean, usb: boolean) {
+	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean,
+		usb: boolean, inputLevel?: AnalogInputLevel) {
 		const memory = this.context.memory;
 		const size = count * 2;
 		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return -1;
@@ -567,7 +568,6 @@ export class sceAudio {
 		this.inputSamples = 0;
 		let finish!: (value: number) => void;
 		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
-		const inputLevel = usb ? undefined : this.inputLevel;
 		if (!usb) {
 			this.analogInput = {count, address, frequency, level: inputLevel, startedAt: thread.manager.clock.microseconds};
 		}
@@ -605,21 +605,31 @@ export class sceAudio_driver {
 }
 
 export class sceUsbMic {
+	private inputLevel?: AnalogInputLevel;
+
 	constructor(private context: EmulatorContext) {}
 
 	private get audio() { return this.context.moduleManager.getByName('sceAudio').getInstance(sceAudio)!; }
+
+	@nativeFunction(0xB8E536EB, 270)
+	@I32 sceUsbMicInputInit(@I32 _reserved1: number, @I32 gain: number, @I32 _reserved2: number) {
+		// Treat gain as dB and model the TalkMan microphone's WM8950 PGA range.
+		const steps = MathUtils.clamp(Math.trunc(gain / 0.75), -16, 47);
+		this.inputLevel = {gain: 10 ** (steps * 0.75 / 20)};
+		return 0;
+	}
 
 	@nativeFunction(0x06128E42, 150)
 	@I32 sceUsbMicPollInputEnd() { return this.audio.sceAudioPollInputEnd(); }
 
 	@nativeFunction(0x2E6DCDCD, 150)
 	@I32 sceUsbMicInputBlocking(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
-		return this.audio.captureUsbInput(count, frequency, address, thread, true);
+		return this.audio.captureUsbInput(count, frequency, address, thread, true, this.inputLevel);
 	}
 
 	@nativeFunction(0x5F7F368D, 150)
 	@I32 sceUsbMicInput(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
-		return this.audio.captureUsbInput(count, frequency, address, thread, false);
+		return this.audio.captureUsbInput(count, frequency, address, thread, false, this.inputLevel);
 	}
 
 	@nativeFunction(0x63400E20, 150)

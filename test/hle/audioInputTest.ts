@@ -9,6 +9,78 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`applies USB microphone gain to blocking and asynchronous guest captures on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, microphone} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('USB input gain', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const init = 0xB8E536EB, output = 0x08830200;
+                const usb = (nid: number, ...args: number[]) => fixture.call('sceUsbMic', nid, ...args);
+                let token: number | undefined;
+                microphone.onRequest = request => { token = request; };
+                const samples = new Float32Array(64).fill(.25);
+                samples[1] = -.25;
+                const feedSamples = () => {
+                    if (token === undefined) throw new Error('No host microphone request');
+                    microphone.receive({token, connected: true});
+                    microphone.receive({token, sampleRate: 44100, samples});
+                };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+
+                assert.equal(fixture.call('sceUsbMic_driver', init, 0, 6, 0), 0);
+                memory.memset(output, 0xa5, 129);
+                assert.equal(usb(0x5F7F368D, 64, 44100, output), 64);
+                feedSamples();
+                assert.equal(usb(init, 0, -6, 0), 0);
+                advance(1500);
+                assert.equal(memory.lh(output), Math.round(.25 * 32767 * 10 ** .3));
+                assert.equal(memory.lh(output + 2), Math.round(-.25 * 32768 * 10 ** .3));
+                assert.equal(memory.lbu(output + 128), 0xa5);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(usb(init, 0, 30, 0), 0);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                usb(0x2E6DCDCD, 64, 44100, output);
+                assert.ok(thread.waitingPromise);
+                feedSamples();
+                advance(1500);
+                assert.equal(thread.waitingPromise, null);
+                assert.equal(thread.state.V0, 64);
+                assert.equal(memory.lh(output), Math.round(.25 * 32767 * 10 ** -.3));
+                assert.equal(memory.lh(output + 2), Math.round(-.25 * 32768 * 10 ** -.3));
+
+                assert.equal(usb(init, 0, 1000, 0), 0);
+                assert.equal(usb(0x5F7F368D, 64, 44100, output), 64);
+                feedSamples();
+                advance(1500);
+                assert.equal(memory.lh(output), 32767);
+                assert.equal(memory.lh(output + 2), -32768);
+
+                fixture.call('sceAudio', 0x7DE61688, 0, 0, 0);
+                advance(3010);
+                assert.equal(fixture.call('sceAudio', 0x6D4BEC68, 64, 44100, output), 64);
+                feedSamples();
+                advance(1500);
+                assert.equal(memory.lh(output), 8192);
+                assert.equal(memory.lh(output + 2), -8192);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`applies the analog input gain and automatic level settings on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
