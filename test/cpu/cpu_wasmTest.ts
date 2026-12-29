@@ -2562,6 +2562,59 @@ describe('shared worker CPU blocks', () => {
     });
 
     for (const shared of [true, false]) {
+        it(`executes partial VFPU quad transfers in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const ops = [
+                [0xd480fff9, 'lvl_q'], [0xd480fffb, 'lvr_q'],
+                [0xf480fff9, 'svl_q'], [0xf480fffb, 'svr_q'],
+            ] as const; // Partial quad transfers of R000 at -8(a0).
+            const lanes = getVectorRegs(0x20, VectorSize.Quad);
+            const words = [0x80000000, 0x7f812345, 0x3f800000, 0xffffffff];
+            const quad = entry + 0x200;
+            const bases = shared ? [quad, quad | 0x40000000, Memory.DEFAULT_FRAME_ADDRESS] : [quad];
+            let busCalls = 0;
+            for (const [i, [opcode, method]] of ops.entries()) {
+                const pc = entry + i * 16;
+                memory.sw(pc, 0x03e00008); // jr ra
+                memory.sw(pc + 4, opcode);
+                state.icache.prepareWasmRegion(pc, blocks);
+                const transfer = state[method].bind(state);
+                state[method] = (address, register) => { busCalls++; transfer(address, register); };
+            }
+            await blocks.flush();
+            for (let op = 0; op < ops.length; op++) for (const base of bases) for (const offset of [0, 4, 8, 12, 6]) {
+                const pc = entry + op * 16;
+                const reset = () => {
+                    words.forEach((value, i) => memory.sw(base + i * 4, value));
+                    lanes.forEach((register, i) => state.vfpr_i[register] = words[3 - i] ^ 0x22222222);
+                    state.vfpuSourceLatch.fill(-7);
+                    state.setVpfxs(0x1b);
+                    state.setVpfxd(0x201);
+                    state.setGPR(4, base + offset + 8);
+                    state.setPC(pc);
+                };
+                const snapshot = () => [state.PC, ...lanes.map(lane => state.vfpr_i[lane]),
+                    ...words.map((_, i) => memory.lw(base + i * 4)), ...state.vfprc, ...state.vfpuSourceLatch].join();
+                reset();
+                interpretCpuInstruction(state);
+                interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset();
+                busCalls = 0;
+                assert.ok(blocks.execute(state, 2));
+                assert.equal(snapshot(), expected);
+                assert.equal(busCalls, shared && base !== Memory.DEFAULT_FRAME_ADDRESS && !(offset & 3) ? 0 : 1);
+                assert.equal(state.hasVfpuPrefix, true);
+            }
+        });
+
         it(`packs signed and unsigned VFPU halfwords in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
             const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
             memory.setDataCacheEnabled(false);

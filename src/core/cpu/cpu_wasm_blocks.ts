@@ -131,6 +131,7 @@ const loads: Record<string, Op> = {
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
 const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional,
+    LoadQuadLeft, LoadQuadRight, StoreQuadLeft, StoreQuadRight,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl }
 
@@ -742,6 +743,39 @@ class BlockEmitter {
             }
         }
         return [...code, Op.Else, ...transfer(kind, reg, get(2)), Op.End];
+    }
+
+    private partialQuadAccess(di: DecodedInstruction) {
+        const {rs, IMM14, VT5_1} = di.instruction;
+        const op = di.type.name;
+        const load = op === 'lvl.q' || op === 'lvr.q';
+        const left = op === 'lvl.q' || op === 'svl.q';
+        const kind = load ? (left ? Transfer.LoadQuadLeft : Transfer.LoadQuadRight) :
+            (left ? Transfer.StoreQuadLeft : Transfer.StoreQuadRight);
+        const address = [...this.read(rs), ...constant(IMM14 * 4), Op.Add];
+        if (!this.shared) return transfer(kind, VT5_1, address);
+
+        // Each transfer stays inside the aligned quad containing the address.
+        // A left transfer ends at the addressed word and fills the last lanes.
+        // A right transfer starts there and fills the first lanes.
+        const code = [...address, Op.LocalTee, 2, ...this.ramLimit,
+            ...get(2), ...constant(3), Op.And, Op.Eqz, Op.And, Op.If, voidType,
+            ...get(2), ...constant(Memory.MASK), Op.And, ...put(2)];
+        const lanes = getVectorRegs(VT5_1, VectorSize.Quad);
+        for (let lane = 0; lane < lanes.length; lane++) {
+            const displacement = (left ? lane - 3 : lane) * 4;
+            if (displacement) {
+                code.push(...get(2), ...constant(12), Op.And,
+                    ...constant(left ? -displacement : 12 - displacement), left ? Op.GeU : Op.LeU,
+                    Op.If, voidType);
+            }
+            const register = vfpuBase + lanes[lane];
+            const offset = unsignedLeb(guestMemoryBase + displacement);
+            if (load) code.push(...this.write(register, [...get(2), Op.Load, 2, ...offset]));
+            else code.push(...get(2), ...this.read(register), Op.Store, 2, ...offset);
+            if (displacement) code.push(Op.End);
+        }
+        return [...code, Op.Else, ...transfer(kind, VT5_1, get(2)), Op.End];
     }
 
     private vectorMove(di: DecodedInstruction, source = 0xe4, destination = 0) {
@@ -1738,6 +1772,7 @@ class BlockEmitter {
                 return prefixesClear ? fast : [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
             }
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': return this.vectorAccess(di);
+            case 'lvl.q': case 'lvr.q': case 'svl.q': case 'svr.q': return this.partialQuadAccess(di);
             case 'mtv': return this.write(vfpuBase + di.instruction.VD, this.read(rt));
             case 'mfv': return this.write(rt, this.read(vfpuBase + di.instruction.VD));
             case 'round.w.s': case 'trunc.w.s': case 'ceil.w.s': case 'floor.w.s':
@@ -2210,7 +2245,7 @@ export class WasmBlockCache {
             // Scalar conversions must update FCR31 even when normal
             // arithmetic runs at host precision.
             transfer: (op: Transfer, reg: number, value: number) => {
-                if (op <= Transfer.StoreConditional || op === Transfer.Cache ||
+                if (op <= Transfer.StoreQuadRight || op === Transfer.Cache ||
                     op === Transfer.LoadHalfwords || op === Transfer.LoadUnsignedHalfwords) {
                     this.publishVramStores();
                 }
@@ -2239,6 +2274,10 @@ export class WasmBlockCache {
                     case Transfer.StoreWordRight: memory.swr(value, reg ? this.gpr[reg] : 0); break;
                     case Transfer.LoadLinked: state.loadLinked(value, reg); break;
                     case Transfer.StoreConditional: state.storeConditional(value, reg); break;
+                    case Transfer.LoadQuadLeft: state.lvl_q(value, reg); break;
+                    case Transfer.LoadQuadRight: state.lvr_q(value, reg); break;
+                    case Transfer.StoreQuadLeft: state.svl_q(value, reg); break;
+                    case Transfer.StoreQuadRight: state.svr_q(value, reg); break;
                     case Transfer.ReadScalarControl:
                         if (value === 31) {
                             state.fcr31_cc = !!this.registers[cc];
