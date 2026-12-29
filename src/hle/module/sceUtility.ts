@@ -46,6 +46,7 @@ const npSigninInitDelay = 200000;
 const npSigninCancelWindow = 1000000;
 const npSigninCloseDelay = 501000;
 const npAuthServiceDown = 0x80550401;
+const installedTitleRequestSize = 0x64;
 
 const moduleLoadErrors = {
 	general: {
@@ -73,6 +74,7 @@ export class sceUtility {
     private static readonly pendingKeyboards = new WeakSet<OskDialog>();
     private static readonly pendingScreenshots = new WeakSet<ScreenshotDialog>();
     private static readonly pendingNetconfUpdates = new WeakMap<NetconfDialog, Promise<number>>();
+    private static readonly pendingInstalledTitle = new WeakSet<InstalledTitleDialog>();
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
     ) => {
@@ -147,6 +149,7 @@ export class sceUtility {
 	private message?: MessageDialog;
 	private savedata?: SavedataDialog;
     private gameInstall?: GameDataInstall;
+    private installedTitle?: InstalledTitleDialog;
     private netconf?: NetconfDialog;
     private screenshot?: ScreenshotDialog;
     private npSignin?: NpSigninDialog;
@@ -213,7 +216,7 @@ export class sceUtility {
 
     private get dialogBusy() {
         return this.message || this.savedata || this.osk || this.gameInstall?.active ||
-            this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin();
+            this.activeInstalledTitle() || this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin();
     }
 
     // Validate the request headers for dialogs without a host implementation.
@@ -676,6 +679,73 @@ export class sceUtility {
     @U32 sceUtilityGamedataInstallShutdownStart() {
         if (this.dialogType !== DialogType.GameInstall) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         return this.gameInstall?.shutdown() ?? SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+    }
+
+    @nativeFunction(0x1281DA8E, 150)
+    @U32 sceUtilityInstallInitStart(@PTR pointer: Stream | null) {
+        if (pointer && (pointer.byteOffset & 3)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const error = this.validateDialogRequest(pointer, [installedTitleRequestSize]);
+        if (error || !pointer) return error;
+        if (!validGameInstallName(pointer.sliceFrom(0x34).readStringz(13))) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+        this.dialogType = DialogType.InstalledTitle;
+        this.installedTitle = {
+            pointer: pointer.sliceWithLength(0, installedTitleRequestSize),
+            status: DialogStepEnum.INIT,
+            transition: this.context.threadManager.clock.microseconds + 1,
+        };
+        return 0;
+    }
+
+    private activeInstalledTitle() {
+        const dialog = this.installedTitle;
+        if (!dialog || this.context.threadManager.clock.microseconds < dialog.transition) return dialog;
+        if (dialog.status === DialogStepEnum.SHUTDOWN) {
+            this.installedTitle = undefined;
+            return;
+        }
+        if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+        return dialog;
+    }
+
+    @nativeFunction(0xC4700FA3, 150)
+    @U32 sceUtilityInstallGetStatus() {
+        if (this.dialogType !== DialogType.InstalledTitle) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeInstalledTitle()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0xA03D29BA, 150, {disableInsideInterrupt: true})
+    @U32 sceUtilityInstallUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.InstalledTitle) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeInstalledTitle();
+        if (dialog?.status !== DialogStepEnum.PROCESSING || sceUtility.pendingInstalledTitle.has(dialog)) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        }
+        if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        const {config, loadExecInstalledTitle, threadManager} = this.context;
+        const finish = () => {
+            sceUtility.pendingInstalledTitle.delete(dialog);
+            if (threadManager.running && this.installedTitle === dialog) {
+                dialog.pointer.sliceFrom(0x1c).writeInt32(-1);
+                dialog.status = DialogStepEnum.SUCCESS;
+            }
+            return 0;
+        };
+        const game = dialog.pointer.sliceFrom(0x34).readStringz(13);
+        const hasKey = dialog.pointer.sliceFrom(0x54).readBytes(16).some(byte => byte !== 0);
+        if (!loadExecInstalledTitle || !config.memoryStickInserted || hasKey || !validGameInstallName(game)) return finish();
+
+        sceUtility.pendingInstalledTitle.add(dialog);
+        return loadExecInstalledTitle(`ms0:/PSP/GAME/${game}/EBOOT.PBP`).then(finish, finish);
+    }
+
+    @nativeFunction(0x5EF1C24A, 150)
+    @U32 sceUtilityInstallShutdownStart() {
+        if (this.dialogType !== DialogType.InstalledTitle) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeInstalledTitle();
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 2000;
+        return 0;
     }
 
     @nativeFunction(0xC492F751, 150)
@@ -2330,7 +2400,13 @@ enum DialogStepEnum {
 	SCREENSHOT_READY = 5,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin, InstalledTitle }
+
+interface InstalledTitleDialog {
+    pointer: Stream;
+    status: DialogStepEnum;
+    transition: number;
+}
 
 const screenshotParameterSizes = [0x1b4, 0x3a0, 0x3a4];
 const enum ScreenshotStartMode { ContinuousFinish = 4, ContinuousAuto = 5 }

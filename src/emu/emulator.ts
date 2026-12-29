@@ -10,7 +10,7 @@ import {
 } from "../global/utils";
 import {EmulatorContext} from "./context";
 import {MathUtils} from "../global/math";
-import {getMemoryInstance, Memory} from "../core/memory";
+import {create as createMemory, getMemoryInstance, Memory} from "../core/memory";
 import {requiresExtendedRam} from "../format/game_info";
 import {PspRtc} from "../core/rtc";
 import {InterruptManager} from "../core/interrupt";
@@ -77,6 +77,7 @@ import {IsoVfs} from "../hle/vfs/vfs_iso";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
 import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
+import {LoadExecApiType} from "../hle/loadExecApiType";
 import {SaveState} from "./save_state";
 import {decodeState, encodeState, legacyStateBackends, prepareStateResources, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
@@ -693,6 +694,7 @@ export class Emulator {
         this.context.gps = this.gps;
         this.context.showSystemMessage = this.showSystemMessage;
         this.context.loadExec = (path, args, apiType) => this.replaceExecutable(path, args, apiType);
+        this.context.loadExecInstalledTitle = path => this.replaceExecutable(path, undefined, LoadExecApiType.Ms2, true);
         const context = this.context;
         this.context.loadExecBuffer = (data, args, apiType) =>
             this.replaceProgram(context, data, `${virtualGameDirectory}/EBOOT.ELF`, args, {apiType, fromBuffer: true});
@@ -785,7 +787,7 @@ export class Emulator {
         this.doFrame()
 	}
 
-    private async replaceExecutable(path: string, args: Uint8Array | undefined, apiType?: number) {
+    private async replaceExecutable(path: string, args: Uint8Array | undefined, apiType?: number, installedTitle = false) {
         const previous = this.context;
         const executable = this.fileManager.resolvePath(path);
         let data: ArrayBuffer;
@@ -799,13 +801,47 @@ export class Emulator {
         } catch {
             return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
         }
+        if (installedTitle) {
+            try {
+                this.validateInstalledExecutable(data);
+            } catch {
+                return SceKernelErrors.ERROR_KERNEL_ILLEGAL_OBJECT_FORMAT;
+            }
+        }
         const directory = executable.path.lastIndexOf('/');
         const cwd = new Uri(directory < 0 ? `${executable.device}:/` : executable.path.slice(0, directory + 1));
-        return this.replaceProgram(previous, data, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'), {apiType, cwd});
+        return this.replaceProgram(previous, data, executable.path, args ?? new TextEncoder().encode(executable.path + '\0'),
+            {apiType, cwd, installedTitle});
+    }
+
+    private validateInstalledExecutable(data: ArrayBuffer) {
+        const file = Stream.fromArrayBuffer(data);
+        let executable = file;
+        if (detectPspExecutableFormat(file) !== 'elf') {
+            const pbp = Pbp.fromStream(file);
+            Psf.fromStream(pbp.get(PbpNames.ParamSfo));
+            pbp.get(PbpNames.Icon0Png);
+            pbp.get(PbpNames.Pic1Png);
+            executable = Stream.fromArrayBuffer(pbp.get(PbpNames.PspData).toArrayBuffer());
+        }
+
+        // Check the module, including relocations and imports, before resetting the caller's RAM.
+        const context = new EmulatorContext();
+        const memory = context.memory = createMemory(this.memory.mainRamSize);
+        const memoryManager = context.memoryManager = new MemoryManager(context.kernelObjects, memory.mainRamSize);
+        const modules = context.moduleManager = new ModuleManager(context);
+        const syscalls = new SyscallManager(context);
+        memoryManager.userPartition.allocateLow(0x4000);
+        const loader = new PspElfLoader(memory, memoryManager, modules, syscalls, false);
+        loader.load(executable, 'root', true);
+        const entry = loader.moduleInfo.pc;
+        if (!entry || (entry & 3) || !memory.isValidRange(entry, 4)) throw new Error('Invalid installed PSP entry point');
+        const stackSize = loader.getLifecycleThreadParameters(true)?.stackSize || 0x40000;
+        memoryManager.stackPartition.allocateHigh(MathUtils.nextAligned(stackSize, 0x100), 'main-stack', 0x100);
     }
 
     private async replaceProgram(previous: EmulatorContext, data: ArrayBuffer, path: string, args: Uint8Array,
-                                 boot: {apiType?: number; cwd?: Uri; fromBuffer?: boolean}) {
+                                 boot: {apiType?: number; cwd?: Uri; fromBuffer?: boolean; installedTitle?: boolean}) {
         const stream = MemoryAsyncStream.fromArrayBuffer(data);
         let format: string;
         try {
@@ -822,6 +858,14 @@ export class Emulator {
             this.stop();
             await this.prepareDisplayRestore(true);
             if (this.context !== previous) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
+        }
+        if (boot.installedTitle) {
+            this.gameTitle = '';
+            this.discId = undefined;
+            if (format === 'elf') {
+                this.loadIcon0(Stream.fromArray([]));
+                this.loadPic1(Stream.fromArray([]));
+            }
         }
         this.startRuntime(true);
         this.context.loadExecApiType = boot.apiType;

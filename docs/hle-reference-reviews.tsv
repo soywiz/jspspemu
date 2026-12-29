@@ -380,7 +380,7 @@ sceUtility	0x048BFC46	Different firmware library	The applet loader resolves in s
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x0940A1B9	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
 sceUtility	0x094198B8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
-sceUtility	0x1281DA8E	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.
+sceUtility	0x1281DA8E	Partial local behavior	Validates the 0x64-byte installed-title request described by Jpcsp and owns the shared utility dialog slot. The exact firmware validation and timing remain unverified.
 sceUtility	0x2995D020	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0x2B96173B	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x3AAD51DC	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
@@ -394,7 +394,7 @@ sceUtility	0x4CB183A4	Different firmware library	The firmware export is sceUtili
 sceUtility	0x4FED24D8	Verified local behavior	Returns the selection shared with the system registry infrastructure latest_id key. Guest tests verify a reload, a raw registry write, and selection through Netconf.
 sceUtility	0x54A5C62F	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
 sceUtility	0x5D63AA06	Different firmware library	The firmware export is sceUtilitySetNetParam in sceUtility_netparam_internal. The guest can edit the draft name, SSID, proxy fields, fixed addresses, DNS, browser-start and wireless authentication settings there. Copies of the draft commit the supported fields to the selected profile.
-sceUtility	0x5EF1C24A	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.
+sceUtility	0x5EF1C24A	Partial local behavior	Releases a finished install dialog after Jpcsp's 2 ms shutdown delay. Physical PSP timing and shutdown after a successful launch remain unverified.
 sceUtility	0x61D0686E	Different firmware library	The firmware export is sceUtilityDeleteNetParam in sceUtility_netparam_internal. Guest deletions survive a browser reload, including removal of a seeded profile.
 sceUtility	0x67C2105B	Different firmware library	The getter resolves in sceUtility_netparam_internal and shares the public getter's profile and active address behavior. Jpcsp annotates the import in its sceUtility Java class. See https://pspdev.github.io/psplibdoc/modules/utility.prx_sceUtility_netparam_internal.html.
 sceUtility	0x6B1BC62C	Different firmware library	The firmware export is sceUtilityCreateNetParam in sceUtility_netparam_internal. The guest can create a persistent browser profile and open the temporary configuration workspace through that library.
@@ -405,7 +405,7 @@ sceUtility	0x8326AB05	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0x86A03A27	Partial local behavior	ContStart uses the original screenshot block or a valid explicit block. Guest tests verify the finish-mode guard, flagged automatic mode, output ownership and separate PNGs. Physical PSP argument dispatch and sequence timing remain unverified.
 sceUtility	0x88BC7406	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0x89317C8F	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
-sceUtility	0xA03D29BA	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.
+sceUtility	0xA03D29BA	Partial local behavior	Opens the installed unencrypted PSP executable from Memory Stick and replaces the running program through LoadExec. A missing, malformed or keyed title reports failure. The firmware transition and keyed title handling remain unverified.
 sceUtility	0xA084E056	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0xA7BB7C67	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
 sceUtility	0xB62A4061	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
@@ -417,7 +417,7 @@ sceUtility	0xC0DE0002	Emulator internal helper	PPSSPP uses these private HLE sch
 sceUtility	0xC0DE0003	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
 sceUtility	0xC0DE0004	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
 sceUtility	0xC130D441	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
-sceUtility	0xC4700FA3	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.
+sceUtility	0xC4700FA3	Partial local behavior	Reports the installed-title lifecycle by guest time, including the finished state after a failed launch and the release of the dialog slot. Physical PSP phase boundaries remain unverified.
 sceUtility	0xD17A0573	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xD852CDCE	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xDA97F1AA	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.

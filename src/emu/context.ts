@@ -230,6 +230,7 @@ export class EmulatorContext {
     http?: sceHttp;
     loadExecApiType?: number;
     loadExec?: (path: string, args: Uint8Array | undefined, apiType?: number) => Promise<number>;
+    loadExecInstalledTitle?: (path: string) => Promise<number>;
     loadExecBuffer?: (data: ArrayBuffer, args: Uint8Array, apiType?: number) => Promise<number>;
     showSystemMessage?: (message: string, options?: SystemMessageOptions) => SystemMessageResult | Promise<SystemMessageResult>;
 

@@ -155,7 +155,8 @@ export class PspElfLoader implements ISymbolLookup {
     secondaryId?: number;
     private kernelDescriptor?: MemoryPartition;
 
-	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager) {
+	constructor(private memory: Memory, private memoryManager: MemoryManager, private moduleManager: ModuleManager, private syscallManager: SyscallManager,
+                private reportUnresolvedImports = true) {
     }
 
 	load(stream: Stream, placement: PspModulePlacement = 'root', userOnly = false) {
@@ -786,7 +787,7 @@ export class PspElfLoader implements ISymbolLookup {
             }
             callStream.writeUInt32(RETURN_TO_CALLER).writeUInt32(instruction);
         }
-        if (unresolved.length) console.warn('Unresolved PSP imports:', unresolved);
+        if (unresolved.length && this.reportUnresolvedImports !== false) console.warn('Unresolved PSP imports:', unresolved);
         return {name: moduleImport.name, registeredNativeFunctions};
     }
 
