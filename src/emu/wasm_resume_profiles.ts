@@ -44,15 +44,41 @@ export async function readWasmResumeProfile(key: string) {
     catch { return undefined; }
 }
 
+function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegion[][]) {
+    let words = 0;
+    const byStart = new Map<number, WasmCompileRegion[]>();
+    const retain = (batch: WasmCompileRegion[]) => {
+        for (const region of batch) {
+            let regions = byStart.get(region.start);
+            if (!regions) byStart.set(region.start, regions = []);
+            regions.push(region);
+            words += region.words.length;
+        }
+    };
+    const profile = previous.slice();
+    for (const batch of previous) retain(batch);
+    for (const batch of batches) {
+        if (profile.length >= maxBatches) break;
+        const size = batch.reduce((sum, region) => sum + region.words.length, 0);
+        if (words + size > maxWords) continue;
+        const covered = batch.every(region => byStart.get(region.start)?.some(old =>
+            old.words.length === region.words.length &&
+            old.words.every((word, index) => word === region.words[index]) &&
+            region.entries.every(pc => old.entries.includes(pc))));
+        if (covered) continue;
+        // Keep the original groups so the compiler can reuse their stored artifacts.
+        profile.push(batch);
+        retain(batch);
+    }
+    return profile;
+}
+
 async function write(key: string, batches: WasmCompileRegion[][]) {
     try {
         const storage = await open();
-        const words = (profile: WasmCompileRegion[][]) => profile.reduce((total, batch) =>
-            total + batch.reduce((sum, region) => sum + region.words.length, 0), 0);
         await storage.updateAsync<WasmCompileRegion[][]>(key, value => {
             const previous = validate(value);
-            // After a cache hit, we only observe the remaining demand misses.
-            return previous && words(previous) >= words(batches) ? previous : batches;
+            return previous ? extendProfile(previous, batches) : batches;
         });
         let removed: string[] = [];
         await storage.updateAsync<string[]>(profileOrderKey, previous => {

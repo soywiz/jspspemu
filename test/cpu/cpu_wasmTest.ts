@@ -8,8 +8,10 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
+import {captureWasmResumeProfile, clearWasmResumeProfile, readWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
+import {PspDisplay} from '../../src/core/display';
 import {CpuBreakException} from '../../src/global/utils';
 import {MathFloat} from '../../src/global/math';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
@@ -615,6 +617,41 @@ describe('shared worker CPU blocks', () => {
         await blocks.flush();
         assert.equal(requests[1][0].start, interior);
         assert.equal(requests[1][0].words[0], 0x24020007);
+    });
+
+    it('keeps new Wasm resume batches even when they cover fewer words than the existing profile', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = async () => [];
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const key = 'accumulated-resume-batches';
+        const batch = (base: number, words: number[]) => Array.from({length: 24}, (_, index) => {
+            const start = base + index * 32;
+            return {start, words: Int32Array.from(words), entries: [start]};
+        });
+        const first = batch(entry, [1, 2, 3, 4]);
+        const initial = [first, batch(entry + 0x400, [1, 2, 3, 4]), batch(entry + 0x800, [1, 2, 3, 4])];
+        const extra = batch(entry + 0xc00, [1]);
+        const rewritten = batch(entry, [1, 2, 3, 5]);
+        const record = (batches: WasmCompileRegion[][]) => {
+            captureWasmResumeProfile(key, state.icache, display, new AbortController().signal);
+            for (const regions of batches) assert.ok(blocks.onDemandRegions!(regions));
+            display.vblankCount += 3;
+            display.vblank.dispatch(display.vblankCount);
+            return readWasmResumeProfile(key);
+        };
+        try {
+            assert.equal((await record(initial))!.length, 3);
+            const extended = (await record([first, extra, rewritten]))!;
+            assert.equal(extended.length, 5);
+            assert.equal(extended[0][0].words[3], 4);
+            assert.equal(extended[3][0].start, extra[0].start);
+            assert.equal(extended[4][0].words[3], 5);
+            assert.equal((await record([first, extra, rewritten]))!.length, 5);
+        } finally {
+            await clearWasmResumeProfile(key);
+        }
     });
 
     it('installs precompiled resume regions only after checking the restored code', async () => {
