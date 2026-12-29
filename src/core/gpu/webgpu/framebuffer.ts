@@ -2135,7 +2135,7 @@ export class Framebuffer {
     }
 
     private restoreColorRowsEarly(target: ColorTarget, first: number, end: number, neededFirst: number, neededEnd: number) {
-        if (!this.allowEarlyColorRestore || !this.allowLazyReadback || !this.restoreRGBA || this.ratio <= 1 ||
+        if (!this.allowEarlyColorRestore || !this.allowLazyReadback || !this.restoreRGBA ||
             target.format !== PixelFormat.RGBA_5650 || target.width !== target.stride || target.width > drawWidth / 2) return false;
         const pitch = target.stride * target.bytes;
         const low = target.address + neededFirst * pitch, high = target.address + neededEnd * pitch;

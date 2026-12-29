@@ -1788,12 +1788,12 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('restores a growing RGB565 scissor on the GPU ahead of its draw submission', async () => {
+    for (const scale of [1, 2]) it(`restores a growing RGB565 scissor on the GPU at ${scale}×`, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
-        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 2, false, {} as LazyFramebufferReadback);
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), scale, false, {} as LazyFramebufferReadback);
         frame.allowEarlyColorRestore = true;
         try {
             const plane = drawWidth * frame.capacity;
@@ -1815,24 +1815,26 @@ describe('WebGPU framebuffer restore', () => {
             data[GpuOpCodes.SCISSOR2] = 127 | (15 << 10);
             const draws = device.createCommandEncoder();
             frame.select(state, false, draws);
-            frame.ensureColorRows(0, 32, draws);
-            frame.ensureColorRows(0, 68);
-            frame.ensureColorRows(0, 130);
+            frame.ensureColorRows(0, 16 * scale, draws);
+            frame.ensureColorRows(0, 34 * scale);
+            frame.ensureColorRows(0, 65 * scale);
 
-            const read = device.createBuffer({size: 3 * 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
             const rows = [0, 33, 64];
+            const width = 128 * scale, rowBytes = width * 4;
+            const read = device.createBuffer({size: rows.length * rowBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
             for (const [i, y] of rows.entries()) {
-                draws.copyTextureToBuffer({texture: frame.color, origin: [0, y * 2]},
-                    {buffer: read, offset: i * 1024, bytesPerRow: 1024}, [256, 1]);
+                draws.copyTextureToBuffer({texture: frame.color, origin: [0, y * scale]},
+                    {buffer: read, offset: i * rowBytes, bytesPerRow: rowBytes}, [width, 1]);
             }
             device.queue.submit([draws.finish()]);
             await read.mapAsync(GPUMapMode.READ);
             const actual = new Uint32Array(read.getMappedRange());
             for (const [i, y] of rows.entries()) {
                 const source = drawWidth * (64 + (y >> 1)) + (y & 1) * 128;
-                for (let x = 0; x < 256; x++) {
-                    const expected = PixelConverter.unpackToRGBA(PixelFormat.RGBA_5650, ((source + (x >> 1)) * 19) & 0xffff) >>> 0;
-                    assert.equal(actual[i * 256 + x], expected);
+                for (let x = 0; x < width; x++) {
+                    const word = ((source + Math.floor(x / scale)) * 19) & 0xffff;
+                    const expected = PixelConverter.unpackToRGBA(PixelFormat.RGBA_5650, word) >>> 0;
+                    assert.equal(actual[i * width + x], expected);
                 }
             }
             read.unmap();
