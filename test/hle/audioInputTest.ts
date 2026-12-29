@@ -161,12 +161,24 @@ describe('PSP audio input', () => {
 
             // TalkMan uses a single capture of about 640 ms at 11,025 Hz.
             const longCapture = new Float32Array(7040 * 4).fill(.25);
+            longCapture.fill(-.25, 3296 * 4);
+            memory.memset(destination, 0xa5, 7040 * 2 + 1);
             assert.equal(audio.sceAudioInput(7040, 11025, destination, thread), 7040);
             microphone.receive({token: token!, sampleRate: 44100, samples: longCapture});
-            threadManager.clock.advanceMicroseconds(640000);
+            threadManager.clock.advanceMicroseconds(300000);
+            assert.equal(audio.sceAudioGetInputLength(), 3296);
+            assert.equal(audio.sceAudioGetInputLength(), 3296);
+            assert.equal(memory.lh(destination + (3296 - 1) * 2), 8192);
+            assert.equal(memory.lhu(destination + 3296 * 2), 0xa5a5);
+            assert.equal(audio.sceAudioPollInputEnd(), 1);
+            memory.sh(destination, 1234);
+            threadManager.clock.advanceMicroseconds(340000);
             while (threadManager.clock.runDue()) { }
-            const lastSample = memory.getPointerStream(destination + (7040 - 1) * 2, 2)!;
-            assert.equal(lastSample.readInt16(), 8192);
+            assert.equal(audio.sceAudioGetInputLength(), 7040);
+            assert.equal(memory.lh(destination), 1234);
+            assert.equal(memory.lh(destination + 3296 * 2), -8192);
+            assert.equal(memory.lh(destination + (7040 - 1) * 2), -8192);
+            assert.equal(memory.lbu(destination + 7040 * 2), 0xa5);
 
             const oldToken = token!;
             microphone.receive({token: oldToken, sampleRate: 44100, samples});
@@ -180,6 +192,50 @@ describe('PSP audio input', () => {
             while (threadManager.clock.runDue()) { }
             assert.ok(memory.readBytes(destination, 128).every(value => value === 0));
         } finally {
+            emulator.stop();
+        }
+    });
+
+    it('restores acquired samples without retaining the live microphone stream', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        const {context, microphone} = emulator;
+        const {memory, moduleManager, threadManager} = context;
+        const resume = threadManager.pauseForSnapshot();
+        try {
+            const {clock} = threadManager;
+            clock.leaveIdle();
+            const thread = threadManager.create('Audio input checkpoint', 0, 0x20, 0x2000);
+            const audio = moduleManager.getByName('sceAudio').getInstance(sceAudio)!;
+            const params = thread.stackPartition.low, destination = params + 64;
+            memory.memset(params, 0, 24);
+            assert.equal(audio.sceAudioInputInitEx(memory.getPointerStream(params, 24)), 0);
+            let token: number | undefined;
+            microphone.onRequest = request => { token = request; };
+            const advance = (microseconds: number) => {
+                clock.advanceMicroseconds(microseconds);
+                while (clock.runDue()) {}
+            };
+            assert.equal(audio.sceAudioInput(128, 44100, destination, thread), 128);
+            assert.ok(token !== undefined);
+            microphone.receive({token: token!, connected: true});
+            microphone.receive({token: token!, sampleRate: 44100, samples: new Float32Array(128).fill(.25)});
+            advance(1500);
+            assert.equal(audio.sceAudioGetInputLength(), 64);
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator.saveState();
+            advance(1500);
+            assert.equal(memory.lh(destination + 128), 8192);
+
+            await emulator.loadState();
+            assert.equal(microphone.connected, false);
+            assert.equal(audio.sceAudioGetInputLength(), 64);
+            advance(1500);
+            assert.equal(audio.sceAudioGetInputLength(), 128);
+            assert.equal(memory.lh(destination + 126), 8192);
+            assert.equal(memory.lh(destination + 128), 0);
+        } finally {
+            resume();
             emulator.stop();
         }
     });

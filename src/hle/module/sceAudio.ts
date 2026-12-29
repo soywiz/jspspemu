@@ -14,6 +14,14 @@ import {sceVaudio} from "./sceVaudio";
 const mixerBlockSize = 64;
 const defaultMixerBlockTime = mixerBlockSize * 1000000 / 44100;
 
+interface AnalogInputCapture {
+	address: number;
+	count: number;
+	frequency: number;
+	startedAt: number;
+	level?: AnalogInputLevel;
+}
+
 export class sceAudio {
 	private static readonly stopDriver = registerStateCallback('audio.stopDriver', (
 		{channel, driver, deadline}: {channel: Channel, driver: PspAudioChannel, deadline: number},
@@ -39,15 +47,13 @@ export class sceAudio {
 			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void, inputLevel?: AnalogInputLevel},
 	) => {
 		if (module.inputCapture !== capture) return;
-		const {memory, microphone} = module.context;
-		microphone?.offer();
-		if (microphone?.connected && frequency) {
-			const adjustLevel = inputLevel && adjustAnalogInputLevel(inputLevel, frequency);
-			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency, adjustLevel);
+		if (module.analogInput) {
+			module.publishAnalogInput(count);
+			module.analogInput = undefined;
 		} else {
-			memory.memset(address, 0, count * 2);
+			module.writeInputSamples(address, count, frequency, inputLevel);
+			module.inputSamples = count;
 		}
-		module.inputSamples = count;
 		module.inputCapture = null;
 		module.inputCancel = undefined;
 		if (blocking) thread.completeWait(capture, count);
@@ -57,6 +63,8 @@ export class sceAudio {
 		{module, cancel, finish}: {module: sceAudio, cancel: () => void, finish: (value: number) => void},
 	) => {
 		cancel();
+		module.analogInput = undefined;
+		module.inputSamples = 0;
 		module.inputCapture = null;
 		module.inputCancel = undefined;
 		finish(0);
@@ -70,6 +78,7 @@ export class sceAudio {
 	private inputInitialized = false;
 	private inputLevel?: AnalogInputLevel;
 	private inputSamples = 0;
+	private analogInput?: AnalogInputCapture;
 	private inputCapture: PromiseFast<number> | null = null;
 	private inputCancel?: () => void;
 	private inputUsb = false;
@@ -104,6 +113,7 @@ export class sceAudio {
 			this.inputCancel?.();
 			this.inputCancel = undefined;
 			this.inputCapture = null;
+			this.analogInput = undefined;
 			this.inputSamples = 0;
 			if (!usb?.microphoneSessionActive) microphone?.release('audio');
 		}
@@ -501,7 +511,33 @@ export class sceAudio {
 
 	@nativeFunction(0xA708C6A6, 150)
 	@I32 sceAudioGetInputLength() {
+		const input = this.analogInput;
+		if (input) {
+			const elapsed = this.context.threadManager.clock.microseconds - input.startedAt;
+			// The driver copies 64 native frames per DMA block, then downsamples.
+			const blocks = Math.floor(elapsed / defaultMixerBlockTime);
+			const samples = blocks * mixerBlockSize * input.frequency / 44100;
+			this.publishAnalogInput(Math.min(input.count, samples));
+		}
 		return this.inputSamples;
+	}
+
+	private publishAnalogInput(samples: number) {
+		const input = this.analogInput;
+		if (!input || samples <= this.inputSamples) return;
+		this.writeInputSamples(input.address + this.inputSamples * 2, samples - this.inputSamples, input.frequency, input.level);
+		this.inputSamples = samples;
+	}
+
+	private writeInputSamples(address: number, count: number, frequency?: number, level?: AnalogInputLevel) {
+		const {memory, microphone} = this.context;
+		microphone?.offer();
+		if (microphone?.connected && frequency) {
+			const adjustLevel = level && adjustAnalogInputLevel(level, frequency);
+			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency, adjustLevel);
+		} else {
+			memory.memset(address, 0, count * 2);
+		}
 	}
 
 	private captureInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
@@ -532,6 +568,9 @@ export class sceAudio {
 		let finish!: (value: number) => void;
 		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
 		const inputLevel = usb ? undefined : this.inputLevel;
+		if (!usb) {
+			this.analogInput = {count, address, frequency, level: inputLevel, startedAt: thread.manager.clock.microseconds};
+		}
 		const cancel = thread.manager.clock.schedule(count * 1000000 / frequency,
 			sceAudio.finishInput({module: this, count, address, frequency, thread, blocking, capture, finish, inputLevel}));
 		this.inputUsb = usb;
