@@ -895,8 +895,9 @@ export class PspGpuList {
         const drawBuffer = this.gpu.drawBuffer;
         const reverse = this.batchCull !== undefined && this.state.culling.enabled &&
             this.batchCull !== this.state.culling.direction;
-        let p2 = 0;
-        let vertex2Count = 0;
+        // The list runner has already fetched this PRIM. Use its count even
+        // if the CPU writes to the command word while the GE is executing it.
+        let vertex2Count = vertexCount;
         let totalVertexCount = 0;
 		let lastVertexCount = 0;
 		let lastSprites: Uint8Array | undefined;
@@ -904,10 +905,6 @@ export class PspGpuList {
         primitiveType |= 0;
 		vertexSize |= 0;
 		while (batchEnd4 === 0 || current4 !== batchEnd4) {
-			p2 = this.commandWord(current4) | 0;
-			if ((((p2 >> 24) & 0xFF) != Op.PRIM) || (param3(p2, 16) != primitiveType)) break;
-			vertex2Count = param16(p2, 0) | 0;
-			if (batchFans && vertex2Count < 3) break;
 			lastVertexCount = vertex2Count;
 			if (isSprite) {
 				const address = vertexAddress + totalVertexCount * vertexSize;
@@ -931,6 +928,11 @@ export class PspGpuList {
 			totalVertexCount += vertex2Count;
 			current4++;
 			batchPrimCount++;
+            if (batchEnd4 && current4 === batchEnd4) break;
+            const following = this.commandWord(current4);
+            if (following >>> 24 !== Op.PRIM || param3(following, 16) !== primitiveType) break;
+            vertex2Count = param16(following, 0);
+            if (batchFans && vertex2Count < 3) break;
 		}
 
 		this.stats.vertexCount += totalVertexCount;

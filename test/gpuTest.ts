@@ -7656,6 +7656,37 @@ describe('gpu', () => {
         }
     });
 
+    it('uses the fetched vertex count when starting an unindexed strip batch', () => {
+        const memory = new TestMemory(1024);
+        const display = new DummyPspDisplay();
+        const stats = new GpuStats();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), stats);
+        const op = GpuOpCodes, list = 0x100, vertices = 0x200;
+        const first = list + 8;
+        const strip = (op.PRIM << 24) | (PrimitiveType.TriangleStrip << 16);
+        const commands = [(op.VERTEXTYPE << 24) | (NumericEnum.Float << 7), (op.VADDR << 24) | vertices,
+            strip | 5, strip | 4, op.END << 24];
+        commands.forEach((value, i) => memory.sw(list + i * 4, value));
+        const read = memory.readGeWord.bind(memory);
+        let reads = 0;
+        memory.readGeWord = address4 => {
+            const word = read(address4);
+            // The CPU changes the submitted word after the GE has fetched it.
+            if (address4 === (first >>> 2) && ++reads === 1) memory.sw(first, strip | 1);
+            return word;
+        };
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            assert.equal(stats.vertexCount, 9);
+            assert.equal(gpu.state.vertexAddress, vertices + 9 * 12);
+            assert.equal(reads, 1);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('keeps a line strip separate from consecutive fans and carries only the last fan into a continuation', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
