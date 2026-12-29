@@ -2950,8 +2950,61 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i[13], 77);
         assert.equal(state.vfpr_i[14], 0);
         assert.equal(state.vfpr[33], -22.5);
-        assert.equal(destinations.join(), '13');
+        assert.equal(destinations.join(), '');
     });
+
+    for (const shared of [true, false]) {
+        it(`folds VFPU conversion prefixes in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const programs = [
+                [0xdc02101b, 0xde000455, 0xd2018080], // vf2in.q in place, with a constant, mask and saturation bits
+                [0xdc0000ff, 0xd2200088],             // vf2iz.p with swizzles outside the input width
+                [0xdc00809f, 0xd2468080],             // vf2iu.q with shuffled and constant operands
+                [0xdc0004e4, 0xde000855, 0xd2628000], // vf2id.t with absolute value and destination controls
+                [0xdc0000f9, 0xde000105, 0xd2808088], // vi2f.q with a swizzle and saturation in an unmasked lane
+            ];
+            for (const [index, words] of programs.entries()) {
+                const pc = entry + index * 32;
+                [...words, 0x03e00008, 0].forEach((word, i) => memory.sw(pc + i * 4, word));
+                state.icache.prepareWasmRegion(pc, blocks);
+            }
+            await blocks.flush();
+            const convert = state.vfpuScaledConvert;
+            let hostCalls = 0;
+            state.vfpuScaledConvert = function (...args) { hostCalls++; return convert.apply(this, args); };
+            const snapshot = () => [...state.vfpr_i, ...state.vfprc, +state.hasVfpuPrefix, state.PC].join();
+            for (const [index, words] of programs.entries()) for (const inherited of [false, true]) {
+                const reset = () => {
+                    state.setPC(entry + index * 32);
+                    state.eatPrefixes();
+                    state.vfpr_i.fill(0x44420000);
+                    state.vfpr[0] = -2.25;
+                    state.vfpr[32] = 2.5;
+                    state.vfpr_i[64] = 0x7f800123;
+                    state.vfpr_i[96] = index % 2 ? 0x80000001 : 0xff800000;
+                    if (inherited) {
+                        state.setVpfxt(0);
+                        state.setVpfxd(0x200);
+                    }
+                };
+                reset();
+                for (let i = 0; i < words.length + 2; i++) interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset();
+                hostCalls = 0;
+                assert.ok(blocks.execute(state, words.length + 2));
+                assert.equal(snapshot(), expected);
+                assert.equal(hostCalls, Number(inherited));
+            }
+        });
+    }
 
     it('checks inherited VFPU prefixes at entry and across links including branch delay slots', async () => {
         const words = [
