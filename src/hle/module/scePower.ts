@@ -72,6 +72,12 @@ interface IdleSlot {
     phase: IdlePhase;
 }
 
+interface PowerCallbackState {
+    mode: number;
+    pendingEvents: number;
+    notifiedFlags: number;
+}
+
 export class scePower {
     constructor(private context: EmulatorContext) { }
 
@@ -244,7 +250,10 @@ export class scePower {
     private pllMode = 1;
     private cpuSteps = MAX_DIVIDER_STEPS;
     private busFreq = BUS_FREQUENCIES[this.pllMode];
+    // Keep the fixed user buffer in existing persistent save states.
     private readonly callbackSlots = new Int32Array(USER_CALLBACK_SLOTS);
+    private kernelCallbackSlots?: Int32Array;
+    private callbackStates?: Map<number, PowerCallbackState>;
     private get pllFreq() { return PLL_FREQUENCIES[this.pllMode]; }
 
     private get cpuFreq() { return this.pllFreq * this.cpuSteps / MAX_DIVIDER_STEPS; }
@@ -258,16 +267,47 @@ export class scePower {
 
     @nativeFunction(0x04B7766E, 150)
     @nativeFunction(0x766CD857, 660)
-    @I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number) {
-        if (slotIndex < -1 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
-        if (slotIndex >= USER_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT;
-        if (!this.context.callbackManager.get(callbackId)) return SceKernelErrors.PSP_POWER_ERROR_INVALID_CB;
+    @I32 scePowerRegisterCallback(@I32 slotIndex: number, @I32 callbackId: number, @THREAD thread: Thread | null) {
+        const kernel = thread?.isKernelMode ?? false;
+        const error = this.checkCallbackSlot(slotIndex, kernel, -1);
+        if (error) return error;
+        const callback = this.context.callbackManager.get(callbackId);
+        if (!callback) return SceKernelErrors.PSP_POWER_ERROR_INVALID_CB;
+        if (!kernel && callback.owner.isKernelMode) return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        if (kernel && slotIndex === -1) return SceKernelErrors.ERROR_NOT_SUPPORTED;
         const index = slotIndex === -1 ? this.callbackSlots.indexOf(0) : slotIndex;
         if (index < 0) return SceKernelErrors.PSP_POWER_ERROR_SLOTS_FULL;
-        if (this.callbackSlots[index]) return SceKernelErrors.PSP_POWER_ERROR_TAKEN_SLOT;
-        this.callbackSlots[index] = callbackId;
-        this.context.callbackManager.notify(callbackId, this.batteryCallbackFlags());
+        if (this.callbackId(index)) return SceKernelErrors.PSP_POWER_ERROR_TAKEN_SLOT;
+        this.setCallbackId(index, callbackId);
+        const flags = this.batteryCallbackFlags();
+        (this.callbackStates ??= new Map()).set(index, {mode: 0, pendingEvents: 0, notifiedFlags: flags});
+        this.context.callbackManager.notify(callbackId, flags);
         return slotIndex === -1 ? index : 0;
+    }
+
+    private checkCallbackSlot(slot: number, kernel: boolean, first = 0) {
+        if (slot < first || slot >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
+        return !kernel && slot >= USER_CALLBACK_SLOTS ? SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT : 0;
+    }
+
+    private callbackId(slot: number) {
+        if (slot < USER_CALLBACK_SLOTS) return this.callbackSlots[slot];
+        return this.kernelCallbackSlots?.[slot - USER_CALLBACK_SLOTS] ?? 0;
+    }
+
+    private setCallbackId(slot: number, id: number) {
+        if (slot < USER_CALLBACK_SLOTS) this.callbackSlots[slot] = id;
+        else {
+            const slots = this.kernelCallbackSlots ??= new Int32Array(TOTAL_CALLBACK_SLOTS - USER_CALLBACK_SLOTS);
+            slots[slot - USER_CALLBACK_SLOTS] = id;
+        }
+    }
+
+    private callbackState(slot: number) {
+        const states = this.callbackStates ??= new Map<number, PowerCallbackState>();
+        let state = states.get(slot);
+        if (!state) states.set(slot, state = {mode: 0, pendingEvents: 0, notifiedFlags: 0});
+        return state;
     }
 
     private batteryCallbackFlags() {
@@ -324,10 +364,19 @@ export class scePower {
         if (this.polledBatteryAvailability !== previous && this.phase !== 'sleeping') this.notifyPowerChange();
     }
 
-    private notifyPowerChange(extra = 0) {
-        const flags = this.batteryCallbackFlags() | extra;
-        for (const id of this.callbackSlots) {
-            if (id) this.context.callbackManager.notify(id, flags);
+    private notifyPowerChange(event = 0) {
+        const flags = this.batteryCallbackFlags();
+        const {callbackManager} = this.context;
+        for (let slot = 0; slot < TOTAL_CALLBACK_SLOTS; slot++) {
+            const id = this.callbackId(slot);
+            if (!id) continue;
+            const callback = callbackManager.get(id);
+            if (!callback) continue;
+            const state = this.callbackState(slot);
+            if (!callback.count) state.pendingEvents = 0;
+            state.pendingEvents |= event;
+            state.notifiedFlags = flags | state.pendingEvents;
+            callbackManager.notify(id, state.notifiedFlags);
         }
     }
 
@@ -374,6 +423,7 @@ export class scePower {
         this.switchRelease = undefined;
         this.powerFlags = (this.powerFlags ?? 0) & ~PowerFlagsSet.PowerSwitch;
         this.notifySwitch(false);
+        this.notifyPowerChange();
         const mode = this.scePowerGetPowerSwMode();
         if (mode & POWER_SWITCH_CALLBACK) this.notifyPowerChange(PowerFlagsSet.SwitchSuspendRequested);
         if (!this.phase && (mode & POWER_SWITCH_TRANSITION)) {
@@ -587,10 +637,9 @@ export class scePower {
     }
 
     private suspendCallbacksPending() {
-        for (const id of this.callbackSlots) {
-            if (!id) continue;
-            const callback = this.context.callbackManager.get(id);
-            if (callback && (callback.notifyArgument & this.preparingPowerFlag) && (callback.count || callback.owner.inCallback)) return true;
+        for (const [slot, state] of this.callbackStates ?? []) {
+            if (state.mode && (state.notifiedFlags & this.preparingPowerFlag) &&
+                this.context.callbackManager.get(this.callbackId(slot))?.count) return true;
         }
         return false;
     }
@@ -683,11 +732,35 @@ export class scePower {
     @nativeFunction(0xDB9D28DD, 150)
     @nativeFunction(0x315B8CB6, 660)
     @nativeFunction(0xDFA8BAF8, 150)
-    @I32 scePowerUnregisterCallback(@I32 slotIndex: number) {
-        if (slotIndex < 0 || slotIndex >= TOTAL_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_INVALID_SLOT;
-        if (slotIndex >= USER_CALLBACK_SLOTS) return SceKernelErrors.PSP_POWER_ERROR_PRIVATE_SLOT;
-        if (!this.callbackSlots[slotIndex]) return SceKernelErrors.PSP_POWER_ERROR_EMPTY_SLOT;
-        this.callbackSlots[slotIndex] = 0;
+    @I32 scePowerUnregisterCallback(@I32 slotIndex: number, @THREAD thread: Thread | null) {
+        const error = this.checkCallbackSlot(slotIndex, thread?.isKernelMode ?? false);
+        if (error) return error;
+        if (!this.callbackId(slotIndex)) return SceKernelErrors.PSP_POWER_ERROR_EMPTY_SLOT;
+        this.setCallbackId(slotIndex, 0);
+        this.callbackStates?.delete(slotIndex);
+        return 0;
+    }
+
+    @nativeFunction(0xA9D22232, 150)
+    @I32 scePowerSetCallbackMode(@I32 slot: number, @I32 mode: number, @THREAD thread: Thread | null) {
+        const error = this.checkCallbackSlot(slot, thread?.isKernelMode ?? false);
+        if (error) return error;
+        if (!this.callbackId(slot)) return SceKernelErrors.PSP_POWER_ERROR_EMPTY_SLOT;
+        this.callbackState(slot).mode = mode;
+        return 0;
+    }
+
+    @nativeFunction(0xBAFA3DF0, 150)
+    @I32 scePowerGetCallbackMode(@I32 slot: number, @U32 output: number, @THREAD thread: Thread | null) {
+        const {memory} = this.context;
+        const kernel = thread?.isKernelMode ?? false;
+        if (output && ((output & 3) || (!kernel && output >= 0x80000000) || !memory.isValidRange(output, 4))) {
+            return SceKernelErrors.ERROR_PRIV_REQUIRED;
+        }
+        const error = this.checkCallbackSlot(slot, kernel);
+        if (error) return error;
+        if (!this.callbackId(slot)) return SceKernelErrors.PSP_POWER_ERROR_EMPTY_SLOT;
+        if (output) memory.sw(output, this.callbackStates?.get(slot)?.mode ?? 0);
         return 0;
     }
 
@@ -945,6 +1018,16 @@ export class scePower_driver {
     constructor(private context: EmulatorContext) { }
 
     private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    @nativeFunction(0x29E23416, 660)
+    @I32 scePowerSetCallbackMode(@I32 slot: number, @I32 mode: number, @THREAD thread: Thread | null) {
+        return this.power.scePowerSetCallbackMode(slot, mode, thread);
+    }
+
+    @nativeFunction(0x17EEA285, 660)
+    @I32 scePowerGetCallbackMode(@I32 slot: number, @U32 output: number, @THREAD thread: Thread | null) {
+        return this.power.scePowerGetCallbackMode(slot, output, thread);
+    }
 
     @nativeFunction(0x73785D34, 660)
     @I32 scePowerSetPowerSwMode(@U32 mode: number) { return this.power.scePowerSetPowerSwMode(mode); }

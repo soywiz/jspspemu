@@ -135,6 +135,7 @@ describe('PSP power idle timers', () => {
                 memory.getPointerStream(log + 32, 16)!.writeStringz('standby');
                 const callbackId = kernel(0xE81CAF8F, log + 32, callback, log + 12);
                 assert.equal(power(0x04B7766E, 0, callbackId), 0);
+                assert.equal(power(0xA9D22232, 0, 1), 0);
                 const checkCallback = () => {
                     assert.equal(kernel(0x349D6D6C), 1);
                     for (let step = 0; step < 4 && owner.inCallback; step++) CpuExecutor.executeAtPCAsync(owner.state);

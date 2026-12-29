@@ -31,6 +31,7 @@ import './hle/kernelNandTest';
 import './hle/kernelDebugTest';
 import './hle/ledTest';
 import './hle/sircsTest';
+import './hle/powerCallbackTest';
 import './hle/powerIdleTest';
 import './hle/hashRandomTest';
 import './hle/httpParsingTest';
