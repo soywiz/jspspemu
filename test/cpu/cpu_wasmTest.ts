@@ -300,6 +300,50 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    it('returns from COP0 exceptions inside Wasm and respects an annulled delay slot', async () => {
+        const eret = 0x42000018;
+        const {state, memory} = setup([
+            0x24020007, // addiu v0, zero, 7
+            eret,
+            0x24020009, // unreachable after ERET
+        ]);
+        const branch = entry + 0x100;
+        memory.sw(branch, 0x50800003); // beql a0, zero, target
+        memory.sw(branch + 4, eret);
+        const epc = entry + 0x8020, errorEpc = entry + 0x8050;
+        state.writeCop0(14, epc);
+        state.writeCop0(30, errorEpc);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(branch, blocks);
+        await blocks.flush();
+        const address = entry + 0x400;
+        for (const status of [0, 2, 4, 6]) {
+            for (const [start, condition] of [[entry, 0], [branch, 0], [branch, 1]]) {
+                state.setPC(start);
+                state.setGPR(2, 0);
+                state.setGPR(4, condition);
+                state.writeCop0(12, 0x80000000 | status);
+                memory.sw(address, 11);
+                state.loadLinked(address, 8);
+                state.setGPR(8, 77);
+                assert.equal(blocks.execute(state, 1), false);
+                assert.equal(state.PC, start);
+                assert.equal(blocks.execute(state, 2), true);
+                const annulled = start === branch && condition !== 0;
+                const target = annulled ? start + 8 : status & 4 ? errorEpc : epc;
+                assert.equal(state.PC, target);
+                assert.equal(state.nPC, target + 4);
+                assert.equal(state.getGPR(2), start === entry ? 7 : 0);
+                const expectedStatus = annulled ? status : status & ~(status & 4 ? 4 : 2);
+                assert.equal(state.readCop0(12), (0x80000000 | expectedStatus) >>> 0);
+                state.storeConditional(address, 8);
+                assert.equal(memory.lw(address), annulled ? 77 : 11);
+            }
+        }
+    });
+
     it('keeps scalar sync inside a Wasm region and counts it in a branch delay slot', async () => {
         const words = [
             0x24020007, // addiu v0, zero, 7

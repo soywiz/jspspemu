@@ -20,8 +20,8 @@ const pendingComparePc = sourceLatch + 4;
 const previousVectorCondition = pendingComparePc + 1;
 const useVramStores = previousVectorCondition + 1;
 const vramWriteBase = useVramStores + 1, vramWriteMask = vramWriteBase + 1;
-const pendingSyscall = vramWriteMask + 1;
-const vfpuControl = pendingSyscall + 1;
+const pendingHandoff = vramWriteMask + 1;
+const vfpuControl = pendingHandoff + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
 const scalarExceptions = vfpuControl + VFPU_CTRL.MAX;
 const scratchWords = scalarExceptions + 1;
@@ -38,6 +38,7 @@ const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
 const maxDispatchCycles = 2048;
 const ramBusMask = Memory.MASK | 0x10000000;
+const eretOpcode = 0x42000018;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
@@ -1990,6 +1991,7 @@ class BlockEmitter {
             return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
         }
         switch (op) {
+            case 'eret': return this.write(pendingHandoff, constant(eretOpcode));
             case 'special3_nop': return [];
             // The memory bus already orders the emulated CPU's accesses.
             case 'sync': return [];
@@ -2172,19 +2174,20 @@ class BlockEmitter {
                 const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
                 const syscall = this.compileSyscalls && branch.type.name === 'jr' && !!slot?.type.isSyscall;
                 const integer: number[] = [];
-                const delay = syscall ? this.write(pendingSyscall, constant(slot.instruction.IDATA)) :
+                const delay = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
                 if (delay) target = this.branch(branch, delay, body, compareBeforeBranch ? di : undefined);
                 else if (!compareBeforeBranch && slot?.type.name === 'break') target = this.branchWithBreak(branch, count, body);
                 if (target) {
                     count += compareBeforeBranch ? 3 : 2;
-                    stopsDispatch = syscall || writesDelayedVectorCondition(slot) || (slot !== undefined && isScalarCompare(slot));
+                    stopsDispatch = syscall || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
+                        (slot !== undefined && isScalarCompare(slot));
                     break;
                 }
                 if (!compareBeforeBranch) break;
             }
             if (this.compileSyscalls && di.type.isSyscall) {
-                body.push(...this.write(pendingSyscall, constant(di.instruction.IDATA)));
+                body.push(...this.write(pendingHandoff, constant(di.instruction.IDATA)));
                 target = [di.PC + 4];
                 stopsDispatch = true;
                 count++;
@@ -2272,7 +2275,7 @@ class BlockEmitter {
             }
             body.push(...bytes);
             count++;
-            if (writesDelayedVectorCondition(di) || (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
+            if (di.type.name === 'eret' || writesDelayedVectorCondition(di) || (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
             }
@@ -3026,7 +3029,7 @@ export class WasmBlockCache {
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[useVramStores] = +(this.vramPages !== undefined && this.memory.canStoreVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
-        r[pendingSyscall] = 0;
+        r[pendingHandoff] = 0;
         let next: number;
         try {
             next = this.run(pc, budget);
@@ -3045,9 +3048,17 @@ export class WasmBlockCache {
         state.jumpCall = null;
         const clock = state.kernelClock;
         const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;
-        const syscall = r[pendingSyscall];
-        if (syscall) state.completeWasmSyscall(syscall, clock, elapsed, countHostCycles);
-        else state.checkCompiledCycles(clock, elapsed, countHostCycles, 0);
+        const handoff = r[pendingHandoff];
+        if (handoff) {
+            if (handoff !== eretOpcode) {
+                state.completeWasmSyscall(handoff, clock, elapsed, countHostCycles);
+                return true;
+            }
+            // Return after publishing the block's registers, without linking
+            // to the sequential PC or the enclosing branch's original target.
+            state.returnFromException();
+        }
+        state.checkCompiledCycles(clock, elapsed, countHostCycles, 0);
         return true;
     }
 }
