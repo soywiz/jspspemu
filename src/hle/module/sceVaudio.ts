@@ -26,7 +26,13 @@ interface VaudioToneState {
 }
 
 export class sceVaudio {
-	private static readonly stopReleased = registerStateCallback('vaudio.stopReleased', (channel: PspAudioChannel) => channel.stop());
+	private static readonly stopReleased = registerStateCallback('vaudio.stopReleased', (
+		data: PspAudioChannel | {module: sceVaudio, channel: PspAudioChannel},
+	) => {
+		if (data instanceof PspAudioChannel) data.stop();
+		else if (data.module.drainingChannels?.delete(data.channel)) data.channel.stop();
+	});
+	private drainingChannels?: Map<PspAudioChannel, () => void>;
 	private reserved = false;
 	private alcEnabled = false;
 	private alcState?: {channelId: number; gain: number};
@@ -35,8 +41,20 @@ export class sceVaudio {
 
 	constructor(private context: EmulatorContext) { }
 
+	resetSrcReservation() {
+		this.reserved = false;
+		this.alcState = this.toneState = undefined;
+		for (const [channel, cancel] of this.drainingChannels ?? []) {
+			cancel();
+			channel.stop();
+		}
+		this.drainingChannels?.clear();
+	}
+
 	@nativeFunction(0x03B6807D, 150)
 	@I32 sceVaudioChReserve(@I32 sampleCount: number, @I32 frequency: number, @I32 format: number, @THREAD thread: Thread) {
+		const audio = this.context.audio;
+		if (audio.driverStopped) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
 		if (sampleCount !== 256 && sampleCount !== 576 && sampleCount !== 1024 && sampleCount !== 1152 && sampleCount !== 2048) {
 			return SceKernelErrors.ERROR_INVALID_SIZE;
 		}
@@ -44,7 +62,6 @@ export class sceVaudio {
 		if (this.reserved) return SceKernelErrors.ERROR_BUSY;
 		this.reserved = true;
 
-		const audio = this.context.audio;
 		let result = 0;
 		if (!isValidSrcFrequency(frequency)) result = SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
 		else if (audio.srcChannel) result = SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED;
@@ -71,8 +88,10 @@ export class sceVaudio {
 		// Release the reservation while the hardware finishes the queued audio.
 		audio.srcChannel = null;
 		this.toneState = undefined;
-		if (channel.playbackEnd > now) clock.schedule(channel.playbackEnd - now, sceVaudio.stopReleased(channel.channel));
-		else channel.channel.stop();
+		if (channel.playbackEnd > now) {
+			const stop = clock.schedule(channel.playbackEnd - now, sceVaudio.stopReleased({module: this, channel: channel.channel}));
+			(this.drainingChannels ??= new Map()).set(channel.channel, stop);
+		} else channel.channel.stop();
 
 		if (channel.queuedUntil.length && !channel.completion && !thread.state.insideInterrupt &&
 			thread.manager.dispatchEnabled && thread.state.IC) {

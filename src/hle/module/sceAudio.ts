@@ -8,6 +8,7 @@ import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
 import {Thread} from "../manager/thread";
 import {cancelAudioWait, outputSrc} from "../manager/audio";
+import {sceVaudio} from "./sceVaudio";
 
 const mixerBlockSize = 64;
 const defaultMixerBlockTime = mixerBlockSize * 1000000 / 44100;
@@ -34,6 +35,7 @@ export class sceAudio {
 		{module, count, address, frequency, thread, blocking, capture, finish}: {module: sceAudio, count: number, address: number, frequency?: number,
 			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void},
 	) => {
+		if (module.inputCapture !== capture) return;
 		const {memory, microphone} = module.context;
 		microphone?.offer();
 		if (microphone?.connected && frequency) {
@@ -43,6 +45,7 @@ export class sceAudio {
 		}
 		module.inputSamples = count;
 		module.inputCapture = null;
+		module.inputCancel = undefined;
 		if (blocking) thread.completeWait(capture, count);
 		finish(count);
 	});
@@ -51,19 +54,59 @@ export class sceAudio {
 	) => {
 		cancel();
 		module.inputCapture = null;
+		module.inputCancel = undefined;
 		finish(0);
 	});
 	private static readonly inputReady = registerStateCallback('audio.inputReady', (_unused: undefined) => 0);
-	private channels: Channel[] = [];
+	private channels = Array.from({length: 8}, () => new Channel());
 	private mixerPhase = 0;
 	private mixerBusyUntil = 0;
 	private pcmMixerShift = 8;
 	private inputInitialized = false;
 	private inputSamples = 0;
 	private inputCapture: PromiseFast<number> | null = null;
+	private inputCancel?: () => void;
+	private inputUsb = false;
 
-	constructor(private context: EmulatorContext) {
-		for (let n = 0; n < 8; n++) this.channels.push(new Channel());
+	constructor(private context: EmulatorContext) {}
+
+	setDriverRunning(running: boolean) {
+		const {audio, microphone, moduleManager, threadManager, usb} = this.context;
+		audio.driverStopped = true;
+		const src = audio.srcChannel;
+		const cancelWaits: (() => void)[] = [];
+		for (const thread of threadManager.threads.elements) {
+			const {waitingObject, waitingPromise, info} = thread;
+			if (!waitingPromise || !info) continue;
+			if ((src && waitingObject === src) || this.channels.includes(waitingObject) ||
+				(waitingObject === this && !this.inputUsb)) {
+				if (info.cancel) cancelWaits.push(info.cancel);
+				thread.completeWait(waitingPromise, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+			}
+		}
+		for (const cancel of cancelWaits) cancel();
+		for (const channel of this.channels) {
+			channel.channel?.stop();
+			channel.channel = null;
+		}
+		this.channels = Array.from({length: 8}, () => new Channel());
+		audio.releaseSrcChannel();
+		moduleManager.getByName('sceVaudio').getInstance(sceVaudio)!.resetSrcReservation();
+		this.inputInitialized = false;
+		if (!this.inputUsb) {
+			this.inputCancel?.();
+			this.inputCancel = undefined;
+			this.inputCapture = null;
+			this.inputSamples = 0;
+			if (!usb?.microphoneSessionActive) microphone?.release('audio');
+		}
+		this.mixerPhase = this.mixerBusyUntil = 0;
+		if (running) {
+			audio.outputFrequency = 44100;
+			this.pcmMixerShift = 8;
+			audio.driverStopped = false;
+		}
+		return 0;
 	}
 
 	private isValidChannel(channelId: number) {
@@ -113,6 +156,7 @@ export class sceAudio {
 	@I32 sceAudioSetFrequency(@I32 frequency: number) {
 		if (frequency !== 44100 && frequency !== 48000) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
 		const audio = this.context.audio;
+		if (audio.driverStopped) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
 		if (frequency !== audio.outputFrequency) this.mixerPhase = this.context.threadManager.clock.microseconds;
 		audio.outputFrequency = frequency;
 		return 0;
@@ -131,12 +175,13 @@ export class sceAudio {
 
 	@nativeFunction(0x38553111, 150)
 	@U32 sceAudioSRCChReserve(@I32 sampleCount: number, @I32 frequency: number, @I32 channels: number) {
+		const audio = this.context.audio;
+		if (audio.driverStopped) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
 		if (channels === 4) return SceKernelErrors.ERROR_AUDIO_SRC_FORMAT_4;
 		if (channels !== 2) return SceKernelErrors.ERROR_INVALID_SIZE;
 		sampleCount &= 0x7FFFFFFF;
 		if (sampleCount < 17 || sampleCount > 4111) return SceKernelErrors.ERROR_INVALID_SIZE;
 		if (!isValidSrcFrequency(frequency)) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
-		const audio = this.context.audio;
 		if (audio.srcChannel) return SceKernelErrors.ERROR_AUDIO_CHANNEL_ALREADY_RESERVED;
 		audio.reserveSrcChannel(sampleCount, frequency);
 		return 0;
@@ -201,6 +246,7 @@ export class sceAudio {
 
     @nativeFunction(0x5EC81C55, 150)
     @U32 sceAudioChReserve(@I32 channelId: number, @I32 sampleCount: number, @I32 format: AudioFormat) {
+		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
 		if (channelId < 0) {
 			channelId = this.findFreeChannel();
 			if (channelId < 0) return SceKernelErrors.ERROR_AUDIO_NO_CHANNELS_AVAILABLE;
@@ -364,6 +410,7 @@ export class sceAudio {
 	@nativeFunction(0x41EFADE7, 150)
 	@I32 sceAudioOneshotOutput(@I32 channelId: number, @I32 count: number, @I32 format: AudioFormat,
 		@U32 leftVolume: number, @U32 rightVolume: number, @PTR buffer: Stream | null, @THREAD thread: Thread) {
+		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT;
 		if (leftVolume > 0xFFFF || rightVolume > 0xFFFF) return SceKernelErrors.ERROR_AUDIO_INVALID_VOLUME;
 		if (channelId < 0) {
 			channelId = this.findFreeChannel();
@@ -390,12 +437,14 @@ export class sceAudio {
 
 	@nativeFunction(0x7DE61688, 150)
 	@I32 sceAudioInputInit(@THREAD thread: Thread) {
+		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_NOT_INITIALIZED;
 		this.inputInitialized = true;
 		return thread.delay(3000, AcceptCallbacks.NO);
 	}
 
 	@nativeFunction(0xE926D3FB, 150)
 	@I32 sceAudioInputInitEx(@PTR params: Stream | null) {
+		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_NOT_INITIALIZED;
 		// pspAudioInputParams contains six words. Capture gain is managed by the host.
 		if (!params || params.available < 24) return SceKernelErrors.ERROR_INVALID_POINTER;
 		this.inputInitialized = true;
@@ -435,17 +484,17 @@ export class sceAudio {
 		if (count <= 0 || (count & 63) !== 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
 		if (!address) return blocking ? -1 : 0;
-		return this.startInputCapture(count, frequency, address, thread, blocking);
+		return this.startInputCapture(count, frequency, address, thread, blocking, false);
 	}
 
 	captureUsbInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
 		if (!this.context.memory.isValidAddress(address)) return -1;
 		if (count <= 0 || count > 0x100000 || (count & 63) !== 0) return SceKernelErrors.ERROR_USBMIC_INVALID_MAX_SAMPLES;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_USBMIC_INVALID_SAMPLERATE;
-		return this.startInputCapture(count, frequency, address, thread, blocking);
+		return this.startInputCapture(count, frequency, address, thread, blocking, true);
 	}
 
-	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
+	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean, usb: boolean) {
 		const memory = this.context.memory;
 		const size = count * 2;
 		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return -1;
@@ -459,6 +508,8 @@ export class sceAudio {
 		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
 		const cancel = thread.manager.clock.schedule(count * 1000000 / frequency,
 			sceAudio.finishInput({module: this, count, address, frequency, thread, blocking, capture, finish}));
+		this.inputUsb = usb;
+		this.inputCancel = cancel;
 		this.inputCapture = capture;
 		if (!blocking) return count;
 		return new WaitingThreadInfo('sceAudioInputBlocking', this, capture, AcceptCallbacks.NO, Compensate.NO,
@@ -468,12 +519,20 @@ export class sceAudio {
 
 export class sceAudio_driver {
 	constructor(private context: EmulatorContext) {}
+	private get audio() { return this.context.moduleManager.getByName('sceAudio').getInstance(sceAudio)!; }
+
+	@nativeFunction(0x80F1F7E0, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0x22E4FB37, 660, {disableInsideInterrupt: true})
+	@I32 sceAudioInit() { return this.audio.setDriverRunning(true); }
+
+	@nativeFunction(0x210567F7, 150, {disableInsideInterrupt: true})
+	@nativeFunction(0x4A7F9E9D, 660, {disableInsideInterrupt: true})
+	@I32 sceAudioEnd() { return this.audio.setDriverRunning(false); }
 
 	@nativeFunction(0x927AC32B, 150, {disableInsideInterrupt: true})
 	@nativeFunction(0xF86DFDD6, 660, {disableInsideInterrupt: true})
 	@I32 sceAudioSetVolumeOffset(@I32 offset: number) {
-		const audio = this.context.moduleManager.getByName('sceAudio').getInstance(sceAudio)!;
-		return audio.setPcmMixerVolumeOffset(offset);
+		return this.audio.setPcmMixerVolumeOffset(offset);
 	}
 }
 

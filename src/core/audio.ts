@@ -70,6 +70,7 @@ export class PspAudio implements Component {
     private configuredOutputFrequency?: number;
     playingChannels = new SortedSet<PspAudioChannel>();
     srcChannel: SrcChannel | null = null;
+    driverStopped = false;
 
     constructor() {
     }
@@ -122,6 +123,7 @@ export class PspAudio implements Component {
     register() {
         this.lastId = 0;
         this.configuredOutputFrequency = undefined;
+        this.driverStopped = false;
     }
 
     unregister() {

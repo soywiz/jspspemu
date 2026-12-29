@@ -31,6 +31,7 @@ export class sceUsb {
 
     get chargingRequested() { return this.product !== 0 && this.chargeRequested; }
     get chargingSessionActive() { return this.product !== 0 && this.drivers.has(busDriver); }
+    get microphoneSessionActive() { return this.product === microphoneProduct && this.drivers.has('USBMicDriver'); }
 
     @nativeFunction(0xAE5DE6AF, 150)
     @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number) {
@@ -64,7 +65,7 @@ export class sceUsb {
         if (product === cameraProduct) {
             this.context.moduleManager.getByName('sceUsbCam').getInstance(sceUsbCam)!.activate();
         }
-        if (product === microphoneProduct && this.drivers.has('USBMicDriver')) this.context.microphone?.offer();
+        if (this.microphoneSessionActive) this.context.microphone?.offer();
         this.updateState();
         return 0;
     }
@@ -99,7 +100,7 @@ export class sceUsb {
 
     private currentState() {
         if (!this.drivers.size) return 0;
-        const microphone = this.product === microphoneProduct && this.drivers.has('USBMicDriver') ? this.context.microphone : undefined;
+        const microphone = this.microphoneSessionActive ? this.context.microphone : undefined;
         microphone?.offer();
         const connected = this.hostConnected || (this.product === cameraProduct && this.context.camera?.connected) || microphone?.connected;
         return 2 | (connected ? 0x20 : 0x10) | (this.product ? 0x200 : 0x100);

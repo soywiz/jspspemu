@@ -87,6 +87,117 @@ describe('PSP PCM mixer volume offset', () => {
     }
 });
 
+describe('PSP audio driver lifecycle', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`releases audio waits and restores a fresh mixer on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const guest = (name: string) => {
+                    const thread = threadManager.create(name, 0, 0x20, 0x2000);
+                    thread.start();
+                    return {thread, ...syscallFixture(backend === 'interpreter', context, thread.state)};
+                };
+                const caller = guest('audio driver');
+                const pcm = guest('PCM output');
+                const src = guest('SRC output');
+                const analog = guest('analog input');
+                const audio = (nid: number, ...args: number[]) => caller.call('sceAudio', nid, ...args);
+                let driver = (nid: number, ...args: number[]) => caller.call('sceAudio_driver', nid, ...args);
+                const samples = 0x08830000, recording = 0x08840000;
+                const ended: number[] = [];
+                emulator.audio.onStop.add(id => ended.push(id));
+                let playback = 0;
+                emulator.audio.onPlayDataAsync.add(() => { playback++; return Promise.resolve(0); });
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+
+                assert.equal(driver(0x80F1F7E0), 0);
+                assert.equal(audio(0xA2BEAA6C, 48000), 0);
+                assert.equal(driver(0xF86DFDD6, 1), 0);
+                assert.equal(audio(0xE926D3FB, samples), 0);
+                assert.equal(audio(0x38553111, 4096, 44100, 2), 0);
+                assert.equal(src.call('sceAudio', 0xE0727056, 0x8000, samples), 4096);
+                src.call('sceAudio', 0xE0727056, 0x8000, samples);
+                assert.ok(src.thread.waitingPromise);
+                assert.equal(audio(0x5EC81C55, 0, 8192, 0), 0);
+                assert.equal(pcm.call('sceAudio', 0x136CAF51, 0, 0x8000, samples), 8192);
+                pcm.call('sceAudio', 0x136CAF51, 0, 0x8000, samples);
+                assert.ok(pcm.thread.waitingPromise);
+                memory.memset(recording, 0xA5, 4096);
+                analog.call('sceAudio', 0x086E5895, 2048, 11025, recording);
+                assert.ok(analog.thread.waitingPromise);
+
+                assert.equal(driver(0x4A7F9E9D), 0);
+                for (const {thread} of [src, pcm, analog]) {
+                    assert.equal(thread.waitingPromise, null);
+                    assert.equal(thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+                }
+                assert.equal(ended.length, 2);
+                assert.equal(emulator.audio.playingChannels.length, 0);
+                assert.equal(audio(0x5EC81C55, 0, 64, 0), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT);
+                assert.equal(audio(0x01562BA3, 64), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT);
+                assert.equal(audio(0x6D4BEC68, 64, 44100, recording), SceKernelErrors.ERROR_NOT_INITIALIZED);
+                advance(500000);
+                assert.equal(memory.lhu(recording), 0xA5A5);
+                assert.equal(playback, 3);
+
+                let token: number | undefined;
+                emulator.microphone.onRequest = request => { token = request; };
+                assert.equal(caller.call('sceUsbMic', 0x5F7F368D, 64, 44100, recording), 64);
+                emulator.microphone.receive({token: token!, connected: true});
+                emulator.microphone.receive({token: token!, sampleRate: 44100, samples: new Float32Array(64).fill(.25)});
+                assert.equal(driver(0x22E4FB37), 0);
+                advance(2000);
+                assert.equal(memory.lh(recording), 8192);
+                assert.equal(emulator.audio.outputFrequency, 44100);
+                assert.equal(audio(0x5EC81C55, 0, 64, 0), 0);
+                assert.equal(audio(0x01562BA3, 64), 0);
+                assert.equal(driver(0x210567F7), 0);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(driver(0x80F1F7E0), 0);
+                assert.equal(audio(0x5EC81C55, 0, 64, 0), 0);
+                await emulator.loadState();
+                const restored = syscallFixture(backend === 'interpreter', context, caller.thread.state);
+                driver = (nid, ...args) => restored.call('sceAudio_driver', nid, ...args);
+                assert.equal(restored.call('sceAudio', 0x5EC81C55, 0, 64, 0), SceKernelErrors.ERROR_AUDIO_CHANNEL_NOT_INIT);
+                assert.equal(driver(0x22E4FB37), 0);
+                assert.equal(restored.call('sceAudio', 0x5EC81C55, 0, 64, 0), 0);
+
+                const vaudio = guest('Vaudio release');
+                vaudio.call('sceVaudio', 0x03B6807D, 2048, 44100, 2);
+                advance(500);
+                assert.equal(vaudio.thread.state.V0, 0);
+                assert.equal(vaudio.call('sceVaudio', 0x8986295E, 0x8000, samples), 2048);
+                vaudio.call('sceVaudio', 0x67585DFD);
+                assert.equal(emulator.audio.srcChannel, null);
+                assert.equal(restored.call('sceAudio', 0x8C1009B2, 0, 0x8000, samples), 64);
+                assert.equal(restored.call('sceAudio', 0x6FC46853, 0), 0);
+                assert.equal(emulator.audio.playingChannels.length, 2);
+                const previousStops = ended.length;
+                assert.equal(driver(0x210567F7), 0);
+                assert.equal(ended.length, previousStops + 2);
+                advance(500000);
+                assert.equal(ended.length, previousStops + 2);
+                assert.equal(emulator.audio.playingChannels.length, 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
+
 describe('PSP Vaudio automatic level control', () => {
     for (const [mode, backend] of [['javascript', 'JavaScript JIT'], ['interpreter', 'interpreter'], ['wasm', 'Wasm']] as const) {
         it(`normalizes accepted Vaudio PCM through both firmware libraries on the ${backend}`, () => {
