@@ -1,5 +1,6 @@
 import {EmulatorContext} from '../../src/emu/context';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
+import {KernelObjectType} from '../../src/hle/manager/kernelobjects';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -66,6 +67,93 @@ describe('PSP kernel memory exports', () => {
             for (const nid of blockHeadNids) assert.equal(kernel(nid, block), 0);
             assert.equal(kernel(0xE6581468, 1), max);
             assert.equal(kernel(0xFAF29F34, address, out, out + 4), 0xFFFFFFFF);
+        });
+
+        it(`splits, joins and size-locks live PSP memory blocks on the ${backend}`, () => {
+            const context = new EmulatorContext();
+            const {memory, call} = syscallFixture(interpreted, context);
+            const kernel = (nid: number, ...args: number[]) => call('SysMemForKernel', nid, ...args);
+            const name = 0x08820000, out = name + 0x100;
+            const allocate = (size: number, partition = 1) => kernel(0x7158CE7E, partition, name, 0, size, 0);
+            const head = (id: number) => kernel(0xF12A62F7, id);
+            const bytes = (id: number) => {
+                memory.sw(out, 56);
+                assert.equal(kernel(0xE860BE8F, id, out), 0);
+                assert.equal(memory.readStringz(out + 4), 'split block');
+                return memory.lwu(out + 44);
+            };
+            const blockAt = (address: number, id: number) => {
+                assert.equal(kernel(0xFAF29F34, address, out, out + 4), 0);
+                assert.equal(memory.lwu(out), 1);
+                assert.equal(memory.lwu(out + 4), id);
+            };
+            const separate = [0x915EF4AC, 0x012071B7, 0x02707A77, 0x20500D8B, 0xBBCC8D4B,
+                0xF17D7F21, 0x7BC702B2, 0xC8D26E46, 0xF7E78B33];
+            const join = [0x5EBE73DE, 0x8C851B7A, 0xEB5817FD, 0x05B31B82, 0x978DEAEC,
+                0x7D35A0A0, 0x138082C6, 0x0B791D79, 0x1AB50974];
+            const lock = [0xEE867074, 0x6AB69B9A, 0xF480558F, 0xBA0B1C9A, 0x3D4B9F09,
+                0x27A45A12, 0x5FBC6777, 0x30D2160C, 0x8E742787];
+            memory.getPointerStream(name)!.writeStringz('split block');
+            const max = kernel(0xE6581468, 1);
+            let block = allocate(0x900);
+            const address = head(block);
+            memory.sw(address, 0xa1234567);
+            memory.sw(address + 0x8fc, 0xca765432);
+            for (const [index, splitNid] of separate.entries()) {
+                const cutBefore = index % 2;
+                const remainder = kernel(splitNid, block, cutBefore, 0x201);
+                assert.ok(remainder > 0 && remainder < 0x80000000 && remainder !== block);
+                assert.equal(head(block), address + (cutBefore ? 0x600 : 0));
+                assert.equal(head(remainder), address + (cutBefore ? 0 : 0x300));
+                assert.equal(bytes(block), 0x300);
+                assert.equal(bytes(remainder), 0x600);
+                blockAt(address, cutBefore ? remainder : block);
+                blockAt(address + 0x8ff, cutBefore ? block : remainder);
+                assert.equal(kernel(0xE6581468, 1), max - 0x900);
+                const low = cutBefore ? remainder : block, high = cutBefore ? block : remainder;
+                assert.equal(kernel(join[index], high, low), SceKernelErrors.ERROR_KERNEL_MEMBLOCK_FRAGMENTED);
+                const joined = kernel(join[index], low, high);
+                assert.ok(joined > 0 && joined < 0x80000000 && joined !== low && joined !== high);
+                assert.equal(head(low), 0);
+                assert.equal(head(high), 0);
+                block = joined;
+                assert.equal(head(block), address);
+                assert.equal(bytes(block), 0x900);
+                assert.equal(memory.lwu(address), 0xa1234567);
+                assert.equal(memory.lwu(address + 0x8fc), 0xca765432);
+            }
+            assert.equal(kernel(separate[0], block, 0, 0), SceKernelErrors.ERROR_KERNEL_MEMBLOCK_CANNOT_SEPARATE);
+            assert.equal(kernel(separate[0], block, 0, 0x801), SceKernelErrors.ERROR_KERNEL_MEMBLOCK_CANNOT_SEPARATE);
+            assert.equal(bytes(block), 0x900);
+            assert.equal(kernel(0xB6D61D02, block), 0);
+
+            for (const lockNid of lock) {
+                const low = allocate(0x200), high = allocate(0x200);
+                assert.equal(kernel(lockNid, high), 0);
+                assert.equal(kernel(separate[0], high, 1, 0x100), SceKernelErrors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK);
+                assert.equal(kernel(join[0], low, high), SceKernelErrors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK);
+                assert.equal(kernel(0xFB5BEB66, high, 0, 1), 0);
+                assert.equal(kernel(0xFB5BEB66, high, 0, 0x100), SceKernelErrors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK);
+                assert.equal(bytes(high), 0x200);
+                assert.equal(kernel(0xB6D61D02, low), 0);
+                assert.equal(kernel(0xB6D61D02, high), 0);
+                assert.equal(kernel(lockNid, high), SceKernelErrors.ERROR_KERNEL_UNKNOWN_UID);
+            }
+            assert.equal(kernel(0xE6581468, 1), max);
+
+            const kernelBlock = allocate(0x200, 2);
+            const userBlock = call('SysMemUserForUser', 0x237DBD4F, 2, name, 0, 0x200, 0);
+            assert.equal(head(userBlock), head(kernelBlock) + 0x200);
+            assert.equal(kernel(join[0], kernelBlock, userBlock), SceKernelErrors.ERROR_KERNEL_MEMBLOCK_CANNOT_JOINT);
+            assert.equal(bytes(kernelBlock), 0x200);
+            assert.equal(bytes(userBlock), 0x200);
+            assert.equal(kernel(0xB6D61D02, kernelBlock), 0);
+            assert.equal(kernel(0xB6D61D02, userBlock), 0);
+
+            const semaphore = context.kernelObjects.allocate(KernelObjectType.Semaphore);
+            assert.equal(kernel(separate[0], semaphore, 0, 0x100), SceKernelErrors.ERROR_KERNEL_UNMATCH_TYPE_UID);
+            assert.equal(kernel(join[0], semaphore, block), SceKernelErrors.ERROR_KERNEL_UNMATCH_TYPE_UID);
+            assert.equal(kernel(lock[0], semaphore), SceKernelErrors.ERROR_KERNEL_UNMATCH_TYPE_UID);
         });
 
         it(`shares firmware metadata and performs kernel copies and fills on the ${backend}`, () => {

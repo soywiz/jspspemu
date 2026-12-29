@@ -27,7 +27,8 @@ export class OutOfMemoryError implements Error {
 
 export class MemoryPartition {
     private _childPartitions: MemoryPartition[] = [];
-    guestAllocation?: {partition: number, size: number};
+    guestAllocation?: {partition: number, size: number, attributes?: number};
+    sizeLocked?: boolean;
 
     get size() { return this.high - this.low; }
 
@@ -255,6 +256,25 @@ export class MemoryManager {
 
     getMemoryBlockId(block: MemoryPartition) { return this.blockIds.get(block); }
 
+    private registerMemoryBlock(block: MemoryPartition) {
+        const id = this.memoryBlocks.allocate(block);
+        this.blockIds.set(block, id);
+        return id;
+    }
+
+    private unregisterMemoryBlock(id: number, block: MemoryPartition) {
+        this.memoryBlocks.remove(id);
+        this.blockIds.delete(block);
+    }
+
+    private getMemoryBlockAttributes(block: MemoryPartition) {
+        return block.guestAllocation?.attributes ?? (block.parent === this.kernelPartition ? 0 : 0xff);
+    }
+
+    private invalidMemoryBlock(id: number) {
+        return this.kernelObjects.typeOf(id) === undefined ? Errors.ERROR_KERNEL_UNKNOWN_UID : Errors.ERROR_KERNEL_UNMATCH_TYPE_UID;
+    }
+
     findMemoryBlock(address: number) {
         const physical = address & Memory.MASK;
         for (const [id, block] of this.memoryBlocks.entries()) {
@@ -272,8 +292,7 @@ export class MemoryManager {
     getStackBlockId(stack: MemoryPartition) {
         const existing = this.blockIds.get(stack);
         if (existing !== undefined) return existing;
-        const id = this.memoryBlocks.allocate(stack);
-        this.blockIds.set(stack, id);
+        const id = this.registerMemoryBlock(stack);
         this.stackBlockIds.add(id);
         return id;
     }
@@ -282,8 +301,7 @@ export class MemoryManager {
         const id = this.blockIds.get(stack);
         if (id === undefined) return;
         this.stackBlockIds.delete(id);
-        this.memoryBlocks.remove(id);
-        this.blockIds.delete(stack);
+        this.unregisterMemoryBlock(id, stack);
     }
 
     allocateMemoryBlock(partition: number, name: string | null, anchor: MemoryAnchor, size: number, address: number, kernel = false) {
@@ -302,10 +320,8 @@ export class MemoryManager {
             if (anchor === MemoryAnchor.Address) block = arena.allocateSet(alignedSize, Math.floor(address / memoryBlockAlignment) * memoryBlockAlignment, name);
             else if (anchor === MemoryAnchor.High || anchor === MemoryAnchor.HighAligned) block = arena.allocateHigh(alignedSize, name, alignment);
             else block = arena.allocateLow(alignedSize, name, alignment);
-            block.guestAllocation = {partition, size};
-            const id = this.memoryBlocks.allocate(block);
-            this.blockIds.set(block, id);
-            return id;
+            block.guestAllocation = {partition, size, attributes: kernel ? 0 : 0xff};
+            return this.registerMemoryBlock(block);
         } catch {
             return Errors.ERROR_KERNEL_FAILED_ALLOC_MEMBLOCK;
         }
@@ -316,8 +332,7 @@ export class MemoryManager {
         if (!block) return Errors.ERROR_KERNEL_UNKNOWN_UID;
         if (this.stackBlockIds.has(id)) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         block.deallocate();
-        this.blockIds.delete(block);
-        this.memoryBlocks.remove(id);
+        this.unregisterMemoryBlock(id, block);
         return 0;
     }
 
@@ -327,9 +342,70 @@ export class MemoryManager {
         if (this.stackBlockIds.has(id)) return Errors.ERROR_KERNEL_ILLEGAL_PERMISSION;
         const leftSize = Math.trunc(left / memoryBlockAlignment) * memoryBlockAlignment;
         const rightSize = Math.trunc(right / memoryBlockAlignment) * memoryBlockAlignment;
+        if (!leftSize && !rightSize) return 0;
+        if (block.sizeLocked) return Errors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK;
         const size = (block.guestAllocation?.size ?? block.size) + leftSize + rightSize;
         if (size <= 0 || !block.resize(leftSize, rightSize)) return Errors.ERROR_KERNEL_FAILED_RESIZE_MEMBLOCK;
         if (block.guestAllocation) block.guestAllocation.size = size;
         return 0;
+    }
+
+    lockMemoryBlockSize(id: number) {
+        const block = this.memoryBlocks.get(id);
+        if (!block) return this.invalidMemoryBlock(id);
+        block.sizeLocked = true;
+        return 0;
+    }
+
+    separateMemoryBlock(id: number, cutBefore: boolean, size: number) {
+        const block = this.memoryBlocks.get(id);
+        if (!block) return this.invalidMemoryBlock(id);
+        if (block.sizeLocked || this.stackBlockIds.has(id)) return Errors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK;
+        const parent = block.parent;
+        const parts = parent?.childPartitions;
+        const index = parts?.indexOf(block) ?? -1;
+        const retainedSize = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
+        if (!parts || index < 0 || !block.guestAllocation || retainedSize <= 0 || retainedSize >= block.size) {
+            return Errors.ERROR_KERNEL_MEMBLOCK_CANNOT_SEPARATE;
+        }
+
+        const cut = cutBefore ? block.high - retainedSize : block.low + retainedSize;
+        const remainder = cutBefore
+            ? new MemoryPartition(block.name, block.low, cut, true, parent)
+            : new MemoryPartition(block.name, cut, block.high, true, parent);
+        if (cutBefore) block.low = cut;
+        else block.high = cut;
+        remainder.guestAllocation = {...block.guestAllocation, size: remainder.size};
+        block.guestAllocation.size = retainedSize;
+        parts.splice(cutBefore ? index : index + 1, 0, remainder);
+        return this.registerMemoryBlock(remainder);
+    }
+
+    joinMemoryBlocks(firstId: number, secondId: number) {
+        const first = this.memoryBlocks.get(firstId), second = this.memoryBlocks.get(secondId);
+        if (!first) return this.invalidMemoryBlock(firstId);
+        if (!second) return this.invalidMemoryBlock(secondId);
+        const parts = first.parent?.childPartitions;
+        const index = parts?.indexOf(first) ?? -1;
+        const firstAllocation = first.guestAllocation, secondAllocation = second.guestAllocation;
+        if (!parts || index < 0 || parts[index + 1] !== second || first.high !== second.low ||
+            firstAllocation?.partition !== secondAllocation?.partition) {
+            return Errors.ERROR_KERNEL_MEMBLOCK_FRAGMENTED;
+        }
+        if (first.sizeLocked || second.sizeLocked || this.stackBlockIds.has(firstId) || this.stackBlockIds.has(secondId)) {
+            return Errors.ERROR_KERNEL_INHIBITED_RESIZE_MEMBLOCK;
+        }
+        if (!firstAllocation || !secondAllocation || this.getMemoryBlockAttributes(first) !== this.getMemoryBlockAttributes(second)) {
+            return Errors.ERROR_KERNEL_MEMBLOCK_CANNOT_JOINT;
+        }
+
+        const joined = new MemoryPartition(first.name, first.low, second.high, true, first.parent);
+        joined.guestAllocation = {...firstAllocation, size: joined.size};
+        const id = this.registerMemoryBlock(joined);
+        parts.splice(index, 2, joined);
+        first.allocated = second.allocated = false;
+        this.unregisterMemoryBlock(firstId, first);
+        this.unregisterMemoryBlock(secondId, second);
+        return id;
     }
 }

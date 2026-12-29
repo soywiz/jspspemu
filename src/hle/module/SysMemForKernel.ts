@@ -226,6 +226,45 @@ export class SysMemForKernel {
         return this.context.memoryManager.resizeMemoryBlock(id, left, right);
     }
 
+    @nativeFunction(0x915EF4AC, 150)
+    @nativeFunction(0x012071B7, 380)
+    @nativeFunction(0x02707A77, 395)
+    @nativeFunction(0x20500D8B, 420)
+    @nativeFunction(0xBBCC8D4B, 500)
+    @nativeFunction(0xF17D7F21, 570)
+    @nativeFunction(0x7BC702B2, 600)
+    @nativeFunction(0xC8D26E46, 630)
+    @nativeFunction(0xF7E78B33, 660)
+    @I32 sceKernelSeparateMemoryBlock(@I32 id: number, @U32 cutBefore: number, @U32 size: number) {
+        return this.context.memoryManager.separateMemoryBlock(id, cutBefore !== 0, size);
+    }
+
+    @nativeFunction(0x5EBE73DE, 150)
+    @nativeFunction(0x8C851B7A, 380)
+    @nativeFunction(0xEB5817FD, 395)
+    @nativeFunction(0x05B31B82, 420)
+    @nativeFunction(0x978DEAEC, 500)
+    @nativeFunction(0x7D35A0A0, 570)
+    @nativeFunction(0x138082C6, 600)
+    @nativeFunction(0x0B791D79, 630)
+    @nativeFunction(0x1AB50974, 660)
+    @I32 sceKernelJointMemoryBlock(@I32 first: number, @I32 second: number) {
+        return this.context.memoryManager.joinMemoryBlocks(first, second);
+    }
+
+    @nativeFunction(0xEE867074, 150)
+    @nativeFunction(0x6AB69B9A, 380)
+    @nativeFunction(0xF480558F, 395)
+    @nativeFunction(0xBA0B1C9A, 420)
+    @nativeFunction(0x3D4B9F09, 500)
+    @nativeFunction(0x27A45A12, 570)
+    @nativeFunction(0x5FBC6777, 600)
+    @nativeFunction(0x30D2160C, 630)
+    @nativeFunction(0x8E742787, 660)
+    @I32 sceKernelSizeLockMemoryBlock(@I32 id: number) {
+        return this.context.memoryManager.lockMemoryBlockSize(id);
+    }
+
     @nativeFunction(0xFAF29F34, 150)
     @I32 sceKernelQueryMemoryInfo(@U32 address: number, @PTR partition: Stream | null, @PTR uid: Stream | null) {
         const block = this.context.memoryManager.findMemoryBlock(address);
