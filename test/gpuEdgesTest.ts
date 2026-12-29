@@ -639,10 +639,9 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    for (const projected of [false, true]) it('matches the full shader on a 4x filtered mesh with ' +
-        (projected ? 'projected' : 'direct') + ' UVs and xBRZ edges', async () => {
+    for (const mode of ['direct UVs', 'projected UVs', 'mipmaps'] as const) it('matches the full shader on a 4x filtered mesh with ' + mode, async () => {
         const scene = atlas();
-        const {state, buffer} = scene;
+        const {state, memory, buffer} = scene;
         const data = state.data;
         data[Op.SHADEMODE] = 1;
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
@@ -654,9 +653,18 @@ describe('WebGPU scaled edges', () => {
         state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
         state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
         state.viewMatrix.set(state.worldMatrix);
-        if (projected) {
+        if (mode === 'projected UVs') {
             data[Op.TMAP] = 1;
             state.texture.matrix.set([0.5,0,0, 0,0.5,0, 0,0,0, 0.5,0.5,1]);
+        }
+        if (mode === 'mipmaps') {
+            data[Op.TMODE] = 1 << 16;
+            data[Op.TBIAS] = (16 << 16) | 1;
+            data[Op.TFLT] = 0x107;
+            data[Op.TEXADDR1] = 0x600;
+            data[Op.TEXBUFWIDTH1] = 0x080008;
+            data[Op.TSIZE1] = 0x0303;
+            for (let i = 0; i < 64; i++) memory.sw((Memory.MAIN_OFFSET + 0x600 + i * 4) | 0x40000000, 0xffff0000);
         }
         const count = maxTexturePlaneTriangles + 3;
         const vertices = new Float32Array(count * 5);
@@ -665,7 +673,7 @@ describe('WebGPU scaled edges', () => {
             vertices.set([x, y, x * 2 - 1, y * 2 - 1, 0], i * 5);
         }
         buffer.addVertices(new Uint8Array(vertices.buffer), count, vertices.byteLength);
-        await compareShader(scene, 'mesh');
+        await compareShader(scene, 'mesh', mode === 'mipmaps');
     });
 
     it('matches the full shader on a 4x stretched through sprite with xBRZ edges', async () => {
@@ -675,7 +683,7 @@ describe('WebGPU scaled edges', () => {
         await compareShader(scene, 'sprite');
     });
 
-    async function compareShader({state, memory, buffer}: ReturnType<typeof atlas>, variant: 'mesh' | 'sprite') {
+    async function compareShader({state, memory, buffer}: ReturnType<typeof atlas>, variant: 'mesh' | 'sprite', mipmapped = false) {
         const prim = variant === 'mesh' ? PrimitiveType.TriangleStrip : PrimitiveType.Sprites;
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, prim)]);
         const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
@@ -685,6 +693,21 @@ describe('WebGPU scaled edges', () => {
             driver.setFramebufferSize(1920, 1088);
             const commands = driver['commands'];
             const draw = commands.draw.bind(commands);
+            const device = driver['device'];
+            const createPipeline = device.createRenderPipelineAsync.bind(device);
+            const pending: Promise<GPURenderPipeline>[] = [];
+            device.createRenderPipelineAsync = descriptor => {
+                const request = createPipeline(descriptor);
+                pending.push(request);
+                return request;
+            };
+            const selected: GPURenderPipeline[] = [];
+            const pipeline = commands['pipeline'].bind(commands);
+            commands['pipeline'] = state => {
+                const current = pipeline(state);
+                selected.push(current);
+                return current;
+            };
             let specialize = true, draws = 0;
             commands.draw = (pipeline, ...args) => {
                 assert.equal(pipeline.shader, variant);
@@ -693,12 +716,20 @@ describe('WebGPU scaled edges', () => {
             };
             await driver.drawBatchesTransfer(transfer);
             const fast = await pixels(driver);
-            assert.equal(fast(48, 24), 0x00ff00);
-            assert.equal(fast(160, 24), 0x0000ff);
+            assert.equal(fast(48, 24), mipmapped ? 0xff0000 : 0x00ff00);
+            assert.equal(fast(160, 24), mipmapped ? 0xff0000 : 0x0000ff);
+            if (variant === 'mesh') {
+                assert.equal(pending.length, 1);
+                const specialized = await pending[0];
+                await driver.drawBatchesTransfer(transfer);
+                assert.equal(selected[1], specialized);
+                const linear = await pixels(driver);
+                for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(linear(x, y), fast(x, y));
+            }
             specialize = false;
             await driver.drawBatchesTransfer(transfer);
             const full = await pixels(driver);
-            assert.equal(draws, 2);
+            assert.equal(draws, variant === 'mesh' ? 3 : 2);
             for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(fast(x, y), full(x, y));
         } finally {
             driver.dispose();

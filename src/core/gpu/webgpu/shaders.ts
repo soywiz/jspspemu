@@ -31,6 +31,9 @@ ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
 override effectMask: u32 = 0xffffffffu;
 override requiredEffects: u32 = 0u;
 override bufferedTexturePlanes: bool = false;
+// Linear minification and magnification with zero edge bias. Values 1 and 2
+// select meshes without and with mipmaps, respectively.
+override linearMeshSampling: u32 = 0u;
 fn has(flag: u32) -> bool { return (((p.geometry.w & effectMask) | requiredEffects) & flag) != 0u; }
 
 struct Varyings {
@@ -360,7 +363,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
         }
     }
     let base = vertexAddress(id);
-    out.mipLevel = (p.mip.z << 2u) | p.mip.y;
+    if (linearMeshSampling != 1u) { out.mipLevel = (p.mip.z << 2u) | p.mip.y; }
     if (has(StripBias)) { out.mipLevel = bitcast<i32>(vertices[u32(p.mip.z) + id]); }
     let kind = p.formats.x;
     var pos = vec4f(xyz(base + p.offsets.x, select(kind, 3u, has(Projected))), 1);
@@ -619,12 +622,14 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
 }
 fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {
     let coord = uv * p.mipScales[0].xy;
-    if (p.mip.x == 0 && !has(Magnify) && p.filterMode.x == p.filterMode.y) {
-        return sampleRect(coord, p.mipRects[0], p.filterMode.y != 0);
+    let alwaysLinear = linearMeshSampling != 0u;
+    let mip = linearMeshSampling == 2u || (!alwaysLinear && p.mip.x != 0);
+    if (!mip && !has(Magnify) && (alwaysLinear || p.filterMode.x == p.filterMode.y)) {
+        return sampleRect(coord, p.mipRects[0], alwaysLinear || p.filterMode.y != 0);
     }
     let dx = dpdx(coord);
     let dy = dpdy(coord);
-    if (p.mip.x == 0) {
+    if (!mip) {
         let footprint = max(length(dx),length(dy));
         if (has(Magnify) && footprint < 1.0 && (!has(Through) || all(bounds.zw > bounds.xy))) {
             let reconstruction = p.mipScales[0].w;
@@ -647,9 +652,9 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
                 let nativeY = i32(textureDimensions(image).y) / (i32(factor) + 1) * i32(factor);
                 origin = (p.mipRects[0].xy - vec2i(0,nativeY)) * i32(factor);
             }
-            return sampleRect(coord * factor, vec4i(origin,size * i32(factor)), p.filterMode.y != 0);
+            return sampleRect(coord * factor, vec4i(origin,size * i32(factor)), alwaysLinear || p.filterMode.y != 0);
         }
-        return sampleLevel(uv, 0, select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
+        return sampleLevel(uv, 0, alwaysLinear || select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }
     let mode = mipLevel & 3;
     var detail = mipLevel >> 2u;
@@ -659,7 +664,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
     } else if (mode == 2) {
         detail += 16 + lodLog(p.mipScales[0].z) - lodLog(q);
     }
-    let bilinear = select(p.filterMode.y,p.filterMode.x,detail > 0) != 0;
+    let bilinear = alwaysLinear || select(p.filterMode.y,p.filterMode.x,detail > 0) != 0;
     let lod = clamp(detail, 0, p.mip.x * 16);
     let level = (lod + select(0,8,p.mip.w == 0)) >> 4u;
     let fraction = select(0,lod & 15,p.mip.w != 0);
@@ -806,14 +811,16 @@ struct Fragment {
     var offset = p.bias.zw * vec2f(1,-1);
     if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
     var depthFog = v.depthFog * q;
-    depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y;
+    if (linearMeshSampling == 0u) { depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y; }
     let depth = floor(depthFog.x);
     var color = select(v.color,v.flatColor,has(Flat));
     var specular = select(v.secondary,v.flatSpecular,has(Flat));
     if (has(Triangle) && !has(Flat)) {
-        color += dpdx(color) * offset.x + dpdy(color) * offset.y;
+        if (linearMeshSampling == 0u) {
+            color += dpdx(color) * offset.x + dpdy(color) * offset.y;
+            specular += dpdx(specular) * offset.x + dpdy(specular) * offset.y;
+        }
         color = floor(color * 255.0 + 1.0/32768.0) / 255.0;
-        specular += dpdx(specular) * offset.x + dpdy(specular) * offset.y;
         specular = floor(specular * 255.0 + 1.0/65536.0) / 255.0;
     }
     var rgba = vec4i(round(saturate(color) * 255.0));
@@ -842,7 +849,8 @@ struct Fragment {
                 let plane = stq * q;
                 let dx = dpdx(plane);
                 let dy = dpdy(plane);
-                stq = plane + dx * offset.x + dy * offset.y;
+                stq = plane;
+                if (linearMeshSampling == 0u) { stq += dx * offset.x + dy * offset.y; }
                 let truncated = bitcast<vec3f>(bitcast<vec3u>(stq) & vec3u(0xfffffe00u));
                 stq = select(stq,truncated,abs(dx) + abs(dy) == vec3f(0));
             }

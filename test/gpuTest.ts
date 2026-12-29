@@ -2321,6 +2321,50 @@ describe('gpu', () => {
         assert.notEqual(base, pipeline({stencilReadMask: 511}));
     });
 
+    it('draws with the existing mesh pipeline while linear variants compile', async () => {
+        const params = new DrawParameters();
+        const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
+            reject: (reason: Error) => void}[] = [];
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            params, pipelines: new Map(), linearMeshPipelines: [new Map(), new Map()],
+            device: {
+                createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
+                createRenderPipelineAsync: (descriptor: GPURenderPipelineDescriptor) =>
+                    new Promise<GPURenderPipeline>((resolve, reject) => requests.push({descriptor, resolve, reject})),
+            },
+        });
+        const state = pipelineState(new GpuState(), PrimitiveType.TriangleStrip, undefined, Effect.Triangle | Effect.Textured);
+        const pipeline = () => commands['pipeline'](state);
+        const original = pipeline();
+        params.int('filterMode', 1, 1);
+        params.float('bias', 0, 0, 0, 1 / 16);
+        assert.equal(pipeline(), original);
+        assert.equal(requests.length, 0);
+
+        params.float('bias', 0, 0, 0, 0);
+        assert.equal(pipeline(), original);
+        assert.equal(requests.length, 1);
+        const withoutMipmaps = requests[0].descriptor;
+        assert.equal(withoutMipmaps.fragment!.constants!.linearMeshSampling, 1);
+        params.int('mip', 2);
+        assert.equal(pipeline(), original);
+        assert.equal(requests.length, 1);
+        requests[0].resolve(withoutMipmaps as unknown as GPURenderPipeline);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.equal(pipeline(), original);
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1].descriptor.fragment!.constants!.linearMeshSampling, 2);
+        requests[1].reject(new Error('Pipeline creation failed'));
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(pipeline(), original);
+        assert.equal(requests.length, 2);
+        params.int('mip', 0);
+        assert.equal(pipeline(), withoutMipmaps);
+    });
+
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},

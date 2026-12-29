@@ -327,6 +327,8 @@ export class Commands {
     private readonly inputs: GPUBindGroupLayout;
     private readonly images: GPUBindGroupLayout;
     private readonly pipelines = new Map<string | number, GPURenderPipeline>();
+    private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
+    private compilingLinearMesh = false;
     private readonly constants: GPUBuffer;
     private readonly uniforms: GPUBuffer;
     private readonly uniformData = new Uint32Array(512 * 1024);
@@ -405,19 +407,38 @@ export class Commands {
         const key = pipelineKey(state);
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
-            const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
-            const constants = shader && shaderVariants[shader].constants;
-            pipeline = this.device.createRenderPipeline({
-                layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
-                fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{
-                    format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
-                }]},
-                primitive: {topology, cullMode},
-                depthStencil: {format: depthFormat, stencilFront: stencil, stencilBack: stencil, ...depth},
-            });
+            pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
             this.pipelines.set(key, pipeline);
         }
+        if (state.shader !== 'mesh' || typeof this.device.createRenderPipelineAsync !== 'function') return pipeline;
+        const sampling = this.params.linearMeshSampling();
+        if (!sampling) return pipeline;
+        const variants = this.linearMeshPipelines[sampling - 1];
+        const specialized = variants.get(key);
+        if (specialized) return specialized;
+        // Draw with the existing pipeline while one mesh variant compiles.
+        if (specialized === undefined && !this.compilingLinearMesh) {
+            this.compilingLinearMesh = true;
+            void this.device.createRenderPipelineAsync(this.pipelineDescriptor(state, sampling)).then(
+                ready => { variants.set(key, ready); },
+                () => { variants.set(key, null); },
+            ).finally(() => { this.compilingLinearMesh = false; });
+        }
         return pipeline;
+    }
+
+    private pipelineDescriptor(state: PipelineState, linearMeshSampling = 0): GPURenderPipelineDescriptor {
+        const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
+        const base = shader && shaderVariants[shader].constants;
+        const constants = linearMeshSampling ? {...base, linearMeshSampling} : base;
+        return {
+            layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
+            fragment: {module: this.module, entryPoint: 'fragmentMain', constants, targets: [{
+                format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
+            }]},
+            primitive: {topology, cullMode},
+            depthStencil: {format: depthFormat, stencilFront: stencil, stencilBack: stencil, ...depth},
+        };
     }
 
     begin(frame: Framebuffer, collectColorWrites = this.collectColorWrites) {
