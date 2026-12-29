@@ -828,7 +828,7 @@ describe('elf', () => {
             }
         });
 
-        it(`loads a plain buffer for an MS module through the USB/WLAN ABI on the ${backend}`, async () => {
+        it(`loads plain and wrapped user buffers through the USB/WLAN ABI on the ${backend}`, async () => {
             const image = await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx');
             const elf = ElfLoader.fromStream(Stream.fromArrayBuffer(image));
             const info = elf.sectionHeadersByName['.rodata.sceModuleInfo'].offset;
@@ -861,6 +861,16 @@ describe('elf', () => {
                 assert.ok(memory.readBytes(address, size).every((byte, index) => byte === bytes[index]));
                 assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, id), id);
                 assert.equal(call('ModuleMgrForKernel', 0x2E0911AA, caller), caller);
+
+                const wrapped = new Uint8Array(await downloadFileAsync('data/samples/TEST_EBOOT.BIN'));
+                memory.writeUint8Array(address, wrapped);
+                thread.attributes |= PspThreadAttributes.UsbWlan;
+                let wrappedId = load(address, wrapped.byteLength);
+                if (thread.waitingPromise) {
+                    await thread.waitingPromise;
+                    wrappedId = thread.state.V0 >>> 0;
+                }
+                assert.equal(moduleManager.getGuestModule(wrappedId)?.moduleInfo.name, 'PUZZLEBOBBLE');
             } finally {
                 emulator.stop();
             }

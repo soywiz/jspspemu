@@ -7,7 +7,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {ElfPspModuleInfoAtributesEnum, KernelModuleInUserLoadError, PspElfLoader, PspModuleLoadError, PspModuleState} from "../elf_psp";
-import {decrypt, isWrappedPspExecutable} from "../elf_crypted_prx";
+import {isWrappedPspExecutable, unwrapPspExecutable} from "../elf_crypted_prx";
 import {OutOfMemoryError} from "../manager/memory";
 import {FileOpenFlags} from "../vfs/vfs";
 import {VfsError} from "../vfs/errors";
@@ -36,9 +36,9 @@ export class ModuleMgrForUser {
 		{module, data, fromTop, thread}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean, thread: Thread},
 	) => module.loadModuleData(data, fromTop, thread));
 	private static readonly finishModuleRead = registerStateCallback('modules.finishRead', (
-		{module, data, fromTop, thread, resolve, block}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean,
-			thread: Thread, resolve: (value: number) => void, block?: ModuleBlockTarget},
-	) => resolve(module.loadModuleData(data, fromTop, thread, false, block)));
+		{module, data, fromTop, thread, resolve, block, userOnly}: {module: ModuleMgrForUser, data: Stream, fromTop: boolean,
+			thread: Thread, resolve: (value: number) => void, block?: ModuleBlockTarget, userOnly?: boolean},
+	) => resolve(module.loadModuleData(data, fromTop, thread, userOnly, block)));
 	private static readonly cancelModuleRead = registerStateCallback('modules.cancelRead', (read: {cancelled: boolean, cancelTimer?: () => void}) => {
 		read.cancelled = true;
 		read.cancelTimer?.();
@@ -205,8 +205,7 @@ export class ModuleMgrForUser {
 		const callerId = moduleManager.findGuestModuleId(thread.entryPoint);
 		const caller = callerId === undefined ? undefined : moduleManager.getGuestModule(callerId);
 		const level = (caller?.moduleInfo.moduleAtributes ?? 0) & ElfPspModuleInfoAtributesEnum.PrivilegeMask;
-		const usbWlanThread = (thread.attributes >>> 29) === (PspThreadAttributes.UsbWlan >>> 29);
-		if (thread.isKernelMode || (!usbWlanThread && level !== ElfPspModuleInfoAtributesEnum.MemoryStick && level !== ElfPspModuleInfoAtributesEnum.UsbWlan)) {
+		if (thread.isKernelMode || (!thread.isUsbWlanMode && level !== ElfPspModuleInfoAtributesEnum.MemoryStick && level !== ElfPspModuleInfoAtributesEnum.UsbWlan)) {
 			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PERMISSION_CALL;
 		}
 		return this.loadModuleBuffer(address, size, options, thread, true);
@@ -219,6 +218,10 @@ export class ModuleMgrForUser {
 		const position = this.getLoadPosition(optionAddress);
 		if (position !== 0 && position !== 1) return position;
 		const data = Stream.fromArrayBuffer(memory.readArrayBuffer(address, size));
+		if (userOnly && isWrappedPspExecutable(data)) {
+			return this.waitForModuleLoad('sceKernelLoadModuleBufferUsbWlan', address, () => this.prepareModuleFile(data, true),
+				position === 1, thread, 0, undefined, true);
+		}
 		return this.loadModuleData(data, position === 1, thread, userOnly);
 	}
 
@@ -245,7 +248,7 @@ export class ModuleMgrForUser {
 	}
 
 	private waitForModuleLoad(name: string, source: string | number, readModule: () => Promise<{data: Stream, fileSize: number}>,
-		fromTop: boolean, thread: Thread, openUs: number, block?: ModuleBlockTarget) {
+		fromTop: boolean, thread: Thread, openUs: number, block?: ModuleBlockTarget, userOnly = false) {
 		const manager = thread.manager;
 		const canWait = this.canWaitForLoad(thread);
 		const read: {cancelled: boolean, cancelTimer?: () => void} = {cancelled: false};
@@ -253,14 +256,14 @@ export class ModuleMgrForUser {
 			PromiseFast.fromPromise(readModule()).thenFast(({data, fileSize}) => {
 				if (read.cancelled || !manager.running) return;
 				if (!canWait) {
-					resolve(this.loadModuleData(data, fromTop, thread, false, block));
+					resolve(this.loadModuleData(data, fromTop, thread, userOnly, block));
 					return;
 				}
 				// The PSP waits for the file and loader work before the new module reaches guest RAM.
 				const readUs = Math.max(100, Math.floor(fileSize / 100));
 				const loadUs = 1000 + Math.floor(fileSize / 34);
 				read.cancelTimer = manager.clock.schedule(openUs + readUs + loadUs,
-					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop, thread, resolve, block}));
+					ModuleMgrForUser.finishModuleRead({module: this, data, fromTop, thread, resolve, block, userOnly}));
 				manager.eventOcurred();
 			}, error => {
 				if (!read.cancelled) resolve(error instanceof VfsError ? error.code : SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE);
@@ -306,10 +309,16 @@ export class ModuleMgrForUser {
 		return this.prepareModuleFile(Stream.fromArrayBuffer(bytes));
 	}
 
-	private async prepareModuleFile(data: Stream) {
+	private async prepareModuleFile(data: Stream, userOnly = false) {
 		const fileSize = data.length;
 		data = this.unwrapPbp(data);
-		if (isWrappedPspExecutable(data)) data = await decrypt(data);
+		if (isWrappedPspExecutable(data)) {
+			const {executable, moduleAttributes} = await unwrapPspExecutable(data);
+			if (userOnly && ((moduleAttributes ?? 0) & ElfPspModuleInfoAtributesEnum.KernelMode)) {
+				throw new VfsError(SceKernelErrors.ERROR_KERNEL_UNSUPPORTED_PRX_TYPE, 'Kernel module in a user buffer');
+			}
+			data = executable;
+		}
 		return {data, fileSize};
 	}
 

@@ -207,6 +207,10 @@ function decrypt2(input: Stream, header: Header, key: Uint8Array, code: number) 
 }
 
 export async function decrypt(input: Stream) {
+    return (await unwrapPspExecutable(input)).executable;
+}
+
+export async function unwrapPspExecutable(input: Stream) {
     input = input.slice();
     if (input.length >= 4 && input.clone().readUInt32() === sceMagic) {
         // The optional ~SCE header stores the executable offset in its second word.
@@ -214,7 +218,7 @@ export async function decrypt(input: Stream) {
         const offset = input.sliceFrom(4).readUInt32();
         if (offset < 8 || offset > input.length - 4) throw new Error('Invalid SCE header size');
         input = input.sliceFrom(offset);
-        if (input.clone().readUInt32() === elfMagic) return input;
+        if (input.clone().readUInt32() === elfMagic) return {executable: input, moduleAttributes: undefined};
     }
     if (input.length < Header.struct.length) throw new Error('Truncated PSP executable header');
     const header = Header.struct.read(input.slice());
@@ -229,7 +233,8 @@ export async function decrypt(input: Stream) {
     } else {
         throw new Error(`Unsupported PSP executable tag 0x${header.tag.toString(16).padStart(8, '0')}`);
     }
-    if (!(header.compModAttr & 1)) return payload;
+    const moduleAttributes = header.modAttr;
+    if (!(header.compModAttr & 1)) return {executable: payload, moduleAttributes};
     if (header.compModAttr & 0x0f00) throw new Error('Unsupported PSP executable compression');
 
     // Gzip PRXs store the compressed length in the KIRK header and the ELF length in the PSP header.
@@ -245,5 +250,5 @@ export async function decrypt(input: Stream) {
             if (remaining !== 0) throw new Error('Invalid decompressed PSP executable size');
         },
     }));
-    return Stream.fromArrayBuffer(await new Response(bounded).arrayBuffer());
+    return {executable: Stream.fromArrayBuffer(await new Response(bounded).arrayBuffer()), moduleAttributes};
 }

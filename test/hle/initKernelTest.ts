@@ -2,6 +2,7 @@ import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import type {CpuBackend} from '../../src/core/cpu/cpu_core';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {ElfLoader} from '../../src/format/elf';
 import {Iso} from '../../src/format/iso';
 import {Psf} from '../../src/format/psf';
 import {downloadFileAsync} from '../../src/global/async';
@@ -46,6 +47,44 @@ describe('PSP boot chunks', () => {
                     assert.equal(init(0x7233B5BC), 0x200);
                     assert.equal(init(0xA6E71B93) === 0, !!sharedGame);
                     assert.equal(context.netManager.gameSharingRoom, sharedGame?.room);
+                    emulator.stop();
+                    resumeScheduler?.();
+                }
+            } finally {
+                emulator.stop();
+                resumeScheduler?.();
+            }
+        });
+
+        it(`keeps the USB/WLAN user level in shared game threads on ${backend}`, async () => {
+            const executable = await downloadFileAsync('data/pspautotests-disabled/tests/modules/loadexec/simple.prx');
+            const elf = ElfLoader.fromStream(Stream.fromArrayBuffer(executable));
+            const moduleInfo = elf.sectionHeadersByName['.rodata.sceModuleInfo'].offset;
+            new DataView(executable).setUint16(moduleInfo, 0x0400, true);
+            const sfo = Psf.encode({TITLE: {value: 'Shared user level test'}, CATEGORY: {value: 'WG'}});
+            const file = makePbp(executable, sfo);
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            let resumeScheduler: (() => void) | undefined;
+            emulator.onRuntimeStarted = () => { resumeScheduler = emulator.context.threadManager.pauseForSnapshot(); };
+            try {
+                for (const sharing of [{}, undefined]) {
+                    await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(file), 'shared.pbp', undefined, undefined, sharing);
+                    const {context} = emulator;
+                    const main = context.threadManager.threads.elements.find(thread => thread.name === 'main')!;
+                    const fixture = syscallFixture(backend === 'interpreter', context, main.state);
+                    const expected = sharing ? 5 : 4;
+                    assert.equal(fixture.call('ThreadManForUser', 0xF6427665), expected);
+
+                    const name = 0x08830000;
+                    fixture.memory.getPointerStream(name, 32)!.writeStringz('Shared child');
+                    const childId = fixture.call('ThreadManForUser', 0x446D8DE6, name, main.entryPoint, 0x20, 0x1000,
+                        PspThreadAttributes.User, 0);
+                    const child = context.threadManager.threadUids.get(childId);
+                    assert.ok(!!child);
+                    const childCall = syscallFixture(backend === 'interpreter', context, child!.state).call;
+                    assert.equal(childCall('ThreadManForUser', 0xF6427665), expected);
+                    assert.equal(childCall('ThreadManForUser', 0x85A2A5BF), 1);
                     emulator.stop();
                     resumeScheduler?.();
                 }

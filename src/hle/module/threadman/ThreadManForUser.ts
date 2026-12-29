@@ -146,7 +146,8 @@ export class ThreadManForUser {
 		attributes &= ~PspThreadAttributes.UserErase;
 
 		const kernelThread = kernel && !(attributes & PspThreadAttributes.User);
-		attributes |= kernelThread ? PspThreadAttributes.Kernel : PspThreadAttributes.User;
+		const userMode = currentThread.isUsbWlanMode ? PspThreadAttributes.UsbWlan : PspThreadAttributes.User;
+		attributes |= kernelThread ? PspThreadAttributes.Kernel : userMode;
 		attributes |= PspThreadAttributes.LowFF;
 
 		try {
@@ -494,7 +495,7 @@ export class ThreadManForUser {
     @I32 sceKernelIsUserModeThread(@THREAD thread: Thread) { return Number(!thread.isKernelMode); }
 
     @nativeFunction(0xF6427665, 150)
-    @I32 sceKernelGetUserLevel(@THREAD thread: Thread) { return thread.isKernelMode ? 0 : 4; }
+    @I32 sceKernelGetUserLevel(@THREAD thread: Thread) { return thread.isKernelMode ? 0 : thread.isUsbWlanMode ? 5 : 4; }
 
 	@nativeFunction(0x9944F31F, 150)
     @I32 sceKernelSuspendThread(@THREAD current: Thread, @I32 threadId: number) {

@@ -38,7 +38,7 @@ import {detectFormatAsync, detectPspExecutableFormat} from "../format/format";
 import {Chd} from "../format/chd";
 import {Cso} from "../format/cso";
 import {Pbp, PbpNames} from "../format/pbp";
-import {decrypt} from "../hle/elf_crypted_prx";
+import {unwrapPspExecutable} from "../hle/elf_crypted_prx";
 import {Zip} from "../format/zip";
 import {Iso} from "../format/iso";
 import {ElfPspModuleInfoAtributesEnum, PspElfLoader, PspModuleState} from "../hle/elf_psp";
@@ -971,7 +971,7 @@ export class Emulator {
 	}
 
     private async _loadAndExecuteAsync(asyncStream: AsyncStream, pathToFile: string, guestArguments?: Uint8Array,
-                                       hasBootFileName = true): Promise<any> {
+                                       hasBootFileName = true, wrappedModuleAttributes?: number): Promise<any> {
         const fileFormat = await detectFormatAsync(asyncStream)
         console.info(`File:: size: ${asyncStream.size}, format: "${fileFormat}", name: "${asyncStream.name}", pathToFile: "${pathToFile}"`);
         switch (fileFormat) {
@@ -989,8 +989,9 @@ export class Emulator {
             }
             case 'psp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
-                const executable = await decrypt(Stream.fromArrayBuffer(executableArrayBuffer));
-                return await this._loadAndExecuteAsync(new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP"), pathToFile, guestArguments, hasBootFileName);
+                const {executable, moduleAttributes} = await unwrapPspExecutable(Stream.fromArrayBuffer(executableArrayBuffer));
+                const stream = new MemoryAsyncStream(executable.toArrayBuffer(), pathToFile + ".CryptedPSP");
+                return await this._loadAndExecuteAsync(stream, pathToFile, guestArguments, hasBootFileName, moduleAttributes);
             }
             case 'zip': {
                 const zip = await Zip.fromStreamAsync(asyncStream)
@@ -1077,9 +1078,13 @@ export class Emulator {
 
                 // "ms0:/PSP/GAME/virtual/EBOOT.PBP"
                 const kernel = (moduleInfo.moduleAtributes & ElfPspModuleInfoAtributesEnum.KernelMode) !== 0;
+                // A Game Sharing wrapper can declare USB/WLAN even when the embedded ELF says user mode.
+                const moduleLevel = (wrappedModuleAttributes ?? moduleInfo.moduleAtributes) & ElfPspModuleInfoAtributesEnum.PrivilegeMask;
+                const wirelessBoot = this.context.loadExecApiType === LoadExecApiType.UsbWlan && moduleLevel === ElfPspModuleInfoAtributesEnum.UsbWlan;
+                const attributes = kernel ? PspThreadAttributes.Kernel : wirelessBoot ? PspThreadAttributes.UsbWlan : 0;
                 const startupStackSize = pspElf.getLifecycleThreadParameters(true)?.stackSize || (kernel ? 0x1000 : 0x40000);
                 const thread = this.threadManager.create('main', moduleInfo.pc, 10, MathUtils.nextAligned(startupStackSize, 0x100),
-                    kernel ? PspThreadAttributes.Kernel : 0, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
+                    attributes, kernel ? this.memoryManager.kernelPartition : this.memoryManager.stackPartition);
                 thread.id = this.threadManager.threadUids.allocate(thread);
                 if (kernel) {
                     thread.state.setGPR(4, argument.length);

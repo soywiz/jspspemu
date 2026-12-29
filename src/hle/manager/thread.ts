@@ -182,6 +182,7 @@ export class Thread {
     private waitTimeoutPhase = 0;
 	stackPartition: MemoryPartition;
     get isKernelMode() { return (this.attributes & PspThreadAttributes.Kernel) !== 0; }
+    get isUsbWlanMode() { return (this.attributes >>> 29) === (PspThreadAttributes.UsbWlan >>> 29); }
 	preemptionCount: number = 0;
 	info: WaitingThreadInfo<any>|null = null;
 	waitingName: string|null = null;
