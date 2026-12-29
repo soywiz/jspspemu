@@ -1360,7 +1360,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(memory.lw(entry + 260), 123);
     });
 
-    it('links past an annulled BREAK and leaves a taken BREAK to the interpreter', async () => {
+    it('links past an annulled BREAK and delivers a taken BREAK from Wasm', async () => {
         for (const prefix of [[], [0x24630001]]) { // addiu v1, v1, 1
             const {state, clock} = setup([
                 ...prefix,
@@ -1388,17 +1388,47 @@ describe('shared worker CPU blocks', () => {
             state.setGPR(1, 0);
             state.setGPR(3, 0);
             const beforeBreak = clock.microseconds;
-            assert.equal(blocks.execute(state, budget), !!prefix.length);
-            assert.equal(state.PC, branch);
-            assert.equal(state.nPC, branch + 4);
-            assert.equal(state.getGPR(3), prefix.length);
-            assert.equal(Math.round((clock.microseconds - beforeBreak) * 222), prefix.length);
-
-            const error = await assert.catchExceptionAsync(() => CpuExecutor.executeAtPC(state));
+            const error = await assert.catchExceptionAsync(() => blocks.execute(state, budget));
             assert.ok(CpuBreakException.is(error));
             assert.equal(state.PC, branch + 12);
+            assert.equal(state.nPC, branch + 16);
             assert.equal(state.getGPR(3), prefix.length);
+            assert.equal(Math.round((clock.microseconds - beforeBreak) * 222), prefix.length + 1);
             assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
+    it('delivers the exact BREAK PC after publishing registers in ordinary and taken delay-slot code', async () => {
+        const {state, memory, clock} = setup([]);
+        const cases = [
+            [0x2402002a, 0x0000000d],             // addiu, break
+            [0x2402002a, 0x10000003, 0x0000000d], // addiu, beq, break
+        ];
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const entries = cases.map((words, index) => {
+            const start = entry + index * 0x80;
+            words.forEach((word, i) => memory.sw(start + i * 4, word));
+            state.icache.prepareWasmRegion(start, blocks);
+            return start;
+        });
+        await blocks.flush();
+        const handler = entry + 0x800;
+        for (const [index, start] of entries.entries()) {
+            const before = clock.microseconds;
+            const budget = cases[index].length;
+            const report: number[] = [];
+            state.break = (pc, delayed) => {
+                report.push(pc, Number(delayed), state.PC, state.V0, Math.round((clock.microseconds - before) * 222));
+                state.setPC(handler);
+            };
+            state.V0 = 0;
+            state.setPC(start);
+            assert.equal(blocks.execute(state, budget), true);
+            assert.equal(state.PC, handler);
+            const resume = index ? start + 20 : start + 8;
+            assert.equal(report.join(), [start + (budget - 1) * 4, index, resume, 42, budget - 1].join());
+            assert.equal(Math.round((clock.microseconds - before) * 222), budget);
         }
     });
 

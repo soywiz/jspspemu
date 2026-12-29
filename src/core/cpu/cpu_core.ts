@@ -1373,6 +1373,15 @@ export class CpuState extends Instruction {
         this.checkCompiledCycles(clock, 1, countHostCycles, 0);
     }
 
+    completeWasmBreak(pc: number, delayed: boolean, clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
+        // A BREAK without a guest handler can yield before its own cycle is
+        // charged. Previous instructions, including its branch, have run.
+        clock?.advance(cycles - 1);
+        if (countHostCycles) this.cycles += cycles - 1;
+        this.break(pc, delayed);
+        this.checkCompiledCycles(clock, 1, countHostCycles, 0);
+    }
+
 	syscall(id: number) {
         this.clearLoadLink();
 		this.kernelClock?.advance(1);
