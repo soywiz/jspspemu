@@ -1578,6 +1578,9 @@ export class PspGpu implements Component {
 	private readonly colorTargets = new Map<number, number | {end: number; pitch: number; rowBytes: number}>();
 	private targetStart = Memory.DEFAULT_FRAME_ADDRESS;
 	private targetEnd = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE;
+    private readonly trackedTargetRegisters = new Uint32Array(12);
+    private trackedTargetSprite = -1;
+    private trackedTargetTranslation = -1;
 
 	private overlapsRenderTarget(start: number, end: number, reading = false) {
 		// Most mip levels sit entirely above the pending color and depth buffers.
@@ -1703,6 +1706,37 @@ export class PspGpu implements Component {
 	}
 
 	trackRenderTargets(data: Uint32Array, primitive: PrimitiveType, destination?: TextureFootprint['destination']) {
+        // Matrix and texture changes can start a new batch with the same
+        // color and depth ranges. A per-draw footprint can change those ranges.
+        if (destination) {
+            this.trackedTargetSprite = -1;
+        } else {
+            const last = this.trackedTargetRegisters;
+            const sprite = Number(primitive === PrimitiveType.Sprites);
+            const translation = this.memory.vramTranslation;
+            if (this.trackedTargetSprite === sprite && this.trackedTargetTranslation === translation &&
+                last[0] === data[Op.FRAMEBUFWIDTH] && last[1] === data[Op.FRAMEBUFPTR] &&
+                last[2] === data[Op.PSM] && last[3] === data[Op.SCISSOR1] &&
+                last[4] === data[Op.SCISSOR2] && last[5] === data[Op.REGION2] &&
+                last[6] === data[Op.CLIPENABLE] && last[7] === data[Op.ZBUFWIDTH] &&
+                last[8] === data[Op.ZBUFPTR] && last[9] === data[Op.ZTESTENABLE] &&
+                last[10] === data[Op.ZMSK] && last[11] === data[Op.CLEAR]) return;
+
+            last[0] = data[Op.FRAMEBUFWIDTH];
+            last[1] = data[Op.FRAMEBUFPTR];
+            last[2] = data[Op.PSM];
+            last[3] = data[Op.SCISSOR1];
+            last[4] = data[Op.SCISSOR2];
+            last[5] = data[Op.REGION2];
+            last[6] = data[Op.CLIPENABLE];
+            last[7] = data[Op.ZBUFWIDTH];
+            last[8] = data[Op.ZBUFPTR];
+            last[9] = data[Op.ZTESTENABLE];
+            last[10] = data[Op.ZMSK];
+            last[11] = data[Op.CLEAR];
+            this.trackedTargetSprite = sprite;
+            this.trackedTargetTranslation = translation;
+        }
 		const base = Memory.DEFAULT_FRAME_ADDRESS, limit = base + Memory.EDRAM_SIZE;
 		const stride = data[Op.FRAMEBUFWIDTH] & 0x7fc;
 		const format = data[Op.PSM] & 0xf;
@@ -1819,6 +1853,7 @@ export class PspGpu implements Component {
 		this.drawBuffer.reset();
 		this.batches = [];
 		this.colorTargets.clear();
+        this.trackedTargetSprite = -1;
 	}
 
 	private presentBatches() {

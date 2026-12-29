@@ -6687,6 +6687,51 @@ describe('gpu', () => {
         });
     });
 
+    it('reuses unchanged render target ranges until their inputs or the batch change', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const data = new GpuState().data, op = GpuOpCodes, base = Memory.DEFAULT_FRAME_ADDRESS;
+        const target = () => gpu.trackRenderTargets(data, PrimitiveType.TriangleStrip);
+        data[op.FRAMEBUFPTR] = base;
+        data[op.FRAMEBUFWIDTH] = 512;
+        data[op.PSM] = PixelFormat.RGBA_5551;
+        data[op.ZBUFPTR] = base + 0x90000;
+        data[op.ZBUFWIDTH] = 512;
+        data[op.ZTESTENABLE] = 1;
+        data[op.SCISSOR2] = (271 << 10) | 479;
+        let depthRanges = 0;
+        const map = memory.vramMappedRange.bind(memory);
+        Object_definePropertyTemporarilly(memory, 'vramMappedRange', {configurable: true, value: (address: number, size: number) => {
+            if (address >= base + 3 * Memory.EDRAM_SIZE) depthRanges++;
+            return map(address, size);
+        }}, () => {
+            target();
+            data[op.MATERIALAMBIENT] = 0xff0000;
+            target();
+            assert.equal(depthRanges, 1);
+            assert.equal(gpu.readsRenderTarget(base + 480 * 2, 2), false);
+
+            data[op.SCISSOR2] = (271 << 10) | 511;
+            target();
+            assert.equal(gpu.readsRenderTarget(base + 480 * 2, 2), true);
+            assert.equal(depthRanges, 2);
+
+            memory.setEdramTranslation(0x800);
+            target();
+            assert.equal(depthRanges, 3);
+
+            gpu.trackRenderTargets(data, PrimitiveType.TriangleStrip, {right: 511, bottom: 1});
+            target();
+            assert.equal(depthRanges, 5);
+
+            gpu.unregister();
+            assert.equal(gpu.readsRenderTarget(base, 2), false);
+            target();
+            assert.equal(gpu.readsRenderTarget(base, 2), true);
+            assert.equal(depthRanges, 6);
+        });
+    });
+
     it('reads palettes from scissored row padding without flushing queued draws', () => {
         for (const bytes of [2, 4]) {
             const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
