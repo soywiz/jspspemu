@@ -1,0 +1,219 @@
+import {sha256} from '@noble/hashes/sha2.js';
+import {bytesToHex} from '@noble/hashes/utils.js';
+import {mac2string} from '../global/utils';
+import type {AdhocEndpoint, AdhocFactory, AdhocTransport, NetPacket} from '../hle/manager/net';
+
+export const gameSharingMaxBytes = 32 * 1024 * 1024;
+const port = 0x4017;
+const chunkSize = 16 * 1024;
+const group = 'SHARING';
+const timeout = 90000;
+const enum Message { Offer, Accept, Chunk, Next, Receipt }
+
+export function newGameSharingCode() {
+    return bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
+}
+
+export function normalizeGameSharingCode(text: string) {
+    const code = text.toLowerCase().replace(/[\s-]+/g, '');
+    return /^[a-f0-9]{24}$/.test(code) ? code : undefined;
+}
+
+export function sharedGameExtension(data: ArrayBuffer) {
+    if (data.byteLength < 4) return;
+    switch (new DataView(data).getUint32(0)) {
+        case 0x00504250: return 'pbp';
+        case 0x7f454c46: return 'elf';
+        case 0x7e505350:
+        case 0x7e534345: return 'prx';
+    }
+}
+
+function sharingEndpoint(code: string): AdhocEndpoint {
+    const mac = crypto.getRandomValues(new Uint8Array(6));
+    mac[0] = (mac[0] & 0xfc) | 2;
+    return {
+        // The relay can discover the session topic without seeing its invitation or the game name.
+        product: 'GameSharing-' + bytesToHex(sha256(new TextEncoder().encode(code))),
+        mac, nickname: 'Game Sharing', network() {}, peers() {}, packet() {},
+    };
+}
+
+function send(transport: AdhocTransport, mac: Uint8Array, peer: Uint8Array, payload: Uint8Array) {
+    transport.send({type: 'sceNetAdhocPdpSend', port, sourcePort: port, mac, payload}, peer);
+}
+
+function readPacket(packet: NetPacket) {
+    if (packet.type === 'sceNetAdhocPdpSend' && packet.port === port && packet.sourcePort === port) return packet.payload;
+}
+
+interface Recipient {
+    offset: number;
+    awaitingReply: boolean;
+    done: boolean;
+}
+
+export function sendSharedGame(factory: AdhocFactory, code: string, name: string, data: ArrayBuffer,
+    limit: 1 | 4, signal: AbortSignal) {
+    const title = new TextEncoder().encode(name);
+    if (signal.aborted || !title.length || title.length > 8 || data.byteLength > gameSharingMaxBytes || !sharedGameExtension(data)) {
+        return Promise.resolve(false);
+    }
+    return new Promise<boolean>(resolve => {
+        const endpoint = sharingEndpoint(code);
+        const transport = factory(endpoint);
+        const offer = new Uint8Array(5 + title.length);
+        offer[0] = Message.Offer;
+        new DataView(offer.buffer).setUint32(1, data.byteLength);
+        offer.set(title, 5);
+        const peers = new Set<string>();
+        const recipients = new Map<string, Recipient>();
+        let successes = 0;
+        let accepting = true;
+        let finished = false;
+        let stopCollectionTimer: (() => void) | undefined;
+        const abort = () => finish(false);
+        const deadline = setTimeout(() => finish(successes > 0), timeout);
+        function finish(success: boolean) {
+            if (finished) return;
+            finished = true;
+            clearTimeout(deadline);
+            stopCollectionTimer?.();
+            signal.removeEventListener('abort', abort);
+            transport.close();
+            resolve(success);
+        }
+        function finishIfReady() {
+            if ((!accepting || recipients.size === limit) && [...recipients.values()].every(peer => peer.done)) finish(successes > 0);
+        }
+        function chunk(recipient: Recipient, mac: Uint8Array) {
+            recipient.awaitingReply = false;
+            // Stay below the data channel's receive budget even on a zero-latency connection.
+            setTimeout(() => {
+                if (finished || recipient.done) return;
+                const length = Math.min(chunkSize, data.byteLength - recipient.offset);
+                const payload = new Uint8Array(1 + length);
+                payload[0] = Message.Chunk;
+                payload.set(new Uint8Array(data, recipient.offset, length), 1);
+                recipient.offset += length;
+                recipient.awaitingReply = true;
+                send(transport, endpoint.mac, mac, payload);
+            }, 8);
+        }
+        endpoint.peers = roster => {
+            if (finished) return;
+            const present = new Set(roster.map(peer => mac2string(peer.mac)));
+            for (const [key, recipient] of recipients) if (!present.has(key)) recipient.done = true;
+            for (const peer of roster) {
+                const key = mac2string(peer.mac);
+                if (accepting && !peers.has(key)) send(transport, endpoint.mac, peer.mac, offer);
+            }
+            peers.clear();
+            present.forEach(key => peers.add(key));
+            finishIfReady();
+        };
+        endpoint.packet = packet => {
+            const payload = readPacket(packet);
+            const key = mac2string(packet.mac);
+            if (finished || !payload || !peers.has(key)) return;
+            const recipient = recipients.get(key);
+            if (payload[0] === Message.Accept && payload.length === 1 && accepting && !recipient && recipients.size < limit) {
+                const transfer = {offset: 0, awaitingReply: false, done: false};
+                recipients.set(key, transfer);
+                chunk(transfer, packet.mac);
+            } else if (recipient?.awaitingReply && !recipient.done) {
+                if (payload[0] === Message.Next && payload.length === 1 && recipient.offset < data.byteLength) {
+                    chunk(recipient, packet.mac);
+                } else if (payload[0] === Message.Receipt && payload.length === 2 && recipient.offset === data.byteLength) {
+                    recipient.done = true;
+                    if (payload[1] === 1) successes++;
+                    if (!stopCollectionTimer) {
+                        const timer = setTimeout(() => {
+                            accepting = false;
+                            finishIfReady();
+                        }, 8000);
+                        stopCollectionTimer = () => clearTimeout(timer);
+                    }
+                    finishIfReady();
+                }
+            }
+        };
+        signal.addEventListener('abort', abort, {once: true});
+        transport.join({group, bssid: endpoint.mac, channel: 1}, true, false);
+    });
+}
+
+export function receiveSharedGame(factory: AdhocFactory, code: string, signal: AbortSignal,
+    confirm: (name: string, signal: AbortSignal) => Promise<boolean>, load: (name: string, data: ArrayBuffer) => Promise<boolean>) {
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise<boolean>(resolve => {
+        const endpoint = sharingEndpoint(code);
+        const transport = factory(endpoint);
+        const confirmation = new AbortController();
+        let host: Uint8Array | undefined;
+        let offer: {name: string; size: number} | undefined;
+        let program: Uint8Array<ArrayBuffer> | undefined;
+        let offset = 0;
+        let connected = false;
+        let loading = false;
+        let finished = false;
+        let stopScan: (() => void) | undefined;
+        const abort = () => finish(false);
+        const deadline = setTimeout(() => finish(false), timeout);
+        function finish(loaded: boolean) {
+            if (finished) return;
+            finished = true;
+            clearTimeout(deadline);
+            confirmation.abort();
+            stopScan?.();
+            signal.removeEventListener('abort', abort);
+            if (host && loading) {
+                send(transport, endpoint.mac, host, Uint8Array.of(Message.Receipt, loaded ? 1 : 0));
+                // Closing SCTP immediately can drop the queued receipt.
+                setTimeout(() => transport.close(), 750);
+            } else transport.close();
+            resolve(loaded);
+        }
+        endpoint.peers = peers => {
+            if (!host || loading || finished) return;
+            const hostAddress = mac2string(host);
+            const present = peers.some(peer => mac2string(peer.mac) === hostAddress);
+            if (!present && connected) finish(false);
+            connected = present;
+        };
+        endpoint.packet = async packet => {
+            const payload = readPacket(packet);
+            if (!host || !payload || mac2string(packet.mac) !== mac2string(host) || loading || finished) return;
+            if (payload[0] === Message.Offer && payload.length >= 6 && payload.length <= 13 && !offer) {
+                const size = new DataView(payload.buffer, payload.byteOffset + 1, 4).getUint32(0);
+                if (size < 4 || size > gameSharingMaxBytes) return finish(false);
+                const name = new TextDecoder().decode(payload.subarray(5));
+                offer = {size, name};
+                const accepted = await confirm(name, confirmation.signal).catch(() => false);
+                if (finished) return;
+                if (!accepted) return finish(false);
+                program = new Uint8Array(size);
+                send(transport, endpoint.mac, host, Uint8Array.of(Message.Accept));
+            } else if (payload[0] === Message.Chunk && program && offer) {
+                const length = Math.min(chunkSize, program.length - offset);
+                if (payload.length !== length + 1) return finish(false);
+                program.set(payload.subarray(1), offset);
+                offset += length;
+                if (offset < program.length) send(transport, endpoint.mac, host, Uint8Array.of(Message.Next));
+                else {
+                    loading = true;
+                    const data = program.buffer;
+                    finish(!!sharedGameExtension(data) && await load(offer.name, data).catch(() => false));
+                }
+            }
+        };
+        signal.addEventListener('abort', abort, {once: true});
+        stopScan = transport.scan(networks => {
+            if (finished || host) return;
+            const network = networks.find(network => network.group === group);
+            if (!network) return;
+            host = network.bssid;
+            transport.join(network, false, false);
+        });
+    });
+}

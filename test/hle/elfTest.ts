@@ -1167,7 +1167,8 @@ describe('elf', () => {
                 assert.ok(!fontSize?.unimplemented);
             }
             const utility = manager.getByName('sceUtility');
-            assert.ok(utility.getByNid(0x7853182D).unimplemented);
+            assert.ok(utility.getByNid(0x2995D020).unimplemented);
+            assert.ok(!utility.getByNid(0x7853182D).unimplemented);
             assert.ok(!utility.getByNid(0xC492F751).unimplemented);
             assert.ok(!manager.getByName('sceCcc').getByNid(0x00D1378F).unimplemented);
         } finally {

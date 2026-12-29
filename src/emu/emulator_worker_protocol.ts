@@ -10,7 +10,7 @@ import type {SystemMessageOptions, SystemMessageResult} from './context';
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
-        adhoc?: MessagePort; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
+        adhoc?: MessagePort; gameSharing?: MessagePort; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'refreshSlots'; id: number} |
     {kind: 'audioDone'; token: number} |

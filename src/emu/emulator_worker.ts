@@ -42,6 +42,7 @@ self.addEventListener('message', async (event: MessageEvent<EmulatorWorkerReques
         try {
             if (!prepared) throw new Error('Missing boot stream.');
             NetManager.adhocFactory = request.adhoc ? workerAdhoc(request.adhoc) : undefined;
+            NetManager.gameSharingFactory = request.gameSharing ? workerAdhoc(request.gameSharing) : undefined;
             runtime = new WorkerRuntime(request);
             void runtime.start(request, prepared.stream, prepared.url);
             prepared = undefined;

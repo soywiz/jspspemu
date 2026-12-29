@@ -74,6 +74,7 @@ import './hle/cloudStorageTest';
 import './hle/savedataTest';
 import './hle/gameDataInstallTest';
 import './hle/utilityScreenshotTest';
+import './hle/utilityGameSharingTest';
 import './hle/loadExecKernelTest';
 import './hle/mpegBaseTransferTest';
 import './hle/threadTest';

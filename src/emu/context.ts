@@ -75,6 +75,7 @@ export interface SystemMessageOptions {
     savedata?: SavedataPicker;
     overwriteSavedata?: boolean;
     browser?: {url?: string};
+    selectableText?: boolean;
     signal?: AbortSignal;
 }
 

@@ -3,6 +3,7 @@ import { NetManager } from './hle/manager/net';
 import { InternetAdhoc } from './html5/adhoc';
 import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
+import { normalizeGameSharingCode, receiveSharedGame, sharedGameExtension } from './emu/game_sharing';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
 import { playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution } from './emu/player_execution';
@@ -126,10 +127,12 @@ let currentLaunch: string | File | undefined;
 let launchSequence = 0;
 let changingState = false;
 let frameRateTimer: number | undefined;
+let gameSharingReceiver: AbortController | undefined;
 
 
 const launcher = element('launcher');
 const resume = element('resume');
+const receiveGame = element<HTMLButtonElement>('receive-game');
 const powerSwitch = element<HTMLButtonElement>('power-switch');
 const closeGame = element<HTMLButtonElement>('close-game');
 const refreshPlayer = element<HTMLButtonElement>('refresh-player');
@@ -399,6 +402,10 @@ if (configuredBackend === 'interpreter' || (configuredBackend === 'wasm' && !was
 // Keep WebRTC on Window regardless of the selected CPU execution mode.
 const internetAdhoc = new URLSearchParams(location.search).get('adhoc') !== 'ws';
 if (internetAdhoc) NetManager.adhocFactory = endpoint => new InternetAdhoc(endpoint);
+if (typeof RTCPeerConnection !== 'undefined' && typeof globalThis.crypto !== 'undefined') {
+    NetManager.gameSharingFactory = endpoint => new InternetAdhoc(endpoint);
+}
+receiveGame.hidden = !NetManager.gameSharingFactory;
 const adhocTransport = element<HTMLSelectElement>('adhoc-transport');
 const applyAdhoc = element<HTMLButtonElement>('reload-for-adhoc');
 adhocTransport.value = internetAdhoc ? 'p2p' : 'ws';
@@ -465,6 +472,8 @@ function updateTouchControls() {
 }
 function updateStateControls() {
     closeGame.disabled = changingState;
+    receiveGame.hidden = !NetManager.gameSharingFactory;
+    receiveGame.disabled = loading || changingState;
     const busy = !playing || loading || changingState;
     showStates.disabled = stateSlot.disabled = busy;
     saveStateButton.disabled = quickSave.disabled = busy;
@@ -557,8 +566,9 @@ function webUrl(value: string) {
     return url;
 }
 
-async function load(source: string | File) {
+async function load(source: string | File, sharedReception?: AbortSignal) {
     if (loading || changingState) return;
+    if (gameSharingReceiver?.signal !== sharedReception) gameSharingReceiver?.abort();
 
     loading = true;
     const sequence = ++launchSequence;
@@ -597,6 +607,7 @@ async function load(source: string | File) {
         share.disabled = !url;
         message.hidden = true;
         showHome(false);
+        return true;
     } catch (error) {
         if (sequence !== launchSequence) return;
         controller?.stop();
@@ -688,18 +699,74 @@ function showUrl(install: boolean) {
     urlInput.focus();
 }
 
-function confirmAction(title: string, text: string) {
+function confirmAction(title: string, text: string, signal?: AbortSignal) {
+    if (signal?.aborted) return Promise.resolve(false);
     const modal = dialog('confirm-action');
     element('confirm-action-heading').textContent = title;
     element('confirm-text').textContent = text;
     return new Promise<boolean>(resolve => {
-        modal.onclose = () => resolve(modal.returnValue === 'ok');
+        const cancel = () => modal.close();
+        modal.onclose = () => {
+            signal?.removeEventListener('abort', cancel);
+            resolve(modal.returnValue === 'ok');
+        };
         modal.returnValue = '';
         element('confirm-yes').onclick = () => modal.close('ok');
         modal.showModal();
+        signal?.addEventListener('abort', cancel, {once: true});
         element('confirm-no').focus();
     });
 }
+
+const gameSharingDialog = dialog('game-sharing-dialog');
+const gameSharingCode = element<HTMLInputElement>('game-sharing-code');
+receiveGame.onclick = async () => {
+    if (gameSharingReceiver) return gameSharingReceiver.abort();
+    if (loading || changingState) return;
+    if (playing) {
+        if (!await confirmAction(t('Cerrar juego actual'), t('Se perderá el progreso que no hayas guardado.'))) return;
+        controller?.stop();
+        returnToLauncher();
+        menu.select(2, false);
+    }
+    gameSharingCode.value = '';
+    gameSharingCode.setCustomValidity('');
+    gameSharingDialog.showModal();
+    gameSharingCode.focus();
+};
+gameSharingCode.oninput = () => gameSharingCode.setCustomValidity('');
+element<HTMLFormElement>('game-sharing-form').onsubmit = async event => {
+    event.preventDefault();
+    const code = normalizeGameSharingCode(gameSharingCode.value);
+    if (!code) {
+        gameSharingCode.setCustomValidity(t('Revisa el código de Game Sharing.'));
+        gameSharingCode.reportValidity();
+        return;
+    }
+    const factory = NetManager.gameSharingFactory;
+    if (!factory || playing || loading || gameSharingReceiver) return;
+    gameSharingDialog.close();
+    const reception = gameSharingReceiver = new AbortController();
+    receiveGame.setAttribute('aria-pressed', 'true');
+    notice(t('Esperando un juego compartido…'));
+    try {
+        const received = await receiveSharedGame(factory, code, reception.signal, (name, signal) => {
+            if (document.querySelector('dialog:modal')) return Promise.resolve(false);
+            return confirmAction(t('Game Sharing: Recibir un juego'), t('¿Abrir el juego compartido «{name}»?').replace('{name}', () => name), signal);
+        }, async (name, data) => {
+            const filename = name.replace(/[^\w-]/g, '_') + '.' + sharedGameExtension(data);
+            return await load(new File([data], filename), reception.signal) === true;
+        });
+        if (!received && !reception.signal.aborted) notice(t('No se recibió ningún juego.'), true);
+    } catch (error) {
+        console.error(error);
+        notice(t('No se recibió ningún juego.'), true);
+    } finally {
+        gameSharingReceiver = undefined;
+        receiveGame.setAttribute('aria-pressed', 'false');
+    }
+};
+window.addEventListener('pagehide', () => gameSharingReceiver?.abort());
 
 const explain = (error: unknown) => t(error instanceof Error ? error.message : String(error));
 

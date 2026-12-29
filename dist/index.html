@@ -200,6 +200,7 @@
           <button type="button" class="entry" id="toggle-sounds"><svg aria-hidden="true"><use href="#i-volume"/></svg><span>Sonidos del menú<small id="sound-state"></small></span></button>
           <button type="button" class="entry" id="toggle-touch"><svg aria-hidden="true"><use href="#i-touch"/></svg><span>Controles táctiles<small><span id="touch-state"></span></small></span></button>
           <button type="button" class="entry" id="show-controls"><svg aria-hidden="true"><use href="#i-games"/></svg><span>Asignación de botones</span></button>
+          <button type="button" class="entry" id="receive-game" aria-haspopup="dialog" aria-pressed="false" hidden><svg aria-hidden="true"><use href="#i-games"/></svg><span>Game Sharing: Recibir un juego</span></button>
           <button type="button" class="entry" id="show-developer-tools"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Herramientas de desarrollo</span></button>
         </section>
         <section id="about" aria-label="Acerca de" hidden>
@@ -378,6 +379,15 @@
     </div>
     <p id="share-status" role="status"></p>
     <form method="dialog"><button type="submit" class="button secondary">Volver</button></form>
+  </dialog>
+  <dialog id="game-sharing-dialog" aria-labelledby="game-sharing-heading">
+    <h2 id="game-sharing-heading">Game Sharing: Recibir un juego</h2>
+    <label for="game-sharing-code">Código del emulador que envía el juego</label>
+    <form id="game-sharing-form" class="share-field">
+      <input id="game-sharing-code" type="text" autocomplete="off" autocapitalize="none" maxlength="32" spellcheck="false" required>
+      <button type="submit" class="button primary">Recibir</button>
+    </form>
+    <form method="dialog"><button type="submit" class="button secondary">Cancelar</button></form>
   </dialog>
   </main>
 </body>

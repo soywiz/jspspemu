@@ -12,11 +12,13 @@ import {
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {PspCtrlButtons} from "../../core/controller";
 import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult} from "../../emu/context";
+import {gameSharingMaxBytes, newGameSharingCode, sendSharedGame} from "../../emu/game_sharing";
 import {Psf} from "../../format/psf";
 import {copyWlanProfile, memoryStickClusterBytes, normalizeProxyHostname, wlanAuthCredentialSize, wlanAuthOptionMax,
     wlanProxyCredentialSize, type WlanAuthCredential, type WlanAuthOption, type WlanIpv4Settings, type WlanProfile} from "../config";
 import {formatIPv4} from "../manager/inet_lan";
 import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
+import {NetManager} from "../manager/net";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {applyWlanProfileEdit, type WlanProfileEdit} from "../manager/wlan_profile_store";
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
@@ -47,6 +49,7 @@ const npSigninCancelWindow = 1000000;
 const npSigninCloseDelay = 501000;
 const npAuthServiceDown = 0x80550401;
 const installedTitleRequestSize = 0x64;
+const gameSharingRequestSize = 0x64;
 
 const moduleLoadErrors = {
 	general: {
@@ -75,6 +78,13 @@ export class sceUtility {
     private static readonly pendingScreenshots = new WeakSet<ScreenshotDialog>();
     private static readonly pendingNetconfUpdates = new WeakMap<NetconfDialog, Promise<number>>();
     private static readonly pendingInstalledTitle = new WeakSet<InstalledTitleDialog>();
+    private static readonly pendingGameSharing = new WeakMap<EmulatorContext, AbortController>();
+
+    static cancelGameSharing(context: EmulatorContext) {
+        const request = this.pendingGameSharing.get(context);
+        this.pendingGameSharing.delete(context);
+        request?.abort();
+    }
     private static readonly oskReady = registerStateCallback('utility.oskReady', (
         {utility, dialog}: {utility: sceUtility, dialog: OskDialog},
     ) => {
@@ -153,6 +163,7 @@ export class sceUtility {
     private netconf?: NetconfDialog;
     private screenshot?: ScreenshotDialog;
     private npSignin?: NpSigninDialog;
+    private gameSharing?: GameSharingDialog;
     private htmlViewer?: HtmlViewerDialog;
     private htmlViewerStarted = false;
 	private readonly loadedModules = new Set<PspModule>();
@@ -216,12 +227,7 @@ export class sceUtility {
 
     private get dialogBusy() {
         return this.message || this.savedata || this.osk || this.gameInstall?.active ||
-            this.activeInstalledTitle() || this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin();
-    }
-
-    // Validate the request headers for dialogs without a host implementation.
-    private startUnavailableDialog(pointer: Stream | null, validSizes: readonly number[]) {
-        return this.validateDialogRequest(pointer, validSizes) || SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+            this.activeInstalledTitle() || this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin() || this.activeGameSharing();
     }
 
     @nativeFunction(0x4DB1E739, 150)
@@ -750,7 +756,131 @@ export class sceUtility {
 
     @nativeFunction(0xC492F751, 150)
     @U32 sceUtilityGameSharingInitStart(@PTR pointer: Stream | null) {
-        return this.startUnavailableDialog(pointer, [0x50, 0x54, 0x64]);
+        const error = this.validateDialogRequest(pointer, [0x50, 0x54, gameSharingRequestSize]);
+        if (error || !pointer) return error;
+        if (pointer.byteOffset & 3) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        if (pointer.clone().readUInt32() !== gameSharingRequestSize || pointer.sliceFrom(0x48).readUInt32()) {
+            return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        }
+        const request = pointer.sliceFrom(0x50);
+        const file = request.readUInt32();
+        const mode = request.readUInt32();
+        const type = request.readUInt32();
+        const address = request.readUInt32();
+        const size = request.readUInt32();
+        const {controller, memory, threadManager} = this.context;
+        if ((mode !== 1 && mode !== 2) || (type !== 1 && type !== 2)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ARGUMENT;
+        if (type === 2 && (size < 4 || size > gameSharingMaxBytes || !memory.isValidRange(address, size))) {
+            return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        }
+        const fileLength = type === 1 ? Math.min(1024, memory.validRangeSize(file)) : 0;
+        const path = fileLength ? memory.getPointerStream(file, fileLength)?.readStringz(fileLength) : undefined;
+        if (type === 1 && !path) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const name = pointer.sliceFrom(0x38).readStringz(8).replace(/[^\x20-\x7e]/g, '').trim();
+        const buttonSwap = pointer.sliceFrom(8).readInt32();
+        this.gameSharing = {
+            pointer: pointer.sliceWithLength(0, gameSharingRequestSize), name: name || 'EBOOT', path,
+            address, size, recipients: mode === 1 ? 1 : 4,
+            status: DialogStepEnum.INIT, transition: threadManager.clock.microseconds + 200000,
+            cancelButton: buttonSwap === ButtonPreference.JAP ? PspCtrlButtons.cross : PspCtrlButtons.circle,
+            previousButtons: controller.data.buttons,
+        };
+        this.dialogType = DialogType.GameSharing;
+        return 0;
+    }
+
+    private activeGameSharing() {
+        const dialog = this.gameSharing;
+        if (dialog && this.context.threadManager.clock.microseconds >= dialog.transition) {
+            if (dialog.status === DialogStepEnum.SHUTDOWN) this.gameSharing = undefined;
+            if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+        }
+        return this.gameSharing;
+    }
+
+    @nativeFunction(0x946963F3, 150)
+    @U32 sceUtilityGameSharingGetStatus() {
+        if (this.dialogType !== DialogType.GameSharing) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeGameSharing()?.status ?? DialogStepEnum.NONE;
+    }
+
+    @nativeFunction(0x7853182D, 150)
+    @U32 sceUtilityGameSharingUpdate(@I32 _animationSpeed: number, @THREAD thread: Thread) {
+        if (this.dialogType !== DialogType.GameSharing) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeGameSharing();
+        if (dialog?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        const {controller, showSystemMessage} = this.context;
+        const buttons = controller.data.buttons;
+        const canceled = (buttons & ~dialog.previousButtons & dialog.cancelButton) !== 0;
+        dialog.previousButtons = buttons;
+        if (canceled) {
+            sceUtility.cancelGameSharing(this.context);
+            return this.finishGameSharing(dialog, 2);
+        }
+        const factory = NetManager.gameSharingFactory;
+        if (!factory) return this.finishGameSharing(dialog, SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
+        if (this.context.netManager?.wlanAvailable === false) {
+            sceUtility.cancelGameSharing(this.context);
+            return this.finishGameSharing(dialog, SceKernelErrors.ERROR_NET_ADHOCCTL_WLAN_SWITCH_OFF);
+        }
+        if (sceUtility.pendingGameSharing.has(this.context)) return 0;
+        const transfer = new AbortController();
+        const code = newGameSharingCode();
+        sceUtility.pendingGameSharing.set(this.context, transfer);
+        const finish = (result: number) => {
+            if (sceUtility.pendingGameSharing.get(this.context) !== transfer) return;
+            sceUtility.cancelGameSharing(this.context);
+            if (this.gameSharing === dialog) this.finishGameSharing(dialog, result);
+        };
+        const language = dialog.pointer.sliceFrom(4).readInt32();
+        if (showSystemMessage) {
+            const invitation = code.match(/.{4}/g)!.join('-');
+            const message = language === PspLanguages.SPANISH ?
+                `Abre «Game Sharing: Recibir un juego» en Configuración e introduce este código.\n\n${invitation}` :
+                `Open “Game Sharing: Receive a game” in Settings and enter this code.\n\n${invitation}`;
+            void Promise.resolve(showSystemMessage(message, {language, signal: transfer.signal, selectableText: true,
+                swapButtons: dialog.cancelButton === PspCtrlButtons.cross})).then(answer => {
+                if (answer === null) finish(2);
+            }, () => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
+        }
+        void this.readSharePayload(dialog, thread).then(async data => {
+            const sent = !!data && await sendSharedGame(factory, code, dialog.name, data, dialog.recipients, transfer.signal);
+            finish(sent ? 0 : SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
+        }).catch(() => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
+        return 0;
+    }
+
+    private async readSharePayload(dialog: GameSharingDialog, thread: Thread) {
+        if (!dialog.path) return this.context.memory.getPointerU8Array(dialog.address, dialog.size).slice().buffer;
+        const files = this.context.fileManager;
+        const uri = files.resolveGuestPath(dialog.path, thread.workingDirectory);
+        if (!uri) return;
+        const handle = await files.openAsync(uri.path, FileOpenFlags.Read, 0);
+        try {
+            const size = handle.entry.size;
+            if (size < 4 || size > gameSharingMaxBytes) return;
+            const data = await handle.entry.readChunkAsync(0, size);
+            if (data.byteLength === size) return data;
+        } finally {
+            handle.close();
+        }
+    }
+
+    private finishGameSharing(dialog: GameSharingDialog, result: number) {
+        dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
+        dialog.pointer.sliceFrom(0x4c).writeUInt32(result);
+        dialog.status = DialogStepEnum.SUCCESS;
+        return 0;
+    }
+
+    @nativeFunction(0xEFC6F80F, 150)
+    @U32 sceUtilityGameSharingShutdownStart() {
+        if (this.dialogType !== DialogType.GameSharing) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeGameSharing();
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 40000;
+        return 0;
     }
 
     @nativeFunction(0xCDC3AA41, 150)
@@ -868,13 +998,6 @@ export class sceUtility {
         dialog.transition = this.context.threadManager.clock.microseconds + 40000;
         return 0;
     }
-
-    @nativeFunction(0x946963F3, 150, {unimplemented: true}) // sceUtilityGameSharingGetStatus
-    @nativeFunction(0xEFC6F80F, 150, {unimplemented: true}) // sceUtilityGameSharingShutdownStart
-    @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
-
-    @nativeFunction(0x7853182D, 150, {unimplemented: true}) // sceUtilityGameSharingUpdate
-    @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
     @nativeFunction(0x50C4CD57, 150)
     @U32 sceUtilitySavedataInitStart(@PTR pointer: Stream | null) {
@@ -2407,7 +2530,20 @@ enum DialogStepEnum {
 	SCREENSHOT_READY = 5,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin, InstalledTitle }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin, InstalledTitle, GameSharing }
+
+interface GameSharingDialog {
+    pointer: Stream;
+    name: string;
+    path?: string;
+    address: number;
+    size: number;
+    recipients: 1 | 4;
+    status: DialogStepEnum;
+    transition: number;
+    cancelButton: PspCtrlButtons;
+    previousButtons: PspCtrlButtons;
+}
 
 interface InstalledTitleDialog {
     pointer: Stream;

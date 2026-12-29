@@ -40,12 +40,15 @@ export interface AdhocEndpoint extends AdhocPeer {
 	packet(value: NetPacket): void;
 }
 
+export type AdhocFactory = (endpoint: AdhocEndpoint) => AdhocTransport;
+
 // Browser resources must never become part of a save-state graph.
 const transports = new WeakMap<NetManager, AdhocTransport>();
 const packetDropChecks = new WeakMap<NetManager, () => boolean>();
 
 export class NetManager {
-	static adhocFactory?: (endpoint: AdhocEndpoint) => AdhocTransport;
+	static adhocFactory?: AdhocFactory;
+	static gameSharingFactory?: AdhocFactory;
 	private creating = false;
 
 	private transport() {

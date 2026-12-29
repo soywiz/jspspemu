@@ -84,6 +84,7 @@ import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
 import {captureWasmResumeProfile, clearWasmResumeProfile, readWasmResumeProfile} from "./wasm_resume_profiles";
+import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
@@ -343,6 +344,7 @@ export class Emulator {
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     const launchDirectory = this.fileManager.cwd.path;
                     context.http?.disconnectTls();
+                    sceUtility.cancelGameSharing(context);
                     checkpoint.restore();
                     context.http?.disconnectTls();
                     // Older states recorded the virtual homebrew path even for UMD boots.
@@ -486,6 +488,7 @@ export class Emulator {
         this.gpu.unregister()
         this.audio.unregister()
         this.context.http?.stop();
+        sceUtility.cancelGameSharing(this.context);
         this.threadManager.unregister()
         sleep?.resumeDispatch();
         this.playerPause?.resumeDispatch();

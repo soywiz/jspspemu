@@ -127,6 +127,7 @@ export class SystemDialogs {
         const {yesNo, defaultNo, canCancel, swapButtons, browser, language = PspLanguages.ENGLISH} = request.options;
         const [yesLabel, noLabel, okLabel, enterLabel, backLabel] = dialogLabels[language] ?? dialogLabels[PspLanguages.ENGLISH];
         this.text.textContent = request.options.overwriteSavedata ? overwriteQuestion(language, request.message) : request.message;
+        this.text.classList.toggle('selectable', request.options.selectableText === true);
         const {input, savedata} = request.options;
         if (savedata) this.picker = new SavedataView(this.saveView, savedata, language, request.finish);
         this.enterHint.hidden = (browser !== undefined && !browser.url) ||
