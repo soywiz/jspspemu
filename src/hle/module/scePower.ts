@@ -1,6 +1,7 @@
 ﻿import { SceKernelErrors } from '../SceKernelErrors';
 import {EmulatorContext} from "../../emu/context";
 import {Battery, ChargingEnum} from "../../core/battery";
+import {PspCtrlButtons} from "../../core/controller";
 import type {CpuState} from "../../core/cpu/cpu_core";
 import {InterruptHandler, PspInterrupts} from "../../core/interrupt";
 import {Memory} from "../../core/memory";
@@ -254,6 +255,7 @@ export class scePower {
     private readonly callbackSlots = new Int32Array(USER_CALLBACK_SLOTS);
     private kernelCallbackSlots?: Int32Array;
     private callbackStates?: Map<number, PowerCallbackState>;
+    private holdForCallback?: boolean;
     private get pllFreq() { return PLL_FREQUENCIES[this.pllMode]; }
 
     private get cpuFreq() { return this.pllFreq * this.cpuSteps / MAX_DIVIDER_STEPS; }
@@ -313,6 +315,7 @@ export class scePower {
     private batteryCallbackFlags() {
         const {battery} = this.context;
         let flags = (this.powerFlags ?? 0) | (battery.isAcSupplied ? PowerFlagsSet.AcPower : 0);
+        if (this.holdForCallback ?? this.controllerHold) flags |= PowerFlagsSet.HoldSwitch;
         const availability = this.batteryAvailability;
         if (availability !== BatteryAvailability.Absent) flags |= PowerFlagsSet.BatteryExists;
         if (availability === BatteryAvailability.Available) {
@@ -320,6 +323,15 @@ export class scePower {
             flags |= battery.percent & PowerFlagsSet.BatteryPower;
         }
         return flags;
+    }
+
+    private get controllerHold() {
+        return Boolean(this.context.controller.data.buttons & PspCtrlButtons.hold);
+    }
+
+    holdSwitchChanged(held: boolean) {
+        this.holdForCallback = held;
+        if (this.phase !== 'sleeping') this.notifyPowerChange();
     }
 
     batteryChanged(acChanged: boolean, wasPresent: boolean) {
@@ -401,6 +413,8 @@ export class scePower {
         this.switchRelease?.();
         this.switchRelease = undefined;
         if (this.context.powerSwitchPressed) this.notifySwitch(false);
+        // The firmware retains the sampled Hold flag on resume through SDK 6.00.
+        this.holdForCallback = this.context.compiledSdkVersion <= 0x06000000 && this.controllerHold;
         this.powerFlags = PowerFlagsSet.Resuming;
         const locks = this.powerLocks ??= {user: 0, kernel: 0};
         this.lockWaiters?.cleanup();

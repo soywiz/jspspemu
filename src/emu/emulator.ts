@@ -736,7 +736,12 @@ export class Emulator {
         // microsecond timebase even when the browser samples input on host time.
         this.rtc = new PspRtc(this.threadManager.clock)
         const controllerClock = this.canvas ? undefined : this.threadManager.clock;
-        this.controller = new PspController(controllerClock)
+        this.controller = new PspController(controllerClock, held => {
+            const {moduleManager} = context;
+            if (moduleManager.initializedModules.includes('scePower')) {
+                moduleManager.getByName('scePower').getInstance(scePower)!.holdSwitchChanged(held);
+            }
+        });
         this.controller.addContributors(...contributors)
         this.controller.register()
         this.display = new PspDisplay(this.memory, this.interruptManager, this.canvas, this.webgpu_canvas, this.threadManager.clock)

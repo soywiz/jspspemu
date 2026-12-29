@@ -1,5 +1,6 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {PspControllerContributor, PspCtrlButtons} from '../../src/core/controller';
 import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {PspThreadAttributes} from '../../src/hle/manager/thread';
@@ -9,6 +10,93 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP power callback delivery', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports sampled Hold switch changes to game callbacks on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, controller} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                const input = new class extends PspControllerContributor {}();
+                controller.addContributor(input);
+                const thread = threadManager.create('Power Hold callback', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const power = (nid: number, ...args: number[]) => fixture.call('scePower', nid, ...args);
+                const checkCallback = () => fixture.call('ThreadManForUser', 0x349D6D6C);
+                const code = 0x08830000, record = code + 32, name = record + 32;
+                new MipsAssembler().assembleToMemory(memory, code, [
+                    'sw r4, 0(r6)', 'sw r5, 4(r6)', 'jr r31', 'addu r2, r0, r0',
+                ]);
+                memory.getPointerStream(name, 32)!.writeStringz('power Hold callback');
+                emulator.setBatteryInfo({charging: true, level: 0.6, lifetime: 3600});
+
+                const sample = (buttons: PspCtrlButtons) => {
+                    input.data.buttons = buttons;
+                    controller.frame(clock.microseconds);
+                    while (clock.runDue()) { }
+                };
+                const expectCallback = (count: number, flags: number) => {
+                    assert.equal(checkCallback(), 1);
+                    for (let step = 0; step < 4 && thread.inCallback; step++) CpuExecutor.executeAtPCAsync(thread.state);
+                    assert.ok(!thread.inCallback);
+                    assert.equal(memory.lwu(record), count);
+                    assert.equal(memory.lwu(record + 4), flags);
+                };
+                sample(PspCtrlButtons.hold);
+                const callback = fixture.call('ThreadManForUser', 0xE81CAF8F, name, code, record);
+                assert.equal(power(0x04B7766E, 0, callback), 0);
+                expectCallback(1, 0x400010bc);
+                sample(PspCtrlButtons.hold | PspCtrlButtons.cross);
+                assert.equal(checkCallback(), 0);
+                sample(PspCtrlButtons.cross);
+                expectCallback(1, 0x10bc);
+                sample(PspCtrlButtons.hold);
+                emulator.setBatteryInfo({charging: false, level: 0.5, lifetime: 3600});
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                expectCallback(2, 0x400000b2);
+                sample(PspCtrlButtons.none);
+                expectCallback(1, 0xb2);
+
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                expectCallback(2, 0x400000b2);
+                sample(PspCtrlButtons.none);
+                expectCallback(1, 0xb2);
+
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                for (const [sdk, holdOnResume] of [[0x06000000, 0x40000000], [0x06060010, 0]]) {
+                    assert.equal(fixture.call('SysMemUserForUser', 0x7591C7DB, sdk), 0);
+                    sample(PspCtrlButtons.hold);
+                    expectCallback(1, 0x400000b2);
+                    assert.equal(power(0xAC32C9CC), 0);
+                    advance(20_000);
+                    expectCallback(1, 0x400100b2);
+                    advance(20_000);
+                    assert.ok(emulator.isPowerSuspended);
+                    emulator.pressPowerSwitch();
+                    assert.ok(!emulator.isPowerSuspended);
+                    expectCallback(1, holdOnResume | 0x200b2);
+                    advance(30_000);
+                    expectCallback(1, holdOnResume | 0x400b2);
+                    sample(PspCtrlButtons.none);
+                    expectCallback(1, 0xb2);
+                }
+
+                assert.equal(power(0xDFA8BAF8, 0), 0);
+                sample(PspCtrlButtons.hold);
+                assert.equal(checkCallback(), 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`preserves pending one-off flags alongside the latest battery state on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
