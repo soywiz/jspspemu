@@ -1,3 +1,4 @@
+import {Integer64} from "../../global/int64";
 import {registerStateCallback} from "../../global/state_callback";
 
 interface Timer {
@@ -13,6 +14,8 @@ const MAX_IDLE_CATCH_UP_MS = 100;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
 const FRAME_PACING_MS = 100;
 const FRAME_LEAD_MS = 8;
+const CPU_COUNT_MODULUS = 0x100000000;
+const CPU_COMPARE_INTERVAL = CPU_COUNT_MODULUS / 2;
 
 export class KernelClock {
     // Host-only wakeups do not belong in a saved PSP timer queue.
@@ -33,6 +36,13 @@ export class KernelClock {
     // Keep deadlines in units of the default clock so changing CPU speed preserves elapsed time.
     private cycles = 0;
     private cpuCycleScale = 1;
+    private cpuCycleAnchor = 0;
+    private cpuCyclesAtAnchor = 0;
+    private cpuCountOffset = 0;
+    private cpuCompare = CPU_COMPARE_INTERVAL;
+    private cpuCompareDeadline = CPU_COMPARE_INTERVAL;
+    private cpuCountHigh = 0;
+    private cpuCountSample = 0;
     private timers: Timer[] = [];
     private nextDeadline = Infinity;
     private idleStart: number | undefined;
@@ -70,7 +80,78 @@ export class KernelClock {
     cyclesToMicroseconds(cycles: number) { return cycles * this.cpuCycleScale / CYCLES_PER_MICROSECOND; }
 
     setCpuFrequency(mhz: number) {
-        this.cpuCycleScale = CYCLES_PER_MICROSECOND / mhz;
+        const scale = CYCLES_PER_MICROSECOND / mhz;
+        if (scale === this.cpuCycleScale) return;
+        this.cpuCyclesAtAnchor = this.elapsedCpuCycles;
+        this.cpuCycleAnchor = this.cycles;
+        this.cpuCycleScale = scale;
+    }
+
+    private get elapsedCpuCycles() {
+        return (this.cpuCyclesAtAnchor ?? 0) + (this.cycles - (this.cpuCycleAnchor ?? 0)) / this.cpuCycleScale;
+    }
+
+    private get cpuCountTicks() {
+        const cycles = this.elapsedCpuCycles;
+        // COUNT advances at half the CPU clock. Account for rounding in the normalized scheduler clock.
+        return Math.floor(cycles / 2 + cycles * Number.EPSILON);
+    }
+
+    private countWord(ticks: number) { return (ticks + (this.cpuCountOffset ?? 0)) >>> 0; }
+
+    readCpuCount() { return this.countWord(this.cpuCountTicks); }
+
+    writeCpuCount(value: number) {
+        const ticks = this.cpuCountTicks;
+        this.sampleCpuCompare(ticks);
+        this.cpuCountOffset = (value >>> 0) - ticks;
+        this.scheduleCpuCompare(ticks, this.cpuCompare ?? CPU_COMPARE_INTERVAL);
+    }
+
+    readCpuCompare() {
+        this.sampleCpuCompare(this.cpuCountTicks);
+        return this.cpuCompare ?? CPU_COMPARE_INTERVAL;
+    }
+
+    writeCpuCompare(value: number) {
+        const ticks = this.cpuCountTicks;
+        this.sampleCpuCompare(ticks);
+        this.scheduleCpuCompare(ticks, value >>> 0);
+    }
+
+    private scheduleCpuCompare(ticks: number, compare: number) {
+        const distance = (compare - this.countWord(ticks)) >>> 0;
+        this.cpuCompareDeadline = ticks + (distance || CPU_COUNT_MODULUS);
+        this.cpuCompare = compare;
+    }
+
+    private sampleCpuCompare(ticks: number) {
+        const deadline = this.cpuCompareDeadline ?? CPU_COMPARE_INTERVAL;
+        if (ticks < deadline) return;
+        // InterruptMan alternates the compare value by half a wrap and increments the high word on compare zero.
+        const firstCompare = this.cpuCompare ?? CPU_COMPARE_INTERVAL;
+        const matches = Math.floor((ticks - deadline) / CPU_COMPARE_INTERVAL) + 1;
+        if (firstCompare === 0 || firstCompare === CPU_COMPARE_INTERVAL) {
+            this.cpuCountHigh = ((this.cpuCountHigh ?? 0) + Math.floor((matches + Number(firstCompare === 0)) / 2)) >>> 0;
+        }
+        this.cpuCountSample = (firstCompare + ((matches - 1) & 1) * CPU_COMPARE_INTERVAL) >>> 0;
+        this.cpuCompare = (this.cpuCountSample + CPU_COMPARE_INTERVAL) >>> 0;
+        this.cpuCompareDeadline = deadline + matches * CPU_COMPARE_INTERVAL;
+    }
+
+    readCpuCountWide() {
+        const ticks = this.cpuCountTicks;
+        this.sampleCpuCompare(ticks);
+        const low = this.countWord(ticks);
+        let high = this.cpuCountHigh ?? 0;
+        if (low >= (this.cpuCountSample ?? 0)) this.cpuCountSample = low;
+        else high++;
+        return Integer64.fromBits(low, high);
+    }
+
+    readSampledCpuCount() {
+        this.sampleCpuCompare(this.cpuCountTicks);
+        return this.cpuCountSample ?? 0;
     }
 
     advance(cycles: number) {

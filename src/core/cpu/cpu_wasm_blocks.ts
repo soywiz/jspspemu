@@ -2114,8 +2114,9 @@ class BlockEmitter {
             case 'mtc1': return this.write(fs + 32, this.read(rt));
             case 'cfc1': return rt ? transfer(Transfer.ReadScalarControl, rt, constant(rd)) : [];
             case 'ctc1': return rd === 31 ? transfer(Transfer.WriteScalarControl, rd, this.read(rt)) : [];
-            case 'mfc0': return rt ? transfer(Transfer.ReadCop0, rt, constant(rd)) : [];
-            case 'mtc0': return transfer(Transfer.WriteCop0, rd, this.read(rt));
+            // Count and Compare observe the time at their own instruction, before the block's deferred transfers.
+            case 'mfc0': return di.accessesCpuCounter ? undefined : rt ? transfer(Transfer.ReadCop0, rt, constant(rd)) : [];
+            case 'mtc0': return di.accessesCpuCounter ? undefined : transfer(Transfer.WriteCop0, rd, this.read(rt));
             case 'cfc0': return rt ? transfer(Transfer.ReadCop0Control, rt, constant(rd)) : [];
             case 'ctc0': return transfer(Transfer.WriteCop0Control, rd, this.read(rt));
             case 'mfic': return rt ? transfer(Transfer.ReadInterruptControl, rt, constant(0)) : [];

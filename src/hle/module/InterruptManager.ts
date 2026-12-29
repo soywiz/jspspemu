@@ -1,7 +1,7 @@
 import {EmulatorContext} from "../../emu/context";
 import {InterruptHandler, PspInterrupts, USER_INTERRUPT_STACK_SIZE} from "../../core/interrupt";
 import {CpuState} from "../../core/cpu/cpu_core";
-import {CPUSTATE, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
+import {CPUSTATE, I32, I64, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import type {Stream} from "../../global/stream";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
@@ -134,6 +134,16 @@ export class InterruptManagerForKernel {
     @VOID sceKernelCpuEnableIntr(@CPUSTATE state: CpuState) {
         this.cpuInterrupts.sceKernelCpuResumeIntr(1, state);
     }
+
+    @nativeFunction(0x30C08374, 150)
+    @U32 sceKernelGetCpuClockCounter() { return this.context.threadManager.clock.readCpuCount(); }
+
+    @nativeFunction(0x35634A64, 150)
+    @nativeFunction(0xF9E06DF1, 660)
+    @I64 sceKernelGetCpuClockCounterWide() { return this.context.threadManager.clock.readCpuCountWide(); }
+
+    @nativeFunction(0xE6FB16E3, 660)
+    @U32 _sceKernelGetCpuClockCounterLow() { return this.context.threadManager.clock.readSampledCpuCount(); }
 
     @nativeFunction(0x58DD8978, 150)
     @I32 sceKernelRegisterIntrHandler(@THREAD thread: Thread, @U32 interrupt: PspInterrupts,

@@ -23,6 +23,8 @@ InterruptManagerForKernel	0x15B6446B	Different firmware library	The operation re
 InterruptManagerForKernel	0x1839852A	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x1FC64E09	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x293B45B8	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0x30C08374	Partial local behavior	Reads the main CPU's emulated COP0 Count and shares writes across guest threads. Instruction and import tests cover advancement and frequency changes. The physical PSP count rate and halted-core behavior remain unverified.
+InterruptManagerForKernel	0x35634A64	Verified alias	The older import shares the 6.60 CPU counter's two-word return and rollover logic. The 6.60 implementation's timing limits apply.
 InterruptManagerForKernel	0x37431849	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x47A0B729	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0x4AC57943	Different firmware library	The firmware export resolves in LoadExecForUser. PPSSPP also lists this NID under InterruptManagerForKernel. See https://pspdev.github.io/psplibdoc/modules/loadexec.prx_LoadExecForUser.html.
@@ -35,6 +37,8 @@ InterruptManagerForKernel	0xC1734599	Different firmware library	The operation re
 InterruptManagerForKernel	0xCD36EB65	Verified local behavior	Returns the registered stack top or the guest stack pointer inside a user interrupt handler. A guest callback queries both paths through the 6.60 import.
 InterruptManagerForKernel	0xD13BDE95	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 InterruptManagerForKernel	0xDC692EE3	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
+InterruptManagerForKernel	0xE6FB16E3	Partial local behavior	Returns InterruptMan's cached low word after a wide read or an emulated Compare crossing. The Compare callback's precise interrupt delivery and hardware sampling latency remain unmodeled.
+InterruptManagerForKernel	0xF9E06DF1	Partial local behavior	Returns the emulated Count and the wrap count in v0 and v1. Guest tests observe the high word across rollover and the cached low word. Compare crossings service the firmware bookkeeping when observed, with physical interrupt scheduling unmodeled.
 InterruptManagerForKernel	0xFA835CDE	Different firmware library	The operation resolves in Kernel_Library. See https://pspdev.github.io/psplibdoc/modules/usersystemlib.prx_Kernel_Library.html.
 IoFileMgrForUser	0x13370001	Emulator internal helper	PPSSPP installs __IoAsyncFinish as a synthetic callback sentinel.
 LoadCoreForKernel	0x1915737F	Firmware no-op	The registered 6.60 export returns zero without modifying library state, matching Jpcsp and uOFW.

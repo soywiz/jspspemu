@@ -1,4 +1,5 @@
 import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {PspInterrupts} from '../../src/core/interrupt';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
@@ -7,6 +8,92 @@ import {syscallFixture} from './syscallFixture';
 
 describe('Kernel interrupt imports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reads the shared CPU cycle counter and tracks its rollover on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = 'InterruptManagerForKernel', clock = threadManager.clock;
+                const thread = threadManager.create('CPU counter', 0, 0x20);
+                const other = threadManager.create('Other CPU counter reader', 0, 0x20);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const second = syscallFixture(backend === 'interpreter', context, other.state);
+                const raw = 0x30C08374, wide = 0xF9E06DF1, cached = 0xE6FB16E3;
+                const entry = 0x08830000, setCountEntry = entry + 0x40;
+                const readCompareEntry = entry + 0x50;
+                const install = (address: number, words: number[]) => {
+                    words.forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                const run = (address: number) => {
+                    state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                    state.setPC(address);
+                    CpuExecutor.executeAtPC(state);
+                };
+                install(setCountEntry, [0x40844800, 0x03e00008, 0]); // mtc0 a0, COUNT; jr ra; nop
+                install(readCompareEntry, [0x40025800, 0x03e00008, 0]); // mfc0 v0, COMPARE; jr ra; nop
+                const setCount = (value: number) => { state.setGPR(4, value); run(setCountEntry); };
+                const readCompare = () => { run(readCompareEntry); return state.V0 >>> 0; };
+                install(entry, [
+                    0x40084800, 0, 0, 0,       // mfc0 t0, COUNT; nop; nop; nop
+                    0x40094800,                // Four cycles after the first read.
+                    0x10000003, 0x400a4800,   // Taken branch with mfc0 t2, COUNT in the slot.
+                    0, 0,
+                    0x03e00008, 0,
+                ]);
+                assert.equal(call(kernel, cached), 0);
+                assert.equal(readCompare(), 0x80000000);
+                const interval = () => {
+                    run(entry);
+                    assert.equal(state.getGPR(9) - state.getGPR(8), 2);
+                    assert.equal(state.getGPR(10) - state.getGPR(9), 1);
+                };
+                interval();
+                if (backend === 'wasm') { await state.icache.blocks!.flush(); interval(); }
+                const first = call(kernel, raw);
+                const next = second.call(kernel, raw);
+                assert.ok(next >= first && next - first < 16);
+
+                const measure = (ticks: number) => {
+                    const start = call(kernel, raw);
+                    clock.advanceMicroseconds(2000);
+                    const elapsed = call(kernel, raw) - start;
+                    assert.ok(elapsed >= ticks && elapsed < ticks + 8);
+                };
+                measure(222000);
+                assert.equal(call('scePower', 0x843FBF43, 111), 0);
+                call('scePower', 0xB1A52C83);
+                const actualFrequency = state.fpr[0];
+                assert.ok(actualFrequency > 110 && actualFrequency <= 111);
+                measure(Math.floor(actualFrequency * 1000));
+
+                setCount(0x7ffffff8);
+                clock.advance(32);
+                assert.equal(call(kernel, cached), 0x80000000);
+                assert.equal(readCompare(), 0);
+                const sampleBeforeWrap = call(kernel, 0x35634A64);
+                assert.ok(sampleBeforeWrap > 0x80000000);
+                assert.equal(state.V1, 0);
+                assert.equal(call(kernel, cached), sampleBeforeWrap);
+
+                setCount(0xfffffff8);
+                clock.advance(32);
+                assert.equal(call(kernel, cached), 0);
+                assert.equal(readCompare(), 0x80000000);
+                const sampleAfterWrap = call(kernel, wide);
+                assert.ok(sampleAfterWrap < 32);
+                assert.equal(state.V1, 1);
+                clock.advance(64);
+                assert.equal(call(kernel, cached), sampleAfterWrap);
+                assert.ok(call(kernel, raw) > sampleAfterWrap);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`reports the registered interrupt handler record on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

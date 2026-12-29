@@ -65,12 +65,20 @@ export class Instruction {
     get jump_address() { return this.u_imm26 * 4; }
 }
 
+export const enum Cop0ClockRegister { Count = 9, Compare = 11 }
+
 export class DecodedInstruction {
     constructor(public instruction: Instruction, public type: InstructionType) {
     }
 
     get PC() {
         return this.instruction.PC;
+    }
+
+    get accessesCpuCounter() {
+        const register = this.instruction.rd;
+        return (register === Cop0ClockRegister.Count || register === Cop0ClockRegister.Compare) &&
+            (this.type.name === 'mfc0' || this.type.name === 'mtc0');
     }
 
     get isUnconditional() {

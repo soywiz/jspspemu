@@ -17,7 +17,7 @@ import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions, reservedInstruction} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
-import {DecodedInstruction, Instruction} from "./cpu_instruction";
+import {Cop0ClockRegister, DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
     vfpuHalfToFloatBits, vfpuIdentityMask, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
     VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation, isVfpuPrefixInstruction} from "./cpu_vfpu";
@@ -796,8 +796,16 @@ export class CpuState extends Instruction {
         this.setGPR(register, Number(linked));
     }
 
-    readCop0(register: number) { return this.cop0[register]; }
-    writeCop0(register: number, value: number) { this.cop0[register] = value; }
+    readCop0(register: number) {
+        if (register === Cop0ClockRegister.Count) return (this.kernelClock?.readCpuCount() ?? this.cop0[register]) | 0;
+        if (register === Cop0ClockRegister.Compare) return (this.kernelClock?.readCpuCompare() ?? this.cop0[register]) | 0;
+        return this.cop0[register];
+    }
+    writeCop0(register: number, value: number) {
+        if (register === Cop0ClockRegister.Count) this.kernelClock?.writeCpuCount(value);
+        if (register === Cop0ClockRegister.Compare) this.kernelClock?.writeCpuCompare(value);
+        this.cop0[register] = value;
+    }
     readCop0Control(register: number) { return this.cop0Control?.[register] ?? 0; }
     writeCop0Control(register: number, value: number) {
         (this.cop0Control ??= new Uint32Array(32))[register] = value;
@@ -3517,11 +3525,13 @@ export class FunctionGenerator {
                 func.add(createCycles(PC, 1));
                 func.add(ins);
             } else if (!type.hasDelayedBranch) {
+				if (di.accessesCpuCounter && !labels[PC]) func.add(createCycles(PC));
 				if (type.name !== 'syscall') cycles++;
 				func.add(ins);
 			} else {
                 const di2 = instructions[(PC - info.start) / 4 + 1];
-                func.add(createCycles(PC, di2.type.hasDelayedBranch ? 0 : 2));
+                const timedSlot = di2.accessesCpuCounter;
+                func.add(createCycles(PC, di2.type.hasDelayedBranch ? 0 : timedSlot ? 1 : 2));
                 if (di2.type.hasDelayedBranch) {
                     func.add(ast.raw(`state.interpretBranchPair(${PC}); return;`));
                     this.instructionAst.forgetPrefixes();
@@ -3532,7 +3542,8 @@ export class FunctionGenerator {
                     ? new PspInstructionStm(di2, ast.raw(`return state.${CpuStateFields.break}(${di2.PC}, true);`))
                     : this.generatePspInstruction(di2);
                 let isLikely = di.type.isLikely;
-                const delayedCode = ast.stm(di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction);
+                const delay = di.type.isLikely ? ast._if(ast.branchflag(), delayedSlotInstruction) : delayedSlotInstruction;
+                const delayedCode = timedSlot ? ast.stms([delay, ast.raw('clock?.advance(1);')]) : ast.stm(delay);
 
                 const targetAddress = di.targetAddress & Memory.MASK;
                 const nextAddress = (PC + 8) & Memory.MASK;
