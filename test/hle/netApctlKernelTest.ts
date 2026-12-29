@@ -25,7 +25,7 @@ describe('PSP access point control driver imports', () => {
                 const library2 = (nid: number, ...args: number[]) => call('sceNetApctl_lib2', nid, ...args);
                 const code = 0x08830000, out = code + 0x100, size = out + 16, results = size + 8, descriptor = results + 16;
                 for (const nid of [0x0C7FFA5C, 0x4C19731F, 0x7CFAB990, 0x96BEB231, 0xB3CF6849, 0xE11BAFAB]) {
-                    assert.equal(modules.getByName('sceNetApctl').getByNid(nid), undefined);
+                    assert.ok(modules.getByName('sceNetApctl').getByNid(nid)?.unimplemented);
                 }
                 for (const callback of [code, code + 8]) memory.sw(callback, 0x03e00008);
                 // sw a2,0(t0); lw t1,4(t0); addiu t1,t1,1; sw t1,4(t0); jr ra; nop

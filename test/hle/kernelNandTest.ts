@@ -24,7 +24,7 @@ describe('PSP motherboard models', () => {
                 assert.equal(call('sceNand_driver', 0xCE9843E6), 512);
                 assert.equal(call('sceNand_driver', 0xB07C41D4), 32);
                 assert.equal(call('sceNand_driver', 0xC1376222), totalBlocks);
-                assert.equal(modules.findByName('sceNand')?.getByNid(0xC1376222), undefined);
+                assert.ok(modules.findByName('sceNand')?.getByNid(0xC1376222)?.unimplemented);
             }
         });
 
@@ -47,7 +47,7 @@ describe('PSP motherboard models', () => {
                 assert.equal(memory.lwu(destination + 8), 0xAABBCCDD);
                 assert.equal(call('sceSyscon_driver', 0x7EC5A957, 0), SceKernelErrors.ERROR_INVALID_POINTER);
                 assert.equal(call('sceSyscon_driver', 0xE7E87741, destination + 1), SceKernelErrors.ERROR_INVALID_POINTER);
-                assert.equal(modules.findByName('sceSyscon')?.getByNid(0x7EC5A957), undefined);
+                assert.ok(modules.findByName('sceSyscon')?.getByNid(0x7EC5A957)?.unimplemented);
             }
         });
 
@@ -464,7 +464,7 @@ describe('PSP motherboard models', () => {
                 assert.equal(call('sceOpenPSID', 0xC69BEBCE, identity), 0);
                 assert.equal(call('sceOpenPSID_driver', 0x19D579F0, driverIdentity, 0), 0);
                 assert.equal(memory.getPointerU8Array(driverIdentity, 16).join(), memory.getPointerU8Array(identity, 16).join());
-                assert.equal(modules.getByName('sceOpenPSID').getByNid(0x19D579F0), undefined);
+                assert.ok(modules.getByName('sceOpenPSID').getByNid(0x19D579F0)?.unimplemented);
                 assert.ok(modules.getByName('sceOpenPSID_driver').getByNid(0xC69BEBCE) === modules.getByName('sceOpenPSID').getByNid(0xC69BEBCE));
             }
         });
@@ -505,7 +505,7 @@ describe('PSP motherboard models', () => {
                 assert.equal(memory.lwu(output + 68), 5);
                 assert.equal(memory.lwu(output + 72), 0x1c8);
                 assert.equal(memory.lwu(output + 344), 0x1cc);
-                assert.equal(modules.findByName('sceIdStorage')?.getByNid(0x6FE062D1), undefined);
+                assert.ok(modules.findByName('sceIdStorage')?.getByNid(0x6FE062D1)?.unimplemented);
             }
         });
     }

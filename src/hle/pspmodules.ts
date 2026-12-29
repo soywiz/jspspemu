@@ -103,6 +103,7 @@ import * as ThreadManForUser_vpl from './module/threadman/ThreadManForUser_vpl';
 import * as ThreadManForUser_fpl from './module/threadman/ThreadManForUser_fpl';
 import * as ThreadManForUser_mutex from './module/threadman/ThreadManForUser_mutex';
 import {SyscallManager} from "../core/cpu/cpu_core";
+import {unimplementedHle} from "./unimplemented_hle";
 import {ModuleManager} from "./manager/module";
 
 function _registerModules(manager: ModuleManager) {
@@ -321,6 +322,7 @@ function registerSyscalls(syscallManager: SyscallManager, moduleManager: ModuleM
 }
 
 export function registerModulesAndSyscalls(syscallManager: SyscallManager, moduleManager: ModuleManager) {
+	moduleManager.registerUnimplemented(unimplementedHle);
 	registerModules(moduleManager);
 	registerSyscalls(syscallManager, moduleManager);
 }

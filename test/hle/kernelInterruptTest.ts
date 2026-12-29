@@ -848,8 +848,8 @@ describe('Kernel interrupt imports', () => {
             assert.equal(call(kernel, 0x8B61808B, 0), 0xFFFFFFFF);
             assert.equal(call(kernel, 0xA0F88036), CpuSpecialAddresses.EXIT_INTERRUPT);
             const user = modules.getByName('InterruptManager');
-            assert.ok(!user.getByNid(0xFFA8B183));
-            assert.ok(!user.getByNid(0x8B61808B));
+            assert.ok(user.getByNid(0xFFA8B183)?.unimplemented);
+            assert.ok(user.getByNid(0x8B61808B)?.unimplemented);
             assert.ok(!user.getByNid(0xAF799F96));
             assert.ok(!user.getByNid(0xCD36EB65));
             assert.ok(!modules.getByName(kernel).getByNid(0xE526B767));

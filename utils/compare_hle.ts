@@ -19,7 +19,10 @@ function inventory(ppsspp: string, jpcsp: string, ledger: string | undefined, pe
     emulator.start();
     try {
         const modules = emulator.context.moduleManager;
-        const lookup = (library: string, nid: number) => modules.findByName(library)?.getByNid(nid)?.name;
+        const lookup = (library: string, nid: number) => {
+            const fn = modules.findByName(library)?.getByNid(nid);
+            return fn?.unimplemented ? {unimplemented: fn.name} : fn?.name;
+        };
         const rows = compareHle(tables, annotations, lookup);
         if (ledger === undefined) return {rows};
         return {rows, reviewed: pending ? pendingHle(rows, ledger, lookup) : applyHleReviews(rows, ledger)};
@@ -38,10 +41,12 @@ const pending = flags.includes('--pending');
 const ledger = pending || flags.includes('--review') ? readFileSync('docs/hle-reference-reviews.tsv', 'utf8') : undefined;
 const {rows: compared, reviewed} = inventory(ppsspp, jpcsp, ledger, pending);
 const includesRow = (row: typeof compared[number]) => (pending || flags.includes('--all') || row.candidate) &&
-    (!flags.includes('--missing') || !row.local) && (!library || row.library === library);
+    (!flags.includes('--missing') || (!row.local && !row.unimplemented)) && (!library || row.library === library);
 const rows = compared.filter(includesRow);
 const hexNid = (nid: number) => '0x' + nid.toString(16).padStart(8, '0').toUpperCase();
 const label = (ref: typeof rows[number]['ppsspp']) => ref ? (ref.candidate ? '+' : '-') + ref.name : '';
+const localLabel = (row: typeof rows[number]) => row.local ??
+    (row.unimplemented ? `[unimplemented] ${row.unimplemented}` : 'missing');
 
 if (reviewed) {
     const filtered = reviewed.filter(includesRow);
@@ -49,7 +54,7 @@ if (reviewed) {
     else {
         console.log('Library\tNID\tPPSSPP\tJpcsp\tJSPspEmu\tStatus\tEvidence');
         for (const row of filtered) {
-            console.log([row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), row.local || 'missing',
+            console.log([row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), localLabel(row),
                 row.review.status, row.review.evidence].join('\t'));
         }
     }
@@ -60,15 +65,16 @@ if (reviewed) {
     if (library) {
         console.log('NID\tPPSSPP\tJpcsp\tJSPspEmu');
         for (const row of rows) {
-            console.log([hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), row.local || 'missing'].join('\t'));
+            console.log([hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), localLabel(row)].join('\t'));
         }
     } else {
-        console.log('Library\tPairs\tPPSSPP+\tJpcsp+\tResolved\tMissing');
+        console.log('Library\tPairs\tPPSSPP+\tJpcsp+\tResolved\tUnimplemented\tMissing');
     }
     const summary = (name: string, group: typeof rows) => {
         const resolved = group.filter(row => row.local).length;
+        const unimplemented = group.filter(row => row.unimplemented).length;
         console.log([name, group.length, group.filter(row => row.ppsspp?.candidate).length,
-            group.filter(row => row.jpcsp?.candidate).length, resolved, group.length - resolved].join('\t'));
+            group.filter(row => row.jpcsp?.candidate).length, resolved, unimplemented, group.length - resolved - unimplemented].join('\t'));
     };
     if (!library) for (const name of new Set(rows.map(row => row.library))) summary(name, rows.filter(row => row.library === name));
     summary('Total', rows);

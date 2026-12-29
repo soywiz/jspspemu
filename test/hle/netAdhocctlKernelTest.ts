@@ -210,7 +210,7 @@ describe('PSP ad hoc control driver imports', () => {
                 assert.equal(user(0xE26F226E, 0x1800, 0x20, product), 0);
                 assert.equal(user(0x20B317A0, code, userEvents), 0);
                 assert.equal(kernel(0xF8BABD85, code, kernelEvents), 1);
-                assert.equal(modules.getByName('sceNetAdhocctl').getByNid(0xF8BABD85), undefined);
+                assert.ok(modules.getByName('sceNetAdhocctl').getByNid(0xF8BABD85)?.unimplemented);
                 assert.equal(kernel(0xF6057CC4, group), 0);
                 assert.equal(kernel(0x1A2B6D03, group), SceKernelErrors.ERROR_NET_ADHOCCTL_BUSY);
                 advance(5000);

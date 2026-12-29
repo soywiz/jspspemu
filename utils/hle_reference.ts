@@ -7,7 +7,7 @@ interface Reference {
     candidate: boolean;
 }
 
-type HleLookup = (library: string, nid: number) => string | undefined;
+type HleLookup = (library: string, nid: number) => string | {unimplemented: string} | undefined;
 
 function byLibraryAndNid(a: Pick<Reference, 'library' | 'nid'>, b: Pick<Reference, 'library' | 'nid'>) {
     return a.library.localeCompare(b.library, 'en') || a.nid - b.nid;
@@ -90,7 +90,10 @@ export function compareHle(ppsspp: Reference[], jpcsp: Reference[], lookup: HleL
         const ppsspp = cpp.get(id) ?? null, jpcsp = java.get(id) ?? null;
         const {library, nid} = ppsspp ?? jpcsp!;
         const candidate = !!(ppsspp?.candidate || jpcsp?.candidate);
-        return {library, nid, ppsspp, jpcsp, candidate, local: lookup(library, nid) ?? null};
+        const registered = lookup(library, nid);
+        const local = typeof registered === 'string' ? registered : null;
+        const unimplemented = typeof registered === 'object' ? registered.unimplemented : null;
+        return {library, nid, ppsspp, jpcsp, candidate, local, unimplemented};
     }).sort(byLibraryAndNid);
 }
 
@@ -114,7 +117,8 @@ function readHleReviews(ledger: string) {
 
 function applyReviews(rows: ReturnType<typeof compareHle>, reviews: ReturnType<typeof readHleReviews>) {
     return rows.map(row => ({...row, review: reviews.get(`${row.library}/${row.nid}`)?.review ?? {
-        status: row.local ? 'Registration only' : row.candidate ? 'Candidate awaiting review' : 'Reference declares unimplemented',
+        status: row.unimplemented ? 'Unimplemented registration' :
+            row.local ? 'Registration only' : row.candidate ? 'Candidate awaiting review' : 'Reference declares unimplemented',
         evidence: '',
     }}));
 }
@@ -126,12 +130,14 @@ export function applyHleReviews(rows: ReturnType<typeof compareHle>, ledger: str
 export function pendingHle(rows: ReturnType<typeof compareHle>, ledger: string, lookup: HleLookup) {
     const reviews = readHleReviews(ledger);
     const pendingLocal = (review: HleReview) => review.status === 'Local placeholder' || review.status === 'Partial local behavior';
-    const pending = applyReviews(rows, reviews).filter(row => row.local ? pendingLocal(row.review) : row.candidate);
+    const pending = applyReviews(rows, reviews).filter(row => row.unimplemented || (row.local ? pendingLocal(row.review) : row.candidate));
     const compared = new Set(rows.map(({library, nid}) => `${library}/${nid}`));
     for (const [key, {library, nid, review}] of reviews) {
         if (compared.has(key) || !pendingLocal(review)) continue;
-        const local = lookup(library, nid);
-        if (local) pending.push({library, nid, review, local, ppsspp: null, jpcsp: null, candidate: false});
+        const registered = lookup(library, nid);
+        if (registered) pending.push({library, nid, review, local: typeof registered === 'string' ? registered : null,
+            unimplemented: typeof registered === 'object' ? registered.unimplemented : null,
+            ppsspp: null, jpcsp: null, candidate: false});
     }
     return pending.sort(byLibraryAndNid);
 }

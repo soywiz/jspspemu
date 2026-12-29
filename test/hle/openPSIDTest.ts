@@ -28,7 +28,7 @@ describe('sceOpenPSID', () => {
             assert.equal(hex(), 'f10ccfde60c17db26e7d85d35665c7661dbbeb2c');
             assert.equal(digest(0, 0, output), 0);
             assert.equal(hex(), 'da39a3ee5e6b4b0d3255bfef95601890afd80709');
-            assert.equal(modules.getByName('sceOpenPSID').getByNid(0x40CB752A), undefined);
+            assert.ok(modules.getByName('sceOpenPSID').getByNid(0x40CB752A)?.unimplemented);
         });
     }
 

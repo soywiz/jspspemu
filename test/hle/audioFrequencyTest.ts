@@ -51,7 +51,7 @@ describe('PSP PCM mixer volume offset', () => {
                 assert.equal(play(0xE2D56B2D, 0, 0x8000, 0x4000, buffer).right, 0.5);
                 assert.equal(offset(legacy, 1), 0);
                 expectStereo(8000, -3001);
-                assert.ok(!fixture.modules.getByName('sceAudio').getByNid(legacy));
+                assert.ok(fixture.modules.getByName('sceAudio').getByNid(legacy)?.unimplemented);
                 assert.ok(!fixture.modules.getByName('sceAudio').getByNid(modern));
 
                 context.symbolLookup = {getSymbolAt: () => null};

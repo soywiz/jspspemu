@@ -68,7 +68,8 @@ describe('HLE reference import tables', () => {
         ].join('\n'));
         const lookup = (library: string, nid: number) => {
             if (library === 'driver') return nid === 0x14 || nid === 0x17 ? 'driverHandler' : undefined;
-            return nid === 0x13 || nid === 0x15 ? undefined : 'handler';
+            if (nid === 0x15) return {unimplemented: 'knownStub'};
+            return nid === 0x13 ? undefined : 'handler';
         };
         const rows = compareHle([], source, lookup);
         const reviewed = pendingHle(rows, [
@@ -79,11 +80,14 @@ describe('HLE reference import tables', () => {
             'driver\t0x00000016\tPartial local behavior\tThis review is stale and the export is absent.',
             'driver\t0x00000017\tVerified local behavior\tThe driver export has working behavior.',
         ].join('\n'), lookup);
-        assert.equal(reviewed.map(row => `${row.library}/${row.nid}`).join(','), 'driver/20,user/18,user/19,user/20');
+        assert.equal(reviewed.map(row => `${row.library}/${row.nid}`).join(','), 'driver/20,user/18,user/19,user/20,user/21');
         assert.equal(reviewed[0].local, 'driverHandler');
         assert.equal(reviewed[0].jpcsp, null);
         assert.equal(reviewed[0].ppsspp, null);
         assert.equal(reviewed[1].local, 'handler');
         assert.equal(reviewed[2].local, null);
+        assert.equal(reviewed[4].local, null);
+        assert.equal(reviewed[4].unimplemented, 'knownStub');
+        assert.equal(reviewed[4].review.status, 'Unimplemented registration');
     });
 });

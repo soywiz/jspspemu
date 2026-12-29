@@ -22,18 +22,12 @@ import {MipsAssembler} from "../core/cpu/cpu_assembler";
 import {ElfDwarfLoader, ElfSymbol} from "../format/elf_dwarf";
 import {MemoryManager, MemoryPartition, OutOfMemoryError} from "./manager/memory";
 import {ModuleManager} from "./manager/module";
-import {CpuState, IEmulatorContext, NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
+import {CpuState, NativeFunction, SyscallManager} from "../core/cpu/cpu_core";
 import {Instruction} from "../core/cpu/cpu_instruction";
 import {ModuleKnownFunctionNamesDatabase} from "./pspmodules_database";
 import {ISymbol, ISymbolLookup} from "../emu/context";
-import {SceKernelErrors} from "./SceKernelErrors";
-import {registerStateCallback, registerStateTypes} from "../global/state_callback";
-
-const unlinkedNative = registerStateCallback('elf.unlinkedNative', (_parameters: undefined) => SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-const unlinkedSyscall = registerStateCallback('elf.unlinkedSyscall', (_parameters: undefined, context: IEmulatorContext, state: CpuState, native?: NativeFunction) => {
-    state.V0 = SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED;
-    if (native) context.reportUnlinkedImport?.(native.name);
-});
+import {registerStateTypes} from "../global/state_callback";
+import {createUnlinkedImport} from "./unlinked_import";
 
 const console = logger.named('elf.psp');
 
@@ -777,23 +771,16 @@ export class PspElfLoader implements ISymbolLookup {
         for (let index = 0; index < moduleImport.functionCount; index++) {
             const nid = nidsStream.readUInt32();
             let native = library?.getByNid(nid);
-            const needsGuestLink = !native || native.preferGuestExport;
             if (!native) {
-                const nidHex = sprintf('0x%08X', nid);
-                const name = ModuleKnownFunctionNamesDatabase?.[libraryName]?.[nidHex];
-                native = new NativeFunction();
-                native.name = name ? `${libraryName}:${name}:${nidHex}` : `${libraryName}:${nidHex}`;
-                native.nid = nid;
-                native.firmwareVersion = 150;
-                native.nativeCall = unlinkedNative(undefined);
-                native.call = unlinkedSyscall(undefined);
-                unresolved.push(native.name);
+                const symbol = ModuleKnownFunctionNamesDatabase?.[libraryName]?.[sprintf('0x%08X', nid)];
+                native = createUnlinkedImport(libraryName, nid, symbol);
             }
+            if (native.unimplemented) unresolved.push(native.name);
             registeredNativeFunctions.push(native);
             const syscall = this.syscallManager.register(native);
             this.importSyscalls.push(syscall);
             const instruction = PspElfLoader.assembler.assemble(0, sprintf('syscall %d', syscall))[0].IDATA >>> 0;
-            if (needsGuestLink) {
+            if (native.unimplemented || native.preferGuestExport) {
                 this.guestFunctionImports.push({library: moduleImport.name, nid,
                     address: moduleImport.callAddress + index * 8, fallback: instruction, target: 0});
             }

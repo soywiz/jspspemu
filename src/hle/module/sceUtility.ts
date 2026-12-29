@@ -797,11 +797,11 @@ export class sceUtility {
         return 0;
     }
 
-    @nativeFunction(0x946963F3, 150) // sceUtilityGameSharingGetStatus
-    @nativeFunction(0xEFC6F80F, 150) // sceUtilityGameSharingShutdownStart
+    @nativeFunction(0x946963F3, 150, {unimplemented: true}) // sceUtilityGameSharingGetStatus
+    @nativeFunction(0xEFC6F80F, 150, {unimplemented: true}) // sceUtilityGameSharingShutdownStart
     @U32 getInactiveDialogStatus() { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
-    @nativeFunction(0x7853182D, 150) // sceUtilityGameSharingUpdate
+    @nativeFunction(0x7853182D, 150, {unimplemented: true}) // sceUtilityGameSharingUpdate
     @U32 updateInactiveDialog(@I32 _animationSpeed: number) { return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE; }
 
     @nativeFunction(0x50C4CD57, 150)

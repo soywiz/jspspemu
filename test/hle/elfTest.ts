@@ -11,6 +11,7 @@ import {MemoryAsyncStream, Stream} from "../../src/global/stream";
 import {CpuBreakException} from '../../src/global/utils';
 import {getMemoryInstance} from "../../src/core/memory";
 import {registerModulesAndSyscalls} from "../../src/hle/pspmodules";
+import {unimplementedHle} from "../../src/hle/unimplemented_hle";
 import {MemoryManager} from "../../src/hle/manager/memory";
 import {HleFile} from "../../src/hle/manager/file";
 import {CpuSpecialAddresses, SyscallManager} from "../../src/core/cpu/cpu_core";
@@ -259,8 +260,8 @@ describe('elf', () => {
                 memory.getPointerStream(path, 64)!.writeStringz('disc0:/child.prx');
                 const id = await loadDisc();
                 assert.equal(moduleManager.getGuestModule(id)?.moduleInfo.name, 'startoptionschild');
-                assert.equal(moduleManager.getByName(user).getByNid(load), undefined);
-                assert.equal(moduleManager.getByName(user).getByNid(query), undefined);
+                assert.ok(moduleManager.getByName(user).getByNid(load)?.unimplemented);
+                assert.ok(moduleManager.getByName(user).getByNid(query)?.unimplemented);
                 assert.equal(moduleManager.getByName(kernel).getInstance(ModuleMgrForUser), moduleManager.getByName(user).getInstance(ModuleMgrForUser));
 
                 memory.memset(low, 0xA5, 0x61);
@@ -992,25 +993,57 @@ describe('elf', () => {
         });
     }
 
-    it('relinks guest function stubs on load and unload, including after switching save states', async () => {
+    it('registers the unimplemented catalog by exact library and NID', () => {
         const emulator = new Emulator();
+        emulator.start();
+        try {
+            const manager = emulator.context.moduleManager;
+            for (const [library, entries] of unimplementedHle) {
+                const wrapper = manager.getByName(library);
+                for (const [nid, name] of entries) {
+                    const fn = wrapper.getByNid(nid);
+                    assert.ok(fn?.unimplemented, `${library}/${nid.toString(16)} ${name}`);
+                    assert.equal(fn.nid, nid);
+                    assert.equal(fn.nativeCall(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+                }
+            }
+            assert.ok(manager.getByName('sceLibFttt').getByName('sceFontCalcMemorySize')?.unimplemented);
+            assert.ok(!manager.getByName('sceFont').getByNid(0x2F67356A));
+            const utility = manager.getByName('sceUtility');
+            assert.ok(utility.getByNid(0x7853182D).unimplemented);
+            assert.ok(!utility.getByNid(0xC492F751).unimplemented);
+            assert.ok(!manager.getByName('sceCcc').getByNid(0x00D1378F).unimplemented);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    for (const [backend, library, nid, display] of [
+        ['javascript', 'guesttest', 0x51e3902d, 'guesttest\n0x51E3902D'],
+        ['javascript', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
+        ['interpreter', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
+        ['wasm', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
+    ] as const) it(`relinks ${library} imports after load, unload and save-state restore on ${backend}`, async () => {
+        const emulator = new Emulator();
+        emulator.cpuConfig.backend = backend;
         const messages: string[] = [];
         emulator.showSystemMessage = message => { messages.push(message); return undefined; };
         emulator.start();
         try {
             const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
             const thread = threadManager.create('Module link test', 0x08810000, 0x20);
-            const {call} = syscallFixture(false, emulator.context, thread.state);
+            const {call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
             const descriptor = (id: number) => call('LoadCoreForKernel', 0xCCE4A157, id);
-            const nid = 0x51e3902d;
             const load = (address: number, exports: boolean) => {
                 const image = guestImage(address);
+                image.sliceFrom(0x180).writeStringz(library);
                 if (exports) {
                     image.sliceFrom(0x124).writeUInt32(address + 0x40).writeUInt32(address + 0x40 + ElfPspModuleExport.struct.length);
                     ElfPspModuleExport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleExport(), {
                         nameOffset: address + 0x80, entrySize: 4, functionCount: 1, exports: address + 0xa0,
                     }));
                     image.sliceFrom(0x1a0).writeUInt32(nid).writeUInt32(address + 0xe0);
+                    image.sliceFrom(0x1e0).writeUInt32(0x03e00008).writeUInt32(0x2402002a);
                 } else {
                     image.sliceFrom(0x12c).writeUInt32(address + 0x40).writeUInt32(address + 0x40 + ElfPspModuleImport.struct.length);
                     ElfPspModuleImport.struct.write(image.sliceFrom(0x140), Object.assign(new ElfPspModuleImport(), {
@@ -1031,6 +1064,12 @@ describe('elf', () => {
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             const fallback = memory.readUInt32(stub + 4);
             assert.equal(fallback & 0x3f, 12);
+            const invoke = () => thread.state.preserveRegisters(() => {
+                thread.state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                thread.state.setPC(stub);
+                CpuExecutor.executeAtPC(thread.state);
+                return thread.state.V0 >>> 0;
+            });
             assert.equal(messages.length, 0);
             await emulator.saveState(1);
 
@@ -1041,6 +1080,7 @@ describe('elf', () => {
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0xe0);
             assert.equal(memory.readUInt32(stub + 4), 0);
+            assert.equal(invoke(), 42);
             await emulator.saveState(2);
 
             // Return to the unlinked state while the exporter is still live.
@@ -1049,11 +1089,10 @@ describe('elf', () => {
             assert.equal(descriptor(module), 0);
             assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub + 4), fallback);
-            thread.state.syscall(fallback >>> 6);
-            assert.equal(thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-            thread.state.syscall(fallback >>> 6);
+            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
             assert.equal(messages.length, 1);
-            assert.ok(messages[0].includes('guesttest\n0x51E3902D'));
+            assert.ok(messages[0].includes(display));
             assert.equal(load(exporter, true), module);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             moduleManager.unregisterGuestModule(module);
@@ -1068,7 +1107,7 @@ describe('elf', () => {
             assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             assert.equal(memory.readUInt32(stub + 4), fallback);
-            thread.state.syscall(fallback >>> 6);
+            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
             assert.equal(messages.length, 1);
             load(exporter + 0x1000, true);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0x10e0);

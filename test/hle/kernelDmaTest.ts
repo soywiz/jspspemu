@@ -61,7 +61,7 @@ describe('PSP kernel DMA', () => {
                 memory.sw(list + 24, list);
                 assert.equal(copy(0x282CA0D7), SceKernelErrors.ERROR_KERNEL_DMAC_INVALID_ARGUMENT);
                 assert.equal(meMemory.lwu(destination), 0x87654321);
-                assert.ok(!modules.findByName('sceDmacplus')?.getByNid(0x282CA0D7));
+                assert.ok(modules.findByName('sceDmacplus')?.getByNid(0x282CA0D7)?.unimplemented);
             } finally {
                 emulator.stop();
             }

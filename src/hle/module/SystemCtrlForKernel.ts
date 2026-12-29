@@ -255,7 +255,7 @@ export class SystemCtrlForKernel {
         if (target !== undefined) return target;
         if (library === null) return 0;
         const fn = moduleManager.findByName(library)?.getByNid(nid);
-        if (!fn) return 0;
+        if (!fn || fn.unimplemented) return 0;
 
         const key = `${library}/${nid}`;
         const existing = this.hleStubs.get(key);

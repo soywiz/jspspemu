@@ -188,8 +188,8 @@ describe('PSP network utility exports', () => {
             assert.equal(internal(0x9CE50172, 0), SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID);
 
             const user = modules.getByName('sceUtility');
-            assert.ok(!user.getByNid(0x67C2105B));
-            assert.ok(!user.getByNid(0x6D77B975));
+            assert.ok(user.getByNid(0x67C2105B)?.unimplemented);
+            assert.ok(user.getByNid(0x6D77B975)?.unimplemented);
             assert.ok(!user.getByNid(0xFC4516F3));
         });
 

@@ -1,5 +1,6 @@
 import {Emulator} from "../../src/emu/emulator";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
+import {sceLibFont} from "../../src/hle/module/sceLibFont";
 import {assert, describe, it} from "../@microtest";
 
 describe('Multimedia library aliases', () => {
@@ -80,9 +81,11 @@ describe('Multimedia library aliases', () => {
             const {memory, moduleManager, threadManager} = emu.context;
             const output = 0x08810000;
             const {state} = threadManager.create('fonts', output, 0x20);
+            const canonical = moduleManager.getByName('sceLibFont');
             for (const library of ['sceLibFttt', 'sceFont']) {
                 const module = moduleManager.getByName(library);
-                assert.ok(module === moduleManager.getByName('sceLibFont'));
+                assert.equal(module.getInstance(sceLibFont), canonical.getInstance(sceLibFont));
+                assert.equal(module.getByNid(0x27f6e642), canonical.getByNid(0x27f6e642));
                 memory.writeInt32(output, -1);
                 state.setGPR(4, 0);
                 state.setGPR(5, output);

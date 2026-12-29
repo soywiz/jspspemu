@@ -4,11 +4,17 @@ import type {PspElfLoader} from "../elf_psp";
 import {KernelObjectCollection, KernelObjectType} from "./kernelobjects";
 import type {EmulatorContext} from "../../emu/context";
 import {OutOfMemoryError, type MemoryPartition} from "./memory";
+import {createUnlinkedImport} from "../unlinked_import";
 
 const loadCoreBucketCount = 128;
 const residentLibrarySize = 80;
 
 type Reexport = number | {sourceNid: number; nid: number; firmwareVersion: number};
+type UnimplementedExport = readonly [nid: number, symbol: string];
+const unimplementedExports = new WeakMap<ModuleWrapper, {
+    nids: Map<number, NativeFunction>;
+    names: Map<string, NativeFunction>;
+}>();
 
 function residentLibraryBucket(name: string) {
     let hash = name.length;
@@ -51,22 +57,35 @@ export class ModuleWrapper {
 	}
 
 	getByName(name: string): NativeFunction {
-		return this.names[name];
+		return this.names[name] ?? unimplementedExports.get(this)?.names.get(name);
     }
 
 	getByNid(nid: number): NativeFunction {
-        const result = this.nids[nid];
-        //if (!result) throw (new Error(sprintf("Can't find function '%s':0x%08X", this.moduleName, nid)));
-        return result;
+        return this.nids[nid] ?? unimplementedExports.get(this)?.nids.get(nid);
+    }
+
+    declareUnimplemented(entries: readonly UnimplementedExport[] | undefined) {
+        if (!entries?.length) return;
+        const nids = new Map<number, NativeFunction>(), names = new Map<string, NativeFunction>();
+        for (const [nid, symbol] of entries) {
+            if (this.nids[nid]) continue;
+            const fn = createUnlinkedImport(this.moduleName, nid, symbol);
+            nids.set(nid, fn);
+            if (!names.has(symbol)) names.set(symbol, fn);
+        }
+        unimplementedExports.set(this, {nids, names});
     }
 
     getInstance<T>(moduleClass: abstract new (...args: any[]) => T): T | undefined {
         return this._modules.find(module => module instanceof moduleClass);
     }
 
-    restrict(name: string, nids: readonly number[]) {
-        const exports = nids.map(nid => this.getByNid(nid)).filter(Boolean);
-        return new ModuleWrapper(name, this._modules, exports);
+    restrict(name: string, nids?: readonly number[]) {
+        if (nids) return new ModuleWrapper(name, this._modules, nids.map(nid => this.nids[nid]).filter(Boolean));
+        const alias = new ModuleWrapper(name, this._modules, []);
+        alias.names = this.names;
+        alias.nids = this.nids;
+        return alias;
     }
 
     includeExports(source: ModuleWrapper, entries?: readonly Reexport[]) {
@@ -74,7 +93,7 @@ export class ModuleWrapper {
             const nid = typeof entry === 'number' ? entry : entry.nid;
             if (this.nids[nid]) continue;
             const sourceNid = typeof entry === 'number' ? entry : entry.sourceNid;
-            const original = source.getByNid(sourceNid);
+            const original = source.nids[sourceNid];
             if (!original) throw new Error(`Missing export ${source.moduleName}/0x${sourceNid.toString(16)}`);
             const fn = typeof entry === 'number' ? original :
                 Object.assign(new NativeFunction(), original, {nid, firmwareVersion: entry.firmwareVersion});
@@ -94,6 +113,7 @@ const moduleRegistrations = new WeakMap<ModuleManager, {
     aliasNids: Map<string, readonly number[]>;
     aliasWrappers: Map<string, ModuleWrapper>;
     reexports: Map<string, {source: string, exports?: readonly Reexport[]}[]>;
+    unimplemented: Map<string, readonly UnimplementedExport[]>;
 }>();
 
 export class ModuleManager {
@@ -122,7 +142,7 @@ export class ModuleManager {
         // The current build owns these tables, even when it restores older guest state.
         let registrations = moduleRegistrations.get(this);
         if (!registrations) {
-            registrations = {aliasNids: new Map(), aliasWrappers: new Map(), reexports: new Map()};
+            registrations = {aliasNids: new Map(), aliasWrappers: new Map(), reexports: new Map(), unimplemented: new Map()};
             moduleRegistrations.set(this, registrations);
         }
         return registrations;
@@ -154,13 +174,18 @@ export class ModuleManager {
     }
 
     findByName(name: string): ModuleWrapper | undefined {
-        const module = this.findRegistered(this.aliases[name] ?? name);
-        const {aliasNids, aliasWrappers} = this.registrations;
+        const canonical = this.aliases[name] ?? name;
+        const module = this.findRegistered(canonical);
+        const {aliasNids, aliasWrappers, unimplemented} = this.registrations;
         const nids = aliasNids.get(name);
-        if (!module || !nids) return module;
+        const declarations = unimplemented.get(name);
+        if (!module && !declarations) return;
+        if (module && !nids && (name === canonical || (!declarations && !unimplemented.has(canonical)))) return module;
         const existing = aliasWrappers.get(name);
         if (existing) return existing;
-        const wrapper = module.restrict(name, nids);
+        const displayName = nids || declarations ? name : canonical;
+        const wrapper = module?.restrict(displayName, nids) ?? new ModuleWrapper(displayName, []);
+        wrapper.declareUnimplemented(declarations);
         aliasWrappers.set(name, wrapper);
         return wrapper;
     }
@@ -174,11 +199,16 @@ export class ModuleManager {
         for (const {source, exports} of this.registrations.reexports.get(name) ?? []) {
             module.includeExports(this.getByName(source), exports);
         }
+        module.declareUnimplemented(this.registrations.unimplemented.get(name));
         moduleInitializations.get(this)?.dispatch(name, module);
         return module;
     }
 
     get initializedModules() { return Object.keys(this.moduleWrappers); }
+
+    registerUnimplemented(catalog: readonly (readonly [string, readonly UnimplementedExport[]])[]) {
+        this.registrations.unimplemented = new Map(catalog);
+    }
 
     registerAlias(name: string, moduleName: string, nids?: readonly number[]) {
         this.aliases[name] = moduleName;
