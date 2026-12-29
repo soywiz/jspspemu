@@ -3378,6 +3378,9 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.PC, entry);
         const scalar = state.vfpuDot.bind(state);
         const destinations: number[] = [];
+        const group = state.vfpuHomogeneousDots.bind(state);
+        const groups: number[] = [];
+        state.vfpuHomogeneousDots = (...args) => { groups.push(args[0]); group(...args); };
         Object_definePropertyTemporarilly(state, 'vfpuDot', {
             configurable: true, value: (...args: Parameters<typeof scalar>) => {
                 destinations.push(args[0]);
@@ -3390,6 +3393,7 @@ describe('shared worker CPU blocks', () => {
         // Aliased rows execute as four ordered inline dots, never a fused transform.
         assert.equal([16, 48, 80, 112].map(i => state.vfpr[i]).join(), '4,11,25,53');
         assert.equal(state.vfpr[116], 0);
+        assert.equal(groups.join(), '12,20');
         assert.equal(destinations.join(), '12,44,76,108,20,52,84,116');
     });
 

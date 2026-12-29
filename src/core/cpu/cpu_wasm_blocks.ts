@@ -1316,10 +1316,15 @@ class BlockEmitter {
         return this.writeVectorDots(code, getVectorRegs(VD, size), firstResult, fallback);
     }
 
-    private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize, columns = 1, inputSize = size) {
-        const {VD, VS, VT} = di.instruction;
-        const matrix = getMatrixRegs(VS, size);
-        const input = columns === 1 ? getVectorRegs(VT, size) : getMatrixRegs(VT, size);
+    private matrixProduct(di: DecodedInstruction, fallback: number[], size: VectorSize,
+                          operation: 'transform' | 'multiply' | 'homogeneousDots') {
+        const {VD, VS, VT, ONE_TWO} = di.instruction;
+        const homogeneousDots = operation === 'homogeneousDots';
+        const columns = operation === 'multiply' ? size : 1;
+        const inputSize = homogeneousDots ? VectorSize.Triple : ONE_TWO;
+        // VHDP uses the vector in S and reads one matrix column from T.
+        const matrix = getMatrixRegs(homogeneousDots ? VT : VS, size);
+        const input = columns === 1 ? getVectorRegs(homogeneousDots ? VS : VT, size) : getMatrixRegs(VT, size);
         const output = columns === 1 ? getVectorRegs(VD, size) : getMatrixRegs(VD, size);
         const firstInput = this.firstFloatLocal, firstResult = firstInput + size;
         const firstMatrix = firstResult + output.length;
@@ -1345,6 +1350,7 @@ class BlockEmitter {
                 code.push(...put(firstResult + column * size + row));
             }
         }
+        if (homogeneousDots) return this.writeVectorDots(code, output, firstResult, fallback);
         // Validate every dot before overwriting either input. The fast JS
         // matrix operations accept exact zero and normalize it to positive zero.
         for (let i = 0; i < output.length; i++) {
@@ -1506,13 +1512,13 @@ class BlockEmitter {
                     const size = op === 'vtfm2' ? VectorSize.Pair : op === 'vtfm3' ? VectorSize.Triple : VectorSize.Quad;
                     const inputSize = di.instruction.ONE_TWO;
                     if (inputSize !== size && inputSize !== size - 1) return fallback;
-                    fast = this.matrixProduct(di, fallback, size, 1, inputSize);
+                    fast = this.matrixProduct(di, fallback, size, 'transform');
                     break;
                 }
                 case 'vmmul': {
                     const size = di.instruction.ONE_TWO;
                     if (size === VectorSize.Single) return fallback;
-                    fast = this.matrixProduct(di, fallback, size, size);
+                    fast = this.matrixProduct(di, fallback, size, 'multiply');
                     break;
                 }
                 case 'vs2i':
@@ -1731,7 +1737,13 @@ class BlockEmitter {
                 }
             }
             if (this.shared && di.type.name === 'vhdp' && count <= 60 && isHomogeneousTransform(instructions, j)) {
-                body.push(...transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA)));
+                const fallback = transfer(Transfer.HomogeneousDots, di.instruction.VD, constant(di.instruction.IDATA));
+                if (prefixesClear === false) body.push(...fallback);
+                else {
+                    const fast = this.matrixProduct(di, fallback, VectorSize.Quad, 'homogeneousDots');
+                    if (prefixesClear) body.push(...fast);
+                    else body.push(...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End);
+                }
                 prefixesClear = true;
                 count += 4;
                 j += 3;
