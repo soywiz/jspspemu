@@ -349,9 +349,6 @@ export const unimplementedHle = [
     ["sceUsbAcc", [
         [0x0CD7D4AA, "sceUsbAccGetInfo"],
     ]],
-    ["sceUsbGps", [
-        [0x54D26AA4, "sceUsbGpsGetInitDataLocation"],
-    ]],
     ["sceUsbMic", [
         [0x45310F07, "sceUsbMicInputInitEx"],
         [0xB8E536EB, "sceUsbMicInputInit"],

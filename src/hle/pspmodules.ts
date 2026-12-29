@@ -203,6 +203,10 @@ function registerModules(manager: ModuleManager) {
         0x112CC951, 0x1C360735, 0x586DB82C, 0x5BE0E002, 0x616F2B61, 0xAE5DE6AF, 0xC21645A4, 0xC2464FA0, 0xC572A9C8, 0xE20B23A6,
     ]);
     manager.registerModule(sceUsbGps);
+    manager.registerAlias('sceUsbGps_driver', 'sceUsbGps', [
+        0x268F95CA, 0x54D26AA4, 0x5881C826, 0x69E4AAA8, 0x6EED4811,
+        0x7C16AC3A, 0x934EC2B2, 0x9F267D34, 0xA259CD67, 0xA8ED0BC2,
+    ]);
 	manager.registerModule(sceLibFont);
 	manager.registerAlias('sceLibFttt', 'sceLibFont');
 	manager.registerAlias('sceFont', 'sceLibFont');

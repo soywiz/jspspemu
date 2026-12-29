@@ -2465,6 +2465,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x268F95CA": "sceUsbGpsSetInitDataLocation",
         "0x31F95CDE": "sceUsbGpsGetPowerSaveMode",
         "0x54D26AA4": "sceUsbGpsGetInitDataLocation",
+        "0x5881C826": "sceUsbGpsGetStaticNavMode",
         "0x63D1F89D": "sceUsbGpsResetInitialPosition",
         "0x69E4AAA8": "sceUsbGpsSaveInitData",
         "0x6EED4811": "sceUsbGpsClose",
@@ -2472,19 +2473,22 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x934EC2B2": "sceUsbGpsGetData",
         "0x9D8F99E8": "sceUsbGpsSetPowerSaveMode",
         "0x9F267D34": "sceUsbGpsOpen",
-        "0xA259CD67": "sceUsbGpsReset"
+        "0xA259CD67": "sceUsbGpsReset",
+        "0xA8ED0BC2": "sceUsbGpsSetStaticNavMode"
     },
     "sceUsbGps_driver": {
         "0x268F95CA": "sceUsbGpsSetInitDataLocation",
         "0x31F95CDE": "sceUsbGpsGetPowerSaveMode",
         "0x54D26AA4": "sceUsbGpsGetInitDataLocation",
+        "0x5881C826": "sceUsbGpsGetStaticNavMode",
         "0x69E4AAA8": "sceUsbGpsSaveInitData",
         "0x6EED4811": "sceUsbGpsClose",
         "0x7C16AC3A": "sceUsbGpsGetState",
         "0x934EC2B2": "sceUsbGpsGetData",
         "0x9D8F99E8": "sceUsbGpsSetPowerSaveMode",
         "0x9F267D34": "sceUsbGpsOpen",
-        "0xA259CD67": "sceUsbGpsReset"
+        "0xA259CD67": "sceUsbGpsReset",
+        "0xA8ED0BC2": "sceUsbGpsSetStaticNavMode"
     },
     "sceUsbMic": {
         "0x06128E42": "sceUsbMicPollInputEnd",

@@ -338,7 +338,18 @@ sceUsbBus_driver	0xC1E2A540	Partial local behavior	Removes a registered, stopped
 sceUsbCam	0x1E958148	Partial local behavior	The guest dispatcher applies image controls, zoom, reversal, resolution selection including a sensor/output pair, frame rate, anti-flicker and white balance. Setup and the 0x0F command share state, and capable browser tracks receive white-balance constraints. Go!Cam color calibration, raw commands and unnamed hardware controls remain open.
 sceUsbCam	0x6784E6A8	Partial local behavior	Both PSP imports and IOCTL 0x10 update live camera exposure on capable browser tracks. The frequency mapping follows USB Video Class convention and physical Go!Cam exposure remains unverified.
 sceUsbCam	0xAA7D94BA	Verified local behavior	Both PSP imports and IOCTL 0x80000010 read the firmware mode with pointer, driver, and connection checks. Standard setup preserves the value and extended setup supplies it.
-sceUsbGps	0x54D26AA4	Reference placeholder	PPSSPP leaves the destination unchanged. Jpcsp writes zero without modeling an initial position record.
+sceUsbGps	0x268F95CA	Partial local behavior	Selects Flash1, Memory Stick or host storage on an open GPS receiver and preserves the selection in guest snapshots. Assistance file I/O and firmware timing remain open. See https://pspdev.github.io/pspsdk/pspusbgps_8h.html.
+sceUsbGps	0x54D26AA4	Partial local behavior	Writes the selected assistance-data location as one SDK-defined 32-bit value. Guest tests observe the default and subsequent selections through the user and driver libraries. Physical PSP pointer and closed-state behavior remain unverified.
+sceUsbGps	0x5881C826	Partial local behavior	Writes the current static navigation setting as one byte. Guest tests and snapshots verify the setting. The physical receiver's mode and error behavior remain unverified.
+sceUsbGps	0x69E4AAA8	Partial local behavior	Reports the PSPSDK's no-init-data error on the host position backend. A position fix contains no satellite assistance data and the call creates no file. Saving a receiver assistance record remains open.
+sceUsbGps	0xA259CD67	Partial local behavior	Cold reset discards the old host position subscription and requests a fresh fix. Reset modes that need receiver assistance data return the no-init-data error. Exact warm and hot behavior remains open.
+sceUsbGps	0xA8ED0BC2	Partial local behavior	Changes the live static navigation filter. Low-speed positions inside the host accuracy and local jitter threshold remain pinned. Hardware calibration and exact behavior remain unverified.
+sceUsbGps_driver	0x268F95CA	Verified alias	Shares the user export's selected assistance-data location and implementation limits.
+sceUsbGps_driver	0x54D26AA4	Verified alias	Reports the same guest receiver's assistance-data location through the verified firmware driver library.
+sceUsbGps_driver	0x5881C826	Verified alias	Shares the user export's static navigation mode and one-byte output.
+sceUsbGps_driver	0x69E4AAA8	Verified alias	Shares the user export's no-init-data result in the current host backend.
+sceUsbGps_driver	0xA259CD67	Verified alias	Restarts the same live receiver through the driver library for a cold reset.
+sceUsbGps_driver	0xA8ED0BC2	Verified alias	Applies the same live static navigation filter through the verified firmware driver library.
 sceUsbMic	0x45310F07	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbMic	0xB8E536EB	Reference placeholder	Both references leave USB microphone initialization settings unapplied.
 sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented USB mass storage capacity call and changes no state.

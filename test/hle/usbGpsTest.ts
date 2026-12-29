@@ -4,8 +4,79 @@ import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceUsbGps} from '../../src/hle/module/sceUsbGps';
 import {sceUtility} from '../../src/hle/module/sceUtility';
 import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
 
 describe('USB GPS', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`configures and restarts the live GPS receiver through guest imports on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context, gps} = emulator;
+                const {state} = context.threadManager.create('GPS receiver settings', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, state);
+                const gpsCall = (nid: number, ...args: number[]) => call('sceUsbGps', nid, ...args);
+                const driver = (nid: number, ...args: number[]) => call('sceUsbGps_driver', nid, ...args);
+                const location = 0x08830000, mode = location + 5, position = location + 16;
+                let token = 0;
+                gps.onRequest = request => { token = request ?? 0; };
+                const fix = {timestamp: Date.UTC(2026, 11, 27), latitude: 40.5, longitude: -3.75, speed: 0, heading: 120, accuracy: 10};
+                const readLatitude = () => {
+                    assert.equal(gpsCall(0x934EC2B2, position, 0), 0);
+                    return memory.readFloat32(position + 24);
+                };
+                assert.equal(gpsCall(0x9F267D34), 0);
+                memory.sw(location + 4, 0xA5A5A5A5);
+                assert.equal(gpsCall(0x54D26AA4, location), 0);
+                assert.equal(memory.lwu(location), 0);
+                assert.equal(memory.lwu(location + 4), 0xA5A5A5A5);
+                assert.equal(driver(0x268F95CA, 2), 0);
+                assert.equal(gpsCall(0x54D26AA4, location), 0);
+                assert.equal(memory.lwu(location), 2);
+                assert.equal(gpsCall(0x268F95CA, 3), 0x80244007);
+                assert.equal(driver(0x54D26AA4, location), 0);
+                assert.equal(memory.lwu(location), 2);
+                assert.equal(gpsCall(0x54D26AA4, location + 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(gpsCall(0x69E4AAA8), 0x802440FF);
+
+                assert.equal(driver(0xA8ED0BC2, 1), 0);
+                assert.equal(gpsCall(0x5881C826, mode), 0);
+                assert.equal(memory.lwu(location + 4), 0xA5A501A5);
+                gps.receive({token, fix});
+                assert.equal(readLatitude(), fix.latitude);
+                gps.receive({token, fix: {...fix, latitude: 40.50003, timestamp: fix.timestamp + 1000, heading: 240}});
+                assert.equal(readLatitude(), fix.latitude);
+                assert.equal(memory.readFloat32(position + 44), 120);
+                gps.receive({token, fix: {...fix, latitude: 40.50004, timestamp: fix.timestamp + 2000, speed: 3}});
+                assert.equal(readLatitude(), Math.fround(40.50004));
+                gps.receive({token, fix: {...fix, latitude: 40.501, timestamp: fix.timestamp + 3000}});
+                assert.equal(readLatitude(), Math.fround(40.501));
+                gps.receive({token, fix: {...fix, latitude: 40.50103, timestamp: fix.timestamp + 4000}});
+                assert.equal(readLatitude(), Math.fround(40.501));
+                assert.equal(gpsCall(0xA8ED0BC2, 0), 0);
+                assert.equal(readLatitude(), Math.fround(40.50103));
+                assert.equal(gpsCall(0x69E4AAA8), 0x802440FF);
+
+                const previous = token;
+                assert.equal(gpsCall(0xA259CD67, 1), 0x802440FF);
+                assert.equal(token, previous);
+                assert.equal(driver(0xA259CD67, 0), 0);
+                assert.ok(token > previous);
+                gps.receive({token: previous, fix});
+                assert.equal(gpsCall(0x7C16AC3A, position), 0);
+                assert.equal(memory.lwu(position), 1);
+                assert.equal(readLatitude(), 0);
+                gps.receive({token, fix});
+                assert.equal(readLatitude(), fix.latitude);
+                assert.equal(gpsCall(0x6EED4811), 0);
+                assert.equal(gpsCall(0xA259CD67, 0), 0x80244002);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     it('passes a host fix through the PSP GPS record and drops old samples on reopen', () => {
         const emulator = new Emulator();
         emulator.start();
@@ -57,17 +128,27 @@ describe('USB GPS', () => {
             let token = 0;
             gps.onRequest = request => token = request ?? 0;
             receiver.sceUsbGpsOpen();
+            assert.equal(receiver.sceUsbGpsSetInitDataLocation(1), 0);
+            assert.equal(receiver.sceUsbGpsSetStaticNavMode(1), 0);
             const previous = token;
             const fix = {timestamp: Date.UTC(2026, 11, 27), latitude: 40.5, longitude: -3.75};
             gps.receive({token, fix});
             await emulator.saveState();
+            receiver.sceUsbGpsSetStaticNavMode(0);
             receiver.sceUsbGpsClose();
             await emulator.loadState();
             assert.ok(token > previous);
+            const restored = emulator.context.moduleManager.getByName('sceUsbGps').getInstance(sceUsbGps)!;
+            assert.equal(restored.sceUsbGpsGetInitDataLocation(0x08802000), 0);
+            assert.equal(emulator.context.memory.lwu(0x08802000), 1);
+            assert.equal(restored.sceUsbGpsGetStaticNavMode(0x08802005), 0);
+            assert.equal(emulator.context.memory.lbu(0x08802005), 1);
             gps.receive({token: previous, fix});
             assert.equal(gps.fix, undefined);
             gps.receive({token, fix});
             assert.equal(gps.fix, fix);
+            gps.receive({token, fix: {...fix, latitude: 40.50003, timestamp: fix.timestamp + 1000, speed: 0, accuracy: 10}});
+            assert.equal(gps.fix?.latitude, fix.latitude);
         } finally {
             emulator.stop();
         }

@@ -38,7 +38,7 @@ export class Html5Geolocation {
             this.watch = navigator.geolocation.watchPosition(({coords, timestamp}) => {
                 if (generation !== this.generation) return;
                 this.send({token, fix: {timestamp, latitude: coords.latitude, longitude: coords.longitude,
-                    altitude: coords.altitude ?? undefined, speed: coords.speed ?? undefined,
+                    altitude: coords.altitude ?? undefined, speed: coords.speed ?? undefined, accuracy: coords.accuracy,
                     heading: Number.isFinite(coords.heading) ? coords.heading! : undefined}});
             }, error => {
                 if (generation !== this.generation) return;

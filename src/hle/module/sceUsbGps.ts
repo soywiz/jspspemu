@@ -5,8 +5,16 @@ import {I32, nativeFunction, U32} from '../utils';
 const gpsDataSize = 48;
 const satelliteDataSize = 196;
 
+const enum InitDataLocation {
+    Flash1,
+    MemoryStick,
+    Host,
+}
+
 export class sceUsbGps {
     private open = false;
+    private initDataLocation = InitDataLocation.Flash1;
+    private staticNavigation = false;
 
     constructor(private context: EmulatorContext) { context.usbGps = this; }
 
@@ -25,7 +33,58 @@ export class sceUsbGps {
     }
 
     restorePositionSource() {
-        if (this.open) this.context.gps?.offer();
+        if (!this.open) return;
+        this.context.gps?.setStaticNavigation(Boolean(this.staticNavigation));
+        this.context.gps?.offer();
+    }
+
+    @nativeFunction(0x54D26AA4, 271)
+    @I32 sceUsbGpsGetInitDataLocation(@U32 address: number) {
+        if (!this.validOutput(address, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        this.context.memory.writeInt32(address, this.initDataLocation ?? InitDataLocation.Flash1);
+        return 0;
+    }
+
+    @nativeFunction(0x268F95CA, 271)
+    @I32 sceUsbGpsSetInitDataLocation(@U32 location: InitDataLocation) {
+        if (!this.open) return SceKernelErrors.ERROR_USBGPS_NOT_OPENED;
+        if (location > InitDataLocation.Host) return SceKernelErrors.ERROR_USBGPS_INVALID_PARAM;
+        this.initDataLocation = location;
+        return 0;
+    }
+
+    @nativeFunction(0x69E4AAA8, 271)
+    @I32 sceUsbGpsSaveInitData() {
+        if (!this.open) return SceKernelErrors.ERROR_USBGPS_NOT_OPENED;
+        // Host position fixes contain no satellite ephemeris or almanac to save.
+        return SceKernelErrors.ERROR_USBGPS_NO_INIT_DATA;
+    }
+
+    @nativeFunction(0xA259CD67, 271)
+    @I32 sceUsbGpsReset(@U32 type: number) {
+        if (!this.open) return SceKernelErrors.ERROR_USBGPS_NOT_OPENED;
+        if (type > 3) return SceKernelErrors.ERROR_USBGPS_INVALID_PARAM;
+        if (type !== 0) return SceKernelErrors.ERROR_USBGPS_NO_INIT_DATA;
+        this.context.gps?.close();
+        this.restorePositionSource();
+        return 0;
+    }
+
+    @nativeFunction(0x5881C826, 370)
+    @I32 sceUsbGpsGetStaticNavMode(@U32 address: number) {
+        if (!this.open) return SceKernelErrors.ERROR_USBGPS_NOT_OPENED;
+        if (!this.context.memory.isValidRange(address, 1)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        this.context.memory.sb(address, Number(Boolean(this.staticNavigation)));
+        return 0;
+    }
+
+    @nativeFunction(0xA8ED0BC2, 370)
+    @I32 sceUsbGpsSetStaticNavMode(@U32 mode: number) {
+        if (!this.open) return SceKernelErrors.ERROR_USBGPS_NOT_OPENED;
+        if (mode > 1) return SceKernelErrors.ERROR_USBGPS_INVALID_PARAM;
+        this.staticNavigation = mode === 1;
+        this.context.gps?.setStaticNavigation(this.staticNavigation);
+        return 0;
     }
 
     @nativeFunction(0x7C16AC3A, 271)
