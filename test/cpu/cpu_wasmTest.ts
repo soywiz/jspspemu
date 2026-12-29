@@ -1999,6 +1999,76 @@ describe('shared worker CPU blocks', () => {
     }
 
     for (const shared of [true, false]) {
+        it(`compiles VFPU base-2 exponentials and negative reciprocal in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = 'fast';
+            if (shared) config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const source = getVectorRegs(4, VectorSize.Quad);
+            const destination = getVectorRegs(0x24, VectorSize.Quad);
+            const operations = [
+                [0xd01484a4, VfpuMathOperation.Exp2],
+                [0xd01c84a4, VfpuMathOperation.ReciprocalExp2],
+                [0xd01884a4, VfpuMathOperation.NegativeReciprocal],
+            ] as const;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const addresses = operations.map(([word], index) => {
+                const pc = entry + index * 16;
+                memory.sw(pc, 0x03e00008);
+                memory.sw(pc + 4, word);
+                state.icache.prepareWasmRegion(pc, blocks);
+                return pc;
+            });
+            await blocks.flush();
+            const bits = MathFloat.reinterpretFloatAsInt;
+            const inputs = [
+                [0, 0x80000000, 0x007fffff, 0x80800000],
+                [0x7f800000, 0xff800000, 0x7fc00000, 0xff800001],
+                [bits(128), bits(128) - 1, bits(-126), bits(-126) - 1],
+                [bits(-128), bits(-128) - 1, bits(126), bits(126) - 1],
+            ];
+            for (let segment = 0; segment < 128; segment++) {
+                const offset = segment * 65536;
+                inputs.push([offset, offset + 1, offset + 32768, offset + 65535]
+                    .map((value, lane) => bits(value / 0x800000 * (lane & 1 ? -1 : 1))));
+            }
+            for (let exponent = 0; exponent < 255; exponent++) {
+                inputs.push([0, 0x7fffff, 0x805abc12, 0x80324fed].map(fraction => (exponent << 23) | fraction));
+            }
+            Object_definePropertyTemporarilly(state, 'vfpuUnaryMath', {
+                configurable: true, value: () => { throw new Error('Unprefixed reciprocal or exponential called the host helper'); },
+            }, () => {
+                for (const [index, [, operation]] of operations.entries()) for (const input of inputs) {
+                    state.setPC(addresses[index]);
+                    source.forEach((reg, lane) => state.vfpr_i[reg] = input[lane]);
+                    assert.ok(blocks.execute(state, 2));
+                    assert.equal(state.PC, state.RA);
+                    assert.equal(destination.map(reg => state.vfpr_i[reg]).join(),
+                        input.map(value => vfpuMathBits(value, operation)).join());
+                }
+            });
+
+            const reference = new CpuState(memory, new SyscallManager({}), config);
+            for (const pc of addresses) {
+                state.setPC(pc);
+                state.vfpr.fill(0.5);
+                state.setVpfxs(0x100e4);
+                state.setVpfxd(1 << 8);
+                reference.copyRegistersFrom(state);
+                reference.RA = state.RA;
+                interpretCpuInstruction(reference);
+                interpretCpuInstruction(reference);
+                assert.ok(blocks.execute(state, 2));
+                assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+                assert.equal(state.vfprc.join(), reference.vfprc.join());
+                assert.equal(state.hasVfpuPrefix, false);
+            }
+        });
+
         it(`matches reciprocal and square root tables in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
             const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
             memory.setDataCacheEnabled(false);

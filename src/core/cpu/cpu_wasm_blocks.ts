@@ -5,7 +5,7 @@ import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
     vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
-import {reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
+import {exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
 
@@ -30,7 +30,9 @@ const mathTablesOffset = 8192;
 const mathTables = [reciprocalSegments, reciprocalSqrtSegments, squareRootSegments];
 const mathTablesSize = mathTables.reduce((size, table) => size + table.byteLength, 0);
 const sineTableOffset = mathTablesOffset + mathTablesSize;
-const enum RootOperation { Reciprocal, ReciprocalSqrt, Sqrt }
+const exponentTableOffset = sineTableOffset + sineSegments.byteLength;
+const exponentTablesSize = exponentTableOffset + exponentSegments.byteLength - mathTablesOffset;
+const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2 }
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -41,6 +43,7 @@ const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
 const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
 const scalarImport = trigImport + 1;
+const exponentFunction = 8; // Last helper in the dispatcher module without the shared VRAM store.
 const enum ScalarMode { Fast, Nearest, Host }
 const scalarModeFor = (state: CpuState) => state.fastScalar ? ScalarMode.Fast :
     state.fcr31_rm === 0 ? ScalarMode.Nearest : ScalarMode.Host;
@@ -235,6 +238,8 @@ const vectors = {
     vsrt4: (s, i) => s.vfpuSortPairs(i.VD, i.VS, i.ONE_TWO, true, true),
     vmmul: (s, i) => s.vfpuMatrixMultiply(i.VD, i.VS, i.VT, i.ONE_TWO),
     vsgn: (s, i) => s.vfpuSignum(i.VD, i.VS, i.ONE_TWO),
+    vnrcp: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.NegativeReciprocal),
+    vrexp2: (s, i) => s.vfpuUnaryMath(i.VD, i.VS, i.ONE_TWO, VfpuMathOperation.ReciprocalExp2),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
@@ -438,11 +443,12 @@ class BlockEmitter {
         return [...constant(packed), ...constant(exponent), Op.Call, this.shared ? vramStoreImport + 1 : vramStoreImport];
     }
 
-    private vectorUnaryMath(di: DecodedInstruction, operation: RootOperation | VfpuTrigOperation, helper: number) {
+    private vectorUnaryMath(di: DecodedInstruction, operation: TableMathOperation | VfpuTrigOperation, helper: number, negateInput = false) {
         const {VD, VS, ONE_TWO: size} = di.instruction;
         const fn = helper + Number(this.shared);
         const code = getVectorRegs(VS, size).flatMap(reg => [
-            Op.Const, 0, ...this.read(vfpuBase + reg), ...constant(operation), Op.Call, fn,
+            Op.Const, 0, ...this.read(vfpuBase + reg), ...(negateInput ? [...signBit, Op.Xor] : []),
+            ...constant(operation), Op.Call, fn,
         ]);
         return this.storeVector(code, getVectorRegs(VD, size));
     }
@@ -487,28 +493,30 @@ class BlockEmitter {
         const word = 0, operation = 1;
         const sign = 2, magnitude = 3, adjustment = 4, segment = 5, remainder = 6, distance = 7;
         const infinity = constant(0x7f800000), minNormal = constant(0x00800000), nan = constant(0x7f800001);
-        const is = (kind: RootOperation) => [...get(operation), ...constant(kind), Op.Eq];
+        const is = (kind: TableMathOperation) => [...get(operation), ...constant(kind), Op.Eq];
         const signed = (bits: number[]) => [...get(sign), ...bits, Op.Or];
         return [
             1, 6, i32,
+            ...is(TableMathOperation.Exp2), Op.If, voidType,
+            ...get(word), ...get(operation), Op.Call, exponentFunction + Number(this.shared), Op.Return, Op.End,
             ...get(word), ...signBit, Op.And, ...put(sign),
             ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude, ...minNormal, Op.LtU,
             Op.If, voidType,
-                ...constant(0), ...signed(infinity), ...is(RootOperation.Sqrt), Op.Select, Op.Return,
+                ...constant(0), ...signed(infinity), ...is(TableMathOperation.Sqrt), Op.Select, Op.Return,
             Op.End,
-            ...is(RootOperation.Reciprocal), Op.If, voidType,
+            ...is(TableMathOperation.Reciprocal), Op.If, voidType,
                 ...get(magnitude), ...infinity, Op.GtU, Op.If, voidType, ...signed(nan), Op.Return, Op.End,
                 ...get(magnitude), ...constant(0x7e800000), Op.GtU, Op.If, voidType, ...get(sign), Op.Return, Op.End,
                 ...constant(0x3f800000), ...get(magnitude), ...infinity, Op.And, Op.Sub, ...put(adjustment),
             Op.Else,
                 ...get(sign), ...get(magnitude), ...infinity, Op.GtU, Op.Or,
-                Op.If, voidType, ...nan, ...signed(nan), ...is(RootOperation.Sqrt), Op.Select, Op.Return, Op.End,
+                Op.If, voidType, ...nan, ...signed(nan), ...is(TableMathOperation.Sqrt), Op.Select, Op.Return, Op.End,
                 ...get(magnitude), ...infinity, Op.Eq, Op.If, voidType,
-                    ...infinity, ...constant(0), ...is(RootOperation.Sqrt), Op.Select, Op.Return,
+                    ...infinity, ...constant(0), ...is(TableMathOperation.Sqrt), Op.Select, Op.Return,
                 Op.End,
                 ...get(magnitude), ...minNormal, Op.Add, ...constant(1), Op.ShrU, Op.LocalTee, magnitude,
                 ...infinity, Op.And, ...constant(0x20000000), Op.Sub, ...put(adjustment),
-                ...get(adjustment), ...constant(0), ...get(adjustment), Op.Sub, ...is(RootOperation.Sqrt), Op.Select,
+                ...get(adjustment), ...constant(0), ...get(adjustment), Op.Sub, ...is(TableMathOperation.Sqrt), Op.Select,
                 ...put(adjustment),
             Op.End,
             ...get(operation), ...constant(reciprocalSegments.byteLength), Op.Mul,
@@ -517,6 +525,34 @@ class BlockEmitter {
             ...get(magnitude), ...constant(0xffff), Op.And, ...put(remainder),
             ...this.interpolateMathSegment(mathTablesOffset, segment, remainder, distance),
             ...get(adjustment), Op.Add, ...constant(-4), Op.And, ...get(sign), Op.Or, Op.End,
+        ];
+    }
+
+    exponent2() {
+        const word = 0, magnitude = 2, negative = 3, fixed = 4;
+        const fraction = 5, segment = 6, remainder = 7, distance = 8;
+        const one = constant(0x3f800000);
+        return [
+            1, 7, i32,
+            ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude,
+            ...constant(0x00800000), Op.LtU, Op.If, voidType, ...one, Op.Return, Op.End,
+            ...get(magnitude), ...constant(0x7f800000), Op.GtU,
+            Op.If, voidType, ...constant(0x7f800001), Op.Return, Op.End,
+            ...get(word), Op.Const, 0, Op.LtS, Op.LocalTee, negative,
+            ...get(magnitude), ...constant(0x42fc0000), Op.GeU, Op.And,
+            Op.If, voidType, ...constant(0), Op.Return, Op.End,
+            ...get(magnitude), ...constant(0x43000000), Op.GeU,
+            Op.If, voidType, ...constant(0x7f800000), Op.Return, Op.End,
+            // Scaling by a power of two preserves the input's float significand.
+            ...get(word), Op.F32ReinterpretI32, ...constant(0x4b000000), Op.F32ReinterpretI32, Op.F32Mul,
+            Op.Misc, 0, ...get(negative), Op.Sub, Op.LocalTee, fixed,
+            ...constant(0x7fffff), Op.And, Op.LocalTee, fraction, Op.If, i32,
+                ...get(fraction), ...constant(16), Op.ShrU, ...constant(12), Op.Mul, ...put(segment),
+                ...get(fraction), ...constant(0xffff), Op.And, ...put(remainder),
+                ...this.interpolateMathSegment(exponentTableOffset, segment, remainder, distance),
+                ...constant(-4), Op.And,
+            Op.Else, ...one, Op.End,
+            ...get(fixed), ...constant(0xff800000), Op.And, Op.Add, Op.End,
         ];
     }
 
@@ -1723,9 +1759,12 @@ class BlockEmitter {
                 fast = this.vectorRandom(di, op === 'vrndi' ? 0 : op === 'vrndf1' ? 0x3f800000 : 0x40000000);
             } else if (op === 'vdiv') fast = this.vectorDivide(di, 0xe4, 0xe4, 0);
             else if (vectorSetComparisons.has(op)) fast = this.vectorSetCompare(di);
-            else if (this.tableBytes >= mathTablesSize && (op === 'vrcp' || op === 'vrsq' || op === 'vsqrt')) {
-                fast = this.vectorUnaryMath(di, op === 'vrcp' ? RootOperation.Reciprocal :
-                    op === 'vrsq' ? RootOperation.ReciprocalSqrt : RootOperation.Sqrt, rootImport);
+            else if (this.tableBytes >= mathTablesSize && (op === 'vrcp' || op === 'vnrcp' || op === 'vrsq' || op === 'vsqrt')) {
+                const operation = op === 'vrsq' ? TableMathOperation.ReciprocalSqrt :
+                    op === 'vsqrt' ? TableMathOperation.Sqrt : TableMathOperation.Reciprocal;
+                fast = this.vectorUnaryMath(di, operation, rootImport, op === 'vnrcp');
+            } else if (this.tableBytes >= exponentTablesSize && (op === 'vexp2' || op === 'vrexp2')) {
+                fast = this.vectorUnaryMath(di, TableMathOperation.Exp2, rootImport, op === 'vrexp2');
             } else if (op === 'vrot' && this.tableBytes >= mathTablesSize + sineSegments.byteLength) {
                 fast = this.vectorRotate(di);
             } else if (this.tableBytes >= mathTablesSize + sineSegments.byteLength && (op === 'vsin' || op === 'vcos' || op === 'vnsin')) {
@@ -2049,9 +2088,9 @@ class BlockEmitter {
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc': case 'vi2s': case 'vi2us':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
                 case 'vtfm2': case 'vtfm3': case 'vtfm4': case 'vmmul':
-                case 'vrot': case 'vrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
+                case 'vrot': case 'vrcp': case 'vnrcp': case 'vrsq': case 'vsqrt': case 'vsin': case 'vcos': case 'vnsin':
                 case 'vrnds': case 'vrndi': case 'vrndf1': case 'vrndf2':
-                case 'vexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
+                case 'vexp2': case 'vrexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
             }
             body.push(...bytes);
             count++;
@@ -2160,7 +2199,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const firstBlockFunction = importsVramStore ? 8 : 7;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
         [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic()];
+            emitter.scalarArithmetic(), emitter.exponent2()];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -2178,7 +2217,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
                 ...field('env'), ...field('scalarArithmetic'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4] : [3, 4, 1, 1, 4])]),
+        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1] : [3, 4, 1, 1, 4, 1])]),
         ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
             section(7, [shared ? 6 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
@@ -2297,6 +2336,9 @@ export class WasmBlockCache {
         }
         if (tableBytes >= mathTablesSize + sineSegments.byteLength) {
             new Int32Array(ram.buffer, tableOffset, sineSegments.length).set(sineSegments);
+        }
+        if (tableBytes >= exponentTablesSize) {
+            new Int32Array(ram.buffer, scratch + exponentTableOffset, exponentSegments.length).set(exponentSegments);
         }
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
