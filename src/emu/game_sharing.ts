@@ -7,8 +7,23 @@ const port = 0x4017;
 const chunkSize = 16 * 1024;
 const group = 'SHARING';
 const product = 'GameSharing-v2';
-const timeout = 90000;
+const transferIdleTimeout = 90000;
 const enum Message { Offer, Accept, Chunk, Next, Receipt, Room, Declined, LegacyHost }
+
+function transferDeadline(expire: () => void) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function clear() {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+    }
+    return {
+        renew() {
+            clear();
+            timer = setTimeout(expire, transferIdleTimeout);
+        },
+        clear,
+    };
+}
 
 export function sharedGameExtension(data: ArrayBuffer) {
     if (data.byteLength < 4) return;
@@ -115,11 +130,12 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
         let finished = false;
         let stopCollectionTimer: (() => void) | undefined;
         const abort = () => finish(false);
-        const deadline = setTimeout(() => finish(successes > 0), timeout);
+        // Keep the offer advertised while the game waits for someone to accept it.
+        const deadline = transferDeadline(() => finish(successes > 0));
         function finish(success: boolean) {
             if (finished) return;
             finished = true;
-            clearTimeout(deadline);
+            deadline.clear();
             stopCollectionTimer?.();
             signal.removeEventListener('abort', abort);
             for (const request of requests.values()) request.abort();
@@ -179,6 +195,7 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
                     }
                     const transfer = {offset: 0, awaitingReply: false, done: false};
                     recipients.set(key, transfer);
+                    deadline.renew();
                     progress?.(peer, 0, data.byteLength);
                     if (room) send(transport, endpoint.mac, peer.mac, roomPacket(room));
                     if (legacyHost) send(transport, endpoint.mac, peer.mac, legacyHost);
@@ -186,10 +203,12 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
                 });
             } else if (recipient?.awaitingReply && !recipient.done) {
                 if (payload[0] === Message.Next && payload.length === 1 && recipient.offset < data.byteLength) {
+                    deadline.renew();
                     progress?.(peer, recipient.offset, data.byteLength);
                     chunk(recipient, packet.mac);
                 } else if (payload[0] === Message.Receipt && payload.length === 2 && recipient.offset === data.byteLength) {
                     recipient.done = true;
+                    deadline.renew();
                     progress?.(peer, recipient.offset, data.byteLength);
                     if (payload[1] === 1) successes++;
                     if (!stopCollectionTimer) {
@@ -225,11 +244,11 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
         let loading = false;
         let finished = false;
         const abort = () => finish(false);
-        const deadline = setTimeout(() => finish(false), timeout);
+        const deadline = transferDeadline(() => finish(false));
         function finish(loaded: boolean) {
             if (finished) return;
             finished = true;
-            clearTimeout(deadline);
+            deadline.clear();
             signal.removeEventListener('abort', abort);
             if (loading) {
                 send(transport, endpoint.mac, host, Uint8Array.of(Message.Receipt, loaded ? 1 : 0));
@@ -254,6 +273,7 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
                 const name = new TextDecoder().decode(payload.subarray(5));
                 offer = {size, name};
                 program = new Uint8Array(size);
+                deadline.renew();
                 send(transport, endpoint.mac, host, Uint8Array.of(Message.Accept));
             } else if (payload[0] === Message.Declined && payload.length === 1) {
                 finish(false);
@@ -269,6 +289,7 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
                 if (payload.length !== length + 1) return finish(false);
                 program.set(payload.subarray(1), offset);
                 offset += length;
+                deadline.renew();
                 progress?.(offset, program.length);
                 if (finished) return;
                 if (offset < program.length) send(transport, endpoint.mac, host, Uint8Array.of(Message.Next));
@@ -280,6 +301,7 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
             }
         };
         signal.addEventListener('abort', abort, {once: true});
+        deadline.renew();
         transport.join(network, false, false);
     });
 }

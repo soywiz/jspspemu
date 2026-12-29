@@ -75,7 +75,110 @@ function findShare(factory: AdhocFactory, signal: AbortSignal, title: string) {
     });
 }
 
+async function withSharingDeadlineClock(run: (advance: (milliseconds: number) => void) => Promise<void>) {
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    const deadlines = new Map<ReturnType<typeof setTimeout>, {at: number; expire: () => void}>();
+    let now = 0;
+    // Keep discovery and data delivery on their normal asynchronous paths.
+    globalThis.setTimeout = ((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (delay !== 90000) return schedule(callback, delay, ...args);
+        const timer = schedule(() => {}, delay);
+        deadlines.set(timer, {at: now + delay, expire: () => callback(...args)});
+        return timer;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = (timer?: number | ReturnType<typeof setTimeout>) => {
+        if (typeof timer === 'number' || timer === undefined) cancel(timer);
+        else {
+            deadlines.delete(timer);
+            cancel(timer);
+        }
+    };
+    try {
+        await run(milliseconds => {
+            now += milliseconds;
+            for (const [timer, deadline] of deadlines) if (deadline.at <= now) {
+                deadlines.delete(timer);
+                cancel(timer);
+                deadline.expire();
+            }
+        });
+    } finally {
+        for (const timer of deadlines.keys()) cancel(timer);
+        globalThis.setTimeout = schedule;
+        globalThis.clearTimeout = cancel;
+    }
+}
+
 describe('PSP Game Sharing utility', () => {
+    it('keeps waiting for a player and allows a slow transfer while chunks are arriving', async () => {
+        await withSharingDeadlineClock(async advance => {
+            const factory = testAdhoc();
+            const active = new AbortController();
+            const deadline = setTimeout(() => active.abort(), 2000);
+            const program = new Uint8Array(32769);
+            program.set([0x7f, 0x45, 0x4c, 0x46]);
+            const game = {name: 'SLOW', title: 'Slow share', player: 'Host', data: program.buffer, limit: 1 as const};
+            const discovered = findShare(factory, active.signal, game.title);
+            const sending = sendSharedGame(factory, game, active.signal, async () => true);
+            try {
+                const listing = await discovered;
+                advance(90001);
+                assert.equal(await findShare(factory, active.signal, game.title), listing);
+                let chunks = 0;
+                const received = await receiveSharedGame(factory, listing, 'Player', active.signal,
+                    async (_name, data) => data.byteLength === program.byteLength,
+                    () => { if (++chunks <= 2) advance(45001); });
+                assert.equal(received, true);
+                assert.equal(await sending, true);
+                assert.equal(chunks, 3);
+            } finally {
+                active.abort();
+                clearTimeout(deadline);
+            }
+        });
+    });
+
+    it('ends a transfer when an approved peer stops acknowledging chunks', async () => {
+        await withSharingDeadlineClock(async advance => {
+            const transport = testAdhoc();
+            const factory: AdhocFactory = endpoint => {
+                const original = transport(endpoint);
+                let accepted = false;
+                return {...original, send(packet, mac) {
+                    // Deliver the acceptance, then drop every acknowledgement from the guest.
+                    if (endpoint.nickname === 'Player') {
+                        if (accepted) return;
+                        accepted = true;
+                    }
+                    original.send(packet, mac);
+                }};
+            };
+            const active = new AbortController();
+            const deadline = setTimeout(() => active.abort(), 2000);
+            const program = new Uint8Array(32769);
+            program.set([0x7f, 0x45, 0x4c, 0x46]);
+            const game = {name: 'STALL', title: 'Stalled share', player: 'Host', data: program.buffer, limit: 1 as const};
+            const discovered = findShare(factory, active.signal, game.title);
+            const sending = sendSharedGame(factory, game, active.signal, async () => true);
+            try {
+                let receivedBytes = 0;
+                const received = receiveSharedGame(factory, await discovered, 'Player', active.signal,
+                    async () => { throw new Error('Incomplete transfer was loaded'); }, bytes => {
+                        receivedBytes = bytes;
+                        queueMicrotask(() => advance(90001));
+                    });
+                assert.equal(await received, false);
+                assert.equal(await sending, false);
+                assert.equal(active.signal.aborted, false);
+                assert.equal(receivedBytes, 16384);
+            } finally {
+                active.abort();
+                clearTimeout(deadline);
+            }
+        });
+    });
+
     it('discovers a sender and shares multiple chunks with four accepting peers', async () => {
         const factory = testAdhoc();
         const active = new AbortController();
