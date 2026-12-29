@@ -91,6 +91,7 @@ function readRoom(packet: Uint8Array): GameSharingRoom | undefined {
 interface Recipient {
     offset: number;
     awaitingReply: boolean;
+    receivedFinalChunk: boolean;
     done: boolean;
 }
 
@@ -193,7 +194,7 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
                         send(transport, endpoint.mac, peer.mac, Uint8Array.of(Message.Declined));
                         return;
                     }
-                    const transfer = {offset: 0, awaitingReply: false, done: false};
+                    const transfer = {offset: 0, awaitingReply: false, receivedFinalChunk: false, done: false};
                     recipients.set(key, transfer);
                     deadline.renew();
                     progress?.(peer, 0, data.byteLength);
@@ -202,14 +203,15 @@ export function sendSharedGame(factory: AdhocFactory, game: SharedGameOffer, sig
                     chunk(transfer, peer.mac);
                 });
             } else if (recipient?.awaitingReply && !recipient.done) {
-                if (payload[0] === Message.Next && payload.length === 1 && recipient.offset < data.byteLength) {
+                if (payload[0] === Message.Next && payload.length === 1 && !recipient.receivedFinalChunk) {
+                    recipient.receivedFinalChunk = recipient.offset === data.byteLength;
                     deadline.renew();
                     progress?.(peer, recipient.offset, data.byteLength);
-                    chunk(recipient, packet.mac);
+                    if (!recipient.receivedFinalChunk) chunk(recipient, packet.mac);
                 } else if (payload[0] === Message.Receipt && payload.length === 2 && recipient.offset === data.byteLength) {
                     recipient.done = true;
                     deadline.renew();
-                    progress?.(peer, recipient.offset, data.byteLength);
+                    if (!recipient.receivedFinalChunk) progress?.(peer, data.byteLength, data.byteLength);
                     if (payload[1] === 1) successes++;
                     if (!stopCollectionTimer) {
                         const timer = setTimeout(() => {
@@ -292,8 +294,9 @@ export function receiveSharedGame(factory: AdhocFactory, network: SharedGameList
                 deadline.renew();
                 progress?.(offset, program.length);
                 if (finished) return;
-                if (offset < program.length) send(transport, endpoint.mac, host, Uint8Array.of(Message.Next));
-                else {
+                // Acknowledge the final chunk before waiting for the guest to boot.
+                send(transport, endpoint.mac, host, Uint8Array.of(Message.Next));
+                if (offset === program.length) {
                     loading = true;
                     const data = program.buffer;
                     finish(!!sharedGameExtension(data) && await load(offer.name, data, {room, legacyHost}).catch(() => false));

@@ -180,6 +180,42 @@ describe('PSP Game Sharing utility', () => {
         });
     });
 
+    it('reports the final received byte while the guest is still loading', async () => {
+        const factory = testAdhoc();
+        const active = new AbortController();
+        const deadline = setTimeout(() => active.abort(), 2000);
+        const program = new Uint8Array(16385);
+        program.set([0x7f, 0x45, 0x4c, 0x46]);
+        const game = {name: 'BOOT', title: 'Loading share', player: 'Host', data: program.buffer, limit: 1 as const};
+        const progress: number[] = [];
+        const discovery = findShare(factory, active.signal, game.title);
+        let senderFinished = false;
+        const sending = sendSharedGame(factory, game, active.signal, async () => true, (_peer, bytes) => progress.push(bytes))
+            .then(result => { senderFinished = true; return result; });
+        let startLoading!: () => void;
+        let finishLoading!: (loaded: boolean) => void;
+        const loading = new Promise<void>(resolve => { startLoading = resolve; });
+        const bootResult = new Promise<boolean>(resolve => { finishLoading = resolve; });
+        try {
+            const receiving = receiveSharedGame(factory, await discovery, 'Player', active.signal, async () => {
+                startLoading();
+                return bootResult;
+            });
+            await Promise.race([loading, receiving]);
+            assert.equal(progress.join(), `0,16384,${program.length}`);
+            assert.equal(senderFinished, false);
+
+            finishLoading(false);
+            assert.equal(await receiving, false);
+            assert.equal(await sending, false);
+            assert.equal(progress.join(), `0,16384,${program.length}`);
+        } finally {
+            finishLoading(false);
+            active.abort();
+            clearTimeout(deadline);
+        }
+    });
+
     it('discovers a sender and shares multiple chunks with four accepting peers', async () => {
         const factory = testAdhoc();
         const active = new AbortController();
