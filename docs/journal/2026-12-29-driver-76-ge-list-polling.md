@@ -15,6 +15,19 @@ The warm published build sent 25,793 `sceGeListSync(Peek)` queries which returne
 - The warm renderer probe recorded 304 transfers and 608 WebGPU submissions. The transfers took 1,764 ms in aggregate, including CPU work and asynchronous waits. The promises returned by submission finalization accounted for 75 ms of waiting. The next comparison can focus on draw preparation and command encoding.
 - The game remains in `5. slow`.
 
+## Draw preparation follow-up
+
+Chrome alternated the published build with three renderer trials at 4×. The trials reused the calculated color target within a draw, reused the WebGPU uniform offset array, or skipped model and camera matrix preparation for through vertices outside immediate draws. All 24 windows advanced the same 300 guest vblanks and presented 297 frames. There were no browser faults, runtime dialogs, Wasm failures or generated JavaScript CPU regions.
+
+| Variant | Median first restore | Median subsequent restore |
+|---|---:|---:|
+| Published | 5.842 s | 5.334 s |
+| Shared color target calculation | 5.868 s | 5.334 s |
+| Reused uniform offset array | 5.843 s | 5.358 s |
+| Deferred matrices for through vertices | 5.855 s | 5.376 s |
+
+None improved the replay, so the rendering code stayed on the published path.
+
 ## Execution metadata
 
 - Date 2026-12-29

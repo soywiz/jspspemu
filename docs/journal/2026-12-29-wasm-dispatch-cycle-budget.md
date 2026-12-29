@@ -11,6 +11,7 @@ The Wasm dispatcher can run up to 32,768 guest cycles per call. The scheduler st
 - In Spider-Man 3 combat at 4× with xBRZ, the median at normal speed went from 2.275 s to 2.165 s for 126 presentations after reloading the same state (55.4 to 58.2 FPS). The first restore went from 2.399 s to 2.301 s. At turbo speed the respective medians went from 2.235 s to 2.176 s and from 2.395 s to 2.273 s. The primary normal-speed comparison matched the enqueue count, presentation count and final canvas fingerprint in all 12 windows. The 512-cycle variant was slower in the browser. The 8,192-cycle and 16,384-cycle variants trailed the selected cap in the warm normal-speed replay.
 - The MediEvil Graveyard normal-speed check produced 118 presentations and the same final canvas fingerprint in all 16 windows. The two cold control runs had longest intervals of 94 and 98 ms, compared with 92 and 94 ms at 32,768. Warm longest intervals were 22–23 ms across the tested caps. No JavaScript CPU regions were generated in either game.
 - The production build, all 1,289 unit tests and 12 serving tests passed. Six timer, scheduling, interrupt and branch fixtures passed in Wasm and the interpreter.
+- An isolated checkout of the published change passed all 816 Wasm integration tests across four shards.
 
 The measured Spider-Man 3 scene still falls short of 60 FPS. The game remains in `5. slow`.
 
