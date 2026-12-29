@@ -10,8 +10,10 @@ import {Integer64} from "../../global/int64";
 
 const SUB_INTERRUPT_COUNT = 32;
 const SUB_INTERRUPT_CALLBACKS_SIZE = 44;
-const SUB_INTERRUPT_SUSPEND_OFFSET = 32;
-const SUB_INTERRUPT_RESUME_OFFSET = 36;
+enum SubInterruptCallback {
+    RegisterBefore = 8, RegisterAfter = 12, ReleaseBefore = 16, ReleaseAfter = 20,
+    Enable = 24, Disable = 28, Suspend = 32, Resume = 36, Occurred = 40,
+}
 const HANDLER_INFO_SIZE = 56;
 const CLEARED_LOG_MIN = Integer64.fromInt(-1);
 const KERNEL_SUB_INTERRUPTS = new Set<number>([4, 6, 21]);
@@ -63,13 +65,47 @@ export class InterruptManager {
     }
 
     registerSubHandler(thread: Thread, interrupt: PspInterrupts, handlerIndex: number, address: number, argument: number, kernel: boolean) {
-        const error = this.checkAccess(interrupt, handlerIndex, true, kernel);
+        const {interruptManager, memory} = this.context;
+        const primary = interruptManager?.interruptHandlers[interrupt]?.primary;
+        const driverKernel = kernel || thread.isKernelMode;
+        const error = primary ? this.checkDriverSlot(primary, handlerIndex, driverKernel) :
+            this.checkAccess(interrupt, handlerIndex, true, kernel);
         if (error) return error;
-        const line = this.context.interruptManager.get(interrupt);
+        const line = interruptManager.get(interrupt);
+        if (line.handlers[handlerIndex]?.address) return Errors.ERROR_KERNEL_FOUND_HANDLER;
+        if (primary && !driverKernel && ((address | 0) <= 0 || !interruptManager.userInterruptStack)) {
+            return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        }
+        if (primary?.subInterruptCallbacks) {
+            if ((address & 3) || !memory.isValidRange(address, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+            return this.withCpuInterruptsSuspended(() => {
+                const args = [interrupt, handlerIndex, address, argument];
+                const before = this.callDriver(thread.state, primary, SubInterruptCallback.RegisterBefore, args);
+                if (before) return before;
+                if (line.primary !== primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+                const previous = line.handlers[handlerIndex];
+                if (previous?.address) return Errors.ERROR_KERNEL_FOUND_HANDLER;
+                const handler = new InterruptHandler(handlerIndex, interrupt);
+                this.setHandlerTarget(handler, thread, address, argument);
+                handler.logging = line.logging;
+                handler.subInterruptOwner = primary;
+                line.handlers[handlerIndex] = handler;
+                let result: number | undefined;
+                try {
+                    result = this.callDriver(thread.state, primary, SubInterruptCallback.RegisterAfter, args) ?? 0;
+                    return result;
+                } finally {
+                    if (result !== 0 && line.handlers[handlerIndex] === handler) {
+                        line.remove(handlerIndex);
+                        if (previous) line.handlers[handlerIndex] = previous;
+                    }
+                }
+            });
+        }
         const handler = line.get(handlerIndex);
-        if (handler.address) return Errors.ERROR_KERNEL_FOUND_HANDLER;
         this.setHandlerTarget(handler, thread, address, argument);
         handler.logging = line.logging;
+        if (primary) handler.subInterruptOwner = primary;
         return 0;
     }
 
@@ -86,29 +122,72 @@ export class InterruptManager {
         return id === undefined ? fallback : modules.getGuestModule(id)!.moduleInfo.gp;
     }
 
-    @nativeFunction(0xFB8E22EC, 150)
-    @U32 sceKernelEnableSubIntr(@U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
-        if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS || handlerIndex >= SUB_INTERRUPT_COUNT) {
-            return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+    private checkDriverSlot(primary: InterruptHandler, index: number, kernel: boolean) {
+        return index >= (primary.subInterruptCount ?? 0) || (!kernel && !primary.userSubInterrupts?.[index])
+            ? Errors.ERROR_KERNEL_ILLEGAL_INTRCODE : 0;
+    }
+
+    private withCpuInterruptsSuspended(run: () => number) {
+        const {interruptManager} = this.context;
+        const previous = interruptManager.suspend();
+        try {
+            return run();
+        } finally {
+            interruptManager.resume(previous);
         }
-        this.context.interruptManager.enableSubInterrupt(interrupt, handlerIndex);
-        return 0;
+    }
+
+    private callDriver(state: CpuState, primary: InterruptHandler, offset: SubInterruptCallback, args: number[]) {
+        const {interruptManager, memory} = this.context;
+        const table = primary.subInterruptCallbacks;
+        if (!table) return;
+        if ((table & 3) || !memory.isValidRange(table, SUB_INTERRUPT_CALLBACKS_SIZE)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const callback = memory.lwu(table + offset);
+        if (!callback) return;
+        if ((callback & 3) || !memory.isValidRange(callback, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
+        const gp = this.moduleGp(callback, primary.registrationGp ?? state.GP);
+        return interruptManager.callGuestHandler(state, callback, args, gp);
+    }
+
+    @nativeFunction(0xFB8E22EC, 150)
+    @U32 sceKernelEnableSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
+        return this.setSubInterruptEnabled(state, interrupt, handlerIndex, true);
     }
 
     @nativeFunction(0x8A389411, 150)
     @nativeFunction(0x4023E1A7, 660)
-    @I32 sceKernelDisableSubIntr(@U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
-        if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS || handlerIndex >= SUB_INTERRUPT_COUNT) {
+    @I32 sceKernelDisableSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
+        return this.setSubInterruptEnabled(state, interrupt, handlerIndex, false);
+    }
+
+    setSubInterruptEnabled(state: CpuState, interrupt: PspInterrupts, index: number, enabled: boolean, kernel = false) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const {interruptManager} = this.context;
+        const line = interruptManager?.interruptHandlers[interrupt];
+        const primary = line?.primary;
+        if (primary) {
+            const error = this.checkDriverSlot(primary, index, kernel || !!state.thread?.isKernelMode);
+            if (error) return error;
+            if (primary.subInterruptCallbacks) {
+                const offset = enabled ? SubInterruptCallback.Enable : SubInterruptCallback.Disable;
+                const result = this.withCpuInterruptsSuspended(() => this.callDriver(state, primary, offset, [interrupt, index])
+                    ?? Errors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                if (result) return result;
+                const handler = line.handlers[index];
+                if (handler?.address) handler.enabled = enabled;
+                return 0;
+            }
+        } else if (interrupt >= PspInterrupts.PSP_NUMBER_INTERRUPTS || index >= SUB_INTERRUPT_COUNT) {
             return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
         }
-        const handlers = this.context.interruptManager.get(interrupt);
-        if (handlers.has(handlerIndex)) handlers.get(handlerIndex).enabled = false;
+        if (enabled) interruptManager.enableSubInterrupt(interrupt, index);
+        else if (line?.handlers[index]) line.handlers[index].enabled = false;
         return 0;
     }
 
     @nativeFunction(0xD61E6961, 150)
-    @U32 sceKernelReleaseSubIntrHandler(@U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
-        return this.releaseSubHandler(interrupt, handlerIndex, false);
+    @U32 sceKernelReleaseSubIntrHandler(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 handlerIndex: number) {
+        return this.releaseSubHandler(state, interrupt, handlerIndex, false);
     }
 
     @nativeFunction(0x5CB5A78B, 150)
@@ -119,6 +198,24 @@ export class InterruptManager {
     @nativeFunction(0x7860E0DC, 150)
     @I32 sceKernelResumeSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number, @U32 flags: number) {
         return this.setSubInterruptState(state, interrupt, index, flags, 'resume');
+    }
+
+    @nativeFunction(0xFC4374B8, 150)
+    @I32 sceKernelIsSubInterruptOccurred(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number) {
+        return this.isSubInterruptOccurred(state, interrupt, index, false);
+    }
+
+    isSubInterruptOccurred(state: CpuState, interrupt: PspInterrupts, index: number, kernel: boolean) {
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const primary = this.context.interruptManager.interruptHandlers[interrupt]?.primary;
+        if (!primary) {
+            const error = this.checkAccess(interrupt, index, false, kernel || !!state.thread?.isKernelMode);
+            return error || Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        }
+        const error = this.checkDriverSlot(primary, index, kernel || !!state.thread?.isKernelMode);
+        if (error) return error;
+        return this.withCpuInterruptsSuspended(() => this.callDriver(state, primary, SubInterruptCallback.Occurred, [interrupt, index])
+            ?? Errors.ERROR_KERNEL_NOTFOUND_HANDLER);
     }
 
     setSubInterruptState(state: CpuState, interrupt: PspInterrupts, index: number, argument: number,
@@ -132,31 +229,23 @@ export class InterruptManager {
         }
         const line = interruptManager.interruptHandlers[interrupt];
         const primary = line?.primary;
+        if (primary) {
+            const error = this.checkDriverSlot(primary, index, !userMode);
+            if (error) return error;
+            const offset = suspend ? SubInterruptCallback.Suspend : SubInterruptCallback.Resume;
+            return this.withCpuInterruptsSuspended(() => {
+                const result = this.callDriver(state, primary, offset, [interrupt, index, argument]);
+                if (result !== undefined) return result;
+                if (suspend && argument) memory.sw(argument, 0);
+                return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+            });
+        }
+
         const vblank = interrupt === PspInterrupts.PSP_VBLANK_INT;
         const kernelOnly = KERNEL_SUB_INTERRUPTS.has(interrupt);
         const builtIn = vblank || kernelOnly || interrupt === PspInterrupts.PSP_GE_INT;
-        const slots = primary?.subInterruptCount ?? (builtIn ? SUB_INTERRUPT_COUNT : 0);
-        if (index >= slots || (userMode && (primary || kernelOnly || (vblank && index >= 16)))) {
+        if (!builtIn || index >= SUB_INTERRUPT_COUNT || (userMode && (kernelOnly || (vblank && index >= 16)))) {
             return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
-        }
-
-        if (primary) {
-            const table = primary.subInterruptCallbacks ?? 0;
-            if (table && ((table & 3) || !memory.isValidRange(table, SUB_INTERRUPT_CALLBACKS_SIZE))) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-            const offset = suspend ? SUB_INTERRUPT_SUSPEND_OFFSET : SUB_INTERRUPT_RESUME_OFFSET;
-            const callback = table ? memory.lwu(table + offset) : 0;
-            if (!callback) {
-                if (suspend && argument) memory.sw(argument, 0);
-                return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
-            }
-            if ((callback & 3) || !memory.isValidRange(callback, 4)) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
-            const previous = interruptManager.suspend();
-            try {
-                const gp = this.moduleGp(callback, primary.registrationGp ?? state.GP);
-                return interruptManager.callGuestHandler(state, callback, [interrupt, index, argument], gp);
-            } finally {
-                interruptManager.resume(previous);
-            }
         }
 
         const handler = line?.handlers[index];
@@ -166,12 +255,35 @@ export class InterruptManager {
         return 0;
     }
 
-    releaseSubHandler(interrupt: PspInterrupts, handlerIndex: number, kernel: boolean) {
-        const error = this.checkAccess(interrupt, handlerIndex, false, kernel);
+    releaseSubHandler(state: CpuState, interrupt: PspInterrupts, index: number, kernel: boolean) {
+        const line = this.context.interruptManager?.interruptHandlers[interrupt];
+        const primary = line?.primary;
+        const driverKernel = kernel || !!state.thread?.isKernelMode;
+        const error = primary ? this.checkDriverSlot(primary, index, driverKernel) : this.checkAccess(interrupt, index, false, kernel);
         if (error) return error;
-        const handlers = this.context.interruptManager.get(interrupt);
-        if (!handlers.has(handlerIndex) || !handlers.get(handlerIndex).address) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
-        handlers.remove(handlerIndex);
+        const handler = line?.handlers[index];
+        if (!handler?.address || (primary && !driverKernel && (handler.address | 0) < 0)) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        if (primary?.subInterruptCallbacks) {
+            return this.withCpuInterruptsSuspended(() => {
+                const args = [interrupt, index];
+                const before = this.callDriver(state, primary, SubInterruptCallback.ReleaseBefore, args);
+                if (before) return before;
+                if (line.handlers[index] !== handler) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+                const address = handler.address;
+                handler.address = 0;
+                let result: number | undefined;
+                try {
+                    result = this.callDriver(state, primary, SubInterruptCallback.ReleaseAfter, args) ?? 0;
+                    return result;
+                } finally {
+                    if (line.handlers[index] === handler) {
+                        if (result === 0) line.remove(index);
+                        else handler.address = address;
+                    } else handler.enabled = false;
+                }
+            });
+        }
+        line.remove(index);
         return 0;
     }
 }
@@ -308,10 +420,28 @@ export class InterruptManagerForKernel {
     @I32 sceKernelReleaseIntrHandler(@U32 interrupt: PspInterrupts) {
         if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
         const line = this.context.interruptManager.get(interrupt);
-        if (!line.primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
-        line.primary.enabled = false;
+        const primary = line.primary;
+        if (!primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        primary.enabled = false;
+        for (const handler of Object.values(line.handlers)) {
+            if (handler.subInterruptOwner === primary) line.remove(handler.no);
+        }
         line.primary = undefined;
         line.subInterruptCalls = undefined;
+        return 0;
+    }
+
+    @nativeFunction(0x15894D0B, 150)
+    @nativeFunction(0xA1B88367, 660)
+    @I32 sceKernelSetUserModeIntrHanlerAcceptable(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts,
+        @U32 index: number, @I32 acceptable: number) {
+        if (state.insideInterrupt) return Errors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+        if (interrupt > PspInterrupts.PSP_NUMBER_INTERRUPTS) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        const primary = this.context.interruptManager.interruptHandlers[interrupt]?.primary;
+        if (!primary) return Errors.ERROR_KERNEL_NOTFOUND_HANDLER;
+        if (index >= (primary.subInterruptCount ?? 0)) return Errors.ERROR_KERNEL_ILLEGAL_INTRCODE;
+        if (acceptable) (primary.userSubInterrupts ??= {})[index] = true;
+        else if (primary.userSubInterrupts) delete primary.userSubInterrupts[index];
         return 0;
     }
 
@@ -340,8 +470,8 @@ export class InterruptManagerForKernel {
     }
 
     @nativeFunction(0xD61E6961, 150)
-    @U32 sceKernelReleaseSubIntrHandler(@U32 interrupt: PspInterrupts, @U32 index: number) {
-        return this.subInterrupts.releaseSubHandler(interrupt, index, true);
+    @U32 sceKernelReleaseSubIntrHandler(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number) {
+        return this.subInterrupts.releaseSubHandler(state, interrupt, index, true);
     }
 
     @nativeFunction(0x5CB5A78B, 150)
@@ -357,14 +487,20 @@ export class InterruptManagerForKernel {
     }
 
     @nativeFunction(0xFB8E22EC, 150)
-    @U32 sceKernelEnableSubIntr(@U32 interrupt: PspInterrupts, @U32 index: number) {
-        return this.subInterrupts.sceKernelEnableSubIntr(interrupt, index);
+    @U32 sceKernelEnableSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number) {
+        return this.subInterrupts.setSubInterruptEnabled(state, interrupt, index, true, true);
     }
 
     @nativeFunction(0x8A389411, 150)
     @nativeFunction(0x4023E1A7, 660)
-    @U32 sceKernelDisableSubIntr(@U32 interrupt: PspInterrupts, @U32 index: number) {
-        return this.subInterrupts.sceKernelDisableSubIntr(interrupt, index);
+    @U32 sceKernelDisableSubIntr(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number) {
+        return this.subInterrupts.setSubInterruptEnabled(state, interrupt, index, false, true);
+    }
+
+    @nativeFunction(0xFC4374B8, 150)
+    @nativeFunction(0x4351DD4E, 660)
+    @I32 sceKernelIsSubInterruptOccurred(@CPUSTATE state: CpuState, @U32 interrupt: PspInterrupts, @U32 index: number) {
+        return this.subInterrupts.isSubInterruptOccurred(state, interrupt, index, true);
     }
 
     @nativeFunction(0x8B61808B, 150)

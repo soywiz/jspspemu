@@ -22,6 +22,8 @@ export class InterruptHandler {
     encodedAddressFlags?: number;
     subInterruptCount?: number;
     subInterruptCallbacks?: number;
+    userSubInterrupts?: NumberDictionary<boolean>;
+    subInterruptOwner?: InterruptHandler;
     logging?: boolean;
     firstArgument?: number;
     onEnter?: () => void;

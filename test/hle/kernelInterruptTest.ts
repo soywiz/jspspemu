@@ -398,6 +398,161 @@ describe('Kernel interrupt imports', () => {
             }
         });
 
+        it(`delegates subinterrupt lifecycle and occurrence to the guest driver on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {interruptManager, threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const kernel = 'InterruptManagerForKernel', user = 'InterruptManager';
+                const thread = threadManager.create('Subinterrupt driver', 0, 0x20);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const line = PspInterrupts.PSP_WLAN_INT, slot = 3;
+                const primary = 0x88830000, sub = 0x08830010, options = 0x08830100, table = options + 0x20;
+                const info = options + 0x80, argument = options + 0xc0, data = 0x08832000;
+                const query = state.syscallManager.register(modules.getByName(kernel).getByNid(0x68B5CA51)) << 6 | 0x0c;
+                const suspendCpu = state.syscallManager.register(modules.getByName(kernel).getByNid(0x092968F4)) << 6 | 0x0c;
+                const install = (address: number, words: number[]) => {
+                    words.forEach((value, index) => memory.sw(address + index * 4, value));
+                };
+                const driver = (offset: number, observeHandler = false) => {
+                    const record = data + offset * 16;
+                    const entry = primary + 0x400 + offset * 0x20;
+                    memory.sw(table + offset, entry);
+                    install(entry, [
+                        0x27bdfff0, 0xafb00000,                                      // Save s0 in the caller's stack.
+                        0x3c100883, 0x36100000 | (record & 0xffff),
+                        0xae040000, 0xae050004, 0xae060008, 0xae07000c, 0xae1c0010,  // Save args and GP.
+                        0x8e080020, 0x25080001, 0xae080020,                          // Increment the callback count.
+                        ...(observeHandler ? [
+                            0x3c060883, 0x34c60000 | (info & 0xffff), query,
+                            0x3c080883, 0x35080000 | (info & 0xffff), 0x8d080004, 0xae080014,
+                        ] : []),
+                        suspendCpu, 0xae020018,                                     // Record the CPU mask.
+                        0x8e02001c, 0x8fb00000, 0x03e00008, 0x27bd0010,
+                    ]);
+                    return record;
+                };
+                const beforeReg = driver(8, true), afterReg = driver(12, true);
+                const beforeRel = driver(16, true), afterRel = driver(20, true);
+                const enable = driver(24), disable = driver(28), occurred = driver(40);
+                install(primary, [0x03e00008, 0]);
+                install(sub, [0x03e00008, 0x2402002a]);
+                memory.sw(options, 12);
+                memory.sw(options + 4, 5);
+                memory.sw(options + 8, table);
+                memory.sw(table, 44);
+                memory.sw(info, 56);
+                state.GP = 0x1234;
+                assert.equal(call(kernel, 0x58DD8978, line, 0, primary, 0, options), 0);
+                state.GP = 0x5678;
+                const register = (callback = sub) => call(kernel, 0xFFA8B183, line, slot, callback, argument);
+                const release = () => call(kernel, 0xD61E6961, line, slot);
+                const queryHandler = () => {
+                    assert.equal(call(kernel, 0x68B5CA51, line, slot, info), 0);
+                    return memory.lwu(info + 4);
+                };
+                const result = (record: number, value: number) => memory.sw(record + 28, value);
+                const count = (record: number) => memory.lwu(record + 32);
+                result(beforeReg, -11);
+                assert.equal(register(), -11 >>> 0);
+                assert.equal(count(afterReg), 0);
+                assert.equal(queryHandler(), 0);
+                result(beforeReg, 0);
+                result(afterReg, -12);
+                assert.equal(register(), -12 >>> 0);
+                assert.equal(memory.lwu(beforeReg + 20), 0);
+                assert.equal(memory.lwu(afterReg + 20), sub);
+                assert.equal(queryHandler(), 0);
+                result(afterReg, 0);
+                assert.equal(register(), 0);
+                assert.equal(queryHandler(), sub);
+                assert.equal(register(), SceKernelErrors.ERROR_KERNEL_FOUND_HANDLER);
+                assert.equal(count(beforeReg), 3);
+                assert.equal(memory.lwu(afterReg), line);
+                assert.equal(memory.lwu(afterReg + 4), slot);
+                assert.equal(memory.lwu(afterReg + 8), sub);
+                assert.equal(memory.lwu(afterReg + 12), argument);
+                assert.equal(memory.lwu(afterReg + 16), 0x1234);
+                assert.equal(memory.lwu(afterReg + 24), 0);
+                assert.equal(state.GP, 0x5678);
+                assert.ok(interruptManager.enabled);
+
+                assert.equal(call(kernel, 0x4D6E7305, line), 0);
+                const enableEntry = memory.lwu(table + 24);
+                memory.sw(table + 24, 0);
+                assert.equal(call(kernel, 0xFB8E22EC, line, slot), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                memory.sw(table + 24, enableEntry);
+                result(enable, -13);
+                assert.equal(call(kernel, 0xFB8E22EC, line, slot), -13 >>> 0);
+                queryHandler();
+                assert.equal(memory.lhu(info + 22), 0);
+                result(enable, 0);
+                assert.equal(call(kernel, 0xFB8E22EC, line, slot), 0);
+                queryHandler();
+                assert.equal(memory.lhu(info + 22), 1);
+                assert.equal(call(kernel, 0x4023E1A7, line, slot), 0);
+                queryHandler();
+                assert.equal(memory.lhu(info + 22), 0);
+                assert.equal(count(disable), 1);
+
+                result(beforeRel, -14);
+                assert.equal(release(), -14 >>> 0);
+                assert.equal(count(afterRel), 0);
+                assert.equal(queryHandler(), sub);
+                result(beforeRel, 0);
+                result(afterRel, -15);
+                assert.equal(release(), -15 >>> 0);
+                assert.equal(memory.lwu(beforeRel + 20), sub);
+                assert.equal(memory.lwu(afterRel + 20), 0);
+                assert.equal(queryHandler(), sub);
+                assert.equal(call(kernel, 0x0C5F7AE3, line, slot, 1, 2), 42);
+                result(afterRel, 0);
+                assert.equal(release(), 0);
+                assert.equal(queryHandler(), 0);
+                assert.equal(release(), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+
+                assert.equal(call(kernel, 0x4351DD4E, line, slot), 0);
+                result(occurred, 1);
+                assert.equal(call(kernel, 0x092968F4), 1);
+                assert.equal(call(kernel, 0xFC4374B8, line, slot), 1);
+                assert.equal(memory.lwu(occurred + 24), 0);
+                assert.ok(!interruptManager.enabled);
+                call(kernel, 0x5F10D406, 1);
+                assert.equal(call(user, 0xFC4374B8, line, slot), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(kernel, 0xA1B88367, line, 5, 1), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(kernel, 0xA1B88367, line, slot, 1), 0);
+                assert.equal(call(user, 0xFC4374B8, line, slot), 1);
+                assert.equal(call(user, 0xCA04A2B9, line, slot, sub, argument), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(user, 0xEEE43F47, 0x08838000, 0x2000, 0), 0);
+                assert.equal(call(user, 0xCA04A2B9, line, slot, primary, argument), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(user, 0xCA04A2B9, line, slot, sub, argument), 0);
+                assert.equal(call(user, 0xFB8E22EC, line, slot), 0);
+                assert.equal(call(user, 0xD61E6961, line, slot), 0);
+                assert.equal(call(kernel, 0x15894D0B, line, 4, 1), 0);
+                assert.equal(call(kernel, 0xA1B88367, line, slot, 0), 0);
+                assert.equal(call(user, 0xFC4374B8, line, slot), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(call(user, 0xFC4374B8, line, 4), 1);
+                assert.equal(memory.lwu(occurred + 4), 4);
+                memory.sw(table + 40, 0);
+                assert.equal(call(kernel, 0x4351DD4E, line, slot), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                memory.sw(table + 40, primary + 1);
+                assert.equal(call(kernel, 0x4351DD4E, line, slot), SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                assert.equal(register(), 0);
+                assert.equal(call(kernel, 0xF987B1F0, line), 0);
+                assert.equal(call(kernel, 0x0C5F7AE3, line, slot, 1, 2), SceKernelErrors.ERROR_KERNEL_NOTFOUND_HANDLER);
+                assert.equal(call(kernel, 0x58DD8978, line, 0, primary, 0, options), 0);
+                assert.equal(call(user, 0xFC4374B8, line, 4), SceKernelErrors.ERROR_KERNEL_ILLEGAL_INTRCODE);
+                assert.equal(register(), 0);
+                assert.ok(interruptManager.enabled);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`reports the registered interrupt handler record on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
