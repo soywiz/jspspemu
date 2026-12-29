@@ -11,9 +11,17 @@ import {KernelClock} from '../src/hle/manager/kernelclock';
 import type {Thread} from '../src/hle/manager/thread';
 import type {EmulatorContext} from '../src/emu/context';
 import {sceDisplay} from '../src/hle/module/sceDisplay';
+import {isWebKit} from '../src/global/browser';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('distinguishes WebKit from the compatibility token used by Chromium', () => {
+        assert.ok(isWebKit('Mozilla/5.0 AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15'));
+        assert.ok(isWebKit('Mozilla/5.0 AppleWebKit/616.1.2 Mobile/15E148'));
+        assert.ok(!isWebKit('Mozilla/5.0 AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'));
+        assert.ok(!isWebKit(''));
+    });
+
     it('keeps the original GE command across suspension, including a complete hide/show during a wait', () => {
         const host = GeListMailbox.create(), cpu = new GeListMailbox(host.buffer), ge = new GeListMailbox(host.buffer);
         let waits = 0;

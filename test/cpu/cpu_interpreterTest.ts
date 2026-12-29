@@ -20,6 +20,22 @@ describe("cpu_interpreter", () => {
     interpretCpuInstruction(state)
     assert.equal(state.getGPR(1), 1000)
 
+    it('only allows host pauses outside interrupt and inline register scopes', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
+        assert.ok(!state.canPauseForHost);
+        state.executionDeadline = 10;
+        assert.ok(state.canPauseForHost);
+        state.insideInterrupt = true;
+        assert.ok(!state.canPauseForHost);
+        state.insideInterrupt = false;
+        state.preserveRegisters(() => {
+            assert.ok(!state.canPauseForHost);
+            state.preserveRegisters(() => assert.ok(!state.canPauseForHost));
+            assert.ok(!state.canPauseForHost);
+        });
+        assert.ok(state.canPauseForHost);
+    });
+
     it('reads additional syscall arguments from consecutive stack words', () => {
         const memory = new TestMemory(1024);
         const state = new CpuState(memory, new SyscallManager({}), new CpuConfig(true));

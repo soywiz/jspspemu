@@ -1421,6 +1421,8 @@ export class WebGpuPspDrawDriver {
 
         const extra = pullStrip || expandLines ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
         params.int('geometry', geometry.start, merged ? geometry.plane : stride, extra, effects);
+        // The dynamic shader reads the buffered-plane selector from expansion.w.
+        if (this.commands.dynamicEffects) params.float('expansion', 0, 0, 0, bufferedPlanes ? 1 : 0);
         params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
         params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
         const weights = !projectedSprite && this.enableSkinning ? vs.realWeightCount : 0;
@@ -1499,8 +1501,9 @@ export class WebGpuPspDrawDriver {
             }
         }
         this.vertexEffects(vs, effects);
-        const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component, this.preciseBlending ? 0 : effects);
-        if (bufferedPlanes) pipeline.shader = 'texturePlanes';
+        const pipeline = pipelineState(state, drawPrimitive, nativeBlend?.component,
+            this.preciseBlending || this.commands.dynamicEffects ? 0 : effects);
+        if (bufferedPlanes && !this.commands.dynamicEffects) pipeline.shader = 'texturePlanes';
         if (keepColor) pipeline.writeMask = 0;
         if (clearStencil) {
             this.commands.copyDepthStencil();

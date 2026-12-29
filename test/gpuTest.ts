@@ -1797,6 +1797,41 @@ describe('gpu', () => {
         }
     });
 
+    it('awaits scheduled draw peeks over the WebKit port and keeps inline peeks synchronous', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const requests: GeListRequest[] = [];
+        const port = {
+            onmessage: null as MessagePort['onmessage'],
+            onmessageerror: null,
+            postMessage(request: GeListRequest) {
+                requests.push(request);
+                if (request.kind === 'command') mailbox.publish(request.sequence, DisplayListStatus.Stalling);
+            },
+            close() {},
+        };
+        const client = Object_definePropertyTemporarilly(globalThis, 'navigator',
+            {value: {userAgent: 'AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15'}},
+            () => new GeListClient(port, mailbox, local, memory, error => { throw error; }));
+        try {
+            await Object_definePropertyTemporarilly(Atomics, 'wait', {value: () => { throw new Error('Blocking GE wait'); }}, () => {
+                const peek = client.drawSync(SyncType.Peek, true);
+                assert.ok(client.isHostOnlyDraw(peek));
+                assert.equal(requests[0].kind, 'wait');
+                port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {
+                    data: {kind: 'waitDone', sequence: 1, result: DisplayListStatus.Drawing},
+                }));
+                return Promise.resolve(peek).then(status => assert.equal(status, DisplayListStatus.Drawing));
+            });
+            assert.equal(client.drawSync(SyncType.Peek, false), DisplayListStatus.Stalling);
+            assert.equal(requests[1].kind, 'command');
+            assert.equal(await client.drawSync(SyncType.Peek), DisplayListStatus.Stalling);
+        } finally {
+            client.close();
+        }
+    });
+
     it('handles a GE completion callback while the CPU is waiting for the host', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

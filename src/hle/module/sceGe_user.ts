@@ -140,7 +140,9 @@ export class sceGe_user {
             const error = this.waitError(thread);
             if (error) return error;
         }
-        const result = this.context.ge.drawSync(syncType);
+        const {state} = thread;
+        const canYield = syncType === SyncType.Peek && state.canPauseForHost && !!state.IC && thread.manager.dispatchEnabled;
+        const result = this.context.ge.drawSync(syncType, canYield);
         return this.waitForSync(thread, 'sceGeDrawSync', result, Compensate.YES);
 	}
 

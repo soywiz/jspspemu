@@ -887,11 +887,22 @@ export class CpuState extends Instruction {
         //}
     }
 
+    private static readonly preservedRegisterScopes = new WeakSet<CpuState>();
+
+    get canPauseForHost() {
+        // Inline handlers restore the caller's registers before dispatch can resume.
+        return !this.insideInterrupt && this.executionDeadline !== Infinity && !CpuState.preservedRegisterScopes.has(this);
+    }
+
     preserveRegisters<T>(callback: () => T): T {
         const temp = this.clone()
+        const scopes = CpuState.preservedRegisterScopes;
+        const nested = scopes.has(this);
+        scopes.add(this);
 		try {
             return callback();
         } finally {
+            if (!nested) scopes.delete(this);
             this.copyRegistersFrom(temp);
         }
 	}

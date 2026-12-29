@@ -160,7 +160,7 @@ describe('WebGPU scaled edges', () => {
 
     it('draws buffered texture planes with the same pixels as separate triangles', async () => {
         const values = Float32Array.of(1,1, 4,4,0, 13,1, 40,4,0, 1,13, 4,20,0, 8,8, 40,20,0);
-        const render = async (grouped: boolean) => {
+        const render = async (grouped: boolean, dynamicEffects = false) => {
             const {state, memory, buffer} = atlas();
             const bytes = new Uint8Array(values.buffer), stride = 20;
             const append = (indices: number[], primitive: PrimitiveType) => {
@@ -171,11 +171,19 @@ describe('WebGPU scaled edges', () => {
             };
             const batches = grouped ? [append([0,1,2,3], PrimitiveType.TriangleStrip)] :
                 [append([0,1,2], PrimitiveType.Triangles), append([2,1,3], PrimitiveType.Triangles)];
-            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory);
+            const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+            if (dynamicEffects) Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory).finally(() => {
+                if (!dynamicEffects) return;
+                if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+                else Reflect.deleteProperty(navigator, 'userAgent');
+            });
             try {
                 const commands = driver['commands'], draw = commands.draw;
+                assert.equal(commands.dynamicEffects, dynamicEffects);
                 const draws: number[] = [];
                 commands.draw = function (...args) {
+                    if (dynamicEffects) assert.equal(args[0].shader, undefined);
                     draws.push(args[3]);
                     return draw.apply(this, args);
                 };
@@ -189,11 +197,16 @@ describe('WebGPU scaled edges', () => {
             }
         };
         const adapter = await navigator.gpu.requestAdapter();
-        const separate = await render(false), grouped = await render(true);
+        const separate = await render(false), grouped = await render(true), dynamic = await render(true, true);
         assert.equal(separate.draws.join(), '3,3');
         assert.equal(grouped.draws.join(), adapter?.features.has(primitiveIndexFeature) ? '6' : '3,3');
+        assert.equal(dynamic.draws.join(), grouped.draws.join());
         assert.notEqual(separate.pixel(30, 30), separate.pixel(155, 18));
-        for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(grouped.pixel(x, y), separate.pixel(x, y));
+        for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) {
+            const expected = separate.pixel(x, y);
+            assert.equal(grouped.pixel(x, y), expected);
+            assert.equal(dynamic.pixel(x, y), expected);
+        }
     });
 
     it('matches pretransformed triangles for unsigned and non-unit bone weights', async () => {

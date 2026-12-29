@@ -8,6 +8,7 @@ import {depthFormat, Framebuffer, ResidentFramebufferTexture} from './framebuffe
 import {DrawParameters} from './parameters';
 import {Effect, geShader, primitiveIndexFeature} from './shaders';
 import type {TextureScaler} from './texture_scaler';
+import {isWebKit} from '../../../global/browser';
 
 export const enum Clear { Color = 1, Stencil = 2, Depth = 4 }
 export const defaultFastBlend16Bit = true;
@@ -322,6 +323,8 @@ function pipelineKey(state: PipelineState) {
 export class Commands {
     readonly params = new DrawParameters();
     readonly canBufferTexturePlanes: boolean;
+    // WebKit can serialize GPU work behind compilation of each effect variant.
+    readonly dynamicEffects = isWebKit();
     private readonly module: GPUShaderModule;
     private readonly layout: GPUPipelineLayout;
     private readonly inputs: GPUBindGroupLayout;
@@ -362,7 +365,7 @@ export class Commands {
 
     constructor(private device: GPUDevice, private stats: GpuStats, private scaler: TextureScaler) {
         this.canBufferTexturePlanes = device.features.has(primitiveIndexFeature);
-        this.module = device.createShaderModule({label: 'PSP GE', code: geShader(this.canBufferTexturePlanes)});
+        this.module = device.createShaderModule({label: 'PSP GE', code: geShader(this.canBufferTexturePlanes, this.dynamicEffects)});
         const vertex = GPUShaderStage.VERTEX, fragment = GPUShaderStage.FRAGMENT;
         this.inputs = device.createBindGroupLayout({entries: [
             {binding: 0, visibility: vertex | fragment, buffer: {hasDynamicOffset: true, minBindingSize: this.params.words.byteLength}},

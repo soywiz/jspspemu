@@ -13,7 +13,9 @@ export enum Effect {
 export const texturePlaneWords = 28;
 export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
 
-export function geShader(primitiveIndex: boolean) {
+export function geShader(primitiveIndex: boolean, dynamicEffects = false) {
+    const qualifier = dynamicEffects ? 'const' : 'override';
+    const bufferedPlanes = dynamicEffects ? (primitiveIndex ? '(p.expansion.w != 0.0)' : 'false') : 'bufferedTexturePlanes';
     return /* wgsl */ `
 ${primitiveIndex ? 'enable primitive_index;' : ''}
 ${parameterStruct}
@@ -28,12 +30,12 @@ ${Object.entries(Effect).filter(([, value]) => typeof value === 'number')
 @group(1) @binding(2) var previousStencil: texture_2d<u32>;
 @group(1) @binding(3) var previousDepth: texture_depth_2d;
 
-override effectMask: u32 = 0xffffffffu;
-override requiredEffects: u32 = 0u;
+${qualifier} effectMask: u32 = 0xffffffffu;
+${qualifier} requiredEffects: u32 = 0u;
 override bufferedTexturePlanes: bool = false;
 // Linear minification and magnification with zero edge bias. Values 1 and 2
 // select meshes without and with mipmaps, respectively.
-override linearMeshSampling: u32 = 0u;
+${qualifier} linearMeshSampling: u32 = 0u;
 fn has(flag: u32) -> bool { return (((p.geometry.w & effectMask) | requiredEffects) & flag) != 0u; }
 
 struct Varyings {
@@ -466,7 +468,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
                 xy = (center / size - 0.5) * flips * clip.w;
             }
         }
-        if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0) {
+        if (!${bufferedPlanes} && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0) {
             let i = select(select(2, 1, id == p.vertexIds.y), 0, id == p.vertexIds.x);
             let screen = vec2f(p.vertexX[i], p.vertexY[i]);
             let center = vec2f(dot(p.vertexX.xyz,vec3f(1.0/3.0)),dot(p.vertexY.xyz,vec3f(1.0/3.0)));
@@ -718,7 +720,7 @@ fn texturePlaneWordsAt(at: u32) -> vec4u {
     return vec4u(vertices[at],vertices[at+1u],vertices[at+2u],vertices[at+3u]);
 }
 fn textureInterpolation(at: u32) -> TextureInterpolation {
-    ${primitiveIndex ? `if (bufferedTexturePlanes) {
+    ${primitiveIndex ? `if (${bufferedPlanes}) {
         return TextureInterpolation(bitcast<vec4i>(texturePlaneWordsAt(at)).xyz,
             bitcast<vec4i>(texturePlaneWordsAt(at+4u)).xyz, bitcast<vec4i>(texturePlaneWordsAt(at+8u)).xyz,
             bitcast<vec4f>(texturePlaneWordsAt(at+12u)), bitcast<vec4i>(texturePlaneWordsAt(at+16u)),
@@ -824,7 +826,7 @@ struct Fragment {
     let q = v.position.w;
     // Undo the edge bias in the affine planes. Screen Y grows downwards.
     var offset = p.bias.zw * vec2f(1,-1);
-    if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
+    if (!${bufferedPlanes} && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
     var depthFog = v.depthFog * q;
     if (linearMeshSampling == 0u) { depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y; }
     let depth = floor(depthFog.x);
@@ -920,7 +922,7 @@ struct Fragment {
         rgba = combine(rgba,sample);
     }
     if (has(Depth) && !(depth >= p.depth.z && depth <= p.depth.w)) { discard; }
-    if (!bufferedTexturePlanes && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 &&
+    if (!${bufferedPlanes} && has(TexturePlane) && !has(Projection) && p.expansion.z > 0.0 &&
         !inside(subpixel,textureInterpolation(texturePlane))) { discard; }
     if (!alphaPass(rgba.a) || (p.alphaTest.w != 0 && (rgba.a & p.alphaTest.w) == 0)) { discard; }
     var rgb = clamp(rgba.rgb + vec3i(round(specular * 255.0)),vec3i(0),vec3i(255));

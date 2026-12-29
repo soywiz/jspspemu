@@ -4,6 +4,7 @@ import {SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {PspInterrupts} from '../core/interrupt';
 import {type DisplayRows, Memory} from '../core/memory';
+import {isWebKit} from '../global/browser';
 import type {Stream} from '../global/stream';
 import {PromiseFast} from '../global/utils';
 import {SceKernelErrors} from '../hle/SceKernelErrors';
@@ -15,6 +16,7 @@ type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessag
 const packedVramRangeThreshold = 32;
 
 export class GeListClient implements GeInterface {
+    private readonly asyncDrawPeek = isWebKit();
     private sequence = 0;
     private canOverwriteVram = false;
     private readableStart = 0;
@@ -276,8 +278,14 @@ export class GeListClient implements GeInterface {
         return this.wait({kind: 'listSync', id, mode, waitError});
     }
 
-    drawSync(mode: SyncType) {
-        if (mode === SyncType.Peek) return this.command({kind: 'drawPeek'});
+    drawSync(mode: SyncType, canYield = false) {
+        // WebKit can delay the GE worker while it is compiling graphics
+        // pipelines or waiting for their first submission. Pause host dispatch
+        // for the reply so a status query can outlast the blocking mailbox wait.
+        if (mode === SyncType.Peek) {
+            if (canYield && this.asyncDrawPeek) return this.wait({kind: 'drawSync', mode}, true);
+            return this.command({kind: 'drawPeek'});
+        }
         if (mode !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;
         const submitted = this.work;
         // A complete list queued by the vblank interrupt can span the next
