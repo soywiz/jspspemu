@@ -32,7 +32,11 @@ export class Html5Microphone {
             if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === 'undefined') throw new Error('No audio capture');
             const context = this.context = new AudioContext();
             this.changed();
-            const media = navigator.mediaDevices.getUserMedia({audio: {channelCount: 1}, video: false}).then(stream => {
+            // The emulated PSP codec applies the game's own input gain and noise gate.
+            const media = navigator.mediaDevices.getUserMedia({
+                audio: {channelCount: 1, autoGainControl: false, noiseSuppression: false, echoCancellation: false},
+                video: false,
+            }).then(stream => {
                 if (attempt === this.attempt) this.stream = stream;
                 else for (const track of stream.getTracks()) track.stop();
                 return stream;

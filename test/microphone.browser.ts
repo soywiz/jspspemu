@@ -1,0 +1,50 @@
+// Bundle with --global-name=MicrophoneTest and run checkMicrophone on a secure test origin.
+import {Html5Microphone} from '../src/html5/Html5Microphone';
+import type {MicrophoneInput} from '../src/core/microphone';
+
+export async function checkMicrophone() {
+    const devices = navigator.mediaDevices;
+    const original = Object.getOwnPropertyDescriptor(devices, 'getUserMedia');
+    const source = new AudioContext();
+    const waveform = source.createOscillator();
+    const destination = source.createMediaStreamDestination();
+    waveform.connect(destination);
+    waveform.start();
+    const inputs: MicrophoneInput[] = [];
+    let request: MediaStreamConstraints | undefined;
+    const microphone = new Html5Microphone(input => inputs.push(input), () => {}, () => {});
+
+    try {
+        Object.defineProperty(devices, 'getUserMedia', {configurable: true, value: async (constraints: MediaStreamConstraints) => {
+            request = constraints;
+            return destination.stream;
+        }});
+        microphone.configure(42);
+        if (request) throw new Error('Offering a microphone must wait for a user gesture');
+        await source.resume();
+        await microphone.toggle();
+        const {audio, video} = (request as MediaStreamConstraints | undefined) ?? {};
+        if (!audio || typeof audio !== 'object' || video !== false || audio.channelCount !== 1 ||
+            audio.autoGainControl !== false || audio.noiseSuppression !== false || audio.echoCancellation !== false) {
+            throw new Error('Expected mono capture with browser audio processing disabled');
+        }
+        for (let attempt = 0; attempt < 50 && !inputs.some(input => 'samples' in input); attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        if (!inputs.some(input => input.token === 42 && 'samples' in input && input.samples.some(sample => sample !== 0))) {
+            throw new Error('Expected samples from the synthetic microphone');
+        }
+        microphone.configure();
+        const last = inputs[inputs.length - 1];
+        if (microphone.active || !last || !('connected' in last) || last.connected || destination.stream.active) {
+            throw new Error('Closing the microphone must stop the track and disconnect the port');
+        }
+    } finally {
+        microphone.stop();
+        waveform.stop();
+        for (const track of destination.stream.getTracks()) track.stop();
+        await source.close();
+        if (original) Object.defineProperty(devices, 'getUserMedia', original);
+        else Reflect.deleteProperty(devices, 'getUserMedia');
+    }
+}
