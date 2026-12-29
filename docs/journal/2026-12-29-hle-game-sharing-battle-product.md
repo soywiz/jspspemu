@@ -14,7 +14,7 @@ Browser traces reproduced the mismatched topics after a successful transfer betw
 
 With the same Bomberman disc and its received copy, the browser built a second WebRTC data channel for the shared battle group. Both sides completed matching and displayed both players in the lobby. Both humans then entered the standard battle stage, where moving the recipient's character changed its position on both displays. The real game was tested locally with the Wasm backend and a private relay. Its assets and captures stayed outside the repository. [Bomberman PSP manual](https://www.scribd.com/document/1078825956/Bomberman-USA)
 
-The build, the seven Game Sharing tests, 1,462 unit checks, and 14 local server checks passed. The reference audit retains both utility exports as partial, since other titles, PSP hardware interoperability, and guest upload callbacks require separate verification.
+The build, the seven Game Sharing tests, 1,462 unit checks, and 14 local server checks passed. The full integration catalog passed across the serial and parallel runs, covering 681 PSP fixtures and 144 standalone checks. The browser Ad Hoc pair still matched both PSP transcripts. The reference audit retains both utility exports as partial, since other titles, PSP hardware interoperability, and guest upload callbacks require separate verification.
 
 ## Execution metadata
 
