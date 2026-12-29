@@ -9,6 +9,114 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`tracks the analog input buffer and its single waiter independently of USB on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, microphone} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const producer = threadManager.create('Input producer', 0, 0x20, 0x2000);
+                const observer = threadManager.create('Input waiter', 0, 0x21, 0x2000);
+                producer.start();
+                observer.start();
+                let recorder = syscallFixture(backend === 'interpreter', context, producer.state);
+                const analog = (nid: number, ...args: number[]) => recorder.call('sceAudio', nid, ...args);
+                const driver = (nid: number) => recorder.call('sceAudio_driver', nid);
+                const usb = (nid: number, ...args: number[]) => recorder.call('sceUsbMic', nid, ...args);
+                const wait = (thread: typeof producer) => syscallFixture(backend === 'interpreter', context, thread.state)
+                    .call('sceAudio_driver', 0xD2F5A41A);
+                const length = () => analog(0xA708C6A6);
+                const poll = () => analog(0xA633048E);
+                const capture = (count: number, address: number) => analog(0x6D4BEC68, count, 44100, address);
+                const input = 0x08830200, output = 0x08830400;
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+                const notInitialized = SceKernelErrors.ERROR_NOT_INITIALIZED;
+                const busy = SceKernelErrors.ERROR_AUDIO_INPUT_BUSY;
+                assert.equal(length(), notInitialized);
+                assert.equal(poll(), notInitialized);
+                assert.equal(analog(0x87B2E651), notInitialized);
+                assert.equal(driver(0x87B2E651), notInitialized);
+                assert.equal(wait(producer), notInitialized);
+                assert.equal(analog(0xE926D3FB, 0x08830000), 0);
+                assert.equal(length(), notInitialized);
+                assert.equal(poll(), 0);
+                assert.equal(wait(producer), notInitialized);
+
+                let token: number | undefined;
+                microphone.onRequest = request => { token = request; };
+                memory.memset(input, 0xa5, 256);
+                assert.equal(capture(128, input), 128);
+                assert.ok(token !== undefined);
+                microphone.receive({token: token!, connected: true});
+                microphone.receive({token: token!, sampleRate: 44100, samples: new Float32Array(128).fill(.25)});
+                assert.equal(length(), 0);
+                assert.equal(poll(), 1);
+                assert.equal(usb(0x06128E42), 0);
+                wait(observer);
+                assert.ok(observer.waitingPromise);
+                assert.equal(analog(0x87B2E651), busy);
+                assert.equal(analog(0x086E5895, 64, 44100, output), busy);
+                advance(1500);
+                assert.equal(length(), 64);
+                assert.equal(driver(0xA708C6A6), 64);
+                assert.equal(driver(0xFA05EF51), 64);
+                assert.equal(driver(0xA633048E), 1);
+                assert.equal(driver(0x60B750B2), 1);
+                assert.equal(memory.lh(input), 8192);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.ok(observer.releaseWait());
+                wait(producer);
+                assert.ok(producer.releaseWait());
+                await emulator.loadState();
+                const restoredProducer = threadManager.threads.elements.find(thread => thread.name === producer.name)!;
+                const restoredObserver = threadManager.threads.elements.find(thread => thread.name === observer.name)!;
+                recorder = syscallFixture(backend === 'interpreter', context, restoredProducer.state);
+                assert.ok(restoredObserver.waitingPromise);
+                assert.equal(wait(restoredProducer), busy);
+                microphone.offer();
+                microphone.receive({token: token!, connected: true});
+                microphone.receive({token: token!, sampleRate: 44100,
+                    samples: Float32Array.from({length: 128}, (_, index) => index < 64 ? -.25 : .375)});
+
+                assert.equal(capture(64, 0), 0);
+                assert.equal(poll(), 0);
+                assert.equal(length(), notInitialized);
+                assert.equal(wait(restoredProducer), notInitialized);
+                assert.equal(capture(64, output), busy);
+                advance(1500);
+                assert.equal(restoredObserver.waitingPromise, null);
+                assert.equal(restoredObserver.state.V0, 0);
+                assert.equal(memory.lhu(input + 128), 0xa5a5);
+                assert.equal(length(), notInitialized);
+
+                assert.equal(capture(64, input), 64);
+                advance(1500);
+                assert.equal(memory.lh(input), 12288);
+                assert.equal(length(), 64);
+                assert.equal(usb(0x5F7F368D, 128, 44100, output), 128);
+                assert.equal(usb(0x06128E42), 1);
+                assert.equal(usb(0x63400E20), 0);
+                assert.equal(poll(), 0);
+                assert.equal(wait(restoredProducer), 0);
+                assert.equal(length(), 64);
+                advance(3000);
+                assert.equal(usb(0x63400E20), 128);
+                assert.equal(length(), 64);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`waits for the previous analog capture before starting the next one on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
