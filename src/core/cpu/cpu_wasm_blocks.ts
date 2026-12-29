@@ -36,7 +36,7 @@ const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2 }
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
-const maxDispatchCycles = 2048;
+const maxDispatchCycles = 32768;
 const ramBusMask = Memory.MASK | 0x10000000;
 const eretOpcode = 0x42000018;
 // Syscall and ERET words have bit 0 clear. BREAK stores an aligned PC

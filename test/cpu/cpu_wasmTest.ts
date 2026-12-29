@@ -979,6 +979,36 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.getGPR(4), 0);
     });
 
+    it('chains more Wasm work per dispatch while stopping at an earlier guest timer', async () => {
+        const {state, clock} = setup([
+            0x1000ffff, // beq zero, zero, entry
+            0x24420001, // addiu v0, v0, 1
+        ]);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        assert.equal(blocks.execute(state, clock), true);
+        assert.equal(state.PC, entry);
+        assert.equal(Math.round(clock.microseconds * 222), 32768);
+        assert.equal(state.V0, 16384);
+
+        const before = clock.microseconds;
+        const timerCycles = 12342;
+        let fired = false;
+        clock.schedule(timerCycles / 222, () => { fired = true; });
+        state.executionDeadline = Number.MAX_VALUE;
+        const yielded = await assert.catchExceptionAsync(() => blocks.execute(state, clock));
+        assert.ok(CpuBreakException.is(yielded));
+        assert.equal(state.PC, entry);
+        assert.equal(state.V0, 16384 + timerCycles / 2);
+        assert.equal(Math.round((clock.microseconds - before) * 222), timerCycles);
+        assert.equal(fired, false);
+        assert.equal(clock.runDue(), true);
+        assert.equal(fired, true);
+    });
+
     it('reads the scheduler budget only when a Wasm entry can run', async () => {
         const {state, clock} = setup([0x03e00008, 0x24420001]); // jr ra / addiu r2, r2, 1
         state.getFunction(entry).execute(state);
