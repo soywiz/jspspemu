@@ -139,5 +139,5 @@ export function pendingHle(rows: ReturnType<typeof compareHle>, ledger: string, 
             unimplemented: typeof registered === 'object' ? registered.unimplemented : null,
             ppsspp: null, jpcsp: null, candidate: false});
     }
-    return pending.sort(byLibraryAndNid);
+    return pending.sort(byLibraryAndNid).map(row => ({...row, implementation: 'Not implemented' as const}));
 }

@@ -52,10 +52,13 @@ if (reviewed) {
     const filtered = reviewed.filter(includesRow);
     if (flags.includes('--json')) console.log(JSON.stringify(filtered, null, 2));
     else {
-        console.log('Library\tNID\tPPSSPP\tJpcsp\tJSPspEmu\tStatus\tEvidence');
+        const headers = ['Library', 'NID', 'PPSSPP', 'Jpcsp', 'JSPspEmu'];
+        if (pending) headers.push('Implementation');
+        console.log([...headers, 'Status', 'Evidence'].join('\t'));
         for (const row of filtered) {
-            console.log([row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), localLabel(row),
-                row.review.status, row.review.evidence].join('\t'));
+            const columns = [row.library, hexNid(row.nid), label(row.ppsspp), label(row.jpcsp), localLabel(row)];
+            if ('implementation' in row && typeof row.implementation === 'string') columns.push(row.implementation);
+            console.log([...columns, row.review.status, row.review.evidence].join('\t'));
         }
     }
 } else if (flags.includes('--json')) {

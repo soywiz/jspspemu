@@ -81,7 +81,9 @@ describe('HLE reference import tables', () => {
             'driver\t0x00000017\tVerified local behavior\tThe driver export has working behavior.',
         ].join('\n'), lookup);
         assert.equal(reviewed.map(row => `${row.library}/${row.nid}`).join(','), 'driver/20,user/18,user/19,user/20,user/21');
+        assert.ok(reviewed.every(row => row.implementation === 'Not implemented'));
         assert.equal(reviewed[0].local, 'driverHandler');
+        assert.equal(reviewed[0].review.status, 'Partial local behavior');
         assert.equal(reviewed[0].jpcsp, null);
         assert.equal(reviewed[0].ppsspp, null);
         assert.equal(reviewed[1].local, 'handler');
