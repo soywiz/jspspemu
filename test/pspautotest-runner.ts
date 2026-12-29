@@ -940,10 +940,11 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
                 'threads/scheduling/callcosts', 'threads/scheduling/dispatch', 'threads/scheduling/syscallkinds'].includes(name);
             const guestPath = usesHostDirectory || name === 'sysmem/querymeminfo' ? `host0:/tests/${name}.prx` : undefined;
             await emulator.loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(executable), basePath + '.prx', undefined, guestPath);
-            // A VBlank interrupt adds 63 us to a sample. Isolate short alarm and
-            // syscall measurements, and the termination test's unlocked output buffer.
+            // A VBlank interrupt can use 63 us of CPU time without changing
+            // the elapsed time of a timed syscall. Isolate the call-cost
+            // probe so its first shortest sample measures the syscall alone.
             if (name === 'threads/threads/terminate' || name === 'threads/scheduling/preemptuser' ||
-                name === 'net/adhoc/timing') emulator.display.unregister();
+                name === 'threads/scheduling/callcosts' || name === 'net/adhoc/timing') emulator.display.unregister();
             if (renderer) emulator.emulatorVfs.captureFrame = () => renderer.capture();
             if (debugScreen) emulator.emulatorVfs.hasDisplay = true;
             // The raw_access capture opens a named UMD path and passes a byte offset and count.
