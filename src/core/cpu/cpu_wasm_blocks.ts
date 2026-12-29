@@ -133,7 +133,8 @@ const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name ==
 const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional,
     LoadQuadLeft, LoadQuadRight, StoreQuadLeft, StoreQuadRight,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
-    ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl }
+    ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
+    ReadVectorControl, WriteVectorControl }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -1752,6 +1753,20 @@ class BlockEmitter {
                     return this.write(rt, this.read(vectorCondition));
                 }
                 return transfer(Transfer.ReadControl, di.PC, constant(di.instruction.IDATA));
+            case 'vmfvc': {
+                const index = di.instruction.VS;
+                const destination = vfpuBase + di.instruction.VD;
+                // VMFVC is not subject to the one-instruction VCMP read delay.
+                if (index === VFPU_CTRL.CC) return this.write(destination, this.read(vectorCondition));
+                if (index >= VFPU_CTRL.MAX) return this.write(destination, constant(0));
+                return transfer(Transfer.ReadVectorControl, di.instruction.VD, constant(index));
+            }
+            case 'mtvc':
+                // An integer write to CC has a branch delay tracked by the CPU.
+                if (di.instruction.IMM7 === VFPU_CTRL.CC) return undefined;
+                return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(rt));
+            case 'vmtvc':
+                return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(vfpuBase + di.instruction.VS));
             case 'cache': return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'll': case 'sc': return transfer(op === 'll' ? Transfer.LoadLinked : Transfer.StoreConditional,
                 rt, [...this.read(rs), ...constant(imm16), Op.Add]);
@@ -1964,6 +1979,9 @@ class BlockEmitter {
             if (!bytes) break;
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
+                case 'mtvc': case 'vmtvc':
+                    if (di.instruction.IMM7 <= VFPU_CTRL.DPREFIX) prefixesClear = false;
+                    break;
                 case 'vmov': case 'vzero': case 'vone': case 'vidt': case 'viim': case 'vfim': case 'vcst':
                 case 'vcmovt': case 'vcmovf':
                 case 'vabs': case 'vneg': case 'vsat0': case 'vsat1': case 'vocp':
@@ -2331,6 +2349,15 @@ export class WasmBlockCache {
                         this.publishVectorComparison(state);
                         vector.IDATA = value;
                         this.gpr[vector.rt] = state.readVfpuControl(vector.IMM7, reg);
+                        break;
+                    case Transfer.ReadVectorControl:
+                        this.registers[vfpuBase + reg] = state.readVfpuControl(value);
+                        break;
+                    case Transfer.WriteVectorControl:
+                        if (reg === VFPU_CTRL.CC) this.publishVectorComparison(state);
+                        state.writeVfpuControl(reg, value);
+                        if (reg === VFPU_CTRL.CC) this.registers[vectorCondition] = state.vfprc[reg];
+                        this.registers[useVectorHelper] = +state.hasVfpuPrefix;
                         break;
                     case Transfer.HomogeneousDots:
                         vector.IDATA = value;

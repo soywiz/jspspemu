@@ -4290,6 +4290,49 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('moves VFPU control values inside Wasm while preserving compare and prefix order', async () => {
+        const words = [
+            0x6c048087, // vcmp.q GT, C000, C100
+            0xd050830a, // vmfvc S202, CC
+            0xd0510183, // vmtvc CC, S010
+            0x48660083, // mfvc r6, CC
+            0xd0510188, // vmtvc RCX0, S010
+            0xd050880b, // vmfvc S203, RCX0
+            0x48e40080, // mtvc r4, SPREFIX
+            0xd0008088, // vmov.q C200, C000
+            0xd050ff0c, // vmfvc from an unimplemented control index
+            0x03e00008, // jr ra
+            0xd0510381, // vmtvc TPREFIX, S030
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const reset = () => {
+            state.setPC(entry);
+            state.resetThreadRegisters();
+            state.setGPR(4, 0x1b); // [w, z, y, x]
+            state.writeVfpuControl(VFPU_CTRL.CC, 0x2a);
+            state.vfpr.fill(0);
+            getVectorRegs(0, VectorSize.Quad).forEach((reg, lane) => state.vfpr[reg] = lane + 1);
+            state.vfpr_i[1] = -23;
+            state.vfpr_i[3] = -1;
+        };
+        const result = () => [state.PC, state.getGPR(6), ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+        reset();
+        for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+        assert.equal(state.vfpr_i[10], 0x3f);
+        assert.equal(state.vfpr_i[11], 0x3f8fffe9);
+        assert.equal(state.getGPR(6), 0x29);
+        assert.equal(getVectorRegs(8, VectorSize.Quad).map(reg => state.vfpr[reg]).join(), '4,3,2,1');
+        assert.equal(state.vfprc[VFPU_CTRL.TPREFIX], 0xfffff);
+        const expected = result();
+        reset();
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(result(), expected);
+    });
+
     it('publishes the last VFPU comparison when it executes in a return delay slot', async () => {
         const words = [
             0x6c048003, // vcmp.t LE, C000, C100
