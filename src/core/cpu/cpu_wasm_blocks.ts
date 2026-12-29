@@ -134,7 +134,7 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLef
     LoadQuadLeft, LoadQuadRight, StoreQuadLeft, StoreQuadRight,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
-    ReadVectorControl, WriteVectorControl }
+    ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -248,7 +248,11 @@ interface Block {
     count: number;
     targets: number[];
     code: number[];
-    syscall: boolean;
+    stopsDispatch: boolean;
+}
+
+function writesDelayedVectorCondition(di?: DecodedInstruction) {
+    return di?.type.name === 'mtvc' && di.instruction.IMM7 === VFPU_CTRL.CC;
 }
 
 export interface WasmCompilerSettings {
@@ -313,9 +317,9 @@ function linkBlock(block: Block, blocks: Block[], local: Map<number, number>, fi
         const direct = index !== undefined && blocks[index].owner === owner;
         // Local 3 holds the computed destination for jr/jalr or the condition
         // captured before the delay slot for a two-way branch.
-        // A syscall publishes its resume PC and stops the dispatcher for HLE.
+        // Publish the next PC before a syscall or delayed VFPU condition needs the CPU.
         return [...(pc === undefined ? get(3) : constant(pc)), ...get(1), ...constant(count), Op.Sub,
-            ...(block.syscall ? [...constant(-1), Op.Xor, Op.Return] :
+            ...(block.stopsDispatch ? [...constant(-1), Op.Xor, Op.Return] :
                 direct ? [Op.ReturnCall, ...unsignedLeb(firstBlockFunction + index)] : [Op.Return])];
     };
     if (targets.length === 2) code.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
@@ -1762,8 +1766,9 @@ class BlockEmitter {
                 return transfer(Transfer.ReadVectorControl, di.instruction.VD, constant(index));
             }
             case 'mtvc':
-                // An integer write to CC has a branch delay tracked by the CPU.
-                if (di.instruction.IMM7 === VFPU_CTRL.CC) return undefined;
+                if (writesDelayedVectorCondition(di)) {
+                    return transfer(Transfer.WriteDelayedVectorCondition, di.PC, this.read(rt));
+                }
                 return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(rt));
             case 'vmtvc':
                 return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(vfpuBase + di.instruction.VS));
@@ -1896,7 +1901,7 @@ class BlockEmitter {
         const body: number[] = [];
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
-        let syscall = false;
+        let stopsDispatch = false;
         // Unknown on entry, including direct links. Only emit a runtime
         // guard until we see a prefix write or a guaranteed consumer.
         let prefixesClear: boolean | undefined;
@@ -1904,19 +1909,22 @@ class BlockEmitter {
             const di = instructions[j];
             if (di.type.hasDelayedBranch) {
                 const slot = instructions[j + 1];
-                syscall = this.compileSyscalls && di.type.name === 'jr' && !!slot?.type.isSyscall;
+                const syscall = this.compileSyscalls && di.type.name === 'jr' && !!slot?.type.isSyscall;
                 const integer: number[] = [];
                 const delay = syscall ? this.write(pendingSyscall, constant(slot.instruction.IDATA)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
                 if (delay) target = this.branch(di, delay, body);
                 else if (slot?.type.name === 'break') target = this.branchWithBreak(di, count, body);
-                if (target) count += 2;
+                if (target) {
+                    count += 2;
+                    stopsDispatch = syscall || writesDelayedVectorCondition(slot);
+                }
                 break;
             }
             if (this.compileSyscalls && di.type.isSyscall) {
                 body.push(...this.write(pendingSyscall, constant(di.instruction.IDATA)));
                 target = [di.PC + 4];
-                syscall = true;
+                stopsDispatch = true;
                 count++;
                 break;
             }
@@ -1999,12 +2007,16 @@ class BlockEmitter {
             }
             body.push(...bytes);
             count++;
+            if (writesDelayedVectorCondition(di)) {
+                stopsDispatch = true;
+                break;
+            }
         }
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget when the dispatcher must stop and return to JavaScript.
         const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
-        return {pc, owner, count, syscall, targets: target ?? [pc + count * 4], code: [
+        return {pc, owner, count, stopsDispatch, targets: target ?? [pc + count * 4], code: [
             ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
@@ -2358,6 +2370,10 @@ export class WasmBlockCache {
                         state.writeVfpuControl(reg, value);
                         if (reg === VFPU_CTRL.CC) this.registers[vectorCondition] = state.vfprc[reg];
                         this.registers[useVectorHelper] = +state.hasVfpuPrefix;
+                        break;
+                    case Transfer.WriteDelayedVectorCondition:
+                        this.publishVectorComparison(state);
+                        state.writeVfpuControl(VFPU_CTRL.CC, value, reg);
                         break;
                     case Transfer.HomogeneousDots:
                         vector.IDATA = value;

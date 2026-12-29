@@ -4333,6 +4333,41 @@ describe('shared worker CPU blocks', () => {
         assert.equal(result(), expected);
     });
 
+    it('retires integer CC writes in Wasm before the delayed condition reaches branches', async () => {
+        const words = [
+            0x6c000001, // vcmp.s EQ, S000, S000
+            0x48e40083, // mtvc r4, CC
+            0x49010002, // bvt 0, entry+20
+            0, 0, 0,
+            0x03e00008, // jr ra
+            0x48e40083, // mtvc r4, CC, in the delay slot
+            0x49010002, // bvt 0, entry+44
+            0, 0, 0,
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (const pc of [entry, entry + 8, entry + 24, entry + 32]) state.icache.prepareWasmRegion(pc, blocks);
+        await blocks.flush();
+        for (const [start, branch] of [[entry, entry + 8], [entry + 24, entry + 32]]) {
+            for (const [before, after] of [[0, 0x3f], [0x3f, 0]]) {
+                state.setPC(start);
+                state.RA = branch;
+                state.vfpr[0] = 1;
+                state.setGPR(4, after);
+                state.writeVfpuControl(VFPU_CTRL.CC, before);
+                assert.ok(blocks.execute(state, 20));
+                assert.equal(state.PC, branch);
+                assert.equal(state.readVfpuControl(VFPU_CTRL.CC, branch), after);
+                assert.equal(state.getVfrCc(0, branch), !!before);
+                assert.equal(blocks.execute(state, 20), false);
+                interpretCpuInstruction(state);
+                interpretCpuInstruction(state);
+                assert.equal(state.PC, branch + (before ? 12 : 8));
+            }
+        }
+    });
+
     it('publishes the last VFPU comparison when it executes in a return delay slot', async () => {
         const words = [
             0x6c048003, // vcmp.t LE, C000, C100
