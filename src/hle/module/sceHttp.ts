@@ -8,7 +8,7 @@ import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {normalizeProxyHostname, type WlanProxy} from "../config";
 import {httpUrlCredentials, makeHttpAuthorization, selectHttpChallenge, type HttpCredentials} from "../manager/http_auth";
 import {HttpCache, type HttpCacheCapture, type HttpCacheRequest} from "../manager/http_cache";
-import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, readHttpBody, readHttpResponse} from "../manager/http_response";
+import {httpFieldName, httpHeaderFields, type HttpInput, type HttpResponse, maxHttpResponseHeaderSize, readHttpBody, readHttpResponse} from "../manager/http_response";
 import {decodeHttpCertificates, HttpTlsError, HttpTlsSession, validateHttpClientCredentials, validateHttpTrust} from "../manager/http_tls";
 import {MemoryAnchor} from "../manager/memory";
 import type {Thread} from "../manager/thread";
@@ -51,6 +51,7 @@ interface HttpSettings {
     connectTimeout?: number;
     sendTimeout?: number;
     recvTimeout?: number;
+    responseHeaderLimit?: number;
     cookies?: boolean;
     cacheEnabled?: boolean;
     proxy?: HttpProxy;
@@ -810,6 +811,19 @@ export class sceHttp {
         return this.setTimeout(id, 'recvTimeout', timeout);
     }
 
+    @nativeFunction(0xC98CBBA7, 150)
+    @I32 sceHttpSetResHeaderMaxSize(@I32 id: number, @U32 size: number) {
+        const object = this.objects.get(id);
+        if (!object) return Errors.ERROR_HTTP_INVALID_ID;
+        if (!size || size > maxHttpResponseHeaderSize) return Errors.ERROR_HTTP_INVALID_PARAMETER;
+        if (object.kind === HttpKind.Request) {
+            if (operations.has(object)) return Errors.ERROR_HTTP_BUSY;
+            if (object.response) return Errors.ERROR_HTTP_AFTER_SEND;
+        }
+        object.responseHeaderLimit = size;
+        return 0;
+    }
+
     private setTimeout(id: number, option: 'connectTimeout' | 'sendTimeout' | 'recvTimeout', value: number) {
         const object = this.objects.get(id);
         if (!object || object.kind === HttpKind.Request) return Errors.ERROR_HTTP_INVALID_ID;
@@ -1122,6 +1136,9 @@ export class sceHttp {
             const clock = this.context.threadManager.clock.eventMicroseconds / 1000000;
             const cached = cacheRequest && cache?.lookup(cacheRequest, clock);
             if (cached) {
+                if (cached.headers.length > (request.responseHeaderLimit ?? maxHttpResponseHeaderSize)) {
+                    throw Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER;
+                }
                 const length = cached.body.length;
                 const body = method === 2 ? new Uint8Array(0) : cached.body;
                 request.cached = true;
@@ -1300,7 +1317,7 @@ export class sceHttp {
                 const bytes = await this.receive(request, inet, thread, operation);
                 receivedBytes ||= bytes.length > 0;
                 return bytes;
-            });
+            }, {headerLimit: request.responseHeaderLimit});
             return {response, input};
         } catch (error) {
             if (error === Errors.ERROR_HTTP_BAD_RESPONSE && !receivedBytes && input.eof) throw Errors.ERROR_HTTP_NETWORK;
@@ -1319,7 +1336,7 @@ export class sceHttp {
         await this.send(client, Stream.fromUint8Array(Uint8Array.from(header + '\r\n', char => char.charCodeAt(0))), inet, thread, operation);
         const input: HttpInput = {pending: new Uint8Array(0), eof: false};
         try {
-            const response = await readHttpResponse(input, false, () => this.receiveTcp(request, inet, thread, operation), true);
+            const response = await readHttpResponse(input, false, () => this.receiveTcp(request, inet, thread, operation), {connect: true});
             return {response, input, proxyConnectRejected: response.status < 200 || response.status >= 300};
         } catch (error) {
             if (error === Errors.ERROR_HTTP_BAD_RESPONSE || error === Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER) {

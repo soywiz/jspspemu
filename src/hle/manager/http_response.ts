@@ -3,7 +3,7 @@ import {SceKernelErrors as Errors} from '../SceKernelErrors';
 
 const lineEnd = [13, 10];
 const headerEnd = [13, 10, 13, 10];
-const headerLimit = 64 * 1024;
+export const maxHttpResponseHeaderSize = 64 * 1024;
 export const httpFieldName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
 export interface HttpInput {
@@ -84,7 +84,8 @@ export function httpHeaderFields(raw: Uint8Array) {
     return {statusLine, fields: parseHeaderFields(lines)};
 }
 
-export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive, connect = false): Promise<HttpResponse> {
+export async function readHttpResponse(input: HttpInput, head: boolean, receive: Receive,
+    {connect = false, headerLimit = maxHttpResponseHeaderSize}: {connect?: boolean; headerLimit?: number} = {}): Promise<HttpResponse> {
     for (let interim = 0; interim < 10; interim++) {
         const raw = await readThrough(input, headerEnd, headerLimit, Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER, receive);
         const [statusLine, ...lines] = text(raw.subarray(0, raw.length - 4)).split('\r\n');
@@ -130,7 +131,7 @@ async function beginChunk(response: HttpResponse, input: HttpInput, receive: Rec
     response.chunkEndPending = response.remaining > 0;
     if (response.remaining > 0) return;
 
-    let available = headerLimit;
+    let available = maxHttpResponseHeaderSize;
     for (;;) {
         const trailer = await readThrough(input, lineEnd, available, Errors.ERROR_HTTP_CHUNK_ENCODING, receive);
         available -= trailer.length;

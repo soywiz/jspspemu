@@ -331,6 +331,52 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 await requestFromServer(cacheRequest('en'), 'hello');
                 await requestFromCache('en', 'hello');
                 await requestFromCache('en', 'hello', 2);
+
+                const setHeaderLimit = (id: number, limit: number) => http(0xC98CBBA7, id, limit);
+                const limitedHeaders = 'HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n';
+                assert.equal(setHeaderLimit(-1, limitedHeaders.length), Errors.ERROR_HTTP_INVALID_ID);
+                assert.equal(setHeaderLimit(template, limitedHeaders.length - 1), 0);
+                assert.equal(setHeaderLimit(template, 0), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                assert.equal(setHeaderLimit(template, 0xFFFFFFFF), Errors.ERROR_HTTP_INVALID_PARAMETER);
+                const oversized = makeRequest('guest.psp.test', '/oversized-header');
+                http(0xBB70706F, oversized.request, 0, 0);
+                const oversizedPeer = await accept();
+                assert.ok((await receive(oversizedPeer)).startsWith('GET /oversized-header HTTP/1.1\r\n'));
+                respond(oversizedPeer, limitedHeaders.slice(0, -2));
+                await waitAsync(0);
+                assert.ok(clientThread.waitingPromise);
+                respond(oversizedPeer, limitedHeaders.slice(-2) + 'abc');
+                assert.equal(await settle(clientThread), Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER);
+                assert.equal(http(0xDB266CCF, oversized.request, param, param + 4), Errors.ERROR_HTTP_BEFORE_SEND);
+                assert.equal(http(0xA5512E01, oversized.request), 0);
+                assert.equal(inet(0x8D7284EA, oversizedPeer), 0);
+
+                assert.equal(setHeaderLimit(oversized.connection, limitedHeaders.length), 0);
+                const exact = makeRequest('guest.psp.test', '/exact-header', oversized.connection);
+                http(0xBB70706F, exact.request, 0, 0);
+                const exactPeer = await accept();
+                assert.ok((await receive(exactPeer)).startsWith('GET /exact-header HTTP/1.1\r\n'));
+                respond(exactPeer, limitedHeaders + 'abc');
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(setHeaderLimit(exact.request, limitedHeaders.length + 1), Errors.ERROR_HTTP_AFTER_SEND);
+                await readCachedBody(exact.request, 'abc');
+                destroyCacheRequest(exact);
+                assert.equal(inet(0x8D7284EA, exactPeer), 0);
+
+                const limitedCacheHit = cacheRequest('en');
+                assert.equal(setHeaderLimit(limitedCacheHit.request, 24), 0);
+                const resolvedBeforeCacheHit = requests.length;
+                http(0xBB70706F, limitedCacheHit.request, 0, 0);
+                assert.equal(await settle(clientThread), Errors.ERROR_HTTP_TOO_LARGE_RESPONSE_HEADER);
+                assert.equal(requests.length, resolvedBeforeCacheHit);
+                assert.equal(setHeaderLimit(limitedCacheHit.request, 0x10000), 0);
+                http(0xBB70706F, limitedCacheHit.request, 0, 0);
+                assert.equal(await settle(clientThread), 0);
+                assert.equal(requests.length, resolvedBeforeCacheHit);
+                await readCachedBody(limitedCacheHit.request, 'hello');
+                destroyCacheRequest(limitedCacheHit);
+                assert.equal(setHeaderLimit(template, 0x10000), 0);
+
                 await requestFromServer(cacheRequest('es'), 'hola');
                 await requestFromCache('es', 'hola');
                 await requestFromCache('en', 'hello');
