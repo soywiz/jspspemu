@@ -23,6 +23,12 @@ Chrome restored the first Juiced 2 HIN race at slot 4 with Wasm, 4× and xBRZ. T
 
 Each setting was measured twice. The first load in a fresh renderer still recreates the race textures. The change improves repeat loads and Juiced 2 remains in the slow category. The production web build, 1,299 unit tests, and 12 serving tests passed. Seven PSP fixtures covering exact texture sampling, CLUTs, filtering, texture rotation, mipmaps, and splines passed on both Wasm and the interpreter.
 
+## Driving replay
+
+Replayed 600 vblanks after loading the same checkpoint, with scripted acceleration and two steering intervals. Both versions ran with 4× rendering, Wasm and xBRZ. The discard control averaged 57.44 FPS in a fresh worker, 58.30 FPS on repeat load and 64.92 FPS in turbo. The release averaged 57.47, 58.28 and 64.26 FPS respectively. Its first 120-vblank segment averaged 54.28 FPS on the normal-speed repeat load, and the final three were approximately 59.9 FPS each. Its final turbo segment averaged 83.83 FPS. Each run presented 599 frames, emitted zero JavaScript regions and reported zero Wasm failures. The turbo runs produced the same final canvas fingerprint. The repeat-load improvement did not raise sustained throughput in this comparison.
+
+The production player identified itself as `25716775`, loaded Juiced 2 and MediEvil twice each within the same game, and launched the bundled Cube demo. Chrome reported no errors or error dialogs.
+
 ## Execution metadata
 
 - Date: 2026-12-29
