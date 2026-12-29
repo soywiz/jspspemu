@@ -5,11 +5,11 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP ad hoc control driver imports', () => {
-    for (const interpreted of [false, true]) {
-        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        const interpreted = backend === 'interpreter';
         it(`looks up WLAN game mode peers and shares drop settings through the driver on the ${backend}`, () => {
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             try {
                 const {netManager, threadManager} = emulator.context;
@@ -42,12 +42,31 @@ describe('PSP ad hoc control driver imports', () => {
                 assert.equal(memory.lwu(info + 4), 450);
                 assert.equal(driver(0xB6A9700D, 0, info + 4), 0);
                 assert.equal(memory.lwu(info + 4), 700);
+
+                const resume = threadManager.pauseForSnapshot();
+                try {
+                    threadManager.clock.leaveIdle();
+                    assert.equal(driver(0x325F7172, 0, 0), 0);
+                    assert.equal(driver(0x2519EAA7), 0);
+                    assert.equal(driver(0x325F7172, 50, 500), 0);
+                    assert.equal(driver(0x2519EAA7), 1);
+                    threadManager.clock.advanceMicroseconds(499000);
+                    assert.equal(call('sceWlanDrv_lib', 0xFBD385FB), 1);
+                    threadManager.clock.advanceMicroseconds(2000);
+                    assert.equal(driver(0x2519EAA7), 0);
+                    assert.equal(driver(0x325F7172, 100, 500), 0);
+                    assert.equal(driver(0xFBD385FB), 1);
+                    assert.equal(call('sceNetIfhandle', 0xFD8585E1, 0, 0), 0);
+                    assert.equal(driver(0x2519EAA7), 0);
+                } finally {
+                    resume();
+                }
             } finally {
                 emulator.stop();
             }
         });
 
-        it(`exchanges WLAN driver Game Mode packets between two guest consoles on the ${backend}`, () => {
+        it(`exchanges Game Mode frames and honors WLAN packet loss on the ${backend}`, () => {
             const factory = NetManager.adhocFactory;
             const endpoints = new Set<AdhocEndpoint>();
             NetManager.adhocFactory = endpoint => {
@@ -66,7 +85,7 @@ describe('PSP ad hoc control driver imports', () => {
             const resume: (() => void)[] = [];
             try {
                 const [host, client] = consoles.map(emulator => {
-                    emulator.interpreted = interpreted;
+                    emulator.cpuConfig.backend = backend;
                     emulator.start();
                     const {netManager, threadManager} = emulator.context;
                     resume.push(threadManager.pauseForSnapshot());
@@ -101,10 +120,13 @@ describe('PSP ad hoc control driver imports', () => {
                 assert.equal(host.call(driver, send, 0, data, 4), 0);
                 // One slot samples the outgoing image and the next delivers it to the other console.
                 client.clock.advanceMicroseconds(42000);
-                for (let slot = 0; slot < 2; slot++) {
-                    host.clock.advanceMicroseconds(13300);
-                    while (host.clock.runDue()) { }
-                }
+                const transmit = () => {
+                    for (let slot = 0; slot < 2; slot++) {
+                        host.clock.advanceMicroseconds(13300);
+                        while (host.clock.runDue()) { }
+                    }
+                };
+                transmit();
                 assert.equal(client.call(library, 0xA447103A, 0, received, 8, info), 0);
                 assert.equal(client.memory.lwu(received), 0x76543210);
                 assert.equal(client.memory.lwu(received + 4), 0);
@@ -113,6 +135,27 @@ describe('PSP ad hoc control driver imports', () => {
                 assert.equal(client.memory.lwu(info + 4), 1);
                 assert.ok(client.memory.lwu(info + 8) >= 42000);
                 assert.equal(client.call(driver, receive, 0, received, 4, 0), 0);
+
+                let timestamp = client.memory.lwu(info + 8);
+                const sendAndReceive = (value: number, expected: number, delivered: boolean) => {
+                    host.memory.sw(data, value);
+                    assert.equal(host.call(driver, send, 0, data, 4), 0);
+                    client.clock.advanceMicroseconds(26600);
+                    transmit();
+                    assert.equal(client.call(driver, receive, 0, received, 4, info), 0);
+                    const receivedAt = client.memory.lwu(info + 8);
+                    if (delivered) assert.ok(receivedAt > timestamp);
+                    else assert.equal(receivedAt, timestamp);
+                    timestamp = receivedAt;
+                    assert.equal(client.memory.lwu(received), expected);
+                };
+                assert.equal(client.call(driver, 0x325F7172, 100, 0), 0);
+                sendAndReceive(0x23456789, 0x76543210, false);
+                assert.equal(client.call(driver, 0x325F7172, 0, 0), 0);
+                assert.equal(host.call('sceNetIfhandle', 0xFD8585E1, 100, 0), 0);
+                sendAndReceive(0x13572468, 0x76543210, false);
+                assert.equal(host.call('sceNetIfhandle', 0xFD8585E1, 0, 0), 0);
+                sendAndReceive(0xabcd1234, 0xabcd1234, true);
                 client.game.stop();
                 assert.equal(client.call(driver, receive, 0, received, 8, info), unavailable);
             } finally {

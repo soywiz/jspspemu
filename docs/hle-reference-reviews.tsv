@@ -407,7 +407,7 @@ sceVideocodec	0x745A7B7A	Reference placeholder	The pinned HLE implementations do
 sceVideocodec	0x893B32B1	Reference placeholder	PPSSPP documents the mode-1 Media Engine operation but leaves it unimplemented. Jpcsp returns success without applying a mode.
 sceWlan	0x04DBA413	Different firmware library	The 6.60 Game Mode receive export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x0C622081	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
-sceWlan	0x2519EAA7	Reference placeholder	Firmware exports the drop decision in sceWlanDrv_driver. Jpcsp always returns false regardless of the configured rate.
+sceWlan	0x2519EAA7	Different firmware library	The WLAN drop decision resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name and always returns false.
 sceWlan	0x325F7172	Different firmware library	The drop-rate setter resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0x5E7C8D94	Different firmware library	The Game Mode query resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
 sceWlan	0x5ED4049A	Different firmware library	The original Game Mode peer lookup resolves in sceWlanDrv_driver and sceWlanDrv_lib. Jpcsp lists it under its Java class name.
@@ -418,6 +418,17 @@ sceWlan	0xB6A9700D	Different firmware library	The drop-rate getter resolves in s
 sceWlan	0xD7763699	Reference library naming disagreement	PPSSPP and the firmware database export these under sceWlanDrv. Jpcsp's Java class is named sceWlan.
 sceWlan	0xED79DCD4	Different firmware library	The 6.60 Game Mode peer lookup resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
 sceWlan	0xEEC2F8AB	Different firmware library	The 6.60 Game Mode send export resolves in sceWlanDrv_driver. Jpcsp lists it under its Java class name.
+sceWlanDrv_driver	0x2519EAA7	Partial local behavior	The 6.60 check and the ad hoc and infrastructure relay paths share probabilistic packet loss and a timed burst. Guest tests verify dropping and resuming both directions. The physical PSP seed, rate bounds and duration encoding remain unverified.
+sceWlanDrv_driver	0x5B4D25FD	Verified alias	The 3.95 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0x5DFD892B	Verified alias	The 3.80 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0x6210C394	Verified alias	The 6.30 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0x96CD9F23	Verified alias	The 3.70 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0xBB7FD8ED	Verified alias	The 6.00 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0xE9D48FD7	Verified alias	The 5.00 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0xEFA85080	Verified alias	The 5.70 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0xF4EF0829	Verified alias	The 4.20 export shares the 6.60 packet-drop check and observes the configured rate from a loaded guest.
+sceWlanDrv_driver	0xFBD385FB	Verified alias	The older driver export runs the same packet-drop check as 2519EAA7. Both aliases observe the same configured rate and active burst.
+sceWlanDrv_lib	0xFBD385FB	Verified alias	The early WLAN library export shares the driver drop decision and burst deadline.
 SysMemForKernel	0xC2460DD5	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SysMemForKernel	0xF91FE6AA	Earlier ABI unverified	The firmware catalog puts these NIDs in a separate older SetParamSfo family. The 6.x seven-argument ABI now resolves and the pinned references leave these older calls inert.
 SystemCtrlForKernel	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success without restarting the PSP shell. JSPspEmu has no resident custom firmware shell to restart.

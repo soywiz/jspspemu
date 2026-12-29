@@ -36,7 +36,8 @@ export class InetLan {
     private nextLookup = 1;
     private readonly lookups = new Map<number, (result?: string | null) => void>();
 
-    constructor(private readonly socket: WebSocket, private readonly onLease: (lease?: InetLanLease) => void) {
+    constructor(private readonly socket: WebSocket, private readonly onLease: (lease?: InetLanLease) => void,
+                private readonly shouldDropPacket?: () => boolean) {
         socket.onmessage = ({data}) => this.receive(data);
         socket.onclose = () => {
             this.lease = undefined;
@@ -65,6 +66,7 @@ export class InetLan {
         }
         if (message.type !== 'inet' || !this.isOnNetwork(message.from) || !isPort(message.port) || !isPort(message.sourcePort) ||
             (message.protocol !== 'tcp' && message.protocol !== 'udp') || typeof message.data !== 'string') return;
+        if (this.shouldDropPacket?.()) return;
         this.onPacket.dispatch({protocol: message.protocol, from: message.from, port: message.port, sourcePort: message.sourcePort,
             data: Stream.fromBase64(message.data).toUInt8Array()});
     }
@@ -82,6 +84,7 @@ export class InetLan {
     send(protocol: InetLanPacket['protocol'], to: number, sourcePort: number, port: number, data: Uint8Array) {
         if (!this.lease || this.socket.readyState !== WebSocket.OPEN ||
             (!this.isOnNetwork(to) && !(protocol === 'udp' && this.isBroadcast(to)))) return false;
+        if (this.shouldDropPacket?.()) return true; // An accepted packet can still be lost on the radio.
         this.socket.send(JSON.stringify({type: 'inet', protocol, to, sourcePort, port, data: Stream.fromUint8Array(data).toBase64()}));
         return true;
     }

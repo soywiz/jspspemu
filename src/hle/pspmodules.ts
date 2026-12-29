@@ -262,7 +262,9 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceVshBridge);
 	manager.registerModule({sceMeVideo_driver, sceVideocodec});
 	manager.registerModule(sceWlanDrv);
-	manager.registerAlias('sceWlanDrv_lib', 'sceWlanDrv_driver', [0x5E7C8D94, 0x5ED4049A, 0xA447103A, 0xB4D7CB74, 0xEB3235B5, 0x44A99F9D]);
+	manager.registerAlias('sceWlanDrv_lib', 'sceWlanDrv_driver', [
+		0x5E7C8D94, 0x5ED4049A, 0xA447103A, 0xB4D7CB74, 0xEB3235B5, 0x44A99F9D, 0xFBD385FB,
+	]);
 	manager.registerModule(StdioForUser);
 	manager.registerReexports('StdioForKernel', 'StdioForUser', [0xA6BAB2E9]);
 	manager.registerModule(SysclibForKernel);

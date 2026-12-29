@@ -101,14 +101,33 @@ export class sceNet {
 export class sceNetIfhandle {
 	private dropRate = 0;
 	private dropDuration = 0;
+	private dropUntil = 0;
+	private dropRandom = 0x12345678;
 
-	constructor(private context: EmulatorContext) { }
+	constructor(private context: EmulatorContext) {
+		this.context.netManager?.setPacketDropCheck(() => this.shouldDropPacket());
+	}
 
 	@nativeFunction(0xFD8585E1, 150, {disableInsideInterrupt: true})
 	@I32 sceNetSetDropRate(@U32 rate: number, @U32 duration: number) {
 		this.dropRate = rate;
 		this.dropDuration = duration;
+		this.dropUntil = 0;
 		return 0;
+	}
+
+	shouldDropPacket() {
+		const rate = this.dropRate ?? 0;
+		if (!rate) return false;
+		const now = this.context.threadManager.clock.eventMicroseconds;
+		if (now < this.dropUntil) return true;
+		if (rate < 100) {
+			// Keep the simulated loss sequence reproducible across save states.
+			this.dropRandom = (Math.imul(this.dropRandom ?? 0x12345678, 1664525) + 1013904223) >>> 0;
+			if (this.dropRandom >= rate * (0x100000000 / 100)) return false;
+		}
+		this.dropUntil = now + (this.dropDuration ?? 0) * 1000;
+		return true;
 	}
 
 	@nativeFunction(0xC80181A2, 150, {disableInsideInterrupt: true})

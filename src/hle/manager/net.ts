@@ -42,6 +42,7 @@ export interface AdhocEndpoint extends AdhocPeer {
 
 // Browser resources must never become part of a save-state graph.
 const transports = new WeakMap<NetManager, AdhocTransport>();
+const packetDropChecks = new WeakMap<NetManager, () => boolean>();
 
 export class NetManager {
 	static adhocFactory?: (endpoint: AdhocEndpoint) => AdhocTransport;
@@ -55,10 +56,7 @@ export class NetManager {
 				product: this.adhocProduct, mac: this.mac, nickname: this.adhocNickname,
 				network: value => this.adhocNetwork = value,
 				peers: value => this.setPeers(value),
-				packet: value => {
-					this._onmessageSignals[value.port]?.dispatch(value);
-					this.onPacket.dispatch(value);
-				},
+				packet: value => this.receiveAdhocPacket(value),
 			});
 			transports.set(this, transport);
 		}
@@ -100,6 +98,16 @@ export class NetManager {
 			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
 	}
 
+	setPacketDropCheck(check: () => boolean) { packetDropChecks.set(this, check); }
+
+	private shouldDropPacket() { return packetDropChecks.get(this)?.() ?? false; }
+
+	private receiveAdhocPacket(packet: NetPacket) {
+		if (this.shouldDropPacket()) return;
+		this._onmessageSignals[packet.port]?.dispatch(packet);
+		this.onPacket.dispatch(packet);
+	}
+
 	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void, requested?: InetLanLease) {
 		this.lan?.close();
 		const params = new URLSearchParams({lan: mac2string(bssid)});
@@ -124,7 +132,7 @@ export class NetManager {
 			} else {
 				onLease(lease);
 			}
-		});
+		}, () => this.shouldDropPacket());
 		this.inet?.attachLan(this.lan);
 	}
 
@@ -285,8 +293,7 @@ export class NetManager {
                     payload: Stream.fromBase64(info.payload).toUInt8Array(),
                 };
                 //console.info('NetManager: from_user:', { port: info.port, type: info.type, mac: info.from, payload: Stream.fromBase64(info.payload).toStringAll() });
-				this._onmessageSignals[packet.port]?.dispatch(packet);
-				this.onPacket.dispatch(packet);
+				this.receiveAdhocPacket(packet);
 			}
 		};
 	}
@@ -336,9 +343,11 @@ export class NetManager {
 		this.connectOnce();
 		const transport = transports.get(this);
 		if (transport && !this.relayPaused && !this.cancelDiscovery && this.adhocGroup !== undefined) {
+			if (this.shouldDropPacket()) return;
 			return transport.send({port, type, mac: this.mac, payload: data, sourcePort}, toMac);
 		}
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+		if (this.shouldDropPacket()) return;
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
 		this.ws.send(JSON.stringify({ type, port, sourcePort, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
 	}

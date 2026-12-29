@@ -209,6 +209,39 @@ describe('PSP HTTP on the infrastructure relay', () => {
                 assert.equal(clientFixture.memory.lhu(param), 8080);
                 assert.equal(clientFixture.memory.lhu(param + 2), 0xa5a5);
                 const lease = client.context.netManager.lan!.lease!;
+                const clientInet = (nid: number, ...args: number[]) => clientFixture.call('sceNetInet', nid, ...args);
+                const udpClient = clientInet(0x8B7B220F, 2, 2, 0), udpHost = inet(0x8B7B220F, 2, 2, 0);
+                assert.ok(udpClient > 0 && udpHost > 0);
+                const udpAddress = base + 0x100;
+                hostFixture.memory.getPointerStream(udpAddress, 16)!.writeUInt8(16).writeUInt8(2).writeUInt16BE(9876).writeUInt32BE(serverIp);
+                clientFixture.memory.getPointerStream(udpAddress, 16)!.writeUInt8(16).writeUInt8(2).writeUInt16BE(9876).writeUInt32BE(lease.ip);
+                assert.equal(inet(0x1A33F9AE, udpHost, udpAddress, 16), 0);
+                assert.equal(clientInet(0x1A33F9AE, udpClient, udpAddress, 16), 0);
+                clientFixture.memory.getPointerStream(udpAddress + 4, 4)!.writeUInt32BE(serverIp);
+                hostFixture.memory.getPointerStream(udpAddress + 4, 4)!.writeUInt32BE(lease.ip);
+                const drop = (rate: number) => clientFixture.call('sceNetIfhandle', 0xFD8585E1, rate, 0);
+                const sendUdp = (value: number, fromClient: boolean) => {
+                    const fixture = fromClient ? clientFixture : hostFixture;
+                    fixture.memory.sw(buffer, value);
+                    return fixture.call('sceNetInet', 0x05038FC7, fromClient ? udpClient : udpHost, buffer, 4, 0, udpAddress, 16);
+                };
+                assert.equal(drop(100), 0);
+                assert.equal(sendUdp(0xbad1, true), 4);
+                let incoming = false;
+                client.context.netManager.lan!['socket'].addEventListener('message', () => incoming = true, {once: true});
+                assert.equal(sendUdp(0xbad2, false), 4);
+                await waitFor(() => incoming);
+                assert.equal(clientInet(0xCDA85C99, udpClient, buffer, 4, 0x80), 0xffffffff);
+                assert.equal(clientInet(0xFBABE411), 11);
+                assert.equal(drop(0), 0);
+                assert.equal(sendUdp(0x600d, true), 4);
+                await waitFor(() => inet(0xCDA85C99, udpHost, buffer, 4, 0x80) === 4);
+                assert.equal(hostFixture.memory.lwu(buffer), 0x600d);
+                assert.equal(sendUdp(0x600e, false), 4);
+                await waitFor(() => clientInet(0xCDA85C99, udpClient, buffer, 4, 0x80) === 4);
+                assert.equal(clientFixture.memory.lwu(buffer), 0x600e);
+                assert.equal(clientInet(0x8D7284EA, udpClient), 0);
+                assert.equal(inet(0x8D7284EA, udpHost), 0);
                 for (const [field, info, address] of [
                     [5, 8, lease.ip], [6, 9, lease.mask], [7, 10, lease.gateway], [9, 11, lease.gateway], [10, 12, 0],
                 ]) {

@@ -118,4 +118,16 @@ export class sceWlanDrv_driver {
 	@I32 sceWlanGetDropRate(@U32 rate: number, @U32 duration: number) {
 		return this.ifhandle.sceNetGetDropRate(rate, duration);
 	}
+
+	@nativeFunction(0xFBD385FB, 200)
+	@nativeFunction(0x96CD9F23, 370)
+	@nativeFunction(0x5DFD892B, 380)
+	@nativeFunction(0x5B4D25FD, 395)
+	@nativeFunction(0xF4EF0829, 420)
+	@nativeFunction(0xE9D48FD7, 500)
+	@nativeFunction(0xEFA85080, 570)
+	@nativeFunction(0xBB7FD8ED, 600)
+	@nativeFunction(0x6210C394, 630)
+	@nativeFunction(0x2519EAA7, 660)
+	@BOOL sceWlanDropCheck() { return this.ifhandle.shouldDropPacket(); }
 }
