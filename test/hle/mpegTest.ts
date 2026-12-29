@@ -7,9 +7,10 @@ import {create as createMemory} from "../../src/core/memory";
 import {PixelFormat} from "../../src/core/pixelformat";
 import {Emulator} from "../../src/emu/emulator";
 import {decodeState, encodeState, StateBindings} from "../../src/emu/persistent_state";
-import {waitAsync} from "../../src/global/async";
+import {downloadFileAsync, waitAsync} from "../../src/global/async";
 import {CpuBreakException, Microtask, PromiseFast} from "../../src/global/utils";
-import type {OpenH264Decoder} from "../../src/core/openh264";
+import {OpenH264Decoder} from "../../src/core/openh264";
+import {PsmfProgramReader, PsmfVideoReader, readPsmfHeader} from "../../src/format/psmf";
 import {ElfPspModuleInfo, PspElfLoader} from "../../src/hle/elf_psp";
 import {SceKernelErrors} from "../../src/hle/SceKernelErrors";
 import {writeAvcYCbCr} from "../../src/hle/module/mpeg_ycbcr";
@@ -19,6 +20,76 @@ import {assert, describe, it} from "../@microtest";
 import {syscallFixture} from './syscallFixture';
 
 describe('MPEG ring buffer', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`delivers zero-delay pictures through a legacy MPEG work area on ${backend}`, async () => {
+            const data = await downloadFileAsync('data/pspautotests/tests/video/psmfplayer/test.pmf');
+            const header = readPsmfHeader(data, data.byteLength)!;
+            const reader = new PsmfVideoReader(new PsmfProgramReader(header.size,
+                async (offset, size) => data.slice(header.offset + offset, header.offset + offset + size)), header.video[0].id);
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {memory, memoryManager, moduleManager, threadManager} = emulator.context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const thread = threadManager.create('Legacy MPEG timing', 0, 0x20, 0x2000);
+                const {call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const library = new PspElfLoader(memory, memoryManager, moduleManager, thread.state.syscallManager);
+                library.moduleInfo = Object.assign(new ElfPspModuleInfo(), {name: 'sceMpeg_library', moduleVersion: 0x0104});
+                moduleManager.registerGuestModule(library);
+                const mpeg = (nid: number, ...args: number[]) => call('sceMpeg', nid, ...args);
+                const work = 0x08830000, ring = work + 0xb3e8, handle = ring + 44, au = handle + 0x40;
+                const buffer = au + 0x40, status = buffer + 4, frame = 0x08900000;
+                threadManager.dispatchEnabled = false;
+                assert.equal(mpeg(0x37295ED8, ring, 4, 0x08850000, mpeg(0xD7A29F46, 4), 0, 0), 0);
+                assert.equal(mpeg(0xD8C5F121, handle, work, 0xb3db, ring, 512, 0, 0), 0);
+                threadManager.dispatchEnabled = true;
+                const video = mpeg(0x42560F23, handle, 0, 0);
+                const module = moduleManager.getByName('sceMpeg').getInstance(sceMpeg)!;
+                const session = module['getMpeg'](handle)!;
+                assert.equal(session.videoCodec, undefined);
+                const track = session.streams.get(video)!;
+                const unit = (await reader.nextFrame())!;
+                const decode = (accessUnit: typeof unit) => {
+                    session.units.set(au, {track, unit: accessUnit});
+                    memory.sw(au + 20, accessUnit.bytes.length);
+                    memory.sw(buffer, frame);
+                    mpeg(0x0E3C2E9D, handle, au, 512, buffer, status);
+                    assert.ok(thread.waitingPromise);
+                    clock.advanceMicroseconds(4000);
+                    while (clock.runDue()) { }
+                    Microtask.execute();
+                    assert.equal(thread.state.V0, 0);
+                    return memory.lwu(status);
+                };
+
+                session.decoder = await OpenH264Decoder.create();
+                assert.equal(decode(unit), 0);
+                mpeg(0x4571CC64, handle);
+                clock.advanceMicroseconds(2000);
+                while (clock.runDue()) { }
+                Microtask.execute();
+
+                session.decoder = await OpenH264Decoder.create();
+                for (const accessUnit of [unit, (await reader.nextFrame())!, (await reader.nextFrame())!]) {
+                    const bytes = accessUnit.bytes.slice();
+                    const sei = bytes.findIndex((byte, i) => byte === 6 && bytes[i - 1] === 1 && bytes[i + 1] === 1);
+                    assert.ok(sei >= 0);
+                    assert.equal(bytes[sei + 4] & 0xfc, 8);
+                    bytes[sei + 4] &= 3;
+                    assert.equal(decode({...accessUnit, bytes}), 1);
+                }
+                assert.equal(mpeg(0x740FCCD1, handle, 512, buffer, status), 0);
+                assert.equal(memory.lwu(status), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`reports the distance between MPEG packet heads across a ring wrap on the ${backend}`, () => {

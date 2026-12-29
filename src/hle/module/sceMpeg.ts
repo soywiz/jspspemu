@@ -5,6 +5,7 @@ import {PixelConverter, PixelFormat} from '../../core/pixelformat';
 import {Memory} from '../../core/memory';
 import {OpenH264Decoder, writeVideoFrame} from '../../core/openh264';
 import type {AvcFrame} from '../../core/openh264';
+import {AvcPictureTiming} from '../../format/avc';
 import {readMp4AvcSample} from '../../format/mp4';
 import {PSMF_AUDIO_DURATION, PSMF_HEADER_SIZE, PSMF_USERDATA_ES_SIZE, PsmfAtracReader, PsmfPcmReader, PsmfPrivateDataReader, PsmfProgramReader,
 	PsmfUserdataReader, PsmfVideoReader, readPsmfHeader} from '../../format/psmf';
@@ -91,6 +92,7 @@ export class sceMpeg {
 			frames = mpeg.rawVideo.complete(readyAt, frame, mpeg.decoder, ycbcr);
 		} else {
 			if (mpeg.videoCodec) frame = mpeg.videoCodec.update(wait.bytes, frame, () => mpeg.decoder?.flush(true));
+			else if (module.legacyLayout) frame = mpeg.completeLegacyPicture(wait.bytes, frame, ycbcr);
 			const details = module.publishAvcDetail(mpeg, buffer, frame, status);
 			if (details !== undefined) return details;
 			if (!ycbcr) return module.outputVideo(mpeg, frame, wait.address, stride, status);
@@ -988,6 +990,8 @@ class Mpeg {
 	putting = false;
 	decoder?: OpenH264Decoder;
 	readonly rawVideo?: RawAvcVideo;
+	private legacyPictureTiming?: AvcPictureTiming;
+	private legacyPicturePending?: boolean;
 	private opening?: Promise<OpenH264Decoder>;
 	private bytesWritten = 0;
 	private bufferedPackets = 0;
@@ -1161,8 +1165,22 @@ class Mpeg {
 		this.decoder?.close();
 		this.decoder = this.opening = undefined;
 		this.rawVideo?.reset();
+		this.legacyPictureTiming = undefined;
+		this.legacyPicturePending = false;
 		this.nalUnits?.clear();
 		this.videoCodec?.resetOutput();
+	}
+
+	completeLegacyPicture(bytes: Uint8Array, frame: AvcFrame | undefined, ycbcr: boolean) {
+		if (!this.ringAddress || this.legacyPicturePending) return frame;
+		// The 1.04 MPEG work area has no MediaAvcContext, but its PSMF stream still carries picture timing.
+		const timing = this.legacyPictureTiming ??= new AvcPictureTiming();
+		let outputDelay: number | undefined;
+		try { outputDelay = timing.readAccessUnit(bytes).picture?.output; }
+		catch { /* Keep the normal decoder output when timing metadata cannot be read. */ }
+		if (!frame && outputDelay === 0) frame = this.decoder?.flush(ycbcr);
+		this.legacyPicturePending = !frame;
+		return frame;
 	}
 
 	async openAndDecodeVideo(bytes: Uint8Array, ycbcr: boolean) {
