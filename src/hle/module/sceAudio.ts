@@ -23,6 +23,15 @@ interface AnalogInputCapture {
 	level?: AnalogInputLevel;
 }
 
+interface WaitingAnalogCapture {
+	address: number;
+	count: number;
+	frequency: number;
+	thread: Thread;
+	promise: PromiseFast<number>;
+	resolve: (value: number) => void;
+}
+
 export class sceAudio {
 	private static readonly stopDriver = registerStateCallback('audio.stopDriver', (
 		{channel, driver, deadline}: {channel: Channel, driver: PspAudioChannel, deadline: number},
@@ -59,6 +68,13 @@ export class sceAudio {
 		module.inputCancel = undefined;
 		if (blocking) thread.completeWait(capture, count);
 		finish(count);
+		const next = module.waitingAnalogCapture;
+		module.waitingAnalogCapture = undefined;
+		if (next && next.thread.waitingPromise === next.promise) {
+			const result = module.captureInput(next.count, next.frequency, next.address, next.thread);
+			next.thread.completeWait(next.promise, result);
+			next.resolve(result);
+		}
 	});
 	private static readonly cancelInput = registerStateCallback('audio.cancelInput', (
 		{module, cancel, finish}: {module: sceAudio, cancel: () => void, finish: (value: number) => void},
@@ -68,7 +84,15 @@ export class sceAudio {
 		module.inputSamples = 0;
 		module.inputCapture = null;
 		module.inputCancel = undefined;
+		const next = module.waitingAnalogCapture;
+		module.waitingAnalogCapture = undefined;
+		next?.resolve(SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
 		finish(0);
+	});
+	private static readonly cancelAnalogWait = registerStateCallback('audio.cancelAnalogWait', (
+		{module, next}: {module: sceAudio, next: WaitingAnalogCapture},
+	) => {
+		if (module.waitingAnalogCapture === next) module.waitingAnalogCapture = undefined;
 	});
 	private static readonly inputReady = registerStateCallback('audio.inputReady', (_unused: undefined) => 0);
 	private channels = Array.from({length: 8}, () => new Channel());
@@ -80,6 +104,7 @@ export class sceAudio {
 	private inputLevel?: AnalogInputLevel;
 	private inputSamples = 0;
 	private analogInput?: AnalogInputCapture;
+	private waitingAnalogCapture?: WaitingAnalogCapture;
 	private inputCapture: PromiseFast<number> | null = null;
 	private inputCancel?: () => void;
 	private inputUsb = false;
@@ -115,6 +140,7 @@ export class sceAudio {
 			this.inputCancel = undefined;
 			this.inputCapture = null;
 			this.analogInput = undefined;
+			this.waitingAnalogCapture = undefined;
 			this.inputSamples = 0;
 			if (!usb?.microphoneSessionActive) microphone?.release('audio');
 		}
@@ -489,12 +515,29 @@ export class sceAudio {
 
 	@nativeFunction(0x6D4BEC68, 150)
 	@I32 sceAudioInput(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
-		return this.captureInput(count, frequency, address, thread, false);
+		return this.captureInput(count, frequency, address, thread);
 	}
 
 	@nativeFunction(0x086E5895, 150)
 	@I32 sceAudioInputBlocking(@I32 count: number, @I32 frequency: number, @U32 address: number, @THREAD thread: Thread) {
-		return this.captureInput(count, frequency, address, thread, true);
+		// Firmware waits for the previous ADC transfer before starting this one.
+		if (!this.inputCapture || this.inputUsb || this.waitingAnalogCapture) {
+			const result = this.captureInput(count, frequency, address, thread);
+			// The PSP also offers the scheduler a turn when an idle capture starts successfully.
+			if ((result | 0) > 0 && !thread.state.insideInterrupt && thread.state.IC &&
+				thread.manager.dispatchEnabled && thread.manager.needsRotation(thread)) {
+				thread.manager.rotateReadyQueue(thread, thread.priority);
+				return thread.rescheduleAfterWake(true, result);
+			}
+			return result;
+		}
+		if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
+		if (!thread.manager.dispatchEnabled || !thread.state.IC) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		let resolve!: (value: number) => void;
+		const promise = new PromiseFast<number>(finish => { resolve = finish; });
+		const next = this.waitingAnalogCapture = {address, count, frequency, thread, promise, resolve};
+		return new WaitingThreadInfo('sceAudioInputBlocking', this, promise, AcceptCallbacks.NO, Compensate.NO,
+			sceAudio.cancelAnalogWait({module: this, next}));
 	}
 
 	@nativeFunction(0xA633048E, 150)
@@ -543,12 +586,12 @@ export class sceAudio {
 		}
 	}
 
-	private captureInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean) {
+	private captureInput(count: number, frequency: number, address: number, thread: Thread): number {
 		if (!this.inputInitialized) return SceKernelErrors.ERROR_NOT_INITIALIZED;
 		if (count <= 0 || (count & 63) !== 0) return SceKernelErrors.ERROR_AUDIO_OUTPUT_SAMPLE_DATA_SIZE_NOT_ALIGNED;
 		if (frequency !== 44100 && frequency !== 22050 && frequency !== 11025) return SceKernelErrors.ERROR_AUDIO_INVALID_FREQUENCY;
-		if (!address) return blocking ? -1 : 0;
-		return this.startInputCapture(count, frequency, address, thread, blocking, false, this.inputLevel);
+		if (!address) return 0;
+		return this.startInputCapture(count, frequency, address, thread, false, false, this.inputLevel);
 	}
 
 	captureUsbInput(count: number, frequency: number, address: number, thread: Thread, blocking: boolean, inputLevel?: AnalogInputLevel) {
@@ -558,12 +601,16 @@ export class sceAudio {
 		return this.startInputCapture(count, frequency, address, thread, blocking, true, inputLevel);
 	}
 
+	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: false,
+		usb: boolean, inputLevel?: AnalogInputLevel): number;
+	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean,
+		usb: boolean, inputLevel?: AnalogInputLevel): number | WaitingThreadInfo<number>;
 	private startInputCapture(count: number, frequency: number, address: number, thread: Thread, blocking: boolean,
 		usb: boolean, inputLevel?: AnalogInputLevel) {
 		const memory = this.context.memory;
 		const size = count * 2;
 		if (!memory.isValidAddress(address) || memory.availableAfterAddress(address) < size) return -1;
-		if (this.inputCapture) return SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
+		if (this.inputCapture) return !usb && !this.inputUsb ? SceKernelErrors.ERROR_AUDIO_INPUT_BUSY : SceKernelErrors.ERROR_AUDIO_CHANNEL_BUSY;
 		if (blocking && thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
 		if (blocking && (!thread.manager.dispatchEnabled || !thread.state.IC)) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
 

@@ -133,6 +133,7 @@ describe('PSP audio driver lifecycle', () => {
                 pcm.call('sceAudio', 0x136CAF51, 0, 0x8000, samples);
                 assert.ok(pcm.thread.waitingPromise);
                 memory.memset(recording, 0xA5, 4096);
+                assert.equal(audio(0x6D4BEC68, 2048, 11025, recording), 2048);
                 analog.call('sceAudio', 0x086E5895, 2048, 11025, recording);
                 assert.ok(analog.thread.waitingPromise);
 

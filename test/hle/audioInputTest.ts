@@ -9,6 +9,85 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`waits for the previous analog capture before starting the next one on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, microphone} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const producer = threadManager.create('Capture producer', 0, 0x20, 0x2000);
+                const observer = threadManager.create('Capture observer', 0, 0x21, 0x2000);
+                producer.start();
+                observer.start();
+                const recorder = syscallFixture(backend === 'interpreter', context, producer.state);
+                let monitor = syscallFixture(backend === 'interpreter', context, observer.state);
+                const first = 0x08830200, next = first + 0x100;
+                const capture = (address: number) => recorder.call('sceAudio', 0x086E5895, 64, 44100, address);
+                const poll = () => monitor.call('sceAudio', 0xA633048E);
+                let token: number | undefined;
+                microphone.onRequest = request => { token = request; };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                assert.equal(recorder.call('sceAudio', 0xE926D3FB, 0x08830000), 0);
+                memory.memset(first, 0xa5, 0x200);
+                assert.equal(capture(first), 64);
+                assert.equal(producer.waitingPromise, null);
+                assert.equal(poll(), 1);
+                assert.equal(memory.lhu(first), 0xa5a5);
+                assert.ok(token !== undefined);
+                microphone.receive({token: token!, connected: true});
+                microphone.receive({token: token!, sampleRate: 44100,
+                    samples: Float32Array.from({length: 128}, (_, index) => index < 64 ? .25 : -.25)});
+
+                recorder.call('sceAudio_driver', 0x42CC2D83, 64, 44100, next);
+                assert.ok(producer.waitingPromise);
+                assert.equal(monitor.call('sceAudio_driver', 0x76BBA42E, 64, 44100, next), SceKernelErrors.ERROR_AUDIO_INPUT_BUSY);
+                advance(1600);
+                assert.equal(producer.waitingPromise, null);
+                assert.equal(producer.state.V0, 64);
+                assert.equal(memory.lh(first), 8192);
+                assert.equal(memory.lhu(next), 0xa5a5);
+                assert.equal(poll(), 1);
+                advance(1600);
+                assert.equal(memory.lh(next), -8192);
+                assert.equal(poll(), 0);
+
+                memory.memset(first, 0xa5, 0x200);
+                assert.equal(capture(first), 64);
+                capture(next);
+                assert.ok(producer.waitingPromise);
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.ok(producer.releaseWait());
+                advance(2000);
+                assert.equal(poll(), 0);
+                assert.equal(memory.lhu(next), 0xa5a5);
+
+                await emulator.loadState();
+                const restored = threadManager.threads.elements.find(thread => thread.name === producer.name)!;
+                const restoredObserver = threadManager.threads.elements.find(thread => thread.name === observer.name)!;
+                monitor = syscallFixture(backend === 'interpreter', context, restoredObserver.state);
+                assert.ok(restored.waitingPromise);
+                advance(2000);
+                assert.equal(restored.waitingPromise, null);
+                assert.equal(restored.state.V0, 64);
+                assert.equal(poll(), 1);
+                assert.equal(memory.lhu(next), 0xa5a5);
+                advance(2000);
+                assert.equal(poll(), 0);
+                assert.equal(memory.lh(next), 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`averages native analog input samples before publishing guest PCM on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
