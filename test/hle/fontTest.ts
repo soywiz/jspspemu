@@ -1,11 +1,16 @@
 import {readFileSync} from 'node:fs';
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {TestMemory} from '../../src/core/memory';
 import {EmulatorContext} from '../../src/emu/context';
+import {Emulator} from '../../src/emu/emulator';
 import {PgfFont} from '../../src/format/pgf';
+import {waitAsync} from '../../src/global/async';
 import {Stream} from '../../src/global/stream';
 import {sceLibFont} from '../../src/hle/module/sceLibFont';
 import type {Thread} from '../../src/hle/manager/thread';
 import {assert, describe, it} from '../@microtest';
+import {syscallFixture} from './syscallFixture';
 
 describe('sceLibFont', () => {
     const pgf = new PgfFont(readFileSync('data/flash0/font/jpn0.pgf'));
@@ -44,6 +49,75 @@ describe('sceLibFont', () => {
         reset();
         assert.equal(lib.sceFontFindOptimumFont(library, style, error), 0);
     });
+
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports default font allocations through both font libraries on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const manager = context.threadManager;
+            const resumeScheduler = manager.pauseForSnapshot();
+            try {
+                const thread = manager.create('Font size query', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const allocator = 0x08840000, release = allocator + 64, allocationState = allocator + 128;
+                const parameters = allocationState + 16, style = parameters + 64, error = style + 0xA8;
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, allocator, [
+                    'lw r2, 0(r4)', 'lw r8, 4(r4)', 'addu r8, r8, r5', 'sw r8, 4(r4)',
+                    'addiu r9, r5, 15', 'addiu r10, r0, -16', 'and r9, r9, r10', 'addu r9, r9, r2',
+                    'jr r31', 'sw r9, 0(r4)',
+                ]);
+                assembler.assembleToMemory(memory, release, ['jr r31', 'nop']);
+                memory.sw(allocationState, 0x08900000);
+                memory.getPointerU32Array(parameters, 20).set([allocationState, 1, 0, allocator, release]);
+                const font = (nid: number, ...args: number[]) => call('sceLibFont', nid, ...args);
+                const settle = async () => {
+                    for (let step = 0; step < 100; step++) {
+                        if (thread.inCallback) CpuExecutor.executeAtPCAsync(thread.state);
+                        else if (!thread.waitingPromise) return thread.state.V0 >>> 0;
+                        manager.clock.advanceMicroseconds(30_000);
+                        while (manager.clock.runDue()) { }
+                        await waitAsync(0);
+                    }
+                    throw new Error('Font callbacks did not finish');
+                };
+                font(0x67F17ED7, parameters, error);
+                const library = await settle();
+                assert.equal(library, 0x08900000);
+                for (const [index, expected] of [[0, 145844], [1, 16680], [5, 16648]]) {
+                    assert.equal(font(0x5333322D, library, style, index), 0);
+                    memory.sw(allocationState + 4, 0);
+                    memory.sw(error, 0xDEADBEEF);
+                    assert.equal(font(0x2F67356A, library, style, error), expected);
+                    assert.equal(memory.lwu(error), 0);
+                    assert.equal(call('sceLibFttt', 0x2F67356A, library, style, error), expected);
+                    assert.equal(memory.lwu(allocationState + 4), 0);
+                    font(0xA834319D, library, index, 0, error);
+                    const handle = await settle();
+                    assert.ok(handle);
+                    assert.equal(memory.lwu(allocationState + 4), expected);
+                    font(0x3AEA8CB6, handle);
+                    assert.equal(await settle(), 0);
+                }
+
+                memory.sh(style + 20, 0xFFFF);
+                assert.equal(font(0x2F67356A, library, style, error), 0);
+                assert.equal(memory.lwu(error), 0x80460003);
+                assert.equal(font(0x2F67356A, library, 0, error), 0);
+                assert.equal(memory.lwu(error), 0x80460003);
+                assert.equal(font(0x2F67356A, library, style, 0), 0x80460003);
+                font(0x574B6FBC, library);
+                assert.equal(await settle(), 0);
+                assert.equal(font(0x2F67356A, library, style, error), 0);
+                assert.equal(memory.lwu(error), 0x80460002);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+    }
 
     it('flushes guest glyph buffers once without closing the font or freeing its tables', () => {
         const fonts = new sceLibFont(context);

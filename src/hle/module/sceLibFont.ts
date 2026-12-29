@@ -311,6 +311,26 @@ export class sceLibFont {
 		return this.findFont(library, criteria, error, false);
 	}
 
+	@nativeFunction(0x2F67356A, 150)
+	@I32 sceFontCalcMemorySize(@U32 handle: number, @PTR style: Stream | null, @PTR error: Stream | null) {
+		if (!error || error.available < 4) return FontError.InvalidParameter;
+		const library = this.libraries.has(handle) && this.context.memory.getPointerStream(handle, librarySize);
+		if (!library) {
+			error.writeUInt32(FontError.InvalidLibrary);
+			return 0;
+		}
+		if (!style || style.available < fontStyleSize) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		const index = this.findFont(library, style, error.slice(), false);
+		if (index < 0) {
+			error.writeUInt32(FontError.InvalidParameter);
+			return 0;
+		}
+		return internalFontCacheSizes[index];
+	}
+
 	private writeFontStyle(destination: Stream, font: FontStyle | null, pgf?: PgfFont) {
 		destination.writeFloat32(font?.size ?? pgf!.horizontalSize).writeFloat32(font?.size ?? pgf!.verticalSize);
 		destination.writeFloat32(font ? 128 : pgf!.horizontalDpi).writeFloat32(font ? 128 : pgf!.verticalDpi).writeFloat32(0);

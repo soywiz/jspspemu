@@ -1007,8 +1007,11 @@ describe('elf', () => {
                     assert.equal(fn.nativeCall(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
                 }
             }
-            assert.ok(manager.getByName('sceLibFttt').getByName('sceFontCalcMemorySize')?.unimplemented);
-            assert.ok(!manager.getByName('sceFont').getByNid(0x2F67356A));
+            for (const library of ['sceLibFttt', 'sceFont']) {
+                const fontSize = manager.getByName(library).getByNid(0x2F67356A);
+                assert.equal(fontSize?.name, 'sceFontCalcMemorySize');
+                assert.ok(!fontSize?.unimplemented);
+            }
             const utility = manager.getByName('sceUtility');
             assert.ok(utility.getByNid(0x7853182D).unimplemented);
             assert.ok(!utility.getByNid(0xC492F751).unimplemented);

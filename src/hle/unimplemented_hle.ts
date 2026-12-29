@@ -149,12 +149,6 @@ export const unimplementedHle = [
     ["sceLed", [
         [0xEA24BE03, "sceLedSetMode"],
     ]],
-    ["sceLibFont", [
-        [0x2F67356A, "sceFontCalcMemorySize"],
-    ]],
-    ["sceLibFttt", [
-        [0x2F67356A, "sceFontCalcMemorySize"],
-    ]],
     ["sceMeAudio", [
         [0x6AD33F60, "sceMeAudio_driver_6AD33F60"],
         [0x81956A0B, "sceMeAudio_driver_81956A0B"],
