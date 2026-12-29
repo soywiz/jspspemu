@@ -300,7 +300,7 @@ export interface CompiledWasmModule {
 }
 
 export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[],
-                                  optional?: boolean) => Promise<CompiledWasmModule[]>;
+                                  optional?: boolean, signal?: AbortSignal) => Promise<CompiledWasmModule[]>;
 
 export const wasmRegionsPerRequest = 24;
 
@@ -2794,14 +2794,14 @@ export class WasmBlockCache {
     onDemandRegions?: (regions: WasmCompileRegion[]) => void;
 
     prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
-                  remember: (region: WasmCompileRegion) => void) {
+                  remember: (region: WasmCompileRegion) => void, signal: AbortSignal) {
         const worker = this.compileRegions, settings = this.compilerSettings;
         if (this.disabled || !worker || !settings) return;
         const ready: {regions: WasmCompileRegion[]; modules: CompiledWasmModule[]}[] = [];
         let activated = false;
         const compile = async (regions: WasmCompileRegion[]) => {
             try {
-                const modules = await worker(settings, regions, true);
+                const modules = await worker(settings, regions, true, signal);
                 if (!isCurrent() || this.disabled) return;
                 if (activated) this.installResume(regions, modules, remember);
                 else ready.push({regions, modules});

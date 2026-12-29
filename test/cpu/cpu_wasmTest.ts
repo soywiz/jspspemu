@@ -472,6 +472,37 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('shares cancellation with queued resume requests without cancelling demand compilation', async () => {
+        const words = [0x2402002a, 0x03e00008, 0];
+        const {state} = setup(words);
+        const requests: WasmCompilerRequest[] = [];
+        const worker = {
+            onmessage: (_event: MessageEvent) => {},
+            postMessage: (request: WasmCompilerRequest) => requests.push(request),
+            terminate: () => { throw new Error('Cancelling warmup should keep the worker available'); },
+        };
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = connectWasmCompiler(worker as unknown as Worker);
+        const resume = new AbortController();
+        const hint = (pc: number) => ({start: pc, words: Int32Array.from(words), entries: [pc]});
+        state.icache.prepareWasmResume([[hint(entry)], [hint(entry + 0x100)]], resume.signal);
+        const blocks = state.icache.blocks!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        const demand = blocks.flush();
+        assert.equal(requests.length, 3);
+        const cancelled = requests[0].cancelled!;
+        assert.ok(cancelled);
+        assert.equal(requests[1].cancelled, cancelled);
+        assert.equal(requests[2].cancelled, undefined);
+        assert.equal(Atomics.load(cancelled, 0), 0);
+
+        resume.abort();
+        assert.equal(Atomics.load(cancelled, 0), 1);
+        for (const {id} of requests) worker.onmessage({data: {id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
+        await demand;
+        assert.equal(blocks.usesCompilerWorker, true);
+    });
+
     it('folds a cached prefix and move across resume batches and validates the appended word', async () => {
         const {state, memory} = setup([]);
         const prefix = 0xdc0003e4, move = 0xd0000088; // vpfxs, vmov.p

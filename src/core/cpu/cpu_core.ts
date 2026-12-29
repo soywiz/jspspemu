@@ -3161,7 +3161,7 @@ export class InstructionCache {
             const end = start + words.length * 4;
             const previous = this.compiledRegions.get(start);
             if (!previous || previous.end < end) this.compiledRegions.set(start, {end, words, loops: previous?.loops});
-        });
+        }, signal);
     }
 
     private prepareWasmCalls(blocks: WasmBlockCache) {

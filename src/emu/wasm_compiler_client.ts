@@ -8,6 +8,7 @@ export interface WasmCompilerRequest {
     build: string;
     settings: WasmCompilerSettings;
     regions: WasmCompileRegion[];
+    cancelled?: Int32Array<SharedArrayBuffer>;
 }
 
 export type WasmCompilerReply =
@@ -17,6 +18,7 @@ export type WasmCompilerReply =
 export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
     const pending = new Map<number, {resolve: (modules: CompiledWasmModule[]) => void;
         reject: (error: Error) => void; optional: boolean}>();
+    const cancellations = new WeakMap<AbortSignal, Int32Array<SharedArrayBuffer>>();
     let id = 0;
     let failure: Error | undefined;
     const fail = (error: Error) => {
@@ -46,12 +48,24 @@ export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
     };
     worker.onerror = event => fail(new Error(event.message || 'The Wasm compiler worker could not start.'));
     worker.onmessageerror = () => fail(new Error('Could not receive the compiled Wasm modules.'));
-    return (settings, regions, optional = false) => new Promise<CompiledWasmModule[]>((resolve, reject) => {
+    return (settings, regions, optional = false, signal) => new Promise<CompiledWasmModule[]>((resolve, reject) => {
         if (failure) {
             reject(failure);
             return;
         }
-        const request: WasmCompilerRequest = {id: ++id, build: wasmCompilerBuild, settings, regions};
+        if (signal?.aborted) {
+            resolve([]);
+            return;
+        }
+        let cancelled = signal && cancellations.get(signal);
+        if (signal && !cancelled && typeof SharedArrayBuffer !== 'undefined') {
+            // A queued request can see the abort without waiting for a later message.
+            const flag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+            signal.addEventListener('abort', () => { Atomics.store(flag, 0, 1); }, {once: true});
+            cancellations.set(signal, flag);
+            cancelled = flag;
+        }
+        const request: WasmCompilerRequest = {id: ++id, build: wasmCompilerBuild, settings, regions, cancelled};
         pending.set(id, {resolve, reject, optional});
         // Keep the CPU's copy of the instruction words for cache invalidation.
         try { worker.postMessage(request); }
