@@ -320,7 +320,7 @@ sceUtility	0x6D77B975	Different firmware library	The SDK import and its firmware
 sceUtility	0x6F56F9CF	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0x81C44706	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0x8326AB05	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
-sceUtility	0x86A03A27	Partial local behavior	The guest enters status 5 in the continuous startup mode and captures the live framebuffer to Memory Stick on ContStart before returning to the completed state. Physical PSP startup values, the optional parameter ABI, and interval and finish-mode behavior remain unverified.
+sceUtility	0x86A03A27	Partial local behavior	ContStart uses the original screenshot block or a valid explicit block. Guest tests verify the finish-mode guard, flagged automatic mode, output ownership and separate PNGs. Physical PSP argument dispatch and sequence timing remain unverified.
 sceUtility	0x88BC7406	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0x89317C8F	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xA03D29BA	Partial reference behavior	Jpcsp only attempts to load an installed title and leaves the runtime transition unspecified. PPSSPP logs an unimplemented install command.

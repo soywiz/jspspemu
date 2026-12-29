@@ -544,11 +544,11 @@ export class sceUtility {
 
     @nativeFunction(0x0251B134, 150)
     @U32 sceUtilityScreenshotInitStart(@PTR pointer: Stream | null) {
-        const error = this.validateDialogRequest(pointer, [0x1b4, 0x3a0, 0x3a4]);
+        const error = this.validateDialogRequest(pointer, screenshotParameterSizes);
         if (error || !pointer) return error;
         const startupType = pointer.sliceFrom(0x30).readUInt32();
-        // PPSSPP uses mode 100 for the observed continuous dialog. Jpcsp uses mode 5.
-        const continuous = startupType === 100 || startupType === 5;
+        const mode = screenshotStartupMode(startupType);
+        const continuous = mode === ScreenshotStartMode.ContinuousAuto || mode === ScreenshotStartMode.ContinuousFinish;
         if (startupType !== 1 && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
         pointer.sliceFrom(0x34).writeUInt32(0);
         this.dialogType = DialogType.Screenshot;
@@ -587,26 +587,32 @@ export class sceUtility {
     }
 
     @nativeFunction(0x86A03A27, 500, {disableInsideInterrupt: true})
-    @U32 sceUtilityScreenshotContStart(@THREAD thread: Thread) {
+    @U32 sceUtilityScreenshotContStart(@U32 address: number, @THREAD thread: Thread) {
         if (this.dialogType !== DialogType.Screenshot) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
         const dialog = this.activeScreenshot();
         if (dialog?.status !== DialogStepEnum.SCREENSHOT_READY || sceUtility.pendingScreenshots.has(dialog)) {
             return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
         }
-        return this.captureScreenshot(dialog, thread);
+        // PSPSDK declares no argument. Only a recognizable screenshot block overrides InitStart's block.
+        const explicit = address && !(address & 3) ? this.context.memory.getPointerStream(address) : null;
+        const pointer = explicit && !this.validateDialogRequest(explicit, screenshotParameterSizes, true) ? explicit : dialog.pointer;
+        if (screenshotStartupMode(pointer.sliceFrom(0x30).readUInt32()) !== ScreenshotStartMode.ContinuousAuto) {
+            return SceKernelErrors.ERROR_SCREENSHOT_CONT_MODE_NOT_INIT;
+        }
+        return this.captureScreenshot(dialog, thread, pointer);
     }
 
-    private captureScreenshot(dialog: ScreenshotDialog, thread: Thread) {
+    private captureScreenshot(dialog: ScreenshotDialog, thread: Thread, pointer = dialog.pointer) {
         if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const finish = (result: number) => {
-            dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
-            dialog.pointer.sliceFrom(0x34).writeUInt32(1);
+            pointer.sliceFrom(0x1c).writeUInt32(result);
+            pointer.sliceFrom(0x34).writeUInt32(1);
             dialog.status = DialogStepEnum.SUCCESS;
             sceUtility.pendingScreenshots.delete(dialog);
             return 0;
         };
         if (!this.context.config.memoryStickInserted) return finish(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
-        const frame = readScreenshot(this.context.memory, dialog.pointer);
+        const frame = readScreenshot(this.context.memory, pointer);
         if (typeof frame === 'number') return finish(frame);
         sceUtility.pendingScreenshots.add(dialog);
         return writeScreenshot(this.context.fileManager, frame).then(finish, () => finish(SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE));
@@ -2290,6 +2296,14 @@ enum DialogStepEnum {
 }
 
 enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin }
+
+const screenshotParameterSizes = [0x1b4, 0x3a0, 0x3a4];
+const enum ScreenshotStartMode { ContinuousFinish = 4, ContinuousAuto = 5 }
+
+function screenshotStartupMode(startupType: number) {
+    // PPSSPP observed raw value 100 for continuous capture in Dream Club Portable.
+    return startupType === 100 ? ScreenshotStartMode.ContinuousAuto : startupType & 7;
+}
 
 interface HtmlViewerDialog {
     pointer: Stream;

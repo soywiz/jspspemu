@@ -105,7 +105,9 @@ describe('PSP screenshot utility', () => {
                     const listing = await fileManager.openDirectoryAsync(`ms0:/${directory}`);
                     assert.ok(!listing.childs.some(entry => entry.name === `sequence_${index}.png`));
                     memory.sh(framebuffer + 10, color);
-                    assert.equal(await continueCapture(), 0);
+                    // A no-argument call can retain an unrelated RAM address in the argument register.
+                    const result = mode === 100 ? await continueCapture() : await utility(0x86A03A27, address + 0x900);
+                    assert.equal(result, 0);
                     assert.equal(await status(), 3);
                     assert.equal(memory.lwu(address + 0x1c), 0);
                     assert.equal(memory.lwu(address + 0x34), 1);
@@ -119,6 +121,39 @@ describe('PSP screenshot utility', () => {
                     threadManager.clock.advanceMicroseconds(50000);
                     assert.equal(await status(), 0);
                 }
+
+                const alternateAddress = address + 0x500;
+                const alternate = memory.getPointerStream(alternateAddress, 0x3a4)!;
+                memory.getPointerU8Array(alternateAddress, 0x3a4).set(memory.getPointerU8Array(address, 0x3a4));
+                alternate.sliceFrom(0x30).writeUInt32(1);
+                alternate.sliceFrom(0x34).writeUInt32(0);
+                alternate.sliceFrom(0x40).writeUInt32(framebuffer + 0x100);
+                alternate.sliceFrom(0x68).writeStringz('alternate');
+                memory.sh(framebuffer + 10, 0x001f);
+                memory.sh(framebuffer + 0x10a, 0x07e0);
+                params.sliceFrom(0x30).writeUInt32(4);
+                params.sliceFrom(0x1c).writeUInt32(0x1234);
+                assert.equal(await utility(0x0251B134, address), 0);
+                threadManager.clock.advanceMicroseconds(250000);
+                assert.equal(await utility(0xAB083EA9, 1), 0);
+                assert.equal(await status(), 5);
+                assert.equal(await continueCapture(), SceKernelErrors.ERROR_SCREENSHOT_CONT_MODE_NOT_INIT);
+                assert.equal(await utility(0x86A03A27, alternateAddress), SceKernelErrors.ERROR_SCREENSHOT_CONT_MODE_NOT_INIT);
+                assert.equal(await status(), 5);
+                alternate.sliceFrom(0x30).writeUInt32(0x15);
+                assert.equal(await utility(0x86A03A27, alternateAddress), 0);
+                assert.equal(await status(), 3);
+                assert.equal(memory.lwu(address + 0x1c), 0x1234);
+                assert.equal(memory.lwu(address + 0x34), 0);
+                assert.equal(memory.lwu(alternateAddress + 0x1c), 0);
+                assert.equal(memory.lwu(alternateAddress + 0x34), 1);
+                const alternatePng = await card.readAllAsync(`${directory}/alternate_0001.png`);
+                const alternatePngView = new DataView(alternatePng);
+                const alternateRows = zlib_inflate(new Uint8Array(alternatePng, 41, alternatePngView.getUint32(33)), 18);
+                assert.equal(alternateRows.subarray(1, 5).join(), '0,255,0,255');
+                assert.equal(await utility(0xF9E0008C), 0);
+                threadManager.clock.advanceMicroseconds(50000);
+                assert.equal(await status(), 0);
 
                 params.sliceFrom(0x30).writeUInt32(1);
                 emulator.context.config.memoryStickInserted = false;
