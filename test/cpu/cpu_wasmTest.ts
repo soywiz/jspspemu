@@ -156,10 +156,14 @@ describe('shared worker CPU blocks', () => {
             state.icache.prepareWasmRegion(pc, blocks);
         }
         await blocks.flush();
-        const inputs = [2.5, 3.5, -2.5, -3.5, 0, -0, Infinity, -Infinity, NaN, 0x80000000, -0x80000000];
+        let hostCalls = 0;
+        const convert = state.fpuFloatToInt;
+        state.fpuFloatToInt = function (...args) { hostCalls++; return convert.apply(this, args); };
+        const inputs = [2.5, 3.5, -2.5, -3.5, 0, -0, 2 ** -149, -(2 ** -149), Infinity, -Infinity, NaN,
+            0x7fffff80, 0x80000000, -0x80000000, -0x80000100];
         for (let mode = 0; mode < 4; mode++) {
             const pc = entry + mode * 16;
-            for (const control of [0, 0x01000080, 0x00800003]) for (const input of inputs) {
+            for (const control of [0, 0x010008c0, 0x00802043]) for (const input of inputs) {
                 const reset = () => {
                     state.setPC(pc);
                     state.fpr[2] = input;
@@ -169,9 +173,48 @@ describe('shared worker CPU blocks', () => {
                 interpretCpuInstruction(state);
                 const expected = [state.fpr_i[2], state.fcr31].join();
                 reset();
+                hostCalls = 0;
                 assert.ok(blocks.execute(state, 3));
                 assert.equal([state.fpr_i[2], state.fcr31].join(), expected);
                 assert.equal(state.PC, state.RA);
+                assert.equal(hostCalls, 0);
+            }
+        }
+    });
+
+    it('converts scalar integers and floats with live FCR31 modes across a delay slot', async () => {
+        const words = [
+            0x44c4f800, // ctc1 a0, fcr31
+            0x468010a0, // cvt.s.w f2, f2
+            0x4446f800, // cfc1 a2, fcr31
+            0x03e00008, // jr ra
+            0x460010e4, // cvt.w.s f3, f2
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        let hostCalls = 0;
+        const toFloat = state.fpuIntToFloat, toInt = state.fpuFloatToInt;
+        state.fpuIntToFloat = function (...args) { hostCalls++; return toFloat.apply(this, args); };
+        state.fpuFloatToInt = function (...args) { hostCalls++; return toInt.apply(this, args); };
+        const result = () => [state.fpr_i[2], state.fpr_i[3], state.fcr31, state.getGPR(6), state.PC].join();
+        for (const flags of [0, 0x01000040, 0x008008c0]) for (const mode of [0, 1, 2, 3]) {
+            for (const input of [0, -1, 0x01000001, -0x01000001, 0x7fffffff, -0x80000000]) {
+                const reset = () => {
+                    state.setPC(entry);
+                    state.fpr_i[2] = input;
+                    state.setGPR(4, flags | mode);
+                };
+                reset();
+                for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+                const expected = result();
+                reset();
+                hostCalls = 0;
+                assert.ok(blocks.execute(state, words.length));
+                assert.equal(result(), expected);
+                assert.equal(hostCalls, mode ? 2 : 0);
             }
         }
     });

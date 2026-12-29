@@ -75,7 +75,7 @@ const enum DelaySlot {
     Jump,
 }
 
-const enum FpuException {
+export const enum FpuException {
     Inexact = 1,
     Underflow = 2,
     Overflow = 4,

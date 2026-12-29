@@ -1,6 +1,6 @@
 import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
-import {type CpuState, type FunctionInfo, VCondition, VFPU_CTRL} from './cpu_core';
+import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
@@ -59,6 +59,8 @@ function float64Constant(value: number) {
 }
 const scalarMinNormal = float64Constant(2 ** -126);
 const scalarMaxFinite = float64Constant((2 - 2 ** -23) * 2 ** 127);
+const scalarIntMin = float64Constant(-0x80000000), scalarIntMax = float64Constant(0x7fffffff);
+const scalarRound = [Op.F64Nearest, Op.F64Trunc, Op.F64Ceil, Op.F64Floor];
 const vectorWeightConstants = Array.from({length: 16}, (_, bits) => {
     const magnitude = vfpuPrefixConstant(bits & 3, (bits >>> 2) & 1);
     return float64Constant(Math.fround(bits & 8 ? -magnitude : magnitude));
@@ -127,7 +129,7 @@ const loads: Record<string, Op> = {
 };
 const stores: Record<string, Op> = {sw: Op.Store, swc1: Op.Store, sh: Op.Store16, sb: Op.Store8};
 const isWordAccess = (name: string) => name === 'lw' || name === 'sw' || name === 'lwc1' || name === 'swc1';
-const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional, ConvertFixedToInt,
+const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLeft, StoreWordRight, LoadLinked, StoreConditional,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl }
 
@@ -1507,6 +1509,54 @@ class BlockEmitter {
         return true;
     }
 
+    private writeScalarExceptions(cause: number[]) {
+        const flags = this.read(scalarExceptions);
+        // Preserve the enables and sticky flags. An enabled exception sets
+        // the current cause but does not add a sticky flag.
+        return this.write(scalarExceptions, [
+            ...cause, Op.LocalTee, 2, ...constant(12), Op.Shl,
+            ...get(2), ...constant(2), Op.Shl, ...flags, ...constant(5), Op.ShrU, ...constant(-1), Op.Xor, Op.And,
+            Op.Or, ...flags, ...constant(0xfff), Op.And, Op.Or,
+        ]);
+    }
+
+    private scalarFloatToInt(fs: number, fd: number, round: Op) {
+        const input = this.firstFloatLocal, rounded = input + 1;
+        const valid = [...get(rounded), ...scalarIntMin, Op.F64Ge, ...get(rounded), ...scalarIntMax, Op.F64Le, Op.And];
+        const cause = [
+            ...valid, Op.If, i32,
+                ...get(input), ...get(rounded), Op.F64Ne,
+            Op.Else, ...constant(FpuException.Invalid), Op.End,
+        ];
+        return [
+            ...this.read(fs + 32, Op.F32Load), Op.F64PromoteF32, Op.LocalTee, input, round, ...put(rounded),
+            ...this.writeScalarExceptions(cause),
+            // Saturation already matches both overflow signs. NaNs are the
+            // exception, returning INT_MAX where trunc_sat would return zero.
+            ...this.write(fd + 32, [
+                ...get(rounded), Op.Misc, 2, ...constant(0x7fffffff),
+                ...get(rounded), ...get(rounded), Op.F64Eq, Op.Select,
+            ]),
+        ];
+    }
+
+    private scalarIntToFloat(fs: number, fd: number) {
+        const input = this.firstFloatLocal, rounded = input + 1;
+        return [
+            ...this.read(fs + 32), Op.F64ConvertI32S, Op.LocalTee, input, Op.F32DemoteF64,
+            Op.F64PromoteF32, ...put(rounded),
+            ...this.writeScalarExceptions([...get(rounded), ...get(input), Op.F64Ne]),
+            ...this.write(fd + 32, [...get(rounded), Op.F32DemoteF64], Op.F32Store),
+        ];
+    }
+
+    private nearestScalarConversion(fast: number[], fallback: Transfer, fs: number, fd: number) {
+        return [
+            ...this.read(scalarMode), ...constant(ScalarMode.Host), Op.Eq, Op.If, voidType,
+            ...transfer(fallback, fs, constant(fd)), Op.Else, ...fast, Op.End,
+        ];
+    }
+
     private instruction(di: DecodedInstruction, next?: DecodedInstruction, previous?: DecodedInstruction,
                         prefixesClear?: boolean): number[] | undefined {
         const {rs, rt, rd, fd, fs, ft, imm16, u_imm16} = di.instruction;
@@ -1637,13 +1687,11 @@ class BlockEmitter {
             case 'lv.q': case 'sv.q': case 'lv.s': case 'sv.s': return this.vectorAccess(di);
             case 'mtv': return this.write(vfpuBase + di.instruction.VD, this.read(rt));
             case 'mfv': return this.write(rt, this.read(vfpuBase + di.instruction.VD));
-            case 'round.w.s': case 'trunc.w.s': case 'ceil.w.s': case 'floor.w.s': {
-                // These opcodes encode the fixed rounding mode in their low two bits.
-                const mode = di.instruction.IDATA & 3;
-                return transfer(Transfer.ConvertFixedToInt, fs | (mode << 5), constant(fd));
-            }
-            case 'cvt.w.s': return transfer(Transfer.ConvertToInt, fs, constant(fd));
-            case 'cvt.s.w': return transfer(Transfer.Convert, fs, constant(fd));
+            case 'round.w.s': case 'trunc.w.s': case 'ceil.w.s': case 'floor.w.s':
+                return this.scalarFloatToInt(fs, fd, scalarRound[di.instruction.IDATA & 3]);
+            case 'cvt.w.s': return this.nearestScalarConversion(
+                this.scalarFloatToInt(fs, fd, Op.F64Nearest), Transfer.ConvertToInt, fs, fd);
+            case 'cvt.s.w': return this.nearestScalarConversion(this.scalarIntToFloat(fs, fd), Transfer.Convert, fs, fd);
             case 'sqrt.s': return transfer(Transfer.Sqrt, fs, constant(fd));
             case 'lui': return this.write(rt, constant(u_imm16 << 16));
             case 'nor': return this.write(rd, [...this.read(rs), ...this.read(rt), Op.Or, ...constant(-1), Op.Xor]);
@@ -2128,9 +2176,7 @@ export class WasmBlockCache {
                     case Transfer.ReadScalarControl:
                         if (value === 31) {
                             state.fcr31_cc = !!this.registers[cc];
-                            if (this.registers[scalarMode] === ScalarMode.Nearest) {
-                                state.fcr31Exceptions = this.registers[scalarExceptions];
-                            }
+                            state.fcr31Exceptions = this.registers[scalarExceptions];
                         }
                         state._cfc1_impl(value, reg);
                         break;
@@ -2140,14 +2186,10 @@ export class WasmBlockCache {
                         this.registers[scalarExceptions] = state.fcr31Exceptions;
                         this.registers[scalarMode] = scalarModeFor(state);
                         break;
-                    case Transfer.ConvertFixedToInt: case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
+                    case Transfer.ConvertToInt: case Transfer.Convert: case Transfer.Sqrt:
                     case Transfer.ScalarArithmetic: {
-                        const trackFlags = this.registers[scalarMode] === ScalarMode.Nearest;
-                        if (trackFlags) state.fcr31Exceptions = this.registers[scalarExceptions];
+                        state.fcr31Exceptions = this.registers[scalarExceptions];
                         switch (op) {
-                            case Transfer.ConvertFixedToInt:
-                                this.fpr[value] = state.fpuFloatToInt(floats[reg & 31], reg >>> 5);
-                                break;
                             case Transfer.ConvertToInt: this.fpr[value] = state.fpuFloatToInt(floats[reg]); break;
                             case Transfer.Convert: floats[value] = state.fpuIntToFloat(this.fpr[reg]); break;
                             case Transfer.Sqrt: floats[value] = state.fpuSqrt(floats[reg]); break;
@@ -2163,7 +2205,7 @@ export class WasmBlockCache {
                                 break;
                             }
                         }
-                        if (trackFlags) this.registers[scalarExceptions] = state.fcr31Exceptions;
+                        this.registers[scalarExceptions] = state.fcr31Exceptions;
                         break;
                     }
                     case Transfer.Immediate:
@@ -2552,7 +2594,7 @@ export class WasmBlockCache {
         r[hi] = state.HI;
         r[cc] = +state.fcr31_cc;
         r[scalarMode] = scalarModeFor(state);
-        if (r[scalarMode] === ScalarMode.Nearest) r[scalarExceptions] = state.fcr31Exceptions;
+        r[scalarExceptions] = state.fcr31Exceptions;
         r[useVectorHelper] = +state.hasVfpuPrefix;
         r[useVramStores] = +(this.vramPages !== undefined && this.memory.canStoreVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
@@ -2561,7 +2603,7 @@ export class WasmBlockCache {
         try {
             next = this.run(pc, budget);
         } finally {
-            if (r[scalarMode] === ScalarMode.Nearest) state.fcr31Exceptions = r[scalarExceptions];
+            state.fcr31Exceptions = r[scalarExceptions];
             this.publishVramStores();
             this.publishVectorComparison(state);
         }
