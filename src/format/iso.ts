@@ -24,6 +24,7 @@ import {
 import {MathUtils} from "../global/math";
 
 export const SECTOR_SIZE = 0x800;
+const readAheadLimit = 128 * 1024;
 
 export const enum UmdDiscType {
     Game = 0x10,
@@ -197,6 +198,9 @@ class IsoNode implements IIsoNode {
 }
 
 export class Iso extends BaseAsyncStream {
+    private static readonly readAhead = new WeakMap<Iso, {
+        offset: number; length: number; pending: boolean; data: Promise<ArrayBuffer | undefined>;
+    }>();
     private primaryVolumeDescriptor!: Uint8Array;
     private pathTableSector = 0;
     private pathTableLength = 0;
@@ -247,9 +251,34 @@ export class Iso extends BaseAsyncStream {
 
 	get size() { return this.asyncStream.size; }
 
-	readChunkPromiseAsync(offset: number, count: number) {
-		return this.asyncStream.readChunkPromiseAsync(offset, count);
-	}
+    readChunkPromiseAsync(offset: number, count: number) {
+        const ahead = Iso.readAhead.get(this);
+        if (ahead && offset >= ahead.offset && offset + count <= ahead.offset + ahead.length) {
+            return ahead.data.then(data => {
+                if (!data) return this.asyncStream.readChunkPromiseAsync(offset, count);
+                const start = offset - ahead.offset;
+                return data.slice(start, start + count);
+            });
+        }
+        return this.asyncStream.readChunkPromiseAsync(offset, count);
+    }
+
+    prefetch(offset: number, requested: number) {
+        const length = Math.min(requested, this.size - offset, readAheadLimit);
+        if (length <= 0) return;
+        const ahead = Iso.readAhead.get(this);
+        if (ahead && (ahead.pending || (offset >= ahead.offset && offset + length <= ahead.offset + ahead.length))) return;
+
+        // Keep one speculative read per disc. Normal reads can retry a failed hint.
+        const data = this.asyncStream.readChunkPromiseAsync(offset, length)
+            .then(buffer => buffer.byteLength === length ? buffer : undefined, () => undefined);
+        const range = {offset, length, pending: true, data};
+        Iso.readAhead.set(this, range);
+        void data.then(buffer => {
+            range.pending = false;
+            if (!buffer && Iso.readAhead.get(this) === range) Iso.readAhead.delete(this);
+        });
+    }
 
     writePrimaryVolumeDescriptor(output: Stream) {
         output.writeBytes(this.primaryVolumeDescriptor);
@@ -266,6 +295,7 @@ export class Iso extends BaseAsyncStream {
     }
 
     async loadAsync(asyncStream: AsyncStream, descend?: (path: string) => boolean) {
+		Iso.readAhead.delete(this);
 		this.asyncStream = asyncStream;
 		this.date = asyncStream.date;
 

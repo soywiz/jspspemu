@@ -19,6 +19,7 @@ import {SeekAnchor} from "../../src/hle/structs";
 import {FileOpenFlags} from "../../src/hle/vfs/vfs";
 import {IsoVfs} from "../../src/hle/vfs/vfs_iso";
 import {MemoryVfs} from "../../src/hle/vfs/vfs_memory";
+import {syscallFixture} from "../hle/syscallFixture";
 
 async function collectIoResult(io: IoFileMgrForUser, thread: Thread, handle: number) {
     const result = Stream.fromSize(8);
@@ -534,6 +535,80 @@ describe('iso', () => {
             emulator.stop();
         }
     });
+
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`uses UMD file read-ahead for guest reads on ${backend}`, async () => {
+            const reads: [number, number][] = [];
+            let failNextRead = false;
+            class DiscStream extends MemoryAsyncStream {
+                override async readChunkPromiseAsync(offset: number, length: number) {
+                    reads.push([offset, length]);
+                    if (failNextRead) {
+                        failNextRead = false;
+                        throw new Error('test disc read failure');
+                    }
+                    return super.readChunkPromiseAsync(offset, length);
+                }
+            }
+            const iso = await Iso.fromStreamAsync(new DiscStream(ArrayBufferUtils.fromUInt8Array(isoData)));
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                emulator.mountDisc(iso);
+                const thread = emulator.context.threadManager.create('UMD file read-ahead', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, emulator.context, thread.state);
+                const io = (nid: number, ...args: number[]) => call('IoFileMgrForUser', nid, ...args);
+                const ioWait = async (nid: number, ...args: number[]) => {
+                    io(nid, ...args);
+                    if (thread.waitingPromise) await thread.waitingPromise;
+                    return thread.state.V0 >>> 0;
+                };
+                const address = 0x08830000, request = address + 0x40, output = address + 0x80;
+                const discOffset = 0x20 * SECTOR_SIZE;
+                const fileLength = 0x40000;
+                memory.getPointerStream(address, 0x40)!.writeStringz('disc0:/sce_lbn20_size40000');
+                const handle = await ioWait(0x109F50BC, address, FileOpenFlags.Read, 0);
+                assert.ok(handle > 2 && handle < 0x80000000);
+                reads.length = 0;
+                const seek = (offset: number, anchor = SeekAnchor.Set) => io(0x68963324, handle, offset, anchor);
+                const hint = (length = 4, pointer = request) => io(0x63632449, handle, 0x0101000A, pointer, length, 0, 0);
+                assert.equal(seek(17), 17);
+                memory.sw(request, 0xffffffff);
+                assert.equal(hint(3), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+                assert.equal(hint(4, 0), SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT);
+                assert.equal(reads.length, 0);
+                assert.equal(hint(), 0);
+                assert.equal(hint(), 0);
+                assert.equal(seek(0, SeekAnchor.Cursor), 17);
+                assert.equal(reads.join(), `${discOffset + 17},131072`);
+                assert.equal(await ioWait(0x6A638D83, handle, output, 33), 33);
+                assert.equal(reads.length, 1);
+                assert.equal(memory.getPointerU8Array(output, 33).join(), isoData.subarray(discOffset + 17, discOffset + 50).join());
+
+                assert.equal(seek(fileLength - 8), fileLength - 8);
+                memory.sw(request, 64);
+                assert.equal(io(0xE95A012B, handle, 0x0101000A, request, 4, 0, 0), 0);
+                assert.equal(await ioWait(0xE23EEC33, handle, output), 0);
+                assert.equal(memory.readUInt32(output), 0);
+                assert.equal(reads[1].join(), `${discOffset + fileLength - 8},8`);
+                assert.equal(seek(0, SeekAnchor.Cursor), fileLength - 8);
+                assert.equal(await ioWait(0x6A638D83, handle, output, 16), 8);
+                assert.equal(reads.length, 2);
+                assert.equal(hint(), 0);
+                assert.equal(reads.length, 2);
+
+                assert.equal(seek(80), 80);
+                failNextRead = true;
+                assert.equal(hint(), 0);
+                assert.equal(await ioWait(0x6A638D83, handle, output, 6), 6);
+                assert.equal(reads.slice(2).join(), `${discOffset + 80},64,${discOffset + 80},6`);
+                assert.equal(memory.getPointerU8Array(output, 6).join(), isoData.subarray(discOffset + 80, discOffset + 86).join());
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
 
     it('authenticates and reads PGD data after sceIoIoctlAsync', async () => {
         // Synthetic PGD with a 67-byte payload and a version key containing bytes 0 through 15.

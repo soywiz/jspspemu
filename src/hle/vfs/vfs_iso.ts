@@ -106,6 +106,11 @@ class IsoVfsFile extends VfsEntry {
 
     ioctl(command: number, input: Stream | null, output: Stream | null, offset = 0) {
         if (this.media?.inserted === false) return SceKernelErrors.ERROR_UMD_NO_DISC;
+        if (command === 0x0101000A) {
+            if (!input || input.available < 4 || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
+            this.iso.prefetch(this.node.extent * SECTOR_SIZE + offset, Math.min(input.readUInt32(), this.size - offset));
+            return 0;
+        }
         if (command === 0x01020001) {
             if (!output || output.available < SECTOR_SIZE || this.isDirectory) return SceKernelErrors.ERROR_ERRNO_INVALID_ARGUMENT;
             this.iso.writePrimaryVolumeDescriptor(output);
