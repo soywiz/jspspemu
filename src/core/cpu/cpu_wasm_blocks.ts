@@ -417,34 +417,48 @@ class BlockEmitter {
 
     // Coherent RAM aliases share the same backing. Keep the original bus
     // address when calling into a device or resolving VRAM dependencies.
-    private access(di: DecodedInstruction, op: Op) {
+    private access(di: DecodedInstruction, op: Op, code: number[] = []) {
         const {rs, rt, imm16} = di.instruction;
         const name = di.type.name;
         const index = rt + (name.endsWith('c1') ? 32 : 0);
+        const load = !!loads[name];
+        const merge = name === 'lwl' || name === 'lwr';
         const align = op === Op.Load || op === Op.Store ? 2 :
             op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
-        const address = [...this.read(rs), ...(imm16 ? [...constant(imm16), Op.Add] : [])];
-        const direct = this.shared ? [...address, Op.LocalTee, 2, ...this.ramLimit] : undefined;
-        const physical = [...get(2), ...constant(Memory.MASK & (-1 << align)), Op.And];
-        const offset = unsignedLeb(guestMemoryBase);
-        if (loads[name]) {
-            const merge = name === 'lwl' || name === 'lwr';
-            const busAddress = direct ? get(2) : merge ? [...address, Op.LocalTee, 2] : address;
-            const busRead = [...busAddress, ...(merge ? [...constant(-4), Op.And] : []), ...constant(op), Op.Call, 0];
-            const word = direct ? [...direct, Op.If, i32, ...physical, op, align, ...offset,
-                Op.Else, ...busRead, Op.End] : busRead;
-            if (!merge) return this.write(index, word);
-            // Merge only the selected bytes of the aligned word into rt. The
-            // shift uses the original address, including on the VRAM path.
-            const left = name === 'lwl', shift = left ? Op.Shl : Op.ShrU;
-            return this.write(index, [...word, ...get(2), ...(left ? [...constant(3), Op.Xor] : []),
-                ...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
-                ...this.read(rt), ...constant(-1), ...get(2), shift, ...constant(-1), Op.Xor, Op.And, Op.Or]);
+
+        if (load && index) code.push(Op.Const, 0);
+        code.push(...this.read(rs));
+        if (imm16) code.push(...constant(imm16), Op.Add);
+        if (this.shared) {
+            code.push(Op.LocalTee, 2, ...this.ramLimit, Op.If, load ? i32 : voidType,
+                Op.LocalGet, 2, ...constant(Memory.MASK & (-1 << align)), Op.And);
+            if (!load) code.push(...this.read(index));
+            code.push(op, align, ...unsignedLeb(guestMemoryBase), Op.Else, Op.LocalGet, 2);
+        } else if (merge) {
+            code.push(Op.LocalTee, 2);
         }
-        if (!direct) return [...address, ...this.read(index), ...constant(op), Op.Call, 1];
-        const store = [...get(2), ...this.read(index), ...constant(op), Op.Call, 1];
-        return [...direct, Op.If, voidType, ...physical, ...this.read(index), op, align, ...offset,
-            Op.Else, ...(op === Op.Store ? this.storeVramWord(index) : store), Op.End];
+
+        if (load) {
+            if (merge) code.push(...constant(-4), Op.And);
+            code.push(...constant(op), Op.Call, 0);
+            if (this.shared) code.push(Op.End);
+            if (merge) {
+                // Use the original address to merge bytes from the aligned word.
+                const left = name === 'lwl', shift = left ? Op.Shl : Op.ShrU;
+                code.push(Op.LocalGet, 2);
+                if (left) code.push(...constant(3), Op.Xor);
+                code.push(...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
+                    ...this.read(rt), ...constant(-1), Op.LocalGet, 2, shift, ...constant(-1), Op.Xor, Op.And, Op.Or);
+            }
+            if (index) code.push(Op.Store, 2, ...this.offsets[index]);
+            else code.push(Op.Drop);
+        } else {
+            code.push(...this.read(index));
+            if (this.shared && op === Op.Store) code.push(Op.Call, vramStoreImport);
+            else code.push(...constant(op), Op.Call, 1);
+            if (this.shared) code.push(Op.End);
+        }
+        return code;
     }
 
     private storeVramWord(index: number) {
@@ -2271,6 +2285,12 @@ class BlockEmitter {
                 body.push(...accessRun.code);
                 count += accessRun.count;
                 j += accessRun.count - 1;
+                continue;
+            }
+            const accessOp = loads[di.type.name] || stores[di.type.name];
+            if (accessOp) {
+                this.access(di, accessOp, body);
+                count++;
                 continue;
             }
             if (prefixesClear !== false && isVfpuPrefixInstruction(di.type.name)) {
