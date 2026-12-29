@@ -260,7 +260,10 @@ export interface CompiledWasmModule {
     entries: number[];
 }
 
-export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[]) => Promise<CompiledWasmModule[]>;
+export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmCompileRegion[],
+                                  optional?: boolean) => Promise<CompiledWasmModule[]>;
+
+export const wasmRegionsPerRequest = 24;
 
 interface PendingWasmRegion extends WasmCompileRegion {
     reservation: {owner: number};
@@ -2175,6 +2178,74 @@ export class WasmBlockCache {
         return this.usesCompilerWorker && (this.compilingRegions > 0 || this.pendingRegions.length > 0);
     }
 
+    onDemandRegions?: (regions: WasmCompileRegion[]) => void;
+
+    prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
+                  remember: (region: WasmCompileRegion) => void) {
+        const worker = this.compileRegions, settings = this.compilerSettings;
+        if (this.disabled || !worker || !settings) return;
+        const ready: {regions: WasmCompileRegion[]; modules: CompiledWasmModule[]}[] = [];
+        let activated = false;
+        const compile = async (regions: WasmCompileRegion[]) => {
+            try {
+                const modules = await worker(settings, regions, true);
+                if (!isCurrent() || this.disabled) return;
+                if (activated) this.installResume(regions, modules, remember);
+                else ready.push({regions, modules});
+            } catch {
+                // Ordinary demand compilation can still compile these entries.
+            }
+        };
+        for (const batch of batches) {
+            const regions: WasmCompileRegion[] = [];
+            for (const region of batch) {
+                if (region.start < Memory.MAIN_OFFSET ||
+                    region.start + region.words.length * 4 > Memory.MAIN_OFFSET + settings.ramSize) continue;
+                const entries = region.entries.filter(pc => !this.owners.has(pc));
+                if (entries.length) regions.push({...region, entries});
+            }
+            if (regions.length) void compile(regions);
+        }
+        return () => {
+            activated = true;
+            if (isCurrent() && !this.disabled) {
+                for (const {regions, modules} of ready) this.installResume(regions, modules, remember);
+            }
+            ready.length = 0;
+        };
+    }
+
+    private installResume(regions: WasmCompileRegion[], modules: CompiledWasmModule[],
+                          remember: (region: WasmCompileRegion) => void) {
+        const owners = new Map<number, WasmCompileRegion>();
+        for (const region of regions) {
+            // Validate against the restored RAM at publication, even if the
+            // compiler began while the previous game state was still running.
+            if (!region.words.every((word, i) => this.memory.fetchInstruction(region.start + i * 4) === word)) continue;
+            for (const pc of region.entries) owners.set(pc, region);
+        }
+        const installed = new Set<WasmCompileRegion>();
+        for (const {module, entries} of modules) {
+            if (entries.every(pc => typeof this.owners.get(pc) === 'number')) continue;
+            if (!entries.every(pc => {
+                const hint = owners.get(pc), owner = this.owners.get(pc);
+                // Replacing a pending reservation is safe. Its demand batch
+                // will recheck ownership before publishing any remaining entries.
+                return hint && (typeof owner !== 'number' || owner === hint.start);
+            })) continue;
+            for (const pc of entries) this.retainSlot(slot(pc));
+            try { new WebAssembly.Instance(module, this.imports); }
+            catch { continue; }
+            for (const pc of entries) {
+                const region = owners.get(pc)!;
+                installed.add(region);
+                this.owners.set(pc, region.start);
+                this.entries[slot(pc)] = pc;
+            }
+        }
+        for (const region of installed) remember(region);
+    }
+
     hasPendingOrCompiledEntry(pc: number) {
         return this.owners.has(pc);
     }
@@ -2190,7 +2261,7 @@ export class WasmBlockCache {
         }
         if (!entries.length) return;
         this.pendingRegions.push({start: info.start, words, entries, reservation});
-        if (this.pendingRegions.length >= 24) void this.flushRegions();
+        if (this.pendingRegions.length >= wasmRegionsPerRequest) void this.flushRegions();
         else this.regionTimer ??= setTimeout(() => void this.flushRegions(), 4);
     }
 
@@ -2216,7 +2287,10 @@ export class WasmBlockCache {
                 const worker = this.compileRegions;
                 let modules: CompiledWasmModule[] | undefined;
                 if (worker) {
-                    try { modules = await worker(settings, regions); }
+                    try {
+                        this.onDemandRegions?.(regions);
+                        modules = await worker(settings, regions);
+                    }
                     catch { this.compileRegions = undefined; }
                 }
                 // Another batch can discover a worker failure while this one

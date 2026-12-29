@@ -5,7 +5,7 @@ import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation, vfpuTrigBits,
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
-import {connectWasmCompiler, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
+import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {CpuBreakException} from '../../src/global/utils';
 import {MathFloat} from '../../src/global/math';
@@ -269,6 +269,84 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('installs precompiled resume regions only after checking the restored code', async () => {
+        const {state, memory} = setup([0x24020007, 0x03e00008, 0]);
+        const stale = entry + 0x100, cancelled = entry + 0x200;
+        const hint = (pc: number) => ({start: pc, words: Int32Array.of(0x2402002a, 0x03e00008, 0), entries: [pc]});
+        const compiles: Promise<unknown>[] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions, optional) => {
+            const result = new WasmRegionCompiler(settings).compile(regions);
+            if (optional) compiles.push(result);
+            return result;
+        };
+        const signal = new AbortController().signal;
+        const apply = state.icache.prepareWasmResume([[hint(entry)], [hint(stale)]], signal)!;
+        await Promise.all(compiles);
+
+        const blocks = state.icache.blocks!;
+        assert.equal(blocks.execute(state, 16), false);
+        memory.sw(entry, 0x2402002a);
+        hint(stale).words.forEach((value, i) => memory.sw(stale + i * 4, i === 1 ? 0x03e00808 : value));
+        apply();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+        state.setPC(stale);
+        assert.equal(blocks.execute(state, 16), false);
+
+        const abort = new AbortController();
+        hint(cancelled).words.forEach((value, i) => memory.sw(cancelled + i * 4, value));
+        const applyCancelled = state.icache.prepareWasmResume([[hint(cancelled)]], abort.signal)!;
+        await Promise.all(compiles);
+        abort.abort();
+        applyCancelled();
+        state.setPC(cancelled);
+        assert.equal(blocks.execute(state, 16), false);
+
+        state.setPC(entry);
+        memory.sw(entry, 0x24020007);
+        state.icache.invalidateLine(entry);
+        assert.equal(blocks.execute(state, 16), false);
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 7);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('can populate the Wasm table while a demand batch for a resumed entry is pending', async () => {
+        const words = [0x2402002a, 0x03e00008, 0];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        let compileWarmup!: () => void, compileDemand!: () => void;
+        const warmupQueued = new Promise<void>(resolve => { compileWarmup = resolve; });
+        const demandQueued = new Promise<void>(resolve => { compileDemand = resolve; });
+        let warmup!: Promise<unknown>;
+        state.config.compileWasmRegions = (settings, regions, optional) => {
+            const result = (optional ? warmupQueued : demandQueued).then(() => new WasmRegionCompiler(settings).compile(regions));
+            if (optional) warmup = result;
+            return result;
+        };
+        const apply = state.icache.prepareWasmResume([[{start: entry, words: Int32Array.from(words), entries: [entry]}]],
+            new AbortController().signal)!;
+        apply();
+        const blocks = state.icache.blocks!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        const demand = blocks.flush();
+        assert.ok(blocks.hasCompilerWork);
+        assert.equal(blocks.execute(state, 16), false);
+        compileWarmup();
+        await warmup;
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+        compileDemand();
+        await demand;
+        assert.equal(blocks.hasCompilerWork, false);
+        state.setPC(entry);
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+    });
+
     it('recompiles incompatible worker modules locally after other entries have linked', async () => {
         const {state, memory} = setup([0x2402002a, 0x03e00008, 0]);
         const retry = entry + 0x400, inFlightPc = entry + 0x500, later = entry + 0x600;
@@ -346,6 +424,25 @@ describe('shared worker CPU blocks', () => {
             assert.ok((await assert.catchExceptionAsync(() => compile(settings, []))).message.includes('Wasm compiler'));
             assert.equal(requests.length, 2);
         }
+    });
+
+    it('keeps the worker available when an optional resume profile cannot compile', async () => {
+        const settings = {scratch: 0, ramSize: 0, vramPagesOffset: 0, simd: false, pages: 0, link: false, shared: true};
+        const requests: WasmCompilerRequest[] = [];
+        let terminated = false;
+        const worker = {
+            onmessage: (_: {data: unknown}) => {},
+            postMessage: (request: WasmCompilerRequest) => requests.push(request),
+            terminate: () => { terminated = true; },
+        };
+        const compile = connectWasmCompiler(worker as unknown as Worker);
+        const warmup = assert.catchExceptionAsync(() => compile(settings, [], true));
+        const demand = compile(settings, []);
+        worker.onmessage({data: {id: requests[0].id, error: 'invalid resume region'}});
+        worker.onmessage({data: {id: requests[1].id, build: wasmCompilerBuild, modules: []}});
+        assert.equal((await warmup).message, 'invalid resume region');
+        assert.equal((await demand).length, 0);
+        assert.equal(terminated, false);
     });
 
     it('prepares concrete JAL targets after the demand batch without recursively compiling their calls', async () => {

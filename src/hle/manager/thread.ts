@@ -775,9 +775,11 @@ export class ThreadManager implements Component {
         }
     }
 
-    revalidateCodeAfterRestore() { this.rootCpuState.icache.invalidateChangedCode(); }
+    get instructionCache() { return this.rootCpuState.icache; }
 
-    invalidateGuestCode(low: number, high: number) { this.rootCpuState.icache.invalidateRange(low, high); }
+    revalidateCodeAfterRestore() { this.instructionCache.invalidateChangedCode(); }
+
+    invalidateGuestCode(low: number, high: number) { this.instructionCache.invalidateRange(low, high); }
 
     handoffToStartedThread(thread: Thread) { this.startHandoff = thread; }
 

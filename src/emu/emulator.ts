@@ -81,6 +81,7 @@ import {decodeState, encodeState, legacyStateBackends, prepareStateResources, St
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
+import {captureWasmResumeProfile, clearWasmResumeProfile, readWasmResumeProfile} from "./wasm_resume_profiles";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
@@ -206,6 +207,7 @@ export class Emulator {
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
+    private wasmResume?: AbortController;
     private powerSleep?: {
         startedAt: number; rtcStartedAt: number; waitingForVblankEnd: boolean;
         resumeDispatch: () => void; alarmTimer?: ReturnType<typeof setTimeout>;
@@ -278,6 +280,8 @@ export class Emulator {
                 if (persistent && data) {
                     const path = persistent.directory + this.stateFile(persistent.game, slot);
                     await storage.replaceFilesAsync([{path, data}]);
+                    this.wasmResume?.abort();
+                    if (typeof indexedDB !== 'undefined') void clearWasmResumeProfile(`${persistent.game}:${slot}`);
                     persistent.available.set(slot, path);
                     if (this.persistentState === persistent) this.savedStates.delete(slot);
                 } else if (this.canvas) {
@@ -300,18 +304,31 @@ export class Emulator {
             const persistent = this.persistentState;
             const storage = this.storageVfs;
             if (!snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
-            let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
-            if (!snapshot && persistent) {
-                try { data = await storage.readAllAsync(persistent.available.get(slot)!); }
-                catch (error) {
-                    if (error instanceof FileNotFoundError) persistent.available.delete(slot);
-                    throw error;
-                }
+            this.wasmResume?.abort();
+            const resumeKey = persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions
+                ? `${persistent.game}:${slot}` : undefined;
+            const warmup = this.wasmResume = resumeKey ? new AbortController() : undefined;
+            const cache = this.threadManager.instructionCache;
+            let activateWarmup: (() => void) | undefined, memoryRestored = false;
+            if (resumeKey && warmup) {
+                void readWasmResumeProfile(resumeKey).then(batches => {
+                    if (!batches || warmup.signal.aborted) return;
+                    activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
+                    if (memoryRestored) activateWarmup?.();
+                }).catch(() => undefined);
             }
-            const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
-            const files = resources?.files;
-            let applied = false;
+            let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
+            let files: Awaited<ReturnType<typeof prepareStateResources>>['files'] | undefined, applied = false;
             try {
+                if (!snapshot && persistent) {
+                    try { data = await storage.readAllAsync(persistent.available.get(slot)!); }
+                    catch (error) {
+                        if (error instanceof FileNotFoundError) persistent.available.delete(slot);
+                        throw error;
+                    }
+                }
+                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
+                files = resources?.files;
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
@@ -346,12 +363,16 @@ export class Emulator {
                         for (const entry of storage.getOpenFileEntries()) if (!restoredFiles.has(entry)) entry.close();
                     }
                     this.threadManager.revalidateCodeAfterRestore();
+                    memoryRestored = true;
+                    activateWarmup?.();
+                    if (resumeKey && warmup) captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal);
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);
                     for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
                     return {vblankEnd: checkpoint.vblankEnd, time: checkpoint.time, frame: checkpoint.frame};
                 });
             } finally {
+                if (!memoryRestored) warmup?.abort();
                 if (!applied && files) for (const file of files.values()) file.close();
             }
         });
@@ -440,6 +461,8 @@ export class Emulator {
     }
 
     stop() {
+        this.wasmResume?.abort();
+        this.wasmResume = undefined;
         const sleep = this.powerSleep;
         this.powerSleep = undefined;
         if (sleep?.alarmTimer !== undefined) clearTimeout(sleep.alarmTimer);

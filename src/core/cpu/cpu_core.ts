@@ -12,7 +12,7 @@ import {BitUtils, MathFloat, MathUtils} from "../../global/math";
 import {compareNumbers} from "../../global/array";
 import {Integer64} from "../../global/int64";
 import {Memory, workerWasmMemory} from "../memory";
-import {WasmBlockCache, type CompileWasmRegions} from "./cpu_wasm_blocks";
+import {WasmBlockCache, type CompileWasmRegions, type WasmCompileRegion} from "./cpu_wasm_blocks";
 import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions} from "./cpu_instructions";
@@ -3125,6 +3125,15 @@ export class InstructionCache {
             }
         }
         return info.max + 4;
+    }
+
+    prepareWasmResume(batches: readonly WasmCompileRegion[][], signal: AbortSignal) {
+        const blocks = this.prepareWasmBlocks();
+        return blocks?.prepareResume(batches, () => !signal.aborted && this.blocks === blocks, ({start, words}) => {
+            const end = start + words.length * 4;
+            const previous = this.compiledRegions.get(start);
+            if (!previous || previous.end < end) this.compiledRegions.set(start, {end, words, loops: previous?.loops});
+        });
     }
 
     private prepareWasmCalls(blocks: WasmBlockCache) {
