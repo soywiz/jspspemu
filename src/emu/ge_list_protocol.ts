@@ -39,8 +39,7 @@ export type GeCommand =
     {kind: 'registers'} |
     // Reply: 0 requires further checks, 1 permits stores, a VRAM address
     // also permits reads from start up to that exclusive bound.
-    {kind: 'accessVram'; start: number; size: number; writing: boolean; rows?: DisplayRows} |
-    {kind: 'flushVram'};
+    {kind: 'accessVram'; start: number; size: number; writing: boolean; rows?: DisplayRows};
 
 export type GeListWait =
     {kind: 'listSync'; id: number; mode: SyncType; waitError: number} |
@@ -49,6 +48,7 @@ export type GeListWait =
 export type GeListRequest =
     {kind: 'command'; sequence: number; command: GeCommand; vram: GeVramChanges} |
     {kind: 'wait'; sequence: number; wait: GeListWait; vram: GeVramChanges} |
+    {kind: 'flushVram'; sequence: number; vram: GeVramChanges} |
     {kind: 'callback'; callback: GeCallback} |
     {kind: 'uncallback'; id: number} |
     {kind: 'interruptDone'; sequence: number; vram: GeVramChanges} |
@@ -59,6 +59,7 @@ export type GeListRequest =
 
 export type GeListReply =
     {kind: 'waitDone'; sequence: number; result: number} |
+    {kind: 'vramFlushed'; sequence: number} |
     {kind: 'waitNeedsGuest'; sequence: number} |
     {kind: 'interrupt'; sequence: number} |
     {kind: 'snapshot'; sequence: number; state?: IdleGeState} |

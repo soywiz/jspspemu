@@ -193,7 +193,7 @@ class WorkerRuntime {
         if (this.remote) {
             const state = await ge.captureIdleState();
             if (!state) return false;
-            ge.flushVram();
+            await ge.flushVram();
             this.emulator.gpu.restoreIdleState(state);
         }
         this.displayFrame = this.mailbox.frames ? await ge.captureDisplay() : undefined;
@@ -203,7 +203,7 @@ class WorkerRuntime {
     private async prepareRestore(preserveVram = false) {
         const {context, gpu} = this.emulator;
         this.graphicsReady = false;
-        if (preserveVram && this.remote) this.ge!.flushVram();
+        if (preserveVram && this.remote) await this.ge!.flushVram();
         this.remote = false;
         context.setGeBackend();
         await this.ge!.reset(gpu, !preserveVram);

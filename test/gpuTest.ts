@@ -1904,6 +1904,43 @@ describe('gpu', () => {
         }
     });
 
+    it('waits asynchronously for the GE to publish VRAM before saving', async () => {
+        const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
+        const {memory: ge} = createSharedMemory(buffer, 0x1000);
+        const mailbox = GeListMailbox.create();
+        const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const requests: GeListRequest[] = [];
+        const port = {
+            onmessage: null as MessagePort['onmessage'], onmessageerror: null,
+            postMessage(request: GeListRequest) {
+                assert.equal(request.kind, 'flushVram');
+                requests.push(request);
+            },
+            close() {},
+        };
+        const processor = new GeListProcessor(ge, new GpuStats(), mailbox,
+            data => port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data})),
+            async () => {}, () => {});
+        const client = new GeListClient(port, mailbox, local, cpu, error => { throw error; });
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        let readbacks = 0;
+        ge.deferVramWrite(base, gePageSize, 64, target => { target?.fill(0xc0); readbacks++; });
+        mailbox.pendingVram[0] = 1;
+        try {
+            const flushed = client.flushVram();
+            assert.equal(requests.length, 1);
+            assert.equal(readbacks, 0);
+            await processor.handle(requests[0]);
+            await flushed;
+            assert.equal(readbacks, 1);
+            assert.equal(mailbox.pendingVram[0], 0);
+            assert.equal(cpu.lbu(base), 0xc0);
+        } finally {
+            client.close();
+            processor.close();
+        }
+    });
+
     it('downloads only the resident VRAM range actually read by the CPU worker', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
@@ -2154,21 +2191,22 @@ describe('gpu', () => {
         }
     });
 
-    it('transfers large VRAM write batches and keeps gaps between CPU writes on the GE', () => {
+    it('transfers large VRAM write batches and keeps gaps between CPU writes on the GE', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
         const mailbox = GeListMailbox.create();
         const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
         const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
             if (data.kind === 'error') throw new Error(data.message);
+            if (data.kind === 'vramFlushed') port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data}));
         }, async () => {}, () => {});
         const packets: {writes: unknown; transfers: number}[] = [];
         const port = {
-            onmessage: null, onmessageerror: null,
+            onmessage: null as MessagePort['onmessage'], onmessageerror: null,
             postMessage(request: GeListRequest, options?: Transferable[] | StructuredSerializeOptions) {
                 const transfer = Array.isArray(options) ? options : options?.transfer ?? [];
                 const clone = structuredClone(request, {transfer});
-                if (clone.kind === 'command') packets.push({writes: clone.vram.writes, transfers: transfer.length});
+                if (clone.kind === 'flushVram') packets.push({writes: clone.vram.writes, transfers: transfer.length});
                 processor.handle(clone);
             },
             close() {},
@@ -2178,7 +2216,7 @@ describe('gpu', () => {
         try {
             for (let index = 0; index < 40; index++) cpu.sb(base + index * 4, index + 1);
             ge.deferVramWrite(base, 160, 160, bytes => bytes?.fill(0x5a));
-            client.flushVram();
+            await client.flushVram();
             assert.equal(packets[0].transfers, 1);
             const writes = packets[0].writes;
             if (!(writes instanceof Uint32Array)) throw new Error('Expected packed VRAM ranges');
@@ -2191,7 +2229,7 @@ describe('gpu', () => {
             }
 
             cpu.sb(base + 1, 0x11);
-            client.flushVram();
+            await client.flushVram();
             assert.equal(packets[1].transfers, 0);
             const smallBatch = packets[1].writes;
             if (!Array.isArray(smallBatch)) throw new Error('Expected a plain VRAM range array');
@@ -2205,13 +2243,14 @@ describe('gpu', () => {
         }
     });
 
-    it('converts CPU-written rows in place with one GE check per row and keeps the padding on the GPU', () => {
+    it('converts CPU-written rows in place with one GE check per row and keeps the padding on the GPU', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
         const mailbox = GeListMailbox.create();
         const local = new PspGpu(cpu, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
         const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
             if (data.kind === 'error') throw new Error(data.message);
+            if (data.kind === 'vramFlushed') port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data}));
         }, async () => {}, () => {});
         let commands = 0, downloads = 0;
         const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
@@ -2245,7 +2284,7 @@ describe('gpu', () => {
             assert.equal(cpu.lwu(base + 88), 0x7b7b7b7b);
             assert.equal(downloads, 1);
             assert.equal(cpu.lhu(base + 42), 125);
-            client.flushVram();
+            await client.flushVram();
             produce();
             assert.equal(cpu.lwu(base + 64), 0x7b7b7b7b);
             assert.equal(downloads, 2);
@@ -2255,7 +2294,7 @@ describe('gpu', () => {
         }
     });
 
-    it('replaces resident bytes without downloading old pixels once drawing has finished', () => {
+    it('replaces resident bytes without downloading old pixels once drawing has finished', async () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);
         const mailbox = GeListMailbox.create();
@@ -2264,6 +2303,7 @@ describe('gpu', () => {
         const processor = new GeListProcessor(ge, new GpuStats(), mailbox, data => {
             if (data.kind === 'error') throw new Error(data.message);
             if (data.kind === 'interrupt') finish = data;
+            if (data.kind === 'vramFlushed') port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {data}));
         }, async () => {}, () => {});
         let commands = 0, downloads = 0, releases = 0;
         const port = {onmessage: null as MessagePort['onmessage'], onmessageerror: null, postMessage(request: GeListRequest) {
@@ -2284,7 +2324,7 @@ describe('gpu', () => {
             for (let i = 0; i < 16; i++) cpu.sw(base + i * 4, i);
             assert.equal(commands, 1);
             assert.equal(downloads, 0);
-            client.flushVram();
+            await client.flushVram();
             assert.equal(releases, 1);
             assert.equal(downloads, 0);
             assert.equal(ge.lwu(base + 60), 15);

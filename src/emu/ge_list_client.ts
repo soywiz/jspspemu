@@ -96,6 +96,7 @@ export class GeListClient implements GeInterface {
             case 'displayCaptured':
             case 'displayRestored':
             case 'hostDrawDone':
+            case 'vramFlushed':
             case 'listsReset': {
                 const frame = this.frames.get(data.sequence);
                 this.frames.delete(data.sequence);
@@ -187,11 +188,27 @@ export class GeListClient implements GeInterface {
         });
     }
 
-    private frameRequest(request: Extract<GeRendererRequest, {kind: 'hostDraw' | 'restoreDisplay' | 'captureDisplay' | 'resetLists'}>,
-                         transfer: Transferable[] = []) {
+    private frameRequest(request: Extract<GeRendererRequest, {kind: 'hostDraw' | 'restoreDisplay' | 'captureDisplay' | 'resetLists' | 'flushVram'}>,
+                         transfer: Transferable[] = [], timeoutMs = 0) {
         return new Promise<DisplayFrameState | undefined>((resolve, reject) => {
-            this.frames.set(request.sequence, {resolve, reject});
-            this.send(request, transfer);
+            const {sequence} = request;
+            const timeout = timeoutMs ? setTimeout(() => {
+                this.frames.delete(sequence);
+                reject(new Error('The GE worker did not finish writing video memory.'));
+            }, timeoutMs) : undefined;
+            const fail = (error: Error) => {
+                if (timeout !== undefined) clearTimeout(timeout);
+                reject(error);
+            };
+            this.frames.set(sequence, {resolve: frame => {
+                if (timeout !== undefined) clearTimeout(timeout);
+                resolve(frame);
+            }, reject: fail});
+            try { this.send(request, transfer); }
+            catch (error) {
+                this.frames.delete(sequence);
+                fail(error as Error);
+            }
         });
     }
 
@@ -309,7 +326,9 @@ export class GeListClient implements GeInterface {
         return false;
     }
 
-    flushVram() { this.command({kind: 'flushVram'}); }
+    // Saving already pauses guest dispatch. Keep the CPU worker available
+    // while the GE drains its graphics queue and publishes resident pixels.
+    flushVram() { return this.frameRequest({kind: 'flushVram', sequence: ++this.sequence, vram: this.vramChanges()}, [], 5000); }
 
     // Let the save retry run in a native promise continuation before the
     // guest scheduler dispatches the thread awakened by the GE reply.

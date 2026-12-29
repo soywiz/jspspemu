@@ -183,6 +183,12 @@ export class GeListProcessor {
                     this.updateVram(request.vram);
                     this.wait(request.sequence, request.wait);
                     break;
+                case 'flushVram':
+                    this.updateVram(request.vram);
+                    this.memory.flushVramWrites();
+                    this.publishPendingVram();
+                    this.reply({kind: 'vramFlushed', sequence: request.sequence});
+                    break;
                 case 'callback': {
                     const {id, signalFunction, signalArgument, finishFunction, finishArgument} = request.callback;
                     this.gpu.workerCallbacks.set(id, new PspGpuCallback(null, signalFunction, signalArgument, finishFunction, finishArgument));
@@ -359,10 +365,6 @@ export class GeListProcessor {
                 // While no list can run, the CPU may also convert these bytes
                 // in place. Its next message invalidates the run before GE work.
                 return gpu.canDeferVramStores ? this.memory.readableVramEnd(command.start) : 0;
-            case 'flushVram':
-                this.memory.flushVramWrites();
-                this.publishPendingVram();
-                return 0;
         }
     }
 
