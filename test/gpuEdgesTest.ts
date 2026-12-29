@@ -2817,6 +2817,48 @@ describe('WebGPU scaled edges', () => {
         for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) assert.equal(gpu(x, y), ram(x, y));
     });
 
+    it('keeps depth snapshots resident when a shifted target overlaps the same eDRAM banks', async () => {
+        const {memory} = atlas();
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+        const depthBase = base + Memory.EDRAM_SIZE * 3;
+        const stride = 512;
+        memory.setEdramTranslation(1024);
+        try {
+            const frame = driver['frame'];
+            const expected = new Uint16Array(stride * 80);
+            let readbacks = 0;
+            const store = (shift: number, rows: number, pattern: number) => {
+                const pixels = new Uint32Array(2 * stride * frame.capacity);
+                const depth = pixels.subarray(pixels.length / 2);
+                for (let i = 0; i < stride * rows; i++) {
+                    const value = (i ^ pattern) & 0xffff;
+                    depth[i] = value;
+                    const physical = memory.mapVramAddress(depthBase + shift + i * 2);
+                    expected[(physical - base) / 2] = value;
+                }
+                const buffer = driver['device'].createBuffer({size: 4, usage: GPUBufferUsage.STORAGE});
+                const snapshot = new FramebufferSnapshot(() => { readbacks++; return pixels; }, () => buffer.destroy(), buffer);
+                frame['depthOffset'] = base - Memory.DEFAULT_FRAME_ADDRESS + shift;
+                frame['depthStride'] = stride;
+                frame['endDepthRow'] = rows;
+                frame['endDepthColumn'] = shift ? 32 : 480;
+                frame['storeDepth'](frame['depthOffset'], stride, snapshot);
+                snapshot.release();
+            };
+
+            store(0, 80, 0x1234);
+            store(0x3c0, 64, 0x5678);
+            assert.equal(readbacks, 0);
+            memory.flushVramWrites();
+            assert.equal(readbacks, 2);
+            const actual = memory.getPointerU16Array(base, expected.byteLength);
+            for (let i = 0; i < expected.length; i++) assert.equal(actual[i], expected[i]);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('prefetches a small native framebuffer after a CPU halfword read', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, firstRow = 5, height = 8, pitch = width * 2;

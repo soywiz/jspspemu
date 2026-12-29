@@ -20,7 +20,7 @@ const nativeColorReadHistory = 16;
 const nativeColorReadWindow = 5;
 const pitchedDownloadWindow = 2;
 
-interface SmallDepthLayout {
+interface DepthTransferLayout {
     address: number;
     stride: number;
     translation: number;
@@ -698,7 +698,7 @@ export class Framebuffer {
     private depthStride = 0;
     depthClear?: {left: number; top: number; right: number; bottom: number; value: number};
     smallDepth?: SmallDepthBuffer;
-    private smallDepthLayout?: SmallDepthLayout;
+    private depthTransferLayout?: DepthTransferLayout;
     private depthDrawCount = 0;
     private endDepthRow = 0;
     private endDepthColumn = 0;
@@ -2299,16 +2299,16 @@ export class Framebuffer {
 
     private get depthAddress() { return Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + this.depthOffset; }
 
-    private smallDepthTransfer(rect: DepthRectangle, width: number) {
+    private mapDepthRect(rect: DepthRectangle, width: number) {
         const address = this.depthAddress;
         const memory = this.memory;
         const stride = this.depthStride, translation = memory.vramTranslation;
-        const cached = this.smallDepthLayout;
+        const cached = this.depthTransferLayout;
         if (cached?.address === address && cached.stride === stride && cached.translation === translation &&
             cached.rect.left === rect.left && cached.rect.right === rect.right &&
             cached.rect.top === rect.top && cached.rect.bottom === rect.bottom) return cached;
         const {start, size} = memory.vramMappedRange(address, rect.bottom * stride * 2);
-        const runs: SmallDepthLayout['runs'] = [];
+        const runs: DepthTransferLayout['runs'] = [];
         for (let y = rect.top; y < rect.bottom; y++) {
             const row = address + (y * stride + rect.left) * 2;
             for (let x = 0; x < width;) {
@@ -2329,11 +2329,11 @@ export class Framebuffer {
             end = next + count * 2;
         }
         if (end < start + size) holes.push({start: end, end: start + size});
-        return this.smallDepthLayout = {address, stride, translation, rect, start, size, runs, holes};
+        return this.depthTransferLayout = {address, stride, translation, rect, start, size, runs, holes};
     }
 
     private storeSmallDepth(buffer: SmallDepthBuffer) {
-        const {address, start, size, runs, holes} = this.smallDepthTransfer(buffer.rect, buffer.width);
+        const {address, start, size, runs, holes} = this.mapDepthRect(buffer.rect, buffer.width);
         const words = new Uint16Array(size / 2);
         for (const {source, physical, count} of runs) {
             for (let i = 0; i < count; i++) words[physical + i] = buffer.pixels[source + i];
@@ -2661,6 +2661,12 @@ export class Framebuffer {
         const address = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE * 3 + offset;
         const rowBytes = stride * 2;
         const translation = memory.vramTranslation;
+        if (snapshot.buffer && stride === drawWidth && translation && offset % translation && !(offset % 32)) {
+            // Shifted rows leave gaps in the first and last translated blocks.
+            // Keep the older snapshot resident for the bytes around those gaps.
+            this.storeShiftedDepth(snapshot, rows);
+            return;
+        }
         const aligned = stride === width && translation > 0 && !(offset % translation) &&
             (!!snapshot.buffer || this.depthWidth(address, stride) < width);
         if (aligned && !(rowBytes % 32) && !(translation % rowBytes)) {
@@ -2696,6 +2702,31 @@ export class Framebuffer {
         }
         const full = replace && range.size === rows * rowBytes;
         this.storeDepthSpan(snapshot, address, stride, 0, rows, range.start, range.size, full, full ? depth : undefined);
+    }
+
+    private storeShiftedDepth(snapshot: FramebufferSnapshot, rows: number) {
+        const {address, start, runs} = this.mapDepthRect({left: 0, top: 0, right: drawWidth, bottom: rows}, drawWidth);
+        let next = 0;
+        while (next < runs.length) {
+            const first = next;
+            const low = runs[first].physical;
+            let high = low;
+            do {
+                high += runs[next++].count;
+            } while (next < runs.length && runs[next].physical === high);
+            const last = next;
+            const begin = start + low * 2, size = (high - low) * 2;
+            this.invalidateScanout(begin, begin + size);
+            const copy = snapshot.retainDepth((destination, data) => {
+                const words = new Uint16Array(destination.buffer, destination.byteOffset, size / 2);
+                for (let i = first; i < last; i++) {
+                    const {source, physical, count} = runs[i];
+                    const offset = physical - low;
+                    for (let j = 0; j < count; j++) words[offset + j] = data[source + j];
+                }
+            });
+            this.memory.deferVramWrite(begin, size, size, copy, address, {writtenRowBytes: size, replaceOverlaps: true});
+        }
     }
 
     // Mirror 3 interleaves 16-pixel runs from the two halves of a bank.
