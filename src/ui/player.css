@@ -89,8 +89,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #player-game { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; text-shadow: 0 1px 4px #000; }
 #frame-rate { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .playing .system-bar > :not(.usb-peripheral) { transition: opacity .32s; }
-.playing.idle .system-bar:not(:focus-within,:hover) > :not(:where(.usb-peripheral, #fast-forward[aria-pressed=true])) { opacity: 0; pointer-events: none; }
-#fast-forward[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
+.playing.idle .system-bar:not(:focus-within, :has(> :not(:where(#frame-rate)):hover))
+    > :not(:where(.usb-peripheral, :is(#fast-forward, #frame-rate)[aria-pressed=true])) { opacity: 0; pointer-events: none; }
+#frame-rate:is(:hover, :focus-visible) { background: #165488dd; }
+:is(#fast-forward, #frame-rate)[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
 .player:not(.playing) .usb-peripheral { display: none; }
 .usb-peripheral { background: #063e6bf2; white-space: nowrap; }
 .usb-peripheral[aria-pressed=true] { background: #861c38e6; }
@@ -248,8 +250,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
         width: 94%; height: 100%; max-height: calc(8 * var(--size)); padding: 14px 0 max(14px,env(safe-area-inset-bottom)); }
     .has-touch-controls .touch-controls button { background: #203b5a; }
     .has-touch-controls .touch-controls button[data-pressed] { background: #217fbd; }
-    .has-touch-controls.idle .system-bar:not(:focus-within,:hover) > :not(.usb-peripheral) { opacity: 1; }
-    .has-touch-controls.idle .system-bar:not(:focus-within,:hover) > :is(button, .state-tools) { pointer-events: auto; }
+    .has-touch-controls.idle .system-bar > :not(.usb-peripheral) { opacity: 1; }
+    .has-touch-controls.idle .system-bar > :is(button, .state-tools) { pointer-events: auto; }
 }
 @media (max-width:760px) {
     :root { --col: 24vw; --icon: clamp(41px, 12vw, 65px); }
@@ -278,11 +280,15 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
     .playing #player-game { display: none; }
     .playing #home-button { margin-right: auto; }
     .playing #frame-rate { font-size: 11px; padding-inline: 4px; }
-    .playing .system-bar:has(.usb-peripheral:not([hidden])) #frame-rate { display: none; }
+    .playing .system-bar:has(.usb-peripheral:not([hidden])) #frame-rate:not([aria-pressed=true]) { display: none; }
+    .playing .system-bar:has(.usb-peripheral:not([hidden])) #frame-rate[aria-pressed=true] {
+        position: absolute; inset-inline-end: 0; top: calc(100% + 4px);
+    }
 }
 @media (max-width: 359px) {
     .legend { gap: .55em; }
-    .playing #frame-rate { display: none; }
+    .playing #frame-rate:not([aria-pressed=true]) { display: none; }
+    .playing #frame-rate[aria-pressed=true] { position: absolute; inset-inline-end: 0; top: calc(100% + 4px); }
     .playing .system-bar { gap: 1px; }
     .state-tools button { min-width: 40px; }
     .state-tools button:first-child { padding-inline: 6px; }

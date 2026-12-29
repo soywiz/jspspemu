@@ -125,7 +125,8 @@
       <button id="home-button" class="pill" aria-label="Abrir menú" title="Menú (Esc)"><svg aria-hidden="true"><use href="#i-menu"/></svg><span>Menú</span></button>
       <span id="player-game"></span>
       <time id="clock"></time>
-      <span id="frame-rate" hidden></span>
+      <button type="button" id="frame-rate" aria-pressed="false" aria-label="Anclar contador de FPS"
+        aria-describedby="frame-rate-value" title="Anclar contador de FPS" hidden><span id="frame-rate-value"></span></button>
       <button type="button" class="pill" id="fast-forward" aria-pressed="false" aria-label="Avance rápido" title="Avance rápido"><svg aria-hidden="true"><use href="#i-fast-forward"/></svg></button>
       <button type="button" class="pill usb-peripheral" id="usb-camera" aria-pressed="false" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="3"/><path d="M16 10l6-3v10l-6-3z"/></svg>

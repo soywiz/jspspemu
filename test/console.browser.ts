@@ -32,6 +32,34 @@ export function checkFastForward() {
     check(button.offsetWidth > 0 && !pressed(), 'Resume at normal speed');
 }
 
+// Run during gameplay on a desktop viewport with the pointer outside the other controls.
+export async function checkFrameRatePin() {
+    const player = document.querySelector('.player')!;
+    const counter = document.querySelector<HTMLButtonElement>('#frame-rate')!;
+    const menu = document.getElementById('home-button')!;
+    const pressed = () => counter.getAttribute('aria-pressed');
+    const idle = async () => {
+        player.classList.add('idle');
+        getComputedStyle(counter).opacity;
+        await Promise.all([counter, menu].flatMap(element => element.getAnimations().map(animation => animation.finished)));
+    };
+    check(counter instanceof HTMLButtonElement && pressed() === 'false' && !counter.hidden,
+        'Start with an unpinned FPS button');
+    counter.click();
+    check(pressed() === 'true', 'Pin the counter');
+    await idle();
+    check(getComputedStyle(menu).opacity === '0' && getComputedStyle(counter).opacity === '1',
+        'The pinned counter must be visible while the rest of the bar fades');
+    const {x, y, width, height} = counter.getBoundingClientRect();
+    check(document.elementFromPoint(x + width / 2, y + height / 2)?.closest('button') === counter,
+        'The pinned counter must remain clickable');
+    counter.click();
+    check(pressed() === 'false', 'Unpin the counter on the second click');
+    await idle();
+    check(getComputedStyle(counter).opacity === '0' && getComputedStyle(counter).pointerEvents === 'none',
+        'An unpinned counter must fade with the other controls');
+}
+
 // Run with a bundled demo playing on an empty test Memory Stick.
 export async function checkQuickStates() {
     const dialog = document.querySelector<HTMLDialogElement>('#state-dialog')!;

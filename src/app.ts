@@ -53,7 +53,8 @@ const dropMessage = element('drop-message');
 const screenTitle = element('screen-title');
 const description = element('screen-description');
 const status = element('player-status');
-const frameRate = element('frame-rate');
+const frameRate = element<HTMLButtonElement>('frame-rate');
+const frameRateValue = element('frame-rate-value');
 const fastForward = element<HTMLButtonElement>('fast-forward');
 const game = element('player-game');
 const fullscreen = element<HTMLButtonElement>('fullscreen');
@@ -232,6 +233,12 @@ function setFastForward(enabled: boolean) {
 fastForward.onclick = () => {
     if (!playing || !launcher.hidden) return;
     setFastForward(fastForward.getAttribute('aria-pressed') !== 'true');
+    focusPlayer();
+    wakeBar();
+};
+frameRate.onclick = () => {
+    if (!playing || !launcher.hidden) return;
+    frameRate.setAttribute('aria-pressed', String(frameRate.getAttribute('aria-pressed') !== 'true'));
     focusPlayer();
     wakeBar();
 };
@@ -521,7 +528,7 @@ function watchFrameRate(emulator?: PlayerController) {
         frameRate.hidden = document.hidden || (count === 0 && frameRate.hidden);
         const extra = emulator.generatedFrames;
         const added = Math.round((extra - generated) * 1000 / (now - time));
-        frameRate.textContent = added > 0 ? `${fps} FPS + ${added} ${t('interpolados')}` : `${fps} FPS`;
+        frameRateValue.textContent = added > 0 ? `${fps} FPS + ${added} ${t('interpolados')}` : `${fps} FPS`;
         generated = extra;
         frames = presented;
         time = now;
