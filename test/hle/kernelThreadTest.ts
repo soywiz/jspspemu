@@ -8,6 +8,63 @@ import {assert, describe, it, Object_definePropertyTemporarilly} from '../@micro
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP kernel thread exports', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports the live and high-water sizes of kernel stacks on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memoryManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const library = 'ThreadManForKernel', check = 0x4FE44D5E, free = 0xD890B370;
+                const thread = threadManager.create('Kernel stack check', 0, 0x20, 0x2000, PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+                const peer = threadManager.create('Kernel stack peer', 0, 0x20, 0x1800, PspThreadAttributes.Kernel, memoryManager.kernelPartition);
+                const user = threadManager.create('User stack', 0, 0x20, 0x1000, PspThreadAttributes.User);
+                thread.id = threadManager.threadUids.allocate(thread);
+                peer.id = threadManager.threadUids.allocate(peer);
+                user.id = threadManager.threadUids.allocate(user);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const original = thread.stackPartition;
+                assert.equal(call(library, check), 0x2000);
+                assert.equal(call(library, free, 0), 0x1ff0);
+                assert.equal(modules.getByName('ThreadManForUser').getByNid(check), undefined);
+                assert.equal(modules.getByName('ThreadManForUser').getByNid(free), undefined);
+                state.SP = (original.high - 0x100) | 0x80000000;
+                assert.equal(call(library, check), 0x1f00);
+                assert.equal(call(library, free, 0), 0x1ff0);
+                state.SP = original.low - 4;
+                assert.equal(call(library, check), SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS);
+                state.SP = original.high - 0x100;
+
+                memory.sw(peer.stackPartition.low + 0x328, 0);
+                assert.equal(call(library, free, peer.id), 0x318);
+                assert.equal(call(library, free, user.id), SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS);
+                assert.equal(call(library, free, 0x7fffffff), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD);
+
+                const callback = 0x08830000, record = callback + 0x100;
+                const syscall = (nid: number) => 0x0c | (state.syscallManager.register(modules.getByName(library).getByNid(nid)) << 6);
+                [
+                    0x00808021, 0x27bdff80, 0xafa00000, // Save the output pointer and consume 128 stack bytes.
+                    syscall(check), 0xae020000,         // Record the live free size.
+                    0x00002021, syscall(free), 0xae020004, // Record the high-water size of this stack.
+                    0x03e00008, 0x2402004d,
+                ].forEach((word, index) => memory.sw(callback + index * 4, word));
+                call(library, 0xBC31C1B9, 0, callback, record);
+                CpuExecutor.executeAtPC(state);
+                assert.equal(memory.lwu(record), 0x3f70);
+                assert.equal(memory.lwu(record + 4), 0x3f60);
+                assert.equal(state.V0, 77);
+                assert.equal(thread.stackPartition, original);
+                assert.equal(call(library, check), 0x1f00);
+                assert.equal(call(library, free, 0), 0x1ff0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+    }
+
     it('skips iteration for threads without registered callbacks', () => {
         const emulator = new Emulator();
         emulator.start();

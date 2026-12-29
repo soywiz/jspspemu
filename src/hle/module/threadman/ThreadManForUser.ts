@@ -12,8 +12,30 @@ import {KernelObjectType} from "../../manager/kernelobjects";
 import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32, VOID} from "../../utils";
 import {OutOfMemoryError} from "../../manager/memory";
 import {CpuState} from "../../../core/cpu/cpu_core";
+import {Memory} from "../../../core/memory";
 
 const console = logger.named('module.ThreadManForUser');
+
+export class ThreadManForKernel {
+    constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x4FE44D5E, 150)
+    @I32 sceKernelCheckThreadKernelStack(@THREAD thread: Thread) {
+        if (!thread.hasActiveKernelStack) return SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+        const sp = thread.state.SP & Memory.MASK;
+        const low = thread.stackPartition.low & Memory.MASK;
+        const free = sp - low;
+        return free >= 0 && free <= thread.stackPartition.size ? free : SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+    }
+
+    @nativeFunction(0xD890B370, 150)
+    @I32 sceKernelGetThreadKernelStackFreeSize(@I32 threadId: number, @THREAD current: Thread) {
+        const thread = threadId === 0 ? current : this.context.threadManager.threadUids.get(threadId);
+        if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
+        if (!thread.hasActiveKernelStack) return SceKernelErrors.ERROR_KERNEL_INVALID_STACK_ADDRESS;
+        return thread.getStackFreeSize();
+    }
+}
 
 export class ThreadManForUser {
 	constructor(private context: EmulatorContext) { }
@@ -243,13 +265,7 @@ export class ThreadManForUser {
 	@nativeFunction(0x52089CA1, 150)
 	@I32 sceKernelGetThreadStackFreeSize(@I32 threadId: number, @THREAD currentThread: Thread) {
 		const thread = threadId === 0 ? currentThread : this.getThreadById(threadId);
-		if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
-		const stack = thread.stackPartition;
-		const start = stack.low + 0x10;
-		const memory = this.context.memory;
-		let address = start;
-		while (address < stack.high && memory.lbu(address) === 0xFF) address++;
-		return address - start;
+		return thread?.getStackFreeSize() ?? SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
 	}
 
 	@nativeFunction(0xD13BDE95, 150)

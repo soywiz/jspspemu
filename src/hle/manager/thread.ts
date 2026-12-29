@@ -509,6 +509,18 @@ export class Thread {
         return this.stackPartition === partition || this.extendedStackFrames.some(frame => frame.partition === partition);
     }
 
+    get hasActiveKernelStack() {
+        return this.isKernelMode || this.stackPartition.parent === this.manager.memoryManager.kernelPartition;
+    }
+
+    getStackFreeSize() {
+        const {low, high} = this.stackPartition;
+        const start = low + 0x10;
+        let address = start;
+        while (address < high && this.state.memory.lbu(address) === 0xff) address++;
+        return address - start;
+    }
+
     extendStack(size: number, entry: number, argument: number, partition = this.manager.memoryManager.stackPartition) {
         const state = this.state;
         if (state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
