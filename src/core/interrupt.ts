@@ -57,6 +57,11 @@ export class InterruptManager {
 	queue = <InterruptHandler[]>[];
     private activeHandler?: InterruptHandler;
     get currentInterrupt() { return this.activeHandler?.interrupt; }
+    get inTimerHandler() {
+        const handler = this.activeHandler;
+        // Alarm and virtual timer handlers have a result callback. Raw subinterrupts on the same lines do not.
+        return !!handler?.onResult && (handler.interrupt === PspInterrupts.PSP_SYSTIMER0_INT || handler.interrupt === PspInterrupts.PSP_SYSTIMER1_INT);
+    }
     // Local handlers enter synchronously. A worker can publish an interrupt
     // before the CPU has had a chance to enter its callback.
     isInTransit(_handler: InterruptHandler) { return false; }

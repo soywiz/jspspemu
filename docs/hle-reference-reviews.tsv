@@ -378,7 +378,7 @@ SystemCtrlForUser	0x2794CCF4	Unsupported guest subsystem	PPSSPP returns success 
 SysMemUserForUser	0xD8DE5C1E	Reference placeholder	Both pinned handlers return a fixed zero and its firmware function contract remains unknown.
 scePopsMan	0xE7F06E2B	Different firmware library	The POPS export resolves in sceMeAudio on 6.60. Jpcsp lists the GE stall-address write under its scePopsMan Java class.
 ThreadManForKernel	0x4FE44D5E	Reference placeholder	Jpcsp always returns 4096 and does not check the current kernel stack.
-ThreadManForUser	0x0E927AED	Reference placeholder	PPSSPP logs an unexpected timer return. Jpcsp marks the entry unimplemented.
+ThreadManForUser	0x0E927AED	Partial local behavior	The explicit syscall ends an active alarm or virtual timer handler and preserves the guest result. The SDK describes a timer handler return. Direct calls and out-of-context behavior are unverified on hardware.
 ThreadManForUser	0x532A522E	Verified local behavior	The firmware export is in ThreadManForUser. The import takes the thread entry result from v0, following Jpcsp, and uses the existing thread exit lifecycle.
 UtilsForKernel	0x80001C4C	Partial local behavior	The verified kernel export reports the resident main RAM cache tag for guest aliases without updating replacement state. Cacheable VRAM and scratchpad are outside the current cache model.
 UtilsForUser	0x4FD31C9D	Reference placeholder	Jpcsp returns a constant cache hit. PPSSPP leaves the handler null. Accurate instruction cache residency requires guest fetch tags distinct from compiled function entries.

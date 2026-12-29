@@ -84,6 +84,11 @@ export class ThreadManForUser {
 		return this.context.threadManager.alarms.refer(id, info);
 	}
 
+	@nativeFunction(0x0E927AED, 150)
+	@VOID _sceKernelReturnFromTimerHandler(@CPUSTATE state: CpuState) {
+		if (state.insideInterrupt && this.context.interruptManager.inTimerHandler) state.throwInterruptBreakException();
+	}
+
 	@nativeFunction(0x3AD58B8C, 150)
 	@I32 sceKernelSuspendDispatchThread(@CPUSTATE state: CpuState) {
 		if (!this.context.interruptManager.enabled || state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_INTERRUPTS_ALREADY_DISABLED;

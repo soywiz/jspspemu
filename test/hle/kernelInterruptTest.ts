@@ -6,6 +6,92 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('Kernel interrupt imports', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`returns from timer handlers with the guest result on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const library = 'ThreadManForUser';
+                const {interruptManager, threadManager} = emulator.context;
+                const thread = threadManager.create('Timer return', 0, 0x20);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const native = modules.getByName(library).getByNid(0x0E927AED);
+                assert.ok(native);
+                const syscall = (state.syscallManager.register(native!) << 6) | 0x0c;
+                const alarmHandler = 0x08830000, timerHandler = alarmHandler + 0x40;
+                const results = alarmHandler + 0x100;
+                const schedule = results + 0x20, name = results + 0x30, status = results + 0x40;
+                const install = (address: number, common: number) => {
+                    [
+                        0x00008021 | (common << 21), // move $s0, common
+                        0x8e080000, // lw $t0, 0($s0)
+                        0x25080001, // addiu $t0, $t0, 1
+                        0xae080000, // sw $t0, 0($s0)
+                        0x8e020004, // lw $v0, 4($s0)
+                        syscall,
+                        0xae020008, // sw $v0, 8($s0)
+                        0x03e00008, // jr $ra
+                        0,
+                    ].forEach((word, index) => memory.sw(address + index * 4, word));
+                };
+                const advance = (microseconds: number) => {
+                    threadManager.clock.advanceMicroseconds(microseconds);
+                    while (threadManager.clock.runDue()) { }
+                };
+                install(alarmHandler, 4);
+                install(timerHandler, 7);
+                memory.sw(results + 4, 4000);
+                memory.sw(results + 8, 0x1234);
+                const alarm = call(library, 0x6652B8CA, 1000, alarmHandler, results);
+                assert.ok(alarm > 0);
+                advance(1500);
+                assert.equal(memory.lwu(results), 1);
+                assert.equal(memory.lwu(results + 8), 0x1234);
+                memory.sw(results + 4, 0);
+                advance(5000);
+                assert.equal(memory.lwu(results), 2);
+                assert.equal(memory.lwu(results + 8), 0x1234);
+                assert.equal(call(library, 0x7E65B999, alarm), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_ALARM);
+
+                memory.sw(results, 0);
+                memory.sw(results + 4, 4000);
+                memory.sw(schedule, 1000);
+                memory.getPointerStream(name, 16)!.writeStringz('Timer return');
+                const timer = call(library, 0x20FFF560, name, 0);
+                assert.ok(timer > 0);
+                assert.equal(call(library, 0xD8B299AE, timer, schedule, timerHandler, results), 0);
+                assert.equal(call(library, 0xC68D9437, timer), 0);
+                advance(1500);
+                assert.equal(memory.lwu(results), 1);
+                assert.equal(memory.lwu(results + 8), 0x1234);
+                memory.sw(results + 4, 0);
+                advance(5000);
+                assert.equal(memory.lwu(results), 2);
+                assert.equal(memory.lwu(results + 8), 0x1234);
+                memory.sw(status, 72);
+                assert.equal(call(library, 0x5F32BEAA, timer, status), 0);
+                assert.equal(memory.lwu(status + 64), 0);
+                advance(8000);
+                assert.equal(memory.lwu(results), 2);
+
+                const line = PspInterrupts.PSP_SYSTIMER0_INT;
+                const subinterrupt = interruptManager.get(line).get(0);
+                subinterrupt.address = alarmHandler;
+                subinterrupt.firstArgument = results;
+                subinterrupt.enabled = true;
+                memory.sw(results + 4, 0x5678);
+                interruptManager.interrupt(line);
+                assert.equal(memory.lwu(results), 3);
+                assert.equal(memory.lwu(results + 8), 0x5678);
+                state.V0 = 0x9abc;
+                assert.equal(call(library, 0x0E927AED), 0x9abc);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         const kernel = 'InterruptManagerForKernel';
