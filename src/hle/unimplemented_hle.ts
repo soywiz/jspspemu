@@ -189,9 +189,6 @@ export const unimplementedHle = [
         [0x1C679240, "sceNetAdhocctl_lib_1C679240"],
         [0xF8BABD85, "sceNetAdhocctl_lib_F8BABD85"],
     ]],
-    ["sceNetAdhocctl_lib", [
-        [0x1572422C, "sceNetAdhocctl_lib_Suspend"],
-    ]],
     ["sceNetAdhocMatching", [
         [0x756E6F00, "__NetMatchingCallbacks"],
     ]],

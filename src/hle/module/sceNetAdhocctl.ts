@@ -6,6 +6,7 @@ import {ADHOC_GAME_MODE_PORT, AdhocGameModeData} from "../manager/adhoc_gamemode
 import {AdhocNetwork, AdhocPeer} from "../manager/net";
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import {scePower} from './scePower';
 
 const SCAN_INFO_SIZE = 28;
 const PEER_INFO_SIZE = 152;
@@ -58,6 +59,18 @@ export class sceNetAdhocctl {
     get connected() { return this.state === State.Connected; }
     get transitioning() { return this.cancelPending !== undefined || this.cancelGameModeJoin !== undefined; }
 
+    private get power() { return this.context.moduleManager.getByName('scePower').getInstance(scePower)!; }
+
+    requestSuspend() {
+        if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        if (!this.context.netManager.wlanAvailable) return SceKernelErrors.ERROR_NET_ADHOCCTL_WLAN_SWITCH_OFF;
+        return this.power.scePowerRequestSuspend();
+    }
+
+    signalDiscoveryWake() {
+        if (this.state === State.WakeOnLan) this.power.onWlanWake();
+    }
+
     enterDiscovery(wakeOnLan: boolean, afterSleep?: () => void) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!this.context.netManager.wlanAvailable) return -1;
@@ -83,9 +96,9 @@ export class sceNetAdhocctl {
                 this.cancelKernelWake = this.context.threadManager.clock.schedule(1000, () => {
                     if (this.state !== sleeping) return;
                     this.clearKernelDiscovery();
-                    this.state = State.Disconnected;
-                    this.notify(wakeOnLan ? Event.WakeInterrupt : Event.Wake);
+                    this.wakeDiscovery();
                 });
+                this.signalDiscoveryWake();
             });
             this.cancelKernelWatch = () => {
                 watching = false;
@@ -95,9 +108,10 @@ export class sceNetAdhocctl {
     }
 
     wakeDiscovery() {
-        if (this.state !== State.Discover) return false;
+        const event = this.state === State.WakeOnLan ? Event.WakeInterrupt : Event.Wake;
+        if (this.state !== State.Discover && this.state !== State.WakeOnLan) return false;
         this.state = State.Disconnected;
-        this.notify(Event.Wake);
+        this.notify(event);
         return true;
     }
 
@@ -648,4 +662,7 @@ export class sceNetAdhocctl_lib {
     @I32 sceNetAdhocctl_lib_WolSleep(@STRING group: string | null) {
         return this.control.enterKernelDiscovery(group, true);
     }
+
+    @nativeFunction(0x1572422C, 260)
+    @I32 sceNetAdhocctlRequestSuspend() { return this.control.requestSuspend(); }
 }

@@ -1,4 +1,5 @@
 import {Emulator} from '../../src/emu/emulator';
+import {waitAsync} from '../../src/global/async';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -7,7 +8,7 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP access point control driver imports', () => {
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
-        it(`scans and delivers a callback through kernel imports on the ${backend}`, () => {
+        it(`scans and delivers a callback through kernel imports on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.interpreted = interpreted;
             emulator.start();
@@ -24,6 +25,7 @@ describe('PSP access point control driver imports', () => {
                 const kernel = (nid: number, ...args: number[]) => call('sceNetApctl_lib', nid, ...args);
                 const library2 = (nid: number, ...args: number[]) => call('sceNetApctl_lib2', nid, ...args);
                 const code = 0x08830000, out = code + 0x100, size = out + 16, results = size + 8, descriptor = results + 16;
+                memory.memset(out, 0, 16);
                 for (const nid of [0x0C7FFA5C, 0x4C19731F, 0x7CFAB990, 0x96BEB231, 0xB3CF6849, 0xE11BAFAB]) {
                     assert.ok(modules.getByName('sceNetApctl').getByNid(nid)?.unimplemented);
                 }
@@ -56,7 +58,11 @@ describe('PSP access point control driver imports', () => {
                 assert.ok(memory.readBytes(descriptor, 6).every((byte, i) => byte === bssid[i]));
 
                 resumeScheduler();
-                Microtask.execute();
+                // The callback thread can yield to the host before both scan events are delivered.
+                for (let attempt = 0; attempt < 100 && (memory.lw(out + 4) < 2 || memory.lw(out + 12) < 2); attempt++) {
+                    Microtask.execute();
+                    await waitAsync(1);
+                }
                 assert.equal(memory.lw(out), 2);
                 assert.equal(memory.lw(out + 4), 2);
                 assert.equal(memory.lw(out + 8), 2);

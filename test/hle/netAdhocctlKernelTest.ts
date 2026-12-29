@@ -179,7 +179,7 @@ describe('PSP ad hoc control driver imports', () => {
                 join() {}, send() {}, close() {},
             });
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {callbackManager, threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
@@ -189,6 +189,7 @@ describe('PSP ad hoc control driver imports', () => {
                 const {memory, call, modules} = syscallFixture(interpreted, emulator.context, thread.state);
                 const user = (nid: number, ...args: number[]) => call('sceNetAdhocctl', nid, ...args);
                 const kernel = (nid: number, ...args: number[]) => call('sceNetAdhocctl_lib', nid, ...args);
+                const power = (nid: number) => call('scePower', nid);
                 const code = 0x08830000, product = code + 128, group = product + 24;
                 const userEvents = group + 16, kernelEvents = userEvents + 16, state = kernelEvents + 16;
                 // sw a0,0(a2); sw a1,4(a2); lw t0,8(a2); addiu t0,t0,1; sw t0,8(a2); jr ra; nop
@@ -204,6 +205,7 @@ describe('PSP ad hoc control driver imports', () => {
                     return memory.lwu(state);
                 };
                 assert.equal(kernel(0xF6057CC4, group), SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED);
+                assert.equal(kernel(0x1572422C), SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED);
                 memory.sw(product, 0);
                 memory.getPointerStream(product + 4)!.writeStringz('TEST00001');
                 memory.getPointerStream(group)!.writeStringz('CARDS');
@@ -228,9 +230,16 @@ describe('PSP ad hoc control driver imports', () => {
                 advance(5000);
                 assert.equal(getState(), 5);
                 assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '5,1,3');
+                assert.equal(kernel(0x1572422C), 0);
+                assert.equal(power(0x7FA406DD), 1);
+                advance(20000);
+                advance(20000);
+                assert.equal(emulator.isPowerSuspended, true);
                 nearby!();
+                assert.equal(emulator.isPowerSuspended, false);
                 advance(5000);
                 assert.equal(getState(), 0);
+                assert.equal(power(0x0074EF9B), 1);
                 assert.equal(memory.getPointerU32Array(kernelEvents, 12).join(), '7,0,4');
                 assert.equal(memory.getPointerU32Array(userEvents, 12).join(), '7,0,2');
                 assert.equal(watches, 2);
@@ -247,12 +256,96 @@ describe('PSP ad hoc control driver imports', () => {
                 oldWatch();
                 advance(5000);
                 assert.equal(getState(), 4);
+                assert.equal(user(0x34401D65), 0);
+                advance(110000);
+
+                assert.equal(kernel(0x1A2B6D03, group), 0);
+                advance(5000);
+                assert.equal(kernel(0x1572422C), 0);
+                // A beacon can arrive before the queued power request reaches sleep.
+                nearby!();
+                advance(5000);
+                assert.equal(getState(), 0);
+                advance(20000);
+                advance(20000);
+                assert.equal(emulator.isPowerSuspended, false);
+                assert.equal(power(0x0074EF9B), 2);
+
                 assert.equal(kernel(0x1C679240, 1), 0);
                 assert.equal(kernel(0x1C679240, 1), SceKernelErrors.ERROR_NET_ADHOCCTL_HANDLER_NOT_FOUND);
                 assert.equal(user(0x6402490B, 0), 0);
                 assert.equal(user(0x9D689E13), 0);
-                assert.equal(watches, 4);
-                assert.equal(cancelled, 4);
+                assert.equal(watches, 5);
+                assert.equal(cancelled, 5);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+                NetManager.adhocFactory = factory;
+            }
+        });
+
+        it(`allows one public suspend request after wireless discovery has ended on the ${backend}`, () => {
+            const factory = NetManager.adhocFactory;
+            let nearby: (() => void) | undefined;
+            NetManager.adhocFactory = () => ({
+                scan: () => () => {},
+                watch: (_group, available) => {
+                    nearby = () => available(true);
+                    return () => { nearby = undefined; };
+                },
+                join() {}, send() {}, close() {},
+            });
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Adhoc discovery suspend', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, context, thread.state);
+                const discover = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const params = 0x08830000, product = params + 32;
+                const update = 0x52DE1B97, suspend = 0xA423A21B, cannotSuspend = 0x80411303;
+                memory.sw(params, 1);
+                memory.getPointerStream(params + 4, 8)!.writeStringz('CARDS');
+                memory.sw(params + 12, 1);
+                memory.sw(params + 16, -1);
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(discover(0x941B3877, params), 0);
+                assert.equal(discover(update), 0);
+                advance(5000);
+                assert.equal(discover(suspend), cannotSuspend);
+                if (!nearby) throw new Error('No matching discovery watch');
+                nearby();
+                advance(4_005_000);
+                assert.equal(discover(update), 0);
+                advance(1_200_000);
+                assert.equal(discover(update), 0);
+                advance(10000);
+                advance(100000);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(update), 0);
+                assert.equal(memory.lwu(params + 16), 2);
+                assert.equal(discover(0x944DDBC6), 2);
+                assert.equal(discover(suspend), cannotSuspend);
+                assert.equal(discover(0xA2246614), 0);
+                assert.equal(discover(suspend), 0);
+                assert.equal(discover(suspend), cannotSuspend);
+                advance(20000);
+                advance(20000);
+                assert.equal(emulator.isPowerSuspended, true);
+                emulator.pressPowerSwitch();
+                advance(20000);
+                assert.equal(emulator.isPowerSuspended, false);
             } finally {
                 emulator.stop();
                 resumeScheduler();

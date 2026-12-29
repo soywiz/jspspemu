@@ -114,6 +114,7 @@ export class scePower {
     private nextSoftwareStandby?: boolean;
     private standingBy = false;
     private resumeImmediately = false;
+    private resumeAfterWlanWake?: boolean;
     private hardwareSuspend?: boolean;
     private switchRelease?: () => void;
     private resumeCount?: number;
@@ -344,6 +345,7 @@ export class scePower {
 
     resumeFromSuspend() {
         if (this.phase !== 'sleeping') return;
+        this.resumeAfterWlanWake = undefined;
         this.phase = 'resuming';
         this.resumeCount = (this.resumeCount ?? 0) + 1;
         const vblankDelay = this.context.powerDevice?.resume() ?? RESUME_SETTLE_US;
@@ -357,6 +359,15 @@ export class scePower {
         this.lockWaiters?.finishAll(0, 0x7f);
         this.notifyPowerChange();
         this.context.threadManager.clock.schedule(this.systemEventWorker ? vblankDelay : RESUME_SETTLE_US, scePower.finishResume(this));
+    }
+
+    onWlanWake() {
+        if (this.phase === 'sleeping') {
+            this.resumeFromSuspend();
+        } else if (this.phase !== 'resuming' && !this.softwareStandby && (this.softwareSuspend === true || this.hardwareSuspend)) {
+            // The radio may signal an interrupt while the power worker is still preparing to sleep.
+            this.resumeAfterWlanWake = true;
+        }
     }
 
     private releaseSwitch() {
@@ -415,7 +426,7 @@ export class scePower {
             const device = this.context.powerDevice;
             if (this.standingBy ? device?.standby() : device?.suspend(!this.resumeImmediately)) {
                 this.phase = this.standingBy ? 'off' : 'sleeping';
-                if (this.resumeImmediately) this.resumeFromSuspend();
+                if (!this.standingBy && (this.resumeImmediately || this.resumeAfterWlanWake)) this.resumeFromSuspend();
                 return;
             }
         }
@@ -428,6 +439,7 @@ export class scePower {
         this.hardwareSuspend = false;
         this.standingBy = false;
         this.resumeImmediately = false;
+        this.resumeAfterWlanWake = undefined;
         this.softwareSuspend = this.nextSoftwareSuspend;
         this.softwareStandby = this.nextSoftwareStandby;
         this.nextSoftwareSuspend = false;

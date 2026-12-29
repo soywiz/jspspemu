@@ -23,6 +23,7 @@ interface Discovery {
 
 export class sceNetAdhocDiscover {
     private discovery?: Discovery;
+    private suspendAllowed = false;
 
     constructor(private context: EmulatorContext) { }
 
@@ -40,6 +41,7 @@ export class sceNetAdhocDiscover {
         const group = input.readString(8).split('\0', 1)[0];
         const timeout = input.readUInt32() * 1000000;
         if (mode > 1 || !timeout) return DiscoverError.InvalidParameter;
+        this.suspendAllowed = false;
         this.discovery = {group, output: input.sliceWithLength(16, 4), wakeOnLan: mode === 1, timeout,
             phase: Phase.Starting, host: false};
         return 0;
@@ -53,7 +55,10 @@ export class sceNetAdhocDiscover {
 
     @nativeFunction(0xF7D13214, 150)
     @I32 sceNetAdhocDiscoverStop() {
-        if (this.discovery && this.discovery.phase !== Phase.Done) this.discovery.stop = Result.Cancelled;
+        if (this.discovery && this.discovery.phase !== Phase.Done) {
+            this.suspendAllowed = false;
+            this.discovery.stop = Result.Cancelled;
+        }
         return 0;
     }
 
@@ -65,7 +70,12 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0xA423A21B, 150)
-    @I32 sceNetAdhocDiscoverRequestSuspend() { return DiscoverError.CannotSuspend; }
+    @I32 sceNetAdhocDiscoverRequestSuspend() {
+        if (this.discovery || !this.suspendAllowed) return DiscoverError.CannotSuspend;
+        const result = this.ctl.requestSuspend();
+        if (result === 0) this.suspendAllowed = false;
+        return result;
+    }
 
     @nativeFunction(0x52DE1B97, 150)
     @I32 sceNetAdhocDiscoverUpdate() {
@@ -88,16 +98,18 @@ export class sceNetAdhocDiscover {
                 const result = ctl.enterDiscovery(operation.wakeOnLan);
                 if (result !== 0) return this.finish(operation, result);
                 operation.phase = Phase.Listening;
-                if (!operation.wakeOnLan) {
-                    operation.cancelWatch = this.context.netManager.watchAdhocDiscovery(operation.group, host => {
-                        operation.host = host;
-                        operation.wakeAt ??= this.context.threadManager.clock.microseconds + 4000000;
-                    });
-                }
+                operation.cancelWatch = this.context.netManager.watchAdhocDiscovery(operation.group, host => {
+                    if (operation.wakeOnLan &&
+                        (this.discovery !== operation || operation.phase !== Phase.Listening || operation.stop !== undefined)) return;
+                    operation.host = host;
+                    operation.wakeAt ??= this.context.threadManager.clock.microseconds + 4000000;
+                    if (operation.wakeOnLan) ctl.signalDiscoveryWake();
+                });
                 break;
             }
             case Phase.Listening:
                 if (operation.wakeAt === undefined || now < operation.wakeAt || !ctl.wakeDiscovery()) break;
+                if (operation.wakeOnLan) this.suspendAllowed = true;
                 operation.deadline = now + operation.timeout;
                 operation.phase = operation.host ? Phase.Connecting : Phase.Scanning;
                 if (operation.host) ctl.sceNetAdhocctlCreate(operation.group);
