@@ -31,6 +31,33 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('coalesces Wasm instruction fetches on a line and refetches after CACHE', async () => {
+        const increment = 0x24420001; // addiu v0, v0, 1
+        const words = [...Array<number>(8).fill(increment), 0xbc880000, // cache 8, 0(a0)
+            ...Array<number>(8).fill(increment), 0x03e00008, increment]; // jr ra and its delay slot
+        const {state, memory} = setup(words);
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+        const tags = memory.instructionCacheTags!;
+        tags.observe();
+        state.icache.syncFetchObservation();
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const fetches: number[] = [];
+        const observeFetch = state.observeInstructionFetch.bind(state);
+        state.observeInstructionFetch = address => { fetches.push(address); observeFetch(address); };
+        state.setGPR(4, entry);
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.V0, 17);
+        assert.equal(state.PC, state.RA);
+        assert.equal(fetches.join(), [entry, entry + 36, entry + 64, entry + 72].join());
+        assert.ok(tags.hasLine(entry));
+        assert.ok(tags.hasLine(entry + 64));
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('updates scalar FPU exception bits in Wasm for normal results and exact zeros', async () => {
         const {state, memory} = setup([]);
         state.config.backend = 'wasm';

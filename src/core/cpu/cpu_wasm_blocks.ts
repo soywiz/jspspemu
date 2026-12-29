@@ -1,5 +1,6 @@
 import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
+import {instructionCacheLineSize} from '../cpu_instruction_cache';
 import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions, reservedInstruction} from './cpu_instructions';
@@ -2254,12 +2255,22 @@ class BlockEmitter {
     block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
-        const observe = this.observesFetches ? (offset: number, firstPc: number, count: number) => {
-            const fetches = transfer(Transfer.InstructionFetch, 0, constant(firstPc));
-            for (let line = (firstPc & ~63) + 64; line < firstPc + count * 4; line += 64) {
-                fetches.push(...transfer(Transfer.InstructionFetch, 0, constant(line)));
+        let lastFetchedLine = -1;
+        const observe = this.observesFetches ? (offset: number, firstPc: number, count: number, changesCache = false) => {
+            // Consecutive fetches from the same resident line keep the same LRU order.
+            const firstLine = firstPc & -instructionCacheLineSize;
+            const startLine = firstLine === lastFetchedLine ? firstLine + instructionCacheLineSize : firstLine;
+            const end = firstPc + count * 4;
+            if (startLine < end) {
+                const fetches: number[] = [];
+                for (let line = startLine; line < end; line += instructionCacheLineSize) {
+                    fetches.push(...transfer(Transfer.InstructionFetch, 0, constant(Math.max(firstPc, line))));
+                    lastFetchedLine = line;
+                }
+                body.splice(offset, 0, ...fetches);
             }
-            body.splice(offset, 0, ...fetches);
+            // CACHE can evict or reorder this line before the next instruction runs.
+            if (changesCache) lastFetchedLine = -1;
         } : undefined;
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
@@ -2411,7 +2422,7 @@ class BlockEmitter {
                 case 'vexp2': case 'vrexp2': case 'vlog2': case 'vasin': prefixesClear = true; break;
             }
             body.push(...bytes);
-            observe?.(offset, di.PC, 1);
+            observe?.(offset, di.PC, 1, di.type.name === 'cache');
             count++;
             if (di.type.isBreak || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
                 (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
