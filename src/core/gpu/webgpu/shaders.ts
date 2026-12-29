@@ -550,7 +550,11 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
 
 fn wrapTexel(coord: i32, size: i32, mode: i32) -> i32 {
     if (mode != 0) { return clamp(coord, 0, size - 1); }
-    return select(size - 1 - ((-1 - coord) % size), coord % size, coord >= 0);
+    // A power-of-two mask wraps negative texels as well as positive ones.
+    // Resident framebuffer regions can have other sizes.
+    if ((size & (size - 1)) == 0) { return coord & (size - 1); }
+    let remainder = coord % size;
+    return select(remainder, remainder + size, remainder < 0);
 }
 fn texel(coord: vec2i, rect: vec4i) -> vec4i {
     let xy = vec2i(wrapTexel(coord.x,rect.z,p.filterMode.z),wrapTexel(coord.y,rect.w,p.filterMode.w));

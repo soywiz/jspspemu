@@ -2222,6 +2222,33 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('wraps negative U across a bilinear seam while clamping negative V', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = (Memory.MAIN_OFFSET + 0x100) | 0x40000000;
+        data[Op.TWRAP] = 0x100;
+        memory.sw(address, 0xff00ff00);
+        memory.sw(address + 15 * 4, 0xff0000ff);
+        for (let x = 0; x < 16; x++) memory.sw(address + (15 * 16 + x) * 4, 0xffff0000);
+        const u = -16.25, v = -0.75;
+        const vertices = Float32Array.of(u,v,0,0,0, u,v,16,0,0, u,v,0,8,0, u,v,16,8,0);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            for (const [filter, expected] of [[0, 0x0000ff], [0x101, 0x003fbf]]) {
+                buffer.reset();
+                data[Op.TFLT] = filter;
+                buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+                const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+                await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]));
+                const color = await pixels(driver);
+                assert.equal(color(4, 4), expected);
+                assert.equal(color(12, 4), expected);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('covers a diagonal shared by a batched mesh and an individual texture plane', async () => {
         const {state, memory, buffer} = atlas();
         // Put the shared edge one GE subpixel past the pixel centers. Split
