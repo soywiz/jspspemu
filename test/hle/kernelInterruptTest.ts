@@ -7,6 +7,39 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('Kernel interrupt imports', () => {
+    it('runs an idle interrupt when the game has allocated all user RAM', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, memoryManager, interruptManager} = emulator.context;
+            const {userPartition, kernelPartition} = memoryManager;
+            const userMemory = userPartition.allocateLow(userPartition.getMaxContiguousFreeMemory(), 'Game heap');
+            const result = userMemory.low + 0x20;
+            memory.sw(userMemory.low, 0x03e00008); // jr ra
+            memory.sw(userMemory.low + 4, 0xacbd0000); // sw sp, 0(a1)
+
+            const line = PspInterrupts.PSP_GE_INT;
+            const handler = interruptManager.get(line).get(0);
+            handler.address = userMemory.low;
+            handler.argument = result;
+            handler.enabled = true;
+
+            const kernelFree = kernelPartition.getTotalFreeMemory();
+            interruptManager.interrupt(line);
+            const stackTop = memory.lwu(result);
+            assert.ok(kernelPartition.contains(stackTop - 1));
+            assert.equal(kernelPartition.getTotalFreeMemory(), kernelFree - 0x1000);
+            assert.equal(userPartition.getTotalFreeMemory(), 0);
+
+            memory.sw(result, 0);
+            interruptManager.interrupt(line);
+            assert.equal(memory.lwu(result), stackTop);
+            assert.equal(kernelPartition.getTotalFreeMemory(), kernelFree - 0x1000);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
         it(`reads the shared CPU cycle counter and tracks its rollover on ${backend}`, async () => {
             const emulator = new Emulator();

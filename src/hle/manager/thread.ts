@@ -863,7 +863,10 @@ export class ThreadManager implements Component {
 		this.interruptManager.event.add(this.eventOcurred);
 		this.interruptManager.stateForInterrupt = () => {
 			if (this.current?.running && !this.current.suspended) return this.current.state;
-			if (!this.interruptIdleThread) this.interruptIdleThread = this.create('idle', 0, 0x7f);
+			// The scheduler's idle stack belongs in kernel RAM, even if a game fills user RAM.
+			if (!this.interruptIdleThread) {
+				this.interruptIdleThread = this.create('idle', 0, 0x7f, 0x1000, 0, this.memoryManager.kernelPartition);
+			}
 			return this.interruptIdleThread.state;
 		};
     }
