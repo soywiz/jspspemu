@@ -3802,17 +3802,18 @@ describe('gpu', () => {
         let copied = false, uploads = 0, redraws = 0;
         const frame = Object.assign(Object.create(Framebuffer.prototype), {
             memory, ratio: 2, width: 1024, height: 544, scratch: {color: preview},
-            scaled: new Uint32Array(1024 * 544), context: {getCurrentTexture: () => ({})},
+            context: {getCurrentTexture: () => ({})},
             device: {
                 createCommandEncoder: () => ({
                     copyTextureToTexture(source: {texture: GPUTexture}) { copied = source.texture === preview; },
                     finish() {},
                 }),
-                queue: {submit() {}, writeTexture(dst: {texture: GPUTexture}, pixels: Uint32Array) {
+                queue: {submit() {}, writeTexture(dst: {texture: GPUTexture}, pixels: Uint32Array, layout: GPUTexelCopyBufferLayout) {
                     uploads++;
                     assert.equal(dst.texture, preview);
-                    assert.equal(pixels[1025], 0x11223344);
-                    assert.equal(pixels[2048], 0x55667788);
+                    const rowStride = layout.bytesPerRow! / Uint32Array.BYTES_PER_ELEMENT;
+                    assert.equal(pixels[rowStride + 1], 0x11223344);
+                    assert.equal(pixels[rowStride * 2], 0x55667788);
                 }},
             }, stats: new GpuStats(),
         });

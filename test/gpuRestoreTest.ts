@@ -14,6 +14,43 @@ import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} fro
 import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
 describe('WebGPU framebuffer restore', () => {
+    it('only stages the color pixels needed for a narrow 4x preview upload', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 4, false, undefined, 512);
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const width = 64, stride = drawWidth, first = 2, rows = 2;
+        const pitch = width * frame.ratio * 4;
+        const read = device.createBuffer({size: pitch * rows * frame.ratio, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            assert.equal(frame['uploadColor'], undefined);
+            assert.equal(frame['uploadStencil'], undefined);
+            const colors = [0xff112233, 0xff443322];
+            for (let y = 0; y < rows; y++) {
+                for (let x = 0; x < width; x++) memory.sw(address + ((first + y) * stride + x) * 4, colors[y]);
+            }
+            frame['uploadColorRows']({address, width, stride, format: PixelFormat.RGBA_8888, bytes: 4,
+                size: (first + rows) * stride * 4, rows: first + rows, truncated: false}, first, first + rows, true);
+            assert.equal(frame['uploadColor']?.byteLength, read.size);
+            assert.equal(frame['uploadStencil'], undefined);
+            const encoder = device.createCommandEncoder();
+            encoder.copyTextureToBuffer({texture: frame['scratch'].color, origin: [0, first * frame.ratio]},
+                {buffer: read, bytesPerRow: pitch}, [width * frame.ratio, rows * frame.ratio]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const pixels = new Uint32Array(read.getMappedRange());
+            for (let i = 0; i < pixels.length; i++) {
+                assert.equal(pixels[i], colors[Math.floor(i / (width * frame.ratio ** 2))]);
+            }
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('maps native RGB565 for a pitched GE transfer into RAM and preserves the source row padding', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

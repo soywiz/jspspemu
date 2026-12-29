@@ -689,8 +689,8 @@ export class Framebuffer {
     private surface: ColorSurface;
     private reloadColor = false;
     private readonly uploadPixels = new Uint32Array(drawWidth * drawHeight);
-    private readonly uploadStencil: Uint8Array;
-    private readonly scaled: Uint32Array;
+    private uploadStencil?: Uint8Array;
+    private uploadColor?: Uint32Array;
     private target?: ColorTarget;
     private presented?: ColorSurface;
     filter?: PresentationFilter;
@@ -722,8 +722,6 @@ export class Framebuffer {
         this.firstColorRow = capacity;
         this.width = drawWidth * ratio;
         this.height = capacity * ratio;
-        this.uploadStencil = new Uint8Array(this.width * this.height);
-        this.scaled = new Uint32Array(this.width * this.height);
         const size = [this.width, this.height];
         const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST;
         this.depthSurface = this.createDepthSurface();
@@ -2213,23 +2211,27 @@ export class Framebuffer {
                 ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));
         const stencil = !preview && PixelConverter.framebufferStencilBits(format);
         const hostWidth = width * this.ratio, hostHeight = (end - first) * this.ratio;
+        const pixels = hostWidth * hostHeight;
+        if (!this.uploadColor || this.uploadColor.length < pixels) this.uploadColor = new Uint32Array(pixels);
+        const color = this.uploadColor.subarray(0, pixels);
+        const stencilPixels = stencil ? (this.uploadStencil ??= new Uint8Array(this.width * this.height)) : undefined;
         for (let y = 0; y < hostHeight; y++) {
             const row = Math.floor(y / this.ratio) * stride;
             for (let x = 0; x < hostWidth; x++) {
                 const pixel = rgba[row + Math.floor(x / this.ratio)];
-                this.scaled[y * this.width + x] = pixel;
-                if (stencil) this.uploadStencil[y * this.width + x] = pixel >>> 24;
+                color[y * hostWidth + x] = pixel;
+                if (stencilPixels) stencilPixels[y * this.width + x] = pixel >>> 24;
             }
         }
-        this.device.queue.writeTexture({texture: preview ? this.scratch.color : this.color, origin: [0, first * this.ratio]}, this.scaled,
-            {bytesPerRow: this.width * 4}, [hostWidth, hostHeight]);
-        this.stats.webgpuUploadBytes += hostWidth * hostHeight * 4;
-        if (stencil) {
+        this.device.queue.writeTexture({texture: preview ? this.scratch.color : this.color, origin: [0, first * this.ratio]}, color,
+            {bytesPerRow: hostWidth * 4}, [hostWidth, hostHeight]);
+        this.stats.webgpuUploadBytes += color.byteLength;
+        if (stencilPixels) {
             this.depthSurface.deferredStencil = undefined;
             this.stencilRestored = false;
-            this.device.queue.writeTexture({texture: this.depth, aspect: 'stencil-only'}, this.uploadStencil,
+            this.device.queue.writeTexture({texture: this.depth, aspect: 'stencil-only'}, stencilPixels,
                 {bytesPerRow: this.width}, [this.width, this.height]);
-            this.stats.webgpuUploadBytes += this.uploadStencil.byteLength;
+            this.stats.webgpuUploadBytes += stencilPixels.byteLength;
         }
     }
 
