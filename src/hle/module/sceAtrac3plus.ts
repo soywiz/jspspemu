@@ -11,6 +11,7 @@ import {IMemory} from "../../me/MeUtils";
 import {MemoryPartition} from "../manager/memory";
 import {Thread} from "../manager/thread";
 import {SasAtrac3Source} from "./SasAtrac3Source";
+import {sceAudiocodec} from "./sceAudiocodec";
 import {Memory} from "../../core/memory";
 import {registerStateTypes} from "../../global/state_callback";
 
@@ -63,18 +64,40 @@ export class sceAtrac3plus {
 
     @nativeFunction(0x132F1ECA, 150)
     @U32 sceAtracReinit(@I32 at3: number, @I32 at3plus: number, @THREAD thread: Thread) {
-        if (this.atracIDs.some(id => id !== undefined)) return SceKernelErrors.ERROR_BUSY;
-        if (!this.initialized && thread.state.insideInterrupt && (at3 > 0 || at3plus > 0)) return 0x807F00FD;
-        this.codecSlots = this.makeSlots(at3, at3plus);
-        this.previousSecondBuffers.length = 0;
+        return this.reinitialize(at3, at3plus, thread, false);
+    }
+
+    @nativeFunction(0xD1F59FDB, 150)
+    @U32 sceAtracStartEntry(@THREAD thread: Thread) { return this.reinitialize(2, 2, thread, true); }
+
+    @nativeFunction(0xD5C28CC0, 150)
+    @U32 sceAtracEndEntry(@THREAD thread: Thread) {
+        const released = this.context.audiocodec?.releaseAtracWorkspace();
+        return this.waitForEntry(thread, released ? 56 : 0, 0);
+    }
+
+    private reinitialize(at3: number, at3plus: number, thread: Thread, startEntry: boolean) {
+        if (this.atracIDs.some(id => id !== undefined)) return startEntry ? 1 : SceKernelErrors.ERROR_BUSY;
+        const slots = this.makeSlots(at3, at3plus);
         const closing = at3 === 0 && at3plus === 0;
-        const opening = !this.initialized && this.codecSlots.length > 0;
+        const opening = slots.length > 0 && (!this.initialized || (startEntry && !this.context.audiocodec?.hasAtracWorkspace));
+        if (opening && thread.state.insideInterrupt) return startEntry ? 1 : 0x807F00FD;
+        if (slots.length > 0) {
+            const codec = this.context.moduleManager.getByName('sceAudiocodec').getInstance(sceAudiocodec)!;
+            if (!codec.reserveAtracWorkspace()) return startEntry ? 1 : SceKernelErrors.ERROR_OUT_OF_MEMORY;
+        } else if (closing) {
+            this.context.audiocodec?.releaseAtracWorkspace();
+        }
+        this.codecSlots = slots;
+        this.previousSecondBuffers.length = 0;
         this.initialized = !closing;
         const result = Math.max(0, at3) + 2 * Math.max(0, at3plus) > 6 ? SceKernelErrors.ERROR_OUT_OF_MEMORY : 0;
-        if ((closing || opening) && !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled) {
-            return thread.delay(closing ? 200 : 400, AcceptCallbacks.NO, result);
-        }
-        return result;
+        return this.waitForEntry(thread, closing ? 200 : opening ? 400 : 0, result);
+    }
+
+    private waitForEntry(thread: Thread, microseconds: number, result: number) {
+        return microseconds && !thread.state.insideInterrupt && thread.state.IC && thread.manager.dispatchEnabled ?
+            thread.delay(microseconds, AcceptCallbacks.NO, result) : result;
     }
 
     @nativeFunction(0x7A20E7AF, 150)

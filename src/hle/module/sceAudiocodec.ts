@@ -10,7 +10,7 @@ import {Atrac3Decoder, Atrac3Mode} from '../../me/atrac3/Atrac3Decoder';
 import {Atrac3plusDecoder} from '../../me/atrac3plus/Atrac3plusDecoder';
 import {CodecUtils} from '../../me/MeUtils';
 import {SceKernelErrors} from '../SceKernelErrors';
-import {MemoryPartition} from '../manager/memory';
+import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, THREAD, U32, VOID} from '../utils';
 
@@ -51,6 +51,7 @@ export class sceAudiocodec {
         return status;
     });
     private readonly edram = new MemoryPartition('Media Engine codec memory', mediaCodecMemoryStart, mediaCodecMemoryEnd, false);
+    private atracWorkspace?: MemoryPartition;
     private readonly allocations = new Map<number, MemoryPartition>();
     private readonly decoders = new Map<number, CodecState>();
     private readonly plusPcm = new Uint8Array(8192);
@@ -61,9 +62,34 @@ export class sceAudiocodec {
     }
 
     reset() {
+        this.releaseAtracWorkspace();
         for (const allocation of this.allocations.values()) allocation.deallocate();
         this.allocations.clear();
         this.decoders.clear();
+    }
+
+    private allocateEdram(size: number, name: string) {
+        // The codec presents a 64-byte aligned address from a 16-byte aligned allocation.
+        return this.edram.allocateLow(size + 63, name, 16);
+    }
+
+    get hasAtracWorkspace() { return this.atracWorkspace !== undefined; }
+
+    reserveAtracWorkspace() {
+        try {
+            this.atracWorkspace ??= this.allocateEdram(0x19000, 'ATRAC workspace');
+            return true;
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return false;
+            throw error;
+        }
+    }
+
+    releaseAtracWorkspace() {
+        if (!this.atracWorkspace) return false;
+        this.atracWorkspace.deallocate();
+        this.atracWorkspace = undefined;
+        return true;
     }
 
     @nativeFunction(0x9D3F790C, 150)
@@ -104,7 +130,7 @@ export class sceAudiocodec {
         let block = this.allocations.get(key);
         if (!block) {
             try {
-                block = this.edram.allocateLow(memory.readUInt32(address + 0x10) + 63, 'Audiocodec', 16);
+                block = this.allocateEdram(memory.readUInt32(address + 0x10), 'Audiocodec');
             } catch {
                 return SceKernelErrors.ERROR_OUT_OF_MEMORY;
             }

@@ -191,6 +191,7 @@ export class sceUtility {
 			this.context.jpeg?.reset();
 			this.context.audiocodec?.reset();
 		}
+		if (module === PspModule.PSP_MODULE_AV_ATRAC3PLUS) this.context.audiocodec?.releaseAtracWorkspace();
 		if (module === PspModule.PSP_MODULE_AV_AAC) this.context.aac?.sceAacTermResource();
 		return 0;
 	}

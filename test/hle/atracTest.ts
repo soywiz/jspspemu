@@ -1,4 +1,4 @@
-import {TestMemory} from "../../src/core/memory";
+import {create as createMemory, TestMemory} from "../../src/core/memory";
 import {Emulator} from "../../src/emu/emulator";
 import {EmulatorContext} from "../../src/emu/context";
 import {downloadFileAsync} from "../../src/global/async";
@@ -12,6 +12,88 @@ import {Atrac3plusDecoder} from "../../src/me/atrac3plus/Atrac3plusDecoder";
 import {Atrac3plusDsp} from "../../src/me/atrac3plus/Atrac3plusDsp";
 import {ChannelUnitContext} from "../../src/me/atrac3plus/Atrac3PlusDtos";
 import {assert, describe, it} from "../@microtest";
+import {syscallFixture} from './syscallFixture';
+
+describe('ATRAC entry lifecycle', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`shares the entry pool and returns its EDRAM to Audiocodec on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                threadManager.clock.leaveIdle();
+                threadManager.dispatchEnabled = false;
+                const thread = threadManager.create('ATRAC entry', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const user = 'sceAtrac3plus', library = 'sceATRAC3plus_Library';
+                const start = 0xD1F59FDB, end = 0xD5C28CC0, reinit = 0x132F1ECA, getId = 0x780F88D1;
+                const at3plus = 0x1000, at3 = 0x1001;
+                const codec = (nid: number, ...args: number[]) => fixture.call('sceAudiocodec', nid, ...args);
+                const codecContext = 0x08830000;
+                const reserveEdram = (bytes: number) => {
+                    memory.sw(codecContext + 0x10, bytes);
+                    return codec(0x3A20A200, codecContext, at3);
+                };
+                const releaseEdram = () => assert.equal(codec(0x29681260, codecContext), 0);
+                assert.equal(reserveEdram(0x60000), 0);
+                const base = memory.lwu(codecContext + 0xc);
+                assert.equal(fixture.call(user, start, 0, 0), 1);
+                releaseEdram();
+
+                assert.equal(fixture.call(user, start, 0, 0), 0);
+                assert.equal(fixture.call(library, start, 0, 0), 0);
+                assert.equal(reserveEdram(0x1000), 0);
+                assert.equal(memory.lwu(codecContext + 0xc), base + 0x19040);
+                releaseEdram();
+                assert.equal(reserveEdram(0x60000), SceKernelErrors.ERROR_OUT_OF_MEMORY);
+
+                const active = fixture.call(user, getId, at3plus);
+                assert.equal(active, 0);
+                assert.equal(fixture.call(library, start, 0, 0), 1);
+                assert.equal(fixture.call(user, reinit, 0, 0), SceKernelErrors.ERROR_BUSY);
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(fixture.call(library, end, 0, 0), 0);
+                assert.equal(reserveEdram(0x60000), 0);
+                assert.equal(memory.lwu(codecContext + 0xc), base);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                assert.equal(reserveEdram(0x60000), SceKernelErrors.ERROR_OUT_OF_MEMORY);
+                assert.equal(fixture.call(library, end, 0, 0), 0);
+                assert.equal(fixture.call(user, end, 0, 0), 0);
+                assert.equal(fixture.call(user, 0x61EB33F5, active), 0);
+                assert.equal(reserveEdram(0x60000), 0);
+                releaseEdram();
+
+                assert.equal(fixture.call(user, reinit, 6, 0), 0);
+                assert.equal(fixture.call(user, getId, at3plus), SceKernelErrors.ATRAC_ERROR_NO_ATRACID);
+                assert.equal(fixture.call(library, start, 0, 0), 0);
+                const ids = [fixture.call(user, getId, at3plus), fixture.call(user, getId, at3plus),
+                    fixture.call(user, getId, at3), fixture.call(user, getId, at3)];
+                for (const [index, id] of ids.entries()) {
+                    assert.equal(id, index);
+                    assert.equal(fixture.call(user, 0x61EB33F5, id), 0);
+                }
+                assert.equal(fixture.call(user, reinit, 0, 0), 0);
+                assert.equal(reserveEdram(0x60000), 0);
+                releaseEdram();
+
+                assert.equal(fixture.call('sceUtility', 0x2A2B3DE0, 0x0300), 0);
+                assert.equal(fixture.call('sceUtility', 0x2A2B3DE0, 0x0302), 0);
+                assert.equal(fixture.call(user, start, 0, 0), 0);
+                assert.equal(fixture.call('sceUtility', 0xE49BFE92, 0x0302), 0);
+                assert.equal(reserveEdram(0x60000), 0);
+                releaseEdram();
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+});
 
 describe('ATRAC3plus decoding', () => {
     function atracImports(emu: Emulator, thread: Thread) {

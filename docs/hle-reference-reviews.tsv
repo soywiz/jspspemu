@@ -36,10 +36,10 @@ PopsBootCalls	0x13370008	Emulator internal helper	PPSSPP generates this syntheti
 PopsBootCalls	0x13370009	Emulator internal helper	PPSSPP generates this synthetic syscall when adapting its own POPS runtime. It is absent from the Sony PRX import surface.
 mp4msv	0x3C2183C7	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 20-byte configuration and performs only general MP4 initialization.
 mp4msv	0x9CA13D1A	Partial reference behavior	PPSSPP leaves the call inert. Jpcsp logs the unknown 68-byte configuration and performs only general MP4 initialization.
-sceATRAC3plus_Library	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.
-sceATRAC3plus_Library	0xD5C28CC0	Reference placeholder	Both references return success without releasing ATRAC resources. PPSSPP describes the firmware call as releasing the entry's EDRAM lease.
-sceAtrac3plus	0xD1F59FDB	Reference placeholder	Both references return success without initializing an ATRAC entry.
-sceAtrac3plus	0xD5C28CC0	Reference placeholder	Both references return success without releasing ATRAC resources. PPSSPP describes the firmware call as releasing the entry's EDRAM lease.
+sceATRAC3plus_Library	0xD1F59FDB	Verified alias	The existing compatibility library shares the working sceAtrac3plus entry initialization, EDRAM pool and busy result.
+sceATRAC3plus_Library	0xD5C28CC0	Verified alias	The existing compatibility library releases the same ATRAC workspace as the firmware library.
+sceAtrac3plus	0xD1F59FDB	Verified local behavior	Restores the default two ATRAC3 and two ATRAC3plus IDs and reserves a 0x19000-byte codec workspace. A live ID or lack of EDRAM causes the entry's failure result of one.
+sceAtrac3plus	0xD5C28CC0	Verified local behavior	Releases the ATRAC workspace to the shared Audiocodec allocator. Guest tests observe the freed region and confirm active IDs remain registered until explicitly released.
 sceAudio	0x210567F7	Different firmware library	The legacy audio shutdown NID resolves in sceAudio_driver. The pinned references list it as a user stub.
 sceAudio	0x7DE61688	Partial local behavior	The analog initializer applies the WM8750 gain and optional automatic level settings to real guest PCM. The software peak detector and physical PSP capture transfer function remain unverified.
 sceAudio	0x80F1F7E0	Different firmware library	The legacy audio initialization NID resolves in sceAudio_driver. The pinned references list it as a user stub.
