@@ -137,7 +137,8 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLef
     LoadQuadLeft, LoadQuadRight, StoreQuadLeft, StoreQuadRight,
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
-    ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition, WriteScalarComparison }
+    ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition, WriteScalarComparison,
+    ReadCop0, WriteCop0, ReadCop0Control, WriteCop0Control, ReadInterruptControl, WriteInterruptControl }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -1989,6 +1990,7 @@ class BlockEmitter {
             return [...this.read(useVectorHelper), Op.If, voidType, ...fallback, Op.Else, ...fast, Op.End];
         }
         switch (op) {
+            case 'special3_nop': return [];
             // The memory bus already orders the emulated CPU's accesses.
             case 'sync': return [];
             // VFPU operations have already completed. Keep the instruction
@@ -2056,6 +2058,12 @@ class BlockEmitter {
             case 'mtc1': return this.write(fs + 32, this.read(rt));
             case 'cfc1': return rt ? transfer(Transfer.ReadScalarControl, rt, constant(rd)) : [];
             case 'ctc1': return rd === 31 ? transfer(Transfer.WriteScalarControl, rd, this.read(rt)) : [];
+            case 'mfc0': return rt ? transfer(Transfer.ReadCop0, rt, constant(rd)) : [];
+            case 'mtc0': return transfer(Transfer.WriteCop0, rd, this.read(rt));
+            case 'cfc0': return rt ? transfer(Transfer.ReadCop0Control, rt, constant(rd)) : [];
+            case 'ctc0': return transfer(Transfer.WriteCop0Control, rd, this.read(rt));
+            case 'mfic': return rt ? transfer(Transfer.ReadInterruptControl, rt, constant(0)) : [];
+            case 'mtic': return transfer(Transfer.WriteInterruptControl, 0, this.read(rt));
             case 'mov.s': return this.write(fd + 32, this.read(fs + 32));
             case 'neg.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x80000000), Op.Xor]);
             case 'abs.s': return this.write(fd + 32, [...this.read(fs + 32), ...constant(0x7fffffff), Op.And]);
@@ -2568,6 +2576,12 @@ export class WasmBlockCache {
                     case Transfer.LoadQuadRight: state.lvr_q(value, reg); break;
                     case Transfer.StoreQuadLeft: state.svl_q(value, reg); break;
                     case Transfer.StoreQuadRight: state.svr_q(value, reg); break;
+                    case Transfer.ReadCop0: this.gpr[reg] = state.readCop0(value); break;
+                    case Transfer.WriteCop0: state.writeCop0(reg, value); break;
+                    case Transfer.ReadCop0Control: this.gpr[reg] = state.readCop0Control(value); break;
+                    case Transfer.WriteCop0Control: state.writeCop0Control(reg, value); break;
+                    case Transfer.ReadInterruptControl: this.gpr[reg] = state.IC; break;
+                    case Transfer.WriteInterruptControl: state.IC = value; break;
                     case Transfer.ReadScalarControl:
                         if (value === 31) {
                             state.fcr31_cc = !!this.registers[cc];

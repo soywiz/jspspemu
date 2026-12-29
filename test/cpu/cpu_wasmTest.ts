@@ -1,12 +1,14 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VCondition, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {Instructions} from '../../src/core/cpu/cpu_instructions';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation, vfpuTrigBits,
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
+import {InterruptManager} from '../../src/core/interrupt';
 import {CpuBreakException} from '../../src/global/utils';
 import {MathFloat} from '../../src/global/math';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
@@ -222,7 +224,7 @@ describe('shared worker CPU blocks', () => {
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
         const {state, memory} = setup([
             0x3c02f000, // lui v0, 0xf000
-            0x70040024, // mfic a0 is handled by the interpreter
+            0x7000003f, // dbreak is handled by the interpreter
             0x00401817, // clo v1, v0
             0x03e00008, // jr ra
             0x24630001, // addiu v1, v1, 1
@@ -250,6 +252,53 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.icache.blocks!.execute(state, 1), false);
         run(12);
     });
+
+    for (const shared of [true, false]) {
+        it(`keeps COP0 and interrupt register transfers inside ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const interruptManager = new InterruptManager();
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            const state = new CpuState(memory, new SyscallManager({interruptManager}), config);
+            const words = [
+                0x70020024, // mfic v0
+                0x70040026, // mtic a0
+                0x70030024, // mfic v1
+                0x40856000, // mtc0 a1, $12
+                0x40086000, // mfc0 t0, $12
+                0x40c56000, // ctc0 a1, $12
+                0x40806000, // mtc0 zero, $12
+                0x40096000, // mfc0 t1, $12
+                0x404a6000, // cfc0 t2, $12
+                0x7ca54058, // special3_nop
+                0x70000024, // mfic zero
+                0x03e00008, // jr ra
+                0x70060026, // mtic a2 in the delay slot
+            ];
+            state.RA = entry + 0x800;
+            state.setPC(entry);
+            state.setGPR(4, 2);
+            state.setGPR(5, 0x89abcdef);
+            state.setGPR(6, 3);
+            words.forEach((word, i) => memory.sw(entry + i * 4, word));
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            assert.equal(blocks.execute(state, words.length), true);
+            assert.equal(state.PC, state.RA);
+            assert.equal(state.getGPR(0), 0);
+            assert.equal(state.getGPR(2), 1);
+            assert.equal(state.getGPR(3), 0);
+            assert.equal(state.getGPR(8) >>> 0, 0x89abcdef);
+            assert.equal(state.getGPR(9), 0);
+            assert.equal(state.getGPR(10) >>> 0, 0x89abcdef);
+            assert.equal(interruptManager.enabled, true);
+            const instructions = Instructions.instance.instructionTypeListByName;
+            assert.ok(instructions.mfic.match(words[0]));
+            assert.ok(instructions.mtic.match(words[1]));
+        });
+    }
 
     it('keeps scalar sync inside a Wasm region and counts it in a branch delay slot', async () => {
         const words = [
