@@ -19,6 +19,69 @@ function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) =
 }
 
 describe('USB camera', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`applies white balance from setup and IOCTL imports on ${backend}`, () => {
+            const emulator = new Emulator(create());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const {state} = context.threadManager.create('Camera white balance', 0, 0x20);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, state);
+                const params = 0x08830000, mode = params + 128, name = params + 256;
+                const ioctl = 0x1E958148, setMode = 0x0F, getMode = 0x8000000F;
+                assert.equal(call('sceUsbCam', ioctl, getMode, mode), 0x80243908);
+                memory.getPointerStream(name, 32)!.writeStringz('USBCamDriver');
+                assert.equal(call('sceUsb', 0xAE5DE6AF, name, 0, 0), 0);
+                assert.equal(call('sceUsbCam', ioctl, getMode, mode), 0x80243902);
+                let request: CameraRequest | undefined;
+                emulator.camera.onRequest = next => { request = next; };
+                assert.equal(call('sceUsb', 0x586DB82C, 0x282), 0);
+                emulator.camera.receive({token: request!.token, connected: true});
+
+                const normal = memory.getPointerU32Array(params, 48);
+                normal.set([48, 0, 6, 1, 125, 128, 64, 0, 0, 16384, 0, 8]);
+                assert.equal(call('sceUsbCam', 0x17F7B2FB, params, 0, 0), 0);
+                assert.equal(call('sceUsbCam', 0x574A8C3F), 0);
+                const get = () => {
+                    assert.equal(call('sceUsbCam_driver', ioctl, getMode, mode), 0);
+                    return memory.lwu(mode);
+                };
+                assert.equal(get(), 1);
+                assert.equal(request!.format!.image!.whiteBalance, 1);
+                memory.sw(mode, 3);
+                assert.equal(call('sceUsbCam_driver', ioctl, setMode, mode), 0);
+                assert.equal(get(), 3);
+                assert.equal(request!.format!.image!.whiteBalance, 3);
+                const changed = request!.token;
+                assert.equal(call('sceUsbCam', ioctl, setMode, mode), 0);
+                memory.sw(mode, 4);
+                assert.equal(call('sceUsbCam', ioctl, setMode, mode), 0x80243905);
+                normal[3] = 4;
+                assert.equal(call('sceUsbCam', 0x17F7B2FB, params, 0, 0), 0x80243905);
+                assert.equal(get(), 3);
+                assert.equal(request!.token, changed);
+
+                const extended = memory.getPointerU32Array(params, 100);
+                extended.fill(0);
+                extended.set([100, 0, 2, 6]);
+                extended[6] = 2;
+                extended[11] = 1;
+                extended[22] = 16384;
+                assert.equal(call('sceUsbCam', 0xCFE9E999, params, 0, 0), 0);
+                assert.equal(get(), 2);
+                assert.equal(request!.format!.image!.whiteBalance, 2);
+                assert.equal(request!.format!.mainsFrequency, 50);
+                memory.sw(mode, 0);
+                assert.equal(call('sceUsbCam', ioctl, setMode, mode), 0);
+                assert.equal(get(), 0);
+                assert.equal(request!.format!.image!.whiteBalance, 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     for (const interpreted of [false, true]) {
         const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
         it(`controls USB charging and reports a supply timeout through the Power driver on the ${backend}`, async () => {

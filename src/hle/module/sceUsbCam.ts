@@ -1,4 +1,4 @@
-import type {CameraFormat, CameraImageControls} from '../../core/camera';
+import {CameraWhiteBalance, type CameraFormat, type CameraImageControls} from '../../core/camera';
 import type {CpuState} from '../../core/cpu/cpu_core';
 import {Memory} from '../../core/memory';
 import type {EmulatorContext} from '../../emu/context';
@@ -245,7 +245,9 @@ const unknownControl = 0x8024390D;
 const noFrame = 0x8024390E;
 const noCallback = 0x8024390F;
 const callbackAlreadyRegistered = 0x80243910;
-const defaultImageControls: CameraImageControls = {brightness: 128, contrast: 64, saturation: 125, sharpness: 0, effectMode: 0};
+const defaultImageControls: CameraImageControls = {
+    brightness: 128, contrast: 64, saturation: 125, sharpness: 0, effectMode: 0, whiteBalance: CameraWhiteBalance.Auto,
+};
 const directImageControls: Readonly<Partial<Record<number, keyof CameraImageControls>>> = {
     1: 'brightness', 2: 'contrast', 3: 'saturation', 4: 'sharpness', 7: 'effectMode', 0x14: 'evLevel',
 };
@@ -324,7 +326,7 @@ export class sceUsbCam {
         if (!this.valid(param, 48)) return invalidAddress;
         const memory = this.context.memory;
         return this.configureVideo(memory.lwu(param + 4), memory.lwu(param + 8), memory.lwu(param + 36),
-            this.readVideoImage(param + 16, param + 32, param + 44));
+            this.readVideoImage(param + 16, param + 32, param + 44, memory.lwu(param + 12)));
     }
 
     @nativeFunction(0xCFE9E999, 271)
@@ -332,10 +334,10 @@ export class sceUsbCam {
         if (!this.valid(param, 100)) return invalidAddress;
         const memory = this.context.memory;
         return this.configureVideo(extendedResolutions[memory.lwu(param + 8)], memory.lwu(param + 12), memory.lwu(param + 88),
-            this.readVideoImage(param + 28, param + 64, param + 96), memory.lwu(param + 44));
+            this.readVideoImage(param + 28, param + 64, param + 96, memory.lwu(param + 24)), memory.lwu(param + 44));
     }
 
-    private readVideoImage(levels: number, effect: number, exposure: number): CameraImageControls {
+    private readVideoImage(levels: number, effect: number, exposure: number, whiteBalance: CameraWhiteBalance): CameraImageControls {
         const {memory} = this.context;
         return {
             saturation: memory.lwu(levels) & 0xff,
@@ -344,6 +346,7 @@ export class sceUsbCam {
             sharpness: memory.lwu(levels + 12) & 0xff,
             effectMode: Math.min(memory.lwu(effect), 6),
             evLevel: Math.min(memory.lwu(exposure), 16),
+            whiteBalance,
         };
     }
 
@@ -351,7 +354,8 @@ export class sceUsbCam {
                            antiFlicker = this.antiFlicker ?? 0) {
         const resolution = resolutions[resolutionId];
         const fps = frameRates[rateId];
-        if (!resolution || !fps || antiFlicker >= mainsFrequencies.length) return outOfRange;
+        if (!resolution || !fps || antiFlicker >= mainsFrequencies.length ||
+            (image.whiteBalance ?? CameraWhiteBalance.Auto) > CameraWhiteBalance.Incandescent) return outOfRange;
         const [width, height] = resolution;
         this.imageControls = image;
         this.antiFlicker = antiFlicker;
@@ -486,7 +490,7 @@ export class sceUsbCam {
 
     @nativeFunction(0x6784E6A8, 271)
     @I32 sceUsbCamSetAntiFlicker(@U32 value: number) {
-        const status = this.antiFlickerStatus();
+        const status = this.cameraControlStatus();
         if (status) return status;
         if (value >= mainsFrequencies.length) return outOfRange;
         if (value !== (this.antiFlicker ?? 0)) {
@@ -499,13 +503,13 @@ export class sceUsbCam {
     @nativeFunction(0xAA7D94BA, 271)
     @I32 sceUsbCamGetAntiFlicker(@U32 output: number) {
         if (!this.valid(output, 4)) return invalidAddress;
-        const status = this.antiFlickerStatus();
+        const status = this.cameraControlStatus();
         if (status) return status;
         this.context.memory.sw(output, this.antiFlicker ?? 0);
         return 0;
     }
 
-    private antiFlickerStatus() {
+    private cameraControlStatus() {
         if (!this.context.usb?.isDriverStarted(cameraDriver)) return notInitialized;
         return this.active && this.context.camera?.connected ? 0 : notAttached;
     }
@@ -516,6 +520,14 @@ export class sceUsbCam {
         const get = (command >>> 31) !== 0;
         const id = command & 0x7fffffff;
         if (id === 0x0c) return this.videoResolutionControl(get, address);
+        if (id === 0x0f) {
+            if (!this.valid(address, 4)) return invalidAddress;
+            const status = this.cameraControlStatus();
+            if (status) return status;
+            if (get) return this.getImageControl('whiteBalance', address);
+            const value = this.context.memory.lwu(address);
+            return value > CameraWhiteBalance.Incandescent ? outOfRange : this.setImageControl('whiteBalance', value);
+        }
         const control = directImageControls[id];
         const formatControl = (id === 9 && !get) || id === 0x0d;
         if (!control && id !== 5 && id !== 6 && id !== 0x10 && !formatControl) return unknownControl;

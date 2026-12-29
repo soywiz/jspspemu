@@ -28,6 +28,7 @@ export async function checkCamera() {
     const streams: MediaStream[] = [];
     const exposureChanges: MediaTrackConstraints[] = [];
     let rejectExposure = false;
+    let rejectWhiteBalance = false;
     let pauseExposure = false;
     let resumeExposure: (() => void) | undefined;
     const camera = new Html5Camera(input => frames.push(input), () => {}, () => failed++);
@@ -44,13 +45,16 @@ export async function checkCamera() {
             track.getCapabilities = () => ({
                 frameRate: {min: 1, max: 30}, exposureMode: ['continuous', 'manual'],
                 exposureTime: {min: 1, max: 1000, step: 1},
+                whiteBalanceMode: ['continuous', 'manual'], colorTemperature: {min: 3000, max: 6500, step: 100},
             });
-            track.getSettings = () => ({frameRate: 30, exposureMode: 'continuous', exposureTime: 104});
+            track.getSettings = () => ({frameRate: 30, exposureMode: 'continuous', exposureTime: 104, whiteBalanceMode: 'continuous'});
             track.getConstraints = () => ({width: {ideal: 640}});
             track.applyConstraints = async constraints => {
                 exposureChanges.push(constraints!);
                 if (pauseExposure) await new Promise<void>(resolve => { resumeExposure = resolve; });
                 if (rejectExposure) throw new DOMException('Unsupported', 'OverconstrainedError');
+                const temperature = (constraints as MediaTrackConstraints & {colorTemperature?: {exact: number}}).colorTemperature;
+                if (rejectWhiteBalance && temperature?.exact === 3000) throw new DOMException('Unsupported', 'OverconstrainedError');
             };
             streams.push(stream);
             return stream;
@@ -176,6 +180,38 @@ export async function checkCamera() {
         await waitForFrame(28);
         check(exposureChanges.length === 6 && calls === 3 && failed === 1 && streams[1].active,
             'Exposure rejection must keep the original camera stream usable');
+
+        rejectExposure = false;
+        const checkWhiteBalance = (mode: string, temperature?: number) => {
+            const current = exposureChanges[exposureChanges.length - 1] as MediaTrackConstraints & {
+                whiteBalanceMode?: {exact: string}; colorTemperature?: {exact: number};
+            };
+            check(current?.whiteBalanceMode?.exact === mode && current.colorTemperature?.exact === temperature,
+                `Expected white balance mode ${mode} at ${temperature}`);
+        };
+        const whiteBalance = {...defaults, whiteBalance: 1};
+        camera.configure({token: 29, format: {...format, mainsFrequency: 50, image: whiteBalance}});
+        await waitForFrame(29);
+        checkWhiteBalance('manual', 5500);
+        checkExposure('manual', 100);
+        camera.configure({token: 30, format: {...format, mainsFrequency: 60, image: whiteBalance}});
+        await waitForFrame(30);
+        checkWhiteBalance('manual', 5500);
+        checkExposure('manual', 83);
+
+        camera.configure({token: 31, format: {...format, mainsFrequency: 60, image: {...whiteBalance, whiteBalance: 2}}});
+        await waitForFrame(31);
+        checkWhiteBalance('manual', 4200);
+        checkExposure('manual', 83);
+        rejectWhiteBalance = true;
+        camera.configure({token: 32, format: {...format, mainsFrequency: 60, image: {...whiteBalance, whiteBalance: 3}}});
+        await waitForFrame(32);
+        checkWhiteBalance('manual', 3000);
+        check(calls === 3 && failed === 1 && streams[1].active, 'White balance rejection must preserve camera capture');
+        camera.configure({token: 33, format: {...format, mainsFrequency: 50, image: {...whiteBalance, whiteBalance: 0}}});
+        await waitForFrame(33);
+        checkWhiteBalance('continuous');
+        checkExposure('manual', 100);
 
         camera.configure();
         const count = frames.length;

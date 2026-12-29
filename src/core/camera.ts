@@ -1,3 +1,5 @@
+export const enum CameraWhiteBalance { Auto, Daylight, Fluorescent, Incandescent }
+
 export interface CameraImageControls {
     brightness: number;
     contrast: number;
@@ -5,6 +7,7 @@ export interface CameraImageControls {
     sharpness?: number;
     effectMode: number;
     evLevel?: number;
+    whiteBalance?: CameraWhiteBalance;
 }
 
 export interface CameraFormat {

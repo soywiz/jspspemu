@@ -1,4 +1,4 @@
-import type {CameraFormat, CameraImageControls, CameraInput, CameraRequest} from '../core/camera';
+import {CameraWhiteBalance, type CameraFormat, type CameraImageControls, type CameraInput, type CameraRequest} from '../core/camera';
 
 const exposureStops = [2, 1.7, 1.5, 1.3, 1, .7, .5, .3, 0, -.3, -.5, -.7, -1, -1.3, -1.5, -1.7, -2];
 const effectTints = [
@@ -63,39 +63,58 @@ function sharpenImage({data, width, height}: ImageData, strength: number) {
     }
 }
 
-interface CameraExposure {
+interface ImageCaptureConstraints extends MediaTrackConstraints {
+    exposureMode?: ConstrainDOMString;
+    exposureTime?: ConstrainDouble;
+    whiteBalanceMode?: ConstrainDOMString;
+    colorTemperature?: ConstrainDouble;
+}
+
+interface CameraRange { min: number; max: number; step: number; }
+
+interface TrackSetting {
+    restore: ImageCaptureConstraints;
+    applied?: ImageCaptureConstraints;
+    value?: number;
+}
+
+interface CameraExposure extends TrackSetting {
+    range: CameraRange;
+    initialTime?: number;
+}
+
+interface CameraBalance extends TrackSetting {
+    range?: CameraRange;
+    canSwitchToAuto: boolean;
+}
+
+interface CameraTrackControls {
     track: MediaStreamTrack;
     original: MediaTrackConstraints;
-    restore: MediaTrackConstraints;
-    range: {min: number; max: number; step: number};
-    initialTime?: number;
-    appliedTime?: number;
+    exposure?: CameraExposure;
+    balance?: CameraBalance;
     pending: Promise<void>;
 }
 
 function getCameraExposure(track: MediaStreamTrack): CameraExposure | undefined {
     const capabilities = track.getCapabilities?.() as (MediaTrackCapabilities & {
         exposureMode?: string[];
-        exposureTime?: CameraExposure['range'];
+        exposureTime?: CameraRange;
     }) | undefined;
     if (!capabilities?.exposureMode?.includes('manual') || !capabilities.exposureTime) return;
 
     const settings = track.getSettings() as MediaTrackSettings & {exposureMode?: string; exposureTime?: number};
     const mode = settings.exposureMode ?? capabilities.exposureMode.find(mode => mode === 'continuous');
     if (!mode || (mode === 'manual' && settings.exposureTime === undefined)) return;
-    const original = track.getConstraints();
     const restore = {
-        ...original,
         exposureMode: {exact: mode},
         exposureTime: mode === 'manual' ? {exact: settings.exposureTime} : undefined,
     };
-    return {track, original, restore, range: capabilities.exposureTime, initialTime: settings.exposureTime,
-        pending: Promise.resolve()};
+    return {restore, range: capabilities.exposureTime, initialTime: settings.exposureTime};
 }
 
-function antiFlickerExposure(exposure: CameraExposure, frequency: 50 | 60) {
+function antiFlickerExposure(exposure: CameraExposure, frequency: 50 | 60, frameRate?: number) {
     const {min, max, step} = exposure.range;
-    const frameRate = exposure.track.getSettings().frameRate;
     const limit = frameRate ? Math.min(max, 10000 / frameRate) : max;
     // Image Capture uses 100-microsecond units. Mains-powered lights pulse twice per cycle.
     const period = 10000 / (2 * frequency);
@@ -108,34 +127,69 @@ function antiFlickerExposure(exposure: CameraExposure, frequency: 50 | 60) {
     if (time <= limit && Math.abs(time - target) <= period * .02) return time;
 }
 
-async function applyAntiFlicker(exposure: CameraExposure, frequency: CameraFormat['mainsFrequency']) {
-    const time = frequency && antiFlickerExposure(exposure, frequency);
-    if (time === exposure.appliedTime) return;
-    if (time !== undefined) {
-        try {
-            const manual = {...exposure.original, exposureMode: {exact: 'manual'}, exposureTime: {exact: time}};
-            await exposure.track.applyConstraints(manual);
-            exposure.appliedTime = time;
-            return;
-        } catch {
-            // Some devices expose exposure controls but reject the selected time.
-        }
+function getCameraBalance(track: MediaStreamTrack): CameraBalance | undefined {
+    const capabilities = track.getCapabilities?.() as (MediaTrackCapabilities & {
+        whiteBalanceMode?: string[];
+        colorTemperature?: CameraRange;
+    }) | undefined;
+    const modes = capabilities?.whiteBalanceMode;
+    if (!modes?.length) return;
+    const settings = track.getSettings() as MediaTrackSettings & {whiteBalanceMode?: string; colorTemperature?: number};
+    const mode = settings.whiteBalanceMode ?? modes.find(mode => mode === 'continuous');
+    if (!mode || (mode === 'manual' && settings.colorTemperature === undefined)) return;
+    return {
+        range: modes.includes('manual') ? capabilities?.colorTemperature : undefined,
+        canSwitchToAuto: mode !== 'continuous' && modes.includes('continuous'),
+        restore: {whiteBalanceMode: {exact: mode}, colorTemperature: mode === 'manual' ? {exact: settings.colorTemperature} : undefined},
+    };
+}
+
+async function applyTrackSetting(controls: CameraTrackControls, setting: TrackSetting, value?: number, requested?: ImageCaptureConstraints) {
+    if (value === setting.value) return true;
+    const next = requested ?? setting.restore;
+    try {
+        // Applying constraints replaces the previous set for the whole track.
+        await controls.track.applyConstraints({...controls.original, ...controls.exposure?.applied, ...controls.balance?.applied, ...next});
+        setting.value = value;
+        setting.applied = next;
+        return true;
+    } catch {
+        // Keep the previous settings and continue capture when a camera rejects a constraint.
+        return false;
     }
-    if (exposure.appliedTime !== undefined) {
-        try {
-            await exposure.track.applyConstraints(exposure.restore);
-            exposure.appliedTime = undefined;
-        } catch {
-            // Keep the stream available if the device no longer accepts exposure changes.
-        }
+}
+
+async function applyAntiFlicker(controls: CameraTrackControls, frequency: CameraFormat['mainsFrequency']) {
+    const exposure = controls.exposure;
+    if (!exposure) return;
+    const time = frequency && antiFlickerExposure(exposure, frequency, controls.track.getSettings().frameRate);
+    const applied = await applyTrackSetting(controls, exposure, time, time === undefined ? undefined :
+        {exposureMode: {exact: 'manual'}, exposureTime: {exact: time}});
+    if (!applied && time !== undefined) await applyTrackSetting(controls, exposure);
+}
+
+const whiteBalanceTemperatures = [undefined, 5500, 4200, 3000];
+
+function applyWhiteBalance(controls: CameraTrackControls, mode?: CameraWhiteBalance) {
+    const balance = controls.balance;
+    if (!balance) return;
+    if (mode === CameraWhiteBalance.Auto && balance.canSwitchToAuto) {
+        return applyTrackSetting(controls, balance, mode, {whiteBalanceMode: {exact: 'continuous'}, colorTemperature: undefined});
     }
+    const temperature = whiteBalanceTemperatures[mode ?? CameraWhiteBalance.Auto];
+    const range = balance.range;
+    if (temperature === undefined || !range) return applyTrackSetting(controls, balance);
+    const {min, max, step} = range;
+    const bounded = Math.min(max, Math.max(min, temperature));
+    const available = step > 0 ? min + Math.min(Math.round((bounded - min) / step), Math.floor((max - min) / step)) * step : bounded;
+    return applyTrackSetting(controls, balance, mode, {whiteBalanceMode: {exact: 'manual'}, colorTemperature: {exact: available}});
 }
 
 // The game can expose the camera button. Only an explicit user gesture starts capture.
 export class Html5Camera {
     private request?: CameraRequest;
     private stream?: MediaStream;
-    private exposure?: CameraExposure;
+    private controls?: CameraTrackControls;
     private video = document.createElement('video');
     private canvas = document.createElement('canvas');
     private opening = false;
@@ -202,7 +256,7 @@ export class Html5Camera {
             track.stop();
         }
         this.stream = undefined;
-        this.exposure = undefined;
+        this.controls = undefined;
         this.video.srcObject = null;
         this.canvas.width = 0;
         if (this.request) this.send({token: this.request.token, connected: false});
@@ -220,19 +274,22 @@ export class Html5Camera {
             this.canvas.height = format.height;
             this.quality = format.quality ?? .84;
         }
-        const frequency = format?.mainsFrequency;
-        if (frequency && !this.exposure) {
+        const frequency = format?.mainsFrequency, balance = format?.image?.whiteBalance;
+        if ((frequency || balance !== undefined) && !this.controls) {
             const track = stream.getVideoTracks()[0];
-            if (track) this.exposure = getCameraExposure(track);
+            if (track) this.controls = {track, original: track.getConstraints(), exposure: getCameraExposure(track),
+                balance: getCameraBalance(track), pending: Promise.resolve()};
         }
-        const exposure = this.exposure;
-        if (!exposure) {
+        const controls = this.controls;
+        if (!controls) {
             void this.capture(request, attempt);
             return;
         }
-        exposure.pending = exposure.pending.then(async () => {
+        controls.pending = controls.pending.then(async () => {
             if (request !== this.request || attempt !== this.attempt) return;
-            await applyAntiFlicker(exposure, frequency);
+            await applyAntiFlicker(controls, frequency);
+            if (request !== this.request || attempt !== this.attempt) return;
+            await applyWhiteBalance(controls, balance);
             void this.capture(request, attempt);
         });
     }
