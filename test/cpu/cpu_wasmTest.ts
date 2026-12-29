@@ -2066,6 +2066,64 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    for (const simd of supportsWasmSimd() ? [false, true] : [false]) {
+        it(`compiles VFPU butterflies with overlapping lanes using ${simd ? 'SIMD' : 'scalar Wasm'}`, async () => {
+            const words = [
+                0xd0420080, // vbfy1.p C000, C000
+                0xd04280a0, // vbfy1.q R000, C000
+                0xd0438080, // vbfy2.q C000, C000
+                0xd0428000, // nonspecified vbfy1.t
+                0xd0430000, // nonspecified vbfy2.s
+            ];
+            const {state, memory} = setup([]);
+            state.config.backend = 'wasm';
+            state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler({...settings, simd}).compile(regions);
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const addresses = words.map((word, i) => {
+                const pc = entry + i * 16;
+                memory.sw(pc, 0x03e00008);
+                memory.sw(pc + 4, word);
+                state.icache.prepareWasmRegion(pc, blocks);
+                return pc;
+            });
+            await blocks.flush();
+            const butterfly = state.vfpuButterfly.bind(state);
+            let hostCalls = 0;
+            state.vfpuButterfly = (...args) => { hostCalls++; butterfly(...args); };
+            const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, state.hasVfpuPrefix].join();
+            const inputs = [
+                [0x40000000, 0x40400000, 0x40800000, 0x41000000],
+                [0x80000000, 0, 0x80000001, 0x007fffff],
+                [0x00800000, 0x00800001, 0x80800000, 0x80800001],
+                [0x7f800123, 0xff800000, 0x7f800000, 0xffc00000],
+            ];
+            for (const [index, pc] of addresses.entries()) {
+                for (const input of inputs) for (const prefixed of [false, true]) {
+                    const reset = () => {
+                        state.setPC(pc);
+                        state.eatPrefixes();
+                        state.vfpr_i.fill(0x3f800000);
+                        input.forEach((bits, lane) => state.vfpr_i[lane * 32] = bits);
+                        if (prefixed) {
+                            state.setVpfxs(0x0000041b);
+                            state.setVpfxt(0x000100e4);
+                            state.setVpfxd(0x00000201);
+                        }
+                    };
+                    reset();
+                    interpretCpuInstruction(state);
+                    interpretCpuInstruction(state);
+                    const expected = snapshot();
+                    reset();
+                    hostCalls = 0;
+                    assert.ok(blocks.execute(state, 2));
+                    assert.equal(snapshot(), expected);
+                    assert.equal(hostCalls, Number(prefixed || index >= 3));
+                }
+            }
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)

@@ -68,7 +68,7 @@ const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
 
 const enum Simd {
-    Load = 0x00, Store = 0x0b, Const = 0x0c, Splat32 = 0x11,
+    Load = 0x00, Store = 0x0b, Const = 0x0c, Shuffle = 0x0d, Splat32 = 0x11,
     Eq32 = 0x37, Ne32 = 0x38, NeFloat = 0x42, LtFloat = 0x43, GeFloat = 0x46,
     And = 0x4e, Or = 0x50, Xor = 0x51, Select = 0x52, AnyTrue = 0x53,
     Load32Lane = 0x56, Store32Lane = 0x5a, Load32Zero = 0x5c,
@@ -89,6 +89,11 @@ const vectorSignBit = simdConstant(0x80000000);
 const vectorExponent = simdConstant(0x7f800000);
 const vectorNaN = simdConstant(0x7f800001);
 const vectorMinNormal = simdConstant(0x00800000);
+const butterflyLanes = [1, 2].map(distance => ({
+    signs: simd(Simd.Const, ...Array.from({length: 16}, (_, byte) =>
+        (byte & 3) === 3 && ((byte >>> 2) & distance) ? 128 : 0)),
+    shuffle: simd(Simd.Shuffle, ...Array.from({length: 16}, (_, byte) => byte ^ (distance << 2))),
+}));
 
 // Swap adjacent groups as in BitUtils.bitrev32. Local 3 holds the branch
 // decision or return address when BITREV runs in a delay slot.
@@ -188,6 +193,8 @@ const vectors = {
     vslt: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.LessThan),
     vsge: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.GreaterOrEqual),
     vscmp: (s, i) => s.vfpuSetCompare(i.VD, i.VS, i.VT, i.ONE_TWO, VfpuCompareOperation.ThreeWay),
+    vbfy1: (s, i) => s.vfpuButterfly(i.VD, i.VS, i.ONE_TWO, false),
+    vbfy2: (s, i) => s.vfpuButterfly(i.VD, i.VS, i.ONE_TWO, true),
     vpfxs: (s, i) => s.setVpfxs(i.IDATA),
     vpfxt: (s, i) => s.setVpfxt(i.IDATA),
     vpfxd: (s, i) => s.setVpfxd(i.IDATA),
@@ -975,18 +982,45 @@ class BlockEmitter {
         return this.vectorArithmeticScalar(di, source, target, destination);
     }
 
+    private flushVectorDenormals(local: number) {
+        return [
+            ...get(local), ...get(local), ...vectorExponent, ...simd(Simd.And), ...vectorZero, ...simd(Simd.Ne32),
+            ...vectorSignBit, ...simd(Simd.Or), ...simd(Simd.And),
+        ];
+    }
+
+    private vectorButterfly(di: DecodedInstruction, wide: boolean) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const source = getVectorRegs(VS, size), destination = getVectorRegs(VD, size);
+        const distance = wide ? 2 : 1;
+        if (this.simdEnabled && size === VectorSize.Quad) {
+            const {signs, shuffle} = butterflyLanes[Number(wide)];
+            return [
+                ...this.readVector(source), ...put(vectorSource),
+                ...get(vectorSource), ...get(vectorSource), ...shuffle, ...put(vectorTarget),
+                ...this.flushVectorDenormals(vectorSource), ...signs, ...simd(Simd.Xor),
+                ...this.flushVectorDenormals(vectorTarget), ...simd(Simd.AddFloat), ...put(vectorResult),
+                ...vectorNaN, ...this.flushVectorDenormals(vectorResult),
+                ...get(vectorResult), ...get(vectorResult), ...simd(Simd.NeFloat), ...simd(Simd.Select),
+                ...put(vectorResult), ...this.writeVector(destination),
+            ];
+        }
+        const result = this.arithmeticBits();
+        const code = source.flatMap((reg, lane) => [
+            Op.Const, 0, ...this.vectorOperand(reg, true), ...(lane & distance ? [Op.F64Neg] : []),
+            ...this.vectorOperand(source[lane ^ distance], true), Op.F64Add, ...result,
+        ]);
+        return this.storeVector(code, destination);
+    }
+
     private vectorArithmeticSimd(di: DecodedInstruction) {
         const {VD, VS, VT, ONE_TWO: size} = di.instruction;
         const name = di.type.name;
         const op = name === 'vadd' ? Simd.AddFloat : name === 'vsub' ? Simd.SubFloat : Simd.MulFloat;
         const t = name === 'vscl' ? [...this.read(vfpuBase + VT), ...simd(Simd.Splat32)] : this.readVector(getVectorRegs(VT, size));
-        const flush = (local: number) => [
-            ...get(local), ...get(local), ...vectorExponent, ...simd(Simd.And), ...vectorZero, ...simd(Simd.Ne32),
-            ...vectorSignBit, ...simd(Simd.Or), ...simd(Simd.And),
-        ];
         const code = [
             ...this.readVector(getVectorRegs(VS, size)), ...put(vectorSource), ...t, ...put(vectorTarget),
-            ...flush(vectorSource), ...flush(vectorTarget), ...simd(op), ...put(vectorResult),
+            ...this.flushVectorDenormals(vectorSource), ...this.flushVectorDenormals(vectorTarget), ...simd(op), ...put(vectorResult),
         ];
         if (op === Simd.MulFloat) {
             // A product can round from below the normal range up to its
@@ -999,7 +1033,7 @@ class BlockEmitter {
             code.push(...get(vectorSource), ...get(vectorTarget), ...simd(Simd.Xor), ...vectorSignBit,
                 ...simd(Simd.And), ...simd(Simd.Or));
         }
-        code.push(...flush(vectorResult), ...get(vectorResult), ...get(vectorResult), ...simd(Simd.NeFloat),
+        code.push(...this.flushVectorDenormals(vectorResult), ...get(vectorResult), ...get(vectorResult), ...simd(Simd.NeFloat),
             ...simd(Simd.Select), ...put(vectorResult), ...this.writeVector(getVectorRegs(VD, size)));
         if (op === Simd.MulFloat) code.push(Op.End);
         return code;
@@ -1513,6 +1547,10 @@ class BlockEmitter {
                 const operation = op === 'vsin' ? VfpuTrigOperation.Sine :
                     op === 'vcos' ? VfpuTrigOperation.Cosine : VfpuTrigOperation.NegativeSine;
                 fast = this.vectorUnaryMath(di, operation, trigImport);
+            } else if (op === 'vbfy1' || op === 'vbfy2') {
+                const wide = op === 'vbfy2', size = di.instruction.ONE_TWO;
+                if (size !== VectorSize.Quad && (wide || size !== VectorSize.Pair)) return fallback;
+                fast = this.vectorButterfly(di, wide);
             } else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
@@ -1783,7 +1821,7 @@ class BlockEmitter {
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':
-                case 'vslt': case 'vsge': case 'vscmp':
+                case 'vslt': case 'vsge': case 'vscmp': case 'vbfy1': case 'vbfy2':
                 case 'vi2f': case 'vf2in': case 'vf2iz': case 'vf2iu': case 'vf2id': case 'vs2i':
                 case 'vc2i': case 'vuc2i': case 'vi2c': case 'vi2uc':
                 case 'vdot': case 'vhdp': case 'vfad': case 'vavg': case 'vcmp':
