@@ -235,7 +235,7 @@ class WorkerRuntime {
 
     async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>, stream: AsyncStream, url: string) {
         try {
-            await this.emulator.loadAndExecuteAsync(stream, url);
+            await this.emulator.loadAndExecuteAsync(stream, url, undefined, undefined, request.gameSharingRoom);
             if (this.failure) throw this.failure;
             this.result(request.id, undefined, this.emulator.context.gameTitle);
         } catch (error) {

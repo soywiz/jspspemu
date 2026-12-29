@@ -20,6 +20,11 @@ export interface AdhocNetwork {
 	mode?: number;
 }
 
+export interface GameSharingRoom {
+	product: string;
+	network: AdhocNetwork;
+}
+
 export interface AdhocPeer {
 	mac: Uint8Array;
 	nickname: string;
@@ -49,6 +54,7 @@ const packetDropChecks = new WeakMap<NetManager, () => boolean>();
 export class NetManager {
 	static adhocFactory?: AdhocFactory;
 	static gameSharingFactory?: AdhocFactory;
+	gameSharingRoom?: GameSharingRoom;
 	private creating = false;
 
 	private transport() {
@@ -56,7 +62,7 @@ export class NetManager {
 		let transport = transports.get(this);
 		if (!transport) {
 			transport = NetManager.adhocFactory({
-				product: this.adhocProduct, mac: this.mac, nickname: this.adhocNickname,
+				product: this.discoveryProduct, mac: this.mac, nickname: this.adhocNickname,
 				network: value => this.adhocNetwork = value,
 				peers: value => this.setPeers(value),
 				packet: value => this.receiveAdhocPacket(value),
@@ -168,16 +174,29 @@ export class NetManager {
 		this.adhocChannel = channel || 1;
 	}
 
+	private get discoveryProduct() { return this.gameSharingRoom?.product ?? this.adhocProduct; }
+
+	getGameSharingRoom(): GameSharingRoom | undefined {
+		const network = this.adhocNetwork;
+		if (this.adhocGroup && this.discoveryProduct && network && !network.mode) {
+			return {product: this.discoveryProduct, network: {...network, bssid: network.bssid.slice()}};
+		}
+	}
+
 	scanAdhocNetworks(receive: (networks: AdhocNetwork[]) => void) {
+		const room = this.gameSharingRoom?.network;
+		const found = (networks: AdhocNetwork[]) => receive(room ? networks.filter(network =>
+			!network.mode && network.group === room.group && network.channel === room.channel &&
+			network.bssid.every((byte, index) => byte === room.bssid[index])) : networks);
 		const transport = this.transport();
 		if (transport) {
-			const cancel = transport.scan(receive);
+			const cancel = transport.scan(found);
 			return () => {
 				cancel();
 				if (!this.cancelDiscoveryWatch && this.adhocGroup === undefined && transports.get(this) === transport) this.closeTransport();
 			};
 		}
-		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.adhocProduct}));
+		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.discoveryProduct}));
 		if (!socket) return;
 		this.scanSockets.add(socket);
 		socket.onclose = () => this.scanSockets.delete(socket);
@@ -185,7 +204,7 @@ export class NetManager {
 			const message = JSON.parse(data);
 			if (message.from !== 'ff:ff:ff:ff:ff:ff' || message.type !== 'scan' || !Array.isArray(message.payload)) return;
 			const networks: unknown[] = message.payload;
-			receive(networks.map(readAdhocNetwork).filter(network => network !== undefined));
+			found(networks.map(readAdhocNetwork).filter(network => network !== undefined));
 		};
 		return () => {
 			this.scanSockets.delete(socket);
@@ -207,7 +226,7 @@ export class NetManager {
 			};
 			return this.cancelDiscoveryWatch = cancel;
 		}
-		const socket = this.openRelay(new URLSearchParams({discover: group, product: this.adhocProduct}));
+		const socket = this.openRelay(new URLSearchParams({discover: group, product: this.discoveryProduct}));
 		if (!socket) return;
 		socket.onmessage = ({data}) => {
 			const message = JSON.parse(data);
@@ -233,6 +252,11 @@ export class NetManager {
 	}
 
 	joinAdhocGroup(group: string, network: AdhocNetwork | undefined, joinByName: boolean) {
+		const room = this.gameSharingRoom?.network;
+		if (joinByName && !network && group === room?.group) {
+			network = room;
+			joinByName = false;
+		}
 		this.creating = !network;
 		this.adhocGroup = group;
 		this.adhocNetwork = network ?? {group, channel: this.adhocChannel, bssid: randomLocalMac()};
@@ -246,7 +270,7 @@ export class NetManager {
 		const transport = this.transport();
 		if (transport && this.adhocNetwork) return transport.join(this.adhocNetwork, this.creating, this.joinByName);
 		const params = new URLSearchParams({
-			group: this.adhocGroup, mac: mac2string(this.mac), product: this.adhocProduct,
+			group: this.adhocGroup, mac: mac2string(this.mac), product: this.discoveryProduct,
 			nickname: this.adhocNickname, channel: String(this.adhocNetwork?.channel ?? this.adhocChannel),
 		});
 		if (this.adhocNetwork) params.set('bssid', mac2string(this.adhocNetwork.bssid));

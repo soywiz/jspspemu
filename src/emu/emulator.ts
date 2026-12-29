@@ -51,7 +51,7 @@ import {DataCacheOperation} from "../core/cpu_data_cache";
 import {MediaEngine} from "../core/media_engine";
 import {PspThreadAttributes, Thread, ThreadManager} from "../hle/manager/thread";
 import {registerStateCallback} from "../global/state_callback";
-import {NetManager} from "../hle/manager/net";
+import {NetManager, type GameSharingRoom} from "../hle/manager/net";
 import {ModuleManager} from "../hle/manager/module";
 import {MountableVfs} from "../hle/vfs/vfs_mountable";
 import {CallbackManager} from "../hle/manager/callback";
@@ -747,6 +747,7 @@ export class Emulator {
         });
         this.moduleManager = new ModuleManager(this.context)
         this.netManager = new NetManager()
+        this.netManager.gameSharingRoom = previous?.netManager.gameSharingRoom;
 
         if (previous) {
             this.emulatorVfs.context = this.context;
@@ -1161,7 +1162,7 @@ export class Emulator {
     }
 
 	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader,
-	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP') {
+	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP', gameSharingRoom?: GameSharingRoom) {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();
 		url = String(url);
 
@@ -1174,6 +1175,7 @@ export class Emulator {
                 ? (await requiresExtendedRam(asyncStream) ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE)
                 : this.memory.mainRamSize;
             this.startRuntime(false, mainRamSize);
+            this.netManager.gameSharingRoom = gameSharingRoom;
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
@@ -1195,7 +1197,7 @@ export class Emulator {
         return await this.loadExecuteAndWaitAsync(stream, url, afterStartCallback);
     }
 
-    async executeFileAsync(file: File) {
-        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.');
+	async executeFileAsync(file: File, gameSharingRoom?: GameSharingRoom) {
+        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.', undefined, undefined, gameSharingRoom);
 	}
 }

@@ -844,7 +844,8 @@ export class sceUtility {
             }, () => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
         }
         void this.readSharePayload(dialog, thread).then(async data => {
-            const sent = !!data && await sendSharedGame(factory, code, dialog.name, data, dialog.recipients, transfer.signal);
+            const room = this.context.netManager?.getGameSharingRoom();
+            const sent = !!data && await sendSharedGame(factory, code, dialog.name, data, dialog.recipients, transfer.signal, room);
             finish(sent ? 0 : SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN);
         }).catch(() => finish(SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN));
         return 0;

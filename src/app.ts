@@ -1,5 +1,5 @@
 import './emu/global';
-import { NetManager } from './hle/manager/net';
+import { NetManager, type GameSharingRoom } from './hle/manager/net';
 import { InternetAdhoc } from './html5/adhoc';
 import './ui/player.css';
 import { saveStateSlots } from './emu/emulator';
@@ -124,6 +124,7 @@ let playing = false;
 type PlayerController = EmulatorController | WorkerEmulatorController;
 let controller: PlayerController | undefined;
 let currentLaunch: string | File | undefined;
+let currentGameSharingRoom: GameSharingRoom | undefined;
 let launchSequence = 0;
 let changingState = false;
 let frameRateTimer: number | undefined;
@@ -297,6 +298,7 @@ function returnToLauncher() {
     states.close();
     shareDialog.close();
     currentLaunch = undefined;
+    currentGameSharingRoom = undefined;
     playing = false;
     watchFrameRate();
     game.textContent = '';
@@ -566,7 +568,7 @@ function webUrl(value: string) {
     return url;
 }
 
-async function load(source: string | File, sharedReception?: AbortSignal) {
+async function load(source: string | File, sharedReception?: AbortSignal, gameSharingRoom?: GameSharingRoom) {
     if (loading || changingState) return;
     if (gameSharingReceiver?.signal !== sharedReception) gameSharingReceiver?.abort();
 
@@ -593,7 +595,7 @@ async function load(source: string | File, sharedReception?: AbortSignal) {
         const emulator = await initializeController();
         emulator.setLanguage(pspLanguage());
         emulator.showDeveloperTools(developerPanel.open);
-        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount());
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), gameSharingRoom);
         if (sequence !== launchSequence) return;
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
@@ -601,6 +603,7 @@ async function load(source: string | File, sharedReception?: AbortSignal) {
         playing = true;
         watchFrameRate(emulator);
         currentLaunch = source;
+        currentGameSharingRoom = gameSharingRoom;
         const permalink = new URL(location.href);
         permalink.hash = typeof source === 'string' ? source : '';
         history.replaceState(null, '', permalink.href);
@@ -613,6 +616,7 @@ async function load(source: string | File, sharedReception?: AbortSignal) {
         controller?.stop();
         playing = false;
         currentLaunch = undefined;
+        currentGameSharingRoom = undefined;
         console.error(error);
         const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Check the file or use a server that allows cross-origin requests.';
         screenTitle.textContent = t('No se pudo cargar el juego');
@@ -753,9 +757,9 @@ element<HTMLFormElement>('game-sharing-form').onsubmit = async event => {
         const received = await receiveSharedGame(factory, code, reception.signal, (name, signal) => {
             if (document.querySelector('dialog:modal')) return Promise.resolve(false);
             return confirmAction(t('Game Sharing: Recibir un juego'), t('¿Abrir el juego compartido «{name}»?').replace('{name}', () => name), signal);
-        }, async (name, data) => {
+        }, async (name, data, room) => {
             const filename = name.replace(/[^\w-]/g, '_') + '.' + sharedGameExtension(data);
-            return await load(new File([data], filename), reception.signal) === true;
+            return await load(new File([data], filename), reception.signal, room) === true;
         });
         if (!received && !reception.signal.aborted) notice(t('No se recibió ningún juego.'), true);
     } catch (error) {
@@ -934,7 +938,7 @@ backend.addEventListener('change', async () => {
     syncSettings();
     if (currentLaunch) {
         developerPanel.close();
-        void load(currentLaunch);
+        void load(currentLaunch, undefined, currentGameSharingRoom);
     }
 });
 

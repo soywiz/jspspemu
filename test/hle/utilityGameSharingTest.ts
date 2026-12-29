@@ -2,7 +2,7 @@ import * as nodeCrypto from 'node:crypto';
 import {Emulator} from '../../src/emu/emulator';
 import {normalizeGameSharingCode, receiveSharedGame, sendSharedGame} from '../../src/emu/game_sharing';
 import {mac2string} from '../../src/global/utils';
-import {NetManager, type AdhocEndpoint, type AdhocFactory, type AdhocNetwork} from '../../src/hle/manager/net';
+import {NetManager, type AdhocEndpoint, type AdhocFactory, type AdhocNetwork, type GameSharingRoom} from '../../src/hle/manager/net';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {MemoryVfs} from '../../src/hle/vfs/vfs_memory';
 import {assert, describe, it} from '../@microtest';
@@ -12,6 +12,11 @@ if (!globalThis.crypto) {
     const {webcrypto} = nodeCrypto as typeof nodeCrypto & {webcrypto: Crypto};
     Object.defineProperty(globalThis, 'crypto', {value: webcrypto, configurable: true});
 }
+
+const sharedRoom: GameSharingRoom = {
+    product: '02000000303030303030303031',
+    network: {group: 'GameShar', bssid: Uint8Array.of(2, 1, 2, 3, 4, 5), channel: 1},
+};
 
 function testAdhoc(): AdhocFactory {
     const hosts = new Map<string, AdhocNetwork>();
@@ -63,14 +68,17 @@ describe('PSP Game Sharing utility', () => {
         try {
             let deliveries = 0;
             const receiver = () => receiveSharedGame(factory, code, active.signal, async () => true,
-                async (_name, data) => {
+                async (_name, data, room) => {
                     assert.equal(data.byteLength, program.length);
                     assert.ok(new Uint8Array(data).every((byte, index) => byte === program[index]));
+                    assert.equal(room?.product, sharedRoom.product);
+                    assert.equal(room?.network.group, sharedRoom.network.group);
+                    assert.equal(room?.network.bssid.join(), sharedRoom.network.bssid.join());
                     deliveries++;
                     return true;
                 });
             const receivers = Array.from({length: 4}, receiver);
-            assert.equal(await sendSharedGame(factory, code, 'PSP', program.buffer, 4, active.signal), true);
+            assert.equal(await sendSharedGame(factory, code, 'PSP', program.buffer, 4, active.signal, sharedRoom), true);
             assert.equal((await Promise.all(receivers)).join(), 'true,true,true,true');
             assert.equal(deliveries, 4);
 
@@ -80,6 +88,50 @@ describe('PSP Game Sharing utility', () => {
         } finally {
             active.abort();
             clearTimeout(limit);
+        }
+    });
+
+    it('uses the sender’s product namespace and excludes other lobbies from the same Game Sharing group', () => {
+        const oldFactory = NetManager.adhocFactory;
+        const network = new NetManager();
+        network.gameSharingRoom = sharedRoom;
+        const product = Uint8Array.from([0, 0, 0, 0, ...new TextEncoder().encode('NPJH50492')]);
+        const differentHost = {...sharedRoom.network, bssid: Uint8Array.of(2, 9, 8, 7, 6, 5)};
+        let endpointProduct = '';
+        const connections: {room: AdhocNetwork; create: boolean; byName: boolean}[] = [];
+        NetManager.adhocFactory = endpoint => {
+            endpointProduct = endpoint.product;
+            return {
+                scan(receive) {
+                    receive([differentHost, sharedRoom.network, {...sharedRoom.network, mode: 1}]);
+                    return () => {};
+                },
+                watch() { return () => {}; },
+                join(room, create, byName) {
+                    connections.push({room, create, byName});
+                },
+                send() {},
+                close() {},
+            };
+        };
+        try {
+            network.configureAdhoc(product, 'Guest', 1);
+            const stopScan = network.scanAdhocNetworks(rooms => {
+                assert.equal(rooms.length, 1);
+                assert.equal(rooms[0], sharedRoom.network);
+            });
+            assert.equal(endpointProduct, sharedRoom.product);
+            network.joinAdhocGroup('GameShar', undefined, true);
+            assert.equal(connections[0]?.room, sharedRoom.network);
+            assert.equal(connections[0]?.create, false);
+            assert.equal(connections[0]?.byName, false);
+            stopScan?.();
+            network.leaveAdhocGroup();
+            network.joinAdhocGroup('GameShar', undefined, false);
+            assert.equal(connections[1]?.create, true);
+        } finally {
+            network.leaveAdhocGroup();
+            NetManager.adhocFactory = oldFactory;
         }
     });
 

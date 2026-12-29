@@ -1,4 +1,4 @@
-import {NetManager} from '../hle/manager/net';
+import {NetManager, type GameSharingRoom} from '../hle/manager/net';
 import {serveAdhoc} from './adhoc_port';
 import type {CameraInput, CameraRequest} from '../core/camera';
 import type {MicrophoneInput} from '../core/microphone';
@@ -249,7 +249,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.webgpuCanvas = webgpu;
     }
 
-    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror) {
+    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, gameSharingRoom?: GameSharingRoom) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
         const ge = new Worker(playerAssetUrl('gpu_worker.js'));
@@ -307,7 +307,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 gameSharing = port2;
                 transfer.push(port2);
             }
-            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing,
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, gameSharingRoom,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);

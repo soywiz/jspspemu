@@ -9,6 +9,7 @@ import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
 import { ArrayBufferUtils, Microtask } from '../global/utils';
 import { ButtonPreference, type PspLanguages } from '../hle/structs';
+import type {GameSharingRoom} from '../hle/manager/net';
 import { Html5Audio2 } from '../html5/Html5Audio';
 import { Html5Battery } from '../html5/Html5Battery';
 import { Html5Icons } from '../html5/Html5Icons';
@@ -149,7 +150,7 @@ export class EmulatorController {
         Microtask.execute();
     }
 
-    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror) {
+    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror, gameSharingRoom?: GameSharingRoom) {
         this.stop();
         this.emulator.saveMirror = saves;
         this.canvasFrames = 0;
@@ -159,7 +160,7 @@ export class EmulatorController {
         if (typeof source === 'string') {
             await this.emulator.downloadAndExecuteAsync(source);
         } else {
-            await this.emulator.executeFileAsync(source);
+            await this.emulator.executeFileAsync(source, gameSharingRoom);
         }
         this.emulator.controller.addContributor(this.touch);
         this.debugOverlay.setGameActive(true);
