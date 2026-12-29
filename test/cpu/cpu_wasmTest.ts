@@ -1869,13 +1869,15 @@ describe('shared worker CPU blocks', () => {
         assert.equal(load(base + 4), 0x12345678);
     });
 
-    it('counts dirty-exclusive cache instructions without making a host call in coherent mode', async () => {
-        const {state, clock} = setup([
+    it('elides data-cache allocation and fill only with coherent RAM', async () => {
+        const words = [
             0xbc980000, // cache 0x18, 0(a0)
+            0xbc9e0008, // cache 0x1e, 8(a0)
             0x2402002a, // addiu v0, zero, 42
             0x03e00008, // jr ra
             0xbc880010, // cache 0x08, 16(a0)
-        ]);
+        ];
+        const {state, clock} = setup(words);
         const blocks = state.icache.prepareWasmBlocks()!;
         state.icache.prepareWasmRegion(entry, blocks);
         await blocks.flush();
@@ -1883,11 +1885,23 @@ describe('shared worker CPU blocks', () => {
         state.cache = (address, operation, offset) => { calls.push([address + offset, operation]); };
         state.setGPR(4, entry + 256);
         const start = clock.microseconds;
-        assert.ok(blocks.execute(state, 4));
-        assert.equal(Math.round((clock.microseconds - start) * 222), 4);
+        assert.ok(blocks.execute(state, 5));
+        assert.equal(Math.round((clock.microseconds - start) * 222), 5);
         assert.equal(state.V0, 42);
         assert.equal(state.PC, state.RA);
         assert.equal(calls.join(), String([entry + 272, 8]));
+
+        const accurate = setup(words);
+        accurate.memory.setDataCacheEnabled(true);
+        accurate.state.config.backend = 'wasm';
+        accurate.state.config.vfpuPrecision = 'accurate';
+        const cached = accurate.state.icache.prepareWasmBlocks()!;
+        accurate.state.icache.prepareWasmRegion(entry, cached);
+        await cached.flush();
+        accurate.state.setGPR(4, entry + 256);
+        assert.equal(accurate.memory.probeDataCache(entry + 264), false);
+        assert.ok(cached.execute(accurate.state, 5));
+        assert.equal(accurate.memory.probeDataCache(entry + 264), true);
     });
 
     it('keeps scratchpad accesses in Wasm without intercepting the MMIO alias', async () => {

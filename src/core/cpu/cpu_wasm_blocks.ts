@@ -2175,8 +2175,8 @@ class BlockEmitter {
             case 'vmtvc':
                 return transfer(Transfer.WriteVectorControl, di.instruction.IMM7, this.read(vfpuBase + di.instruction.VS));
             case 'cache':
-                // Coherent RAM needs no dirty-exclusive data-cache allocation.
-                if (this.shared && rt === 0x18) return [];
+                // Coherent RAM has no data-cache line to allocate or fill.
+                if (this.shared && (rt === 0x18 || rt === 0x1e)) return [];
                 return transfer(Transfer.Cache, rt, [...this.read(rs), ...constant(imm16), Op.Add]);
             case 'll': case 'sc': return transfer(op === 'll' ? Transfer.LoadLinked : Transfer.StoreConditional,
                 rt, [...this.read(rs), ...constant(imm16), Op.Add]);
