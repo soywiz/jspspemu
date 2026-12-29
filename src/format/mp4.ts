@@ -200,9 +200,39 @@ function readAacTrack(media: Uint8Array, table: Map<string, Uint8Array>, descrip
     }
 }
 
+function countPspMovieMetadata(userData: Uint8Array) {
+    if (userData.byteLength < 16) return 0;
+    const uuid = view(userData);
+    // Sony USMT UUID. The track-level form contains end-of-track markers.
+    if (uuid.getUint32(0) !== 0x55534d54 || uuid.getUint32(4) !== 0x21d24fce ||
+        uuid.getUint32(8) !== 0xbb88695c || uuid.getUint32(12) !== 0xfac9c740) return 0;
+
+    let count = 0;
+    try {
+        for (const {type, bytes} of boxes(userData.subarray(16))) {
+            if (type !== 'MTDT' || bytes.byteLength < 2) continue;
+            const records = view(bytes);
+            const declared = records.getUint16(0);
+            let position = 2;
+            for (let index = 0; index < declared && position + 10 <= bytes.byteLength; index++) {
+                const length = records.getUint16(position);
+                if (length < 10 || length > bytes.byteLength - position) break;
+                count++;
+                position += length;
+            }
+        }
+    } catch (error) {
+        // A truncated optional metadata box should leave the tracks usable.
+        if (!(error instanceof RangeError)) throw error;
+    }
+    return count;
+}
+
 export function readMp4Tracks(movie: Uint8Array) {
     const video: Mp4AvcTrack[] = [], audio: Mp4AacTrack[] = [];
+    let metadataCount = 0;
     for (const track of boxes(movie)) {
+        if (track.type === 'uuid') metadataCount += countPspMovieMetadata(track.bytes);
         if (track.type !== 'trak') continue;
         const media = box(track.bytes, 'mdia');
         const handler = view(box(media, 'hdlr')).getUint32(8);
@@ -223,7 +253,7 @@ export function readMp4Tracks(movie: Uint8Array) {
             if (isVideo) throw error;
         }
     }
-    return {video, audio};
+    return {video, audio, metadataCount};
 }
 
 function* mp4AvcUnits(sample: Uint8Array, lengthSize: number) {

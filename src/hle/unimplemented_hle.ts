@@ -190,9 +190,6 @@ export const unimplementedHle = [
         [0x732B042A, "sceMp3EndEntry"],
         [0x8AB81558, "sceMp3StartEntry"],
     ]],
-    ["sceMp4", [
-        [0x113E9E7B, "sceMp4GetNumberOfMetaData"],
-    ]],
     ["sceMpeg", [
         [0x11CAB459, "sceMpeg_11CAB459"],
         [0x921FCCCF, "sceMpegGetAvcEsAu"],

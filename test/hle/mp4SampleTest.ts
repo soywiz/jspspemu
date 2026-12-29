@@ -217,7 +217,9 @@ describe('PSP MP4 sample imports', () => {
                     return mp4(0xB4B400D1, movie, track, timestamp);
                 };
                 assert.equal(mp4(0x68651CBC), 0);
+                assert.equal(mp4(0x113E9E7B, movie), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
                 assert.equal(mp4(0xB1221EE7, movie, callbackArgs, scratch, 512), 0);
+                assert.equal(mp4(0x113E9E7B, movie), 0); // This fixture only has track end markers.
                 assert.equal(mp4(0x7ADFD01C, movie, 0x11, 0, 0, track), 0);
                 assert.equal(mp4(0x131BDE57, movie, scratch, au), 0);
                 assert.equal(memory.getPointerU32Array(au, 24).join(), `4294967295,4294967295,4294967295,4294967295,${scratch},0`);
@@ -309,9 +311,48 @@ describe('PSP MP4 sample imports', () => {
                 assert.equal(mp4(0x10EE0D2C, secondCodec + 4), SceKernelErrors.ERROR_MP4_NO_MEMORY);
                 memory.sw(au + 20, 0);
                 assert.equal(mp4(0x7663CB5C, codec, au, pcm, 0, 44100), SceKernelErrors.ERROR_MP4_AAC_DECODE_ERROR);
+
+                // Movie-level USMT from remuxing sample.mp4 with FFmpeg's PSP muxer and a title.
+                const metadata = Buffer.from(
+                    '000000ac7575696455534d5421d24fcebb88695cfac9c740000000944d544454' +
+                    '0004000c0000000b55c40000021c00260000000415c70001004c006100760066' +
+                    '00360032002e00310032002e003100300032000000260000000115c700010050' +
+                    '0053005000200048004c0045002000700072006f006200650000003200000003' +
+                    '55c400010032003000300036002f00300034002f00300031002000310031003a' +
+                    '00310031003a003100310000', 'hex');
+                let moovOffset = 0;
+                let header = readMp4BoxHeader(audioMovie);
+                while (header.type !== 'moov') {
+                    moovOffset += header.size;
+                    header = readMp4BoxHeader(audioMovie.subarray(moovOffset));
+                }
+                // Move moov to the end and preserve the original media offsets.
+                const taggedMovie = new Uint8Array(audioMovie.length + header.size + metadata.length);
+                taggedMovie.set(audioMovie);
+                taggedMovie.set(audioMovie.subarray(moovOffset, moovOffset + header.size), audioMovie.length);
+                taggedMovie.set(metadata, audioMovie.length + header.size);
+                const taggedFields = new DataView(taggedMovie.buffer);
+                taggedFields.setUint32(moovOffset + 4, 0x66726565); // free
+                taggedFields.setUint32(audioMovie.length, header.size + metadata.length);
+                const taggedHandle = movie + 4;
+                const openTagged = () => {
+                    memory.writeUint8Array(file, taggedMovie);
+                    memory.getPointerU32Array(fileState, 12).set([file, taggedMovie.length, 0]);
+                    assert.equal(mp4(0xB1221EE7, taggedHandle, callbackArgs, scratch, 512), 0);
+                    assert.equal(mp4(0x5EB65F26, taggedHandle, 0x20), 1);
+                };
+                openTagged();
+                assert.equal(mp4(0x113E9E7B, taggedHandle), 4);
+                assert.equal(mp4(0x113E9E7B, movie), 0);
+                assert.equal(mp4(0x538C2057, taggedHandle), 0);
+                assert.equal(mp4(0x113E9E7B, taggedHandle), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
+                taggedFields.setUint16(taggedMovie.length - 50, 0xFFFF); // Truncated fourth record.
+                openTagged();
+                assert.equal(mp4(0x113E9E7B, taggedHandle), 3);
                 assert.equal(mp4(0x538C2057, movie), 0);
                 assert.equal(findSample(2090), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
                 assert.equal(mp4(0x9042B257), 0);
+                assert.equal(mp4(0x113E9E7B, taggedHandle), SceKernelErrors.ERROR_MP4_INVALID_VALUE);
                 assert.equal(mp4(0x7D332394), SceKernelErrors.ERROR_MP4_NOT_INIT);
             } finally {
                 emulator.stop();

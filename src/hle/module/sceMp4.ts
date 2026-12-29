@@ -48,6 +48,7 @@ interface Movie {
     scratchSize: number;
     video: Mp4AvcTrack[];
     audio?: Mp4AacTrack[];
+    metadataCount?: number;
     tracks: Map<number, Track>;
     reading?: boolean;
 }
@@ -111,9 +112,10 @@ export class sceMp4 {
                     this.readAt(thread, movie, file, position + header.headerSize, size, metadata => {
                         if (metadata?.byteLength !== size || this.movies.get(handle) !== movie) return finish(Errors.ERROR_MP4_INVALID_VALUE);
                         try {
-                            const {video, audio} = readMp4Tracks(metadata);
+                            const {video, audio, metadataCount} = readMp4Tracks(metadata);
                             movie.video = video;
                             movie.audio = audio;
+                            movie.metadataCount = metadataCount;
                             finish(0);
                         } catch {
                             finish(Errors.ERROR_MP4_INVALID_VALUE);
@@ -143,6 +145,11 @@ export class sceMp4 {
         const duration = tracks.reduce((maximum, track) => Math.max(maximum, this.duration(track)), 0);
         info?.writeUInt32(tracks.length).writeUInt32(0).writeUInt32(duration);
         return 0;
+    }
+
+    @nativeFunction(0x113E9E7B, 150)
+    @I32 sceMp4GetNumberOfMetaData(@U32 handle: number) {
+        return this.movies.get(handle)?.metadataCount ?? Errors.ERROR_MP4_INVALID_VALUE;
     }
 
     @nativeFunction(0x5EB65F26, 150)
