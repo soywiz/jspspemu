@@ -101,13 +101,13 @@ sceAudio_driver	0x927AC32B	Partial local behavior	The older driver import applie
 sceAudio_driver	0xE926D3FB	Partial local behavior	The legacy extended driver alias shares the user's six-word settings and analog PCM output. The physical PSP transfer function remains unverified.
 sceAudio_driver	0xF86DFDD6	Partial local behavior	The 6.60 driver import shares the older NID's PCM mixer shift. The analog codec offset and clipping across overlapping channels remain unverified.
 sceAudio_driver	0xFF298CE7	Verified local behavior	A nonzero argument enables the firmware's three-millisecond delay after panned blocking output on channels 5 and 6. Zero and audio reinitialization disable it. Guest clock checks cover both wait phases and explicit wait release.
-sceCcc	0x67BF0D19	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0x76E33E9C	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0x90521AC5	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0xA2D5D209	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0xBD11EEF3	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0xCC0A8BDA	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
-sceCcc	0xD2B18485	Reference placeholder	PPSSPP validators only test nonzero. Jpcsp leaves them unimplemented.
+sceCcc	0x67BF0D19	Partial local behavior	Checks one packed Shift-JIS character with the conversion decoder's lead and trail rules. Physical PSP packing and vendor extensions remain unverified.
+sceCcc	0x76E33E9C	Partial local behavior	Accepts BMP scalar values and rejects surrogate code points and values above 0xFFFF. The firmware's range and NUL handling remain unverified.
+sceCcc	0x90521AC5	Partial local behavior	Checks one packed UTF-8 character with the strict conversion decoder, including shortest form, continuations, surrogate exclusion and the Unicode maximum. Physical PSP packing and NUL handling remain unverified.
+sceCcc	0xA2D5D209	Partial local behavior	Checks one JIS X 0201 byte or the row and cell ranges of a JIS X 0208 code. The firmware's treatment of unassigned cells remains unverified.
+sceCcc	0xBD11EEF3	Partial local behavior	Checks the Unicode scalar range shared by the local UCS-4 validator. The physical PSP's treatment of noncharacters and NUL remains unverified.
+sceCcc	0xCC0A8BDA	Partial local behavior	Checks a single UTF-16 code unit or a packed high and low surrogate pair. Physical PSP packing and NUL handling remain unverified.
+sceCcc	0xD2B18485	Partial local behavior	Checks the Unicode scalar range and rejects surrogate code points and values above 0x10FFFF. The firmware's scalar and noncharacter rules remain unverified.
 sceChkreg	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.
 sceChkreg	0x59F8491D	Different firmware library	The real PS code operation resolves in sceChkreg_driver.
 sceChkreg_driver	0x54495B19	Reference placeholder	Both references return true for all arguments. The real region table is unmodeled.

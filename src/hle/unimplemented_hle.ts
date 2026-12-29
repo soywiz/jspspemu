@@ -84,15 +84,6 @@ export const unimplementedHle = [
         [0x80F1F7E0, "sceAudioInit"],
         [0x927AC32B, "sceAudioSetVolumeOffset"],
     ]],
-    ["sceCcc", [
-        [0x67BF0D19, "sceCccIsValidSJIS"],
-        [0x76E33E9C, "sceCccIsValidUCS2"],
-        [0x90521AC5, "sceCccIsValidUTF8"],
-        [0xA2D5D209, "sceCccIsValidJIS"],
-        [0xBD11EEF3, "sceCccIsValidUnicode"],
-        [0xCC0A8BDA, "sceCccIsValidUTF16"],
-        [0xD2B18485, "sceCccIsValidUCS4"],
-    ]],
     ["sceChkreg", [
         [0x54495B19, "sceChkregCheckRegion"],
         [0x59F8491D, "sceChkregGetPsCode"],

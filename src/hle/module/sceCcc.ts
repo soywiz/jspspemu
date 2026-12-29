@@ -13,6 +13,18 @@ interface DecodedCharacter {
     length: number;
 }
 
+function isUnicodeScalar(code: number) {
+    return code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+}
+
+function isSingleByteJis(code: number) {
+    return code < 0x80 || (code >= 0xa1 && code <= 0xdf);
+}
+
+function isJisRowOrCell(code: number) {
+    return code >= 0x21 && code <= 0x7e;
+}
+
 export class sceCcc {
     private readonly errorCharacter: Record<Encoding, number> = {utf8: 0, utf16: 0, sjis: 0};
     private jisToUcs = 0;
@@ -92,6 +104,44 @@ export class sceCcc {
     @nativeFunction(0x953E6C10, 150)
     @U32 sceCccDecodeSJIS(@U32 cursor: number) { return this.decodeNext(cursor, 'sjis'); }
 
+    @nativeFunction(0x90521AC5, 150)
+    @I32 sceCccIsValidUTF8(@U32 code: number) { return Number(this.isPackedCharacter(code, 'utf8')); }
+
+    @nativeFunction(0xCC0A8BDA, 150)
+    @I32 sceCccIsValidUTF16(@U32 code: number) {
+        if (code <= 0xffff) return Number(isUnicodeScalar(code));
+        const head = code >>> 16, tail = code & 0xffff;
+        return Number(head >= 0xd800 && head <= 0xdbff && tail >= 0xdc00 && tail <= 0xdfff);
+    }
+
+    @nativeFunction(0x67BF0D19, 150)
+    @I32 sceCccIsValidSJIS(@U32 code: number) {
+        return Number(code <= 0xffff && this.isPackedCharacter(code, 'sjis'));
+    }
+
+    @nativeFunction(0x76E33E9C, 150)
+    @I32 sceCccIsValidUCS2(@U32 code: number) { return Number(code <= 0xffff && isUnicodeScalar(code)); }
+
+    @nativeFunction(0xD2B18485, 150)
+    @I32 sceCccIsValidUCS4(@U32 code: number) { return Number(isUnicodeScalar(code)); }
+
+    @nativeFunction(0xBD11EEF3, 150)
+    @I32 sceCccIsValidUnicode(@U32 code: number) { return Number(isUnicodeScalar(code)); }
+
+    @nativeFunction(0xA2D5D209, 150)
+    @I32 sceCccIsValidJIS(@U32 code: number) {
+        if (code < 0x100) return Number(isSingleByteJis(code));
+        return Number(isJisRowOrCell(code >>> 8) && isJisRowOrCell(code & 0xff));
+    }
+
+    private isPackedCharacter(code: number, encoding: 'utf8' | 'sjis') {
+        // A packed character starts at the most significant occupied byte.
+        const bytes = Uint8Array.of(code >>> 24, code >>> 16, code >>> 8, code);
+        const start = Math.min(3, Math.clz32(code) >>> 3);
+        const {code: decoded, length} = this.decode(bytes, start, encoding);
+        return decoded !== undefined && length === bytes.length - start;
+    }
+
     @nativeFunction(0x70ECAA10, 150)
     @U32 sceCccUCStoJIS(@U32 code: number, @U32 replacement: number) {
         return this.mapCharacter(this.ucsToJis, code, replacement & 0xFFFF);
@@ -123,7 +173,7 @@ export class sceCcc {
         const memory = this.context.memory;
         if (!memory.isValidRange(cursor, 4)) return 0;
         const address = memory.lwu(cursor);
-        if (encoding !== 'sjis' && (code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))) {
+        if (encoding !== 'sjis' && !isUnicodeScalar(code)) {
             code = this.errorCharacter[encoding];
             if (code >= 0xD800 && code <= 0xDFFF) return 0;
         }
@@ -209,7 +259,7 @@ export class sceCcc {
         const first = source[offset];
         const second = source[offset + 1];
         if (encoding === 'sjis') {
-            if (first < 0x80 || (first >= 0xa1 && first <= 0xdf)) return {code: first, length: 1};
+            if (isSingleByteJis(first)) return {code: first, length: 1};
             if (!((first >= 0x81 && first <= 0x9f) || (first >= 0xe0 && first <= 0xef)) || !second) return {length: 1};
             if (second < 0x40 || second === 0x7f || second > 0xfc) return {length: 2};
             const row = 0x21 + 2 * (first - (first <= 0x9f ? 0x81 : 0xc1)) + (second >= 0x9f ? 1 : 0);
@@ -242,9 +292,10 @@ export class sceCcc {
     private encode(code: number, encoding: Encoding) {
         if (encoding === 'sjis') {
             if (code < 0x100) return [code];
-            const row = (code >> 8) - 0x21;
+            const high = code >>> 8;
             const cell = code & 0xff;
-            if (row < 0 || row >= 94 || cell < 0x21 || cell > 0x7e) return undefined;
+            if (!isJisRowOrCell(high) || !isJisRowOrCell(cell)) return undefined;
+            const row = high - 0x21;
             const lead = (row >> 1) + (row < 62 ? 0x81 : 0xc1);
             const trail = cell + ((row & 1) ? 0x7e : cell < 0x60 ? 0x1f : 0x20);
             return [lead, trail];
