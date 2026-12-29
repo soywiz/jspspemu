@@ -75,7 +75,7 @@ export class MicrophonePort {
         this.queue.set(chunk.subarray(first), 0);
     }
 
-    writePcm(output: Stream, count: number, frequency: number) {
+    writePcm(output: Stream, count: number, frequency: number, adjustLevel?: (sample: number) => number) {
         const step = this.sampleRate / frequency;
         const capacity = this.queue.length;
         let phase = this.phase;
@@ -84,7 +84,9 @@ export class MicrophonePort {
             const index = Math.floor(phase);
             const a = this.queue[(this.head + index) % capacity];
             const b = this.queue[(this.head + Math.min(index + 1, this.length - 1)) % capacity];
-            const value = Math.max(-1, Math.min(1, a + (b - a) * (phase - index)));
+            const interpolated = a + (b - a) * (phase - index);
+            const adjusted = adjustLevel ? adjustLevel(interpolated) : interpolated;
+            const value = Math.max(-1, Math.min(1, adjusted));
             output.writeInt16(Math.round(value * (value < 0 ? 32768 : 32767)));
         }
         const consumed = Math.min(this.length, Math.floor(phase));

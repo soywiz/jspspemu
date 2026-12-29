@@ -1,4 +1,5 @@
 import {Emulator} from '../../src/emu/emulator';
+import {create as createMemory} from '../../src/core/memory';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceAudio} from '../../src/hle/module/sceAudio';
@@ -7,6 +8,114 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`applies the analog input gain and automatic level settings on ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {memory, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('analog input gain', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                const call = (library: string, nid: number, ...args: number[]) => fixture.call(library, nid, ...args);
+                const params = 0x08830000, output = 0x08830200;
+                const {microphone} = emulator;
+                let token: number | undefined;
+                microphone.onRequest = request => { token = request; };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) {}
+                };
+                const capture = (samples: Float32Array, usb = false) => {
+                    memory.memset(output, 0xa5, samples.length * 2 + 1);
+                    assert.equal(usb ? call('sceUsbMic', 0x5F7F368D, samples.length, 44100, output) :
+                        call('sceAudio', 0x6D4BEC68, samples.length, 44100, output), samples.length);
+                    assert.ok(token !== undefined);
+                    microphone.receive({token: token!, connected: true});
+                    microphone.receive({token: token!, sampleRate: 44100, samples});
+                };
+                const initEx = (target: number, gain: number, noiseGate = 0, hold = 0, decay = 0, attack = 0) => {
+                    memory.memset(params, 0, 24);
+                    memory.sw(params, target);
+                    memory.sw(params + 4, gain);
+                    memory.sw(params + 8, noiseGate);
+                    memory.sw(params + 12, hold);
+                    memory.sw(params + 16, decay);
+                    memory.sw(params + 20, attack);
+                    assert.equal(call('sceAudio_driver', 0x4AFA04D9, params), 0);
+                };
+
+                call('sceAudio', 0x7DE61688, 0, 6, 0);
+                advance(3010);
+                assert.equal(thread.state.V0, 0);
+                const signed = new Float32Array(64).fill(.25);
+                signed[1] = -.25;
+                capture(signed);
+                initEx(0, 1000);
+                advance(1500);
+                assert.equal(memory.lh(output), Math.round(.25 * 32767 * 10 ** .3));
+                assert.equal(memory.lh(output + 2), Math.round(-.25 * 32768 * 10 ** .3));
+                assert.equal(memory.lbu(output + 128), 0xa5);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                initEx(0, -1000);
+                await emulator.loadState();
+                fixture = syscallFixture(backend === 'interpreter', context, thread.state);
+                capture(signed);
+                advance(1500);
+                assert.equal(memory.lh(output), 32767);
+                assert.equal(memory.lh(output + 2), -32768);
+                capture(signed, true);
+                advance(1500);
+                assert.equal(memory.lh(output), 8192);
+                assert.equal(memory.lh(output + 2), -8192);
+
+                initEx(0, -1000);
+                capture(signed);
+                advance(1500);
+                assert.equal(memory.lh(output), Math.round(.25 * 32767 * 10 ** (-17.25 / 20)));
+
+                const quiet = new Float32Array(2048).fill(1 / 64);
+                initEx(-11, 30, -30, 1);
+                capture(quiet);
+                advance(47000);
+                assert.equal(memory.lh(output + 4094), 512);
+                initEx(-11, 30, 0, 1);
+                capture(quiet);
+                advance(47000);
+                assert.equal(memory.lh(output + 128), 512);
+                assert.ok(memory.lh(output + 4094) > 8000);
+                initEx(-11, 0);
+                capture(quiet);
+                advance(47000);
+                assert.equal(memory.lh(output + 4094), 512);
+                initEx(-11, 30, 0, 0, 3);
+                capture(quiet);
+                advance(47000);
+                assert.ok(memory.lh(output + 4094) > 512 && memory.lh(output + 4094) < 4000);
+
+                const loud = new Float32Array(2048).fill(.5);
+                initEx(-11, 30);
+                capture(loud);
+                advance(47000);
+                assert.equal(memory.lh(output), 16384);
+                assert.ok(memory.lh(output + 4094) < 8300);
+                initEx(-11, 30, 0, 0, 0, 6);
+                capture(loud);
+                advance(47000);
+                assert.ok(memory.lh(output + 4094) > 8500);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+    }
+
     it('records mono PCM on the PSP clock and discards buffered samples on disconnect', () => {
         const emulator = new Emulator();
         emulator.start();
@@ -20,6 +129,7 @@ describe('PSP audio input', () => {
             microphone.onRequest = request => { token = request; };
             const params = thread.stackPartition.low;
             const destination = params + 64;
+            memory.memset(params, 0, 24);
             assert.equal(audio.sceAudioInputInitEx(memory.getPointerStream(params, 24)), 0);
             usb.sceUsbStart('USBBusDriver', 0, 0);
             usb.sceUsbStart('USBMicDriver', 0, 0);

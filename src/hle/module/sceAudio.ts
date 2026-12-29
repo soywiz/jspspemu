@@ -6,6 +6,7 @@ import {registerStateCallback} from "../../global/state_callback";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {isValidSrcFrequency, PspAudioChannel} from "../../core/audio";
+import {adjustAnalogInputLevel, configureAnalogInputLevel, type AnalogInputLevel} from "../../core/analog_audio_input";
 import {Thread} from "../manager/thread";
 import {cancelAudioWait, outputSrc} from "../manager/audio";
 import {sceVaudio} from "./sceVaudio";
@@ -34,14 +35,15 @@ export class sceAudio {
 		resolve(result);
 	});
 	private static readonly finishInput = registerStateCallback('audio.finishInput', (
-		{module, count, address, frequency, thread, blocking, capture, finish}: {module: sceAudio, count: number, address: number, frequency?: number,
-			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void},
+		{module, count, address, frequency, thread, blocking, capture, finish, inputLevel}: {module: sceAudio, count: number, address: number, frequency?: number,
+			thread: Thread, blocking: boolean, capture: PromiseFast<number>, finish: (value: number) => void, inputLevel?: AnalogInputLevel},
 	) => {
 		if (module.inputCapture !== capture) return;
 		const {memory, microphone} = module.context;
 		microphone?.offer();
 		if (microphone?.connected && frequency) {
-			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency);
+			const adjustLevel = inputLevel && adjustAnalogInputLevel(inputLevel, frequency);
+			microphone.writePcm(memory.getPointerStream(address, count * 2)!, count, frequency, adjustLevel);
 		} else {
 			memory.memset(address, 0, count * 2);
 		}
@@ -66,6 +68,7 @@ export class sceAudio {
 	private pcmMixerShift = 8;
 	private pannedOutputPacing = false;
 	private inputInitialized = false;
+	private inputLevel?: AnalogInputLevel;
 	private inputSamples = 0;
 	private inputCapture: PromiseFast<number> | null = null;
 	private inputCancel?: () => void;
@@ -96,6 +99,7 @@ export class sceAudio {
 		audio.releaseSrcChannel();
 		moduleManager.getByName('sceVaudio').getInstance(sceVaudio)!.resetSrcReservation();
 		this.inputInitialized = false;
+		this.inputLevel = undefined;
 		if (!this.inputUsb) {
 			this.inputCancel?.();
 			this.inputCancel = undefined;
@@ -455,8 +459,9 @@ export class sceAudio {
 	}
 
 	@nativeFunction(0x7DE61688, 150)
-	@I32 sceAudioInputInit(@THREAD thread: Thread) {
+	@I32 sceAudioInputInit(@I32 target: number, @I32 gain: number, @I32 noiseGate: number, @THREAD thread: Thread) {
 		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_NOT_INITIALIZED;
+		this.inputLevel = configureAnalogInputLevel(target, gain, noiseGate, 0, 3, 2);
 		this.inputInitialized = true;
 		return thread.delay(3000, AcceptCallbacks.NO);
 	}
@@ -464,8 +469,9 @@ export class sceAudio {
 	@nativeFunction(0xE926D3FB, 150)
 	@I32 sceAudioInputInitEx(@PTR params: Stream | null) {
 		if (this.context.audio.driverStopped) return SceKernelErrors.ERROR_NOT_INITIALIZED;
-		// pspAudioInputParams contains six words. Capture gain is managed by the host.
 		if (!params || params.available < 24) return SceKernelErrors.ERROR_INVALID_POINTER;
+		this.inputLevel = configureAnalogInputLevel(params.readInt32(), params.readInt32(), params.readInt32(),
+			params.readInt32(), params.readInt32(), params.readInt32());
 		this.inputInitialized = true;
 		return 0;
 	}
@@ -525,8 +531,9 @@ export class sceAudio {
 		this.inputSamples = 0;
 		let finish!: (value: number) => void;
 		const capture = new PromiseFast<number>(resolve => { finish = resolve; });
+		const inputLevel = usb ? undefined : this.inputLevel;
 		const cancel = thread.manager.clock.schedule(count * 1000000 / frequency,
-			sceAudio.finishInput({module: this, count, address, frequency, thread, blocking, capture, finish}));
+			sceAudio.finishInput({module: this, count, address, frequency, thread, blocking, capture, finish, inputLevel}));
 		this.inputUsb = usb;
 		this.inputCancel = cancel;
 		this.inputCapture = capture;
