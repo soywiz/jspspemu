@@ -2880,6 +2880,11 @@ export class WasmBlockCache {
         return this.owners.has(pc);
     }
 
+    pendingRegionOwner(pc: number) {
+        const owner = this.owners.get(pc);
+        return typeof owner === 'object' && !('pc' in owner) ? owner.owner : undefined;
+    }
+
     private queueRegion(info: FunctionInfo, words: Int32Array) {
         const reservation = {owner: info.start};
         const entries: number[] = [];

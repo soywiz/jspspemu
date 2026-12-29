@@ -3129,6 +3129,13 @@ export class InstructionCache {
         this.pendingWasmCalls.delete(address);
         const cached = this.compiledRegions.get(address);
         if (cached) return cached.end;
+        if (blocks.usesCompilerWorker) {
+            const owner = blocks.pendingRegionOwner(address);
+            const region = owner === undefined ? undefined : this.compiledRegions.get(owner);
+            // This entry already has a compiler request. Interpret live words
+            // within the existing extent until that reservation is resolved.
+            if (region) return region.end;
+        }
         const info = this.functionGenerator.getFunctionInfo(address, 0, true);
         blocks.add(info, this.trackRegion(info));
         if (blocks.usesCompilerWorker) {

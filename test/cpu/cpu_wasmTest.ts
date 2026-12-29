@@ -1,5 +1,6 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VCondition, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
-import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler, type CompiledWasmModule, type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
+import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler, type CompiledWasmModule, type WasmCompileRegion,
+    type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Instructions} from '../../src/core/cpu/cpu_instructions';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
@@ -483,6 +484,38 @@ describe('shared worker CPU blocks', () => {
         assert.ok(blocks.execute(state, 16));
         assert.equal(state.V0, 42);
         assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('reuses an enclosing region while its internal entry is queued in the Wasm worker', async () => {
+        const {state, memory} = setup([
+            0x14800001, // bne a0, zero, entry + 8
+            0,
+            0x2402002a, // addiu v0, zero, 42
+            0x03e00008, // jr ra
+            0,
+        ]);
+        const interior = entry + 8;
+        const requests: WasmCompileRegion[][] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = async (_settings, regions) => {
+            requests.push(regions);
+            return [];
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const end = state.icache.prepareWasmRegion(entry, blocks);
+        assert.ok(blocks.hasPendingOrCompiledEntry(interior));
+        assert.equal(state.icache.prepareWasmRegion(interior, blocks), end);
+        assert.equal(state.icache.isCompiled(interior), false);
+        await blocks.flush();
+        assert.equal(requests[0].length, 1);
+        assert.equal(blocks.hasPendingOrCompiledEntry(interior), false);
+
+        memory.sw(interior, 0x24020007);
+        state.icache.invalidateLine(interior);
+        state.icache.prepareWasmRegion(interior, blocks);
+        await blocks.flush();
+        assert.equal(requests[1][0].start, interior);
+        assert.equal(requests[1][0].words[0], 0x24020007);
     });
 
     it('installs precompiled resume regions only after checking the restored code', async () => {
