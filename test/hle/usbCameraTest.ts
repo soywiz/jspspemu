@@ -722,6 +722,73 @@ describe('USB camera', () => {
         });
     });
 
+    it('registers guest USB drivers and invokes their start and stop handlers', () => withCamera((emulator, usb) => {
+        const {call, memory, state} = syscallFixture(false, emulator.context);
+        const driver = 0x08830000, name = driver + 0x50, start = driver + 0x80, stop = driver + 0x90;
+        memory.getPointerStream(name, 32)!.writeStringz('USBTestDriver');
+        memory.sw(driver, name);
+        memory.sw(driver + 0x38, start);
+        memory.sw(driver + 0x3c, stop);
+        memory.sw(start, 0x00851021); // addu v0, a0, a1
+        memory.sw(start + 4, 0x03e00008);
+        memory.sw(start + 8, 0);
+        memory.sw(stop, 0x03801021); // addu v0, gp, zero
+        memory.sw(stop + 4, 0x03e00008);
+        memory.sw(stop + 8, 0);
+        const register = (address: number) => call('sceUsbBus_driver', 0xB1644BE7, address);
+        const unregister = (address: number) => call('sceUsbBus_driver', 0xC1E2A540, address);
+        const startDriver = (size = 0, args = 0) => call('sceUsb', 0xAE5DE6AF, name, size, args);
+        const stopDriver = () => call('sceUsb', 0xC2464FA0, name, 0, 0);
+        assert.equal(register(0), 0x80243002);
+        state.GP = 0;
+        assert.equal(register(driver), 0);
+        assert.equal(register(driver), 0x80243001);
+        assert.equal(startDriver(2, -3), 0xFFFFFFFF);
+        assert.equal(usb.isDriverStarted('USBTestDriver'), false);
+        assert.equal(startDriver(), 0);
+        assert.equal(usb.isDriverStarted('USBTestDriver'), true);
+        assert.equal(unregister(driver), 0x80243001);
+        state.GP = 0x08840000;
+        assert.equal(stopDriver(), 0);
+        assert.equal(usb.isDriverStarted('USBTestDriver'), false);
+        assert.equal(unregister(driver), 0);
+        assert.equal(unregister(driver), 0x80243005);
+
+        memory.getPointerStream(name, 32)!.writeStringz('USBMicDriver');
+        assert.equal(register(driver), 0);
+        assert.equal(startDriver(2, -3), 0);
+        assert.equal(usb.isDriverStarted('USBMicDriver'), true);
+    }));
+
+    it('reports the accessory status without treating browser media as authentication', () => withCamera((emulator, usb) => {
+        const {call} = syscallFixture(false, emulator.context);
+        const status = () => call('sceUsbAcc', 0x79A1C743);
+        assert.equal(status(), 0x80243007);
+        usb.sceUsbStart('USBBusDriver', 0, 0);
+        emulator.setUsbHostConnection(true);
+        assert.equal(status(), 0x80243007);
+
+        usb.sceUsbStart('USBCamDriver', 0, 0);
+        let cameraToken = 0;
+        emulator.camera.onRequest = request => { cameraToken = request?.token ?? 0; };
+        usb.sceUsbActivate(0x282);
+        assert.equal(status(), 0x80243007);
+        emulator.camera.receive({token: cameraToken, connected: true});
+        assert.equal(status(), 0x80243701);
+        usb.sceUsbStop('USBCamDriver', 0, 0);
+        assert.equal(status(), 0x80243007);
+
+        usb.sceUsbStart('USBMicDriver', 0, 0);
+        let micToken = 0;
+        emulator.microphone.onRequest = token => { micToken = token ?? 0; };
+        usb.sceUsbActivate(0x25B);
+        assert.equal(status(), 0x80243007);
+        emulator.microphone.receive({token: micToken, connected: true});
+        assert.equal(status(), 0x80243701);
+        emulator.microphone.receive({token: micToken, connected: false});
+        assert.equal(status(), 0x80243007);
+    }));
+
     it('offers video only for the camera and reports the actual connection across restarts', () => withCamera((emulator, usb, cam) => {
         const port = emulator.camera;
         let token = 0;

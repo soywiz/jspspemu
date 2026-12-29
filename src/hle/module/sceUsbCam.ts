@@ -1,4 +1,6 @@
 import type {CameraFormat, CameraImageControls} from '../../core/camera';
+import type {CpuState} from '../../core/cpu/cpu_core';
+import {Memory} from '../../core/memory';
 import type {EmulatorContext} from '../../emu/context';
 import {AcceptCallbacks} from '../../global/utils';
 import type {Stream} from '../../global/stream';
@@ -6,13 +8,17 @@ import {registerStateCallback} from '../../global/state_callback';
 import {SceKernelErrors as Errors} from '../SceKernelErrors';
 import type {Thread} from '../manager/thread';
 import {KernelWaitQueue} from '../manager/waitqueue';
-import {I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, PTR, STRING, THREAD, U32} from '../utils';
 import {scePower} from './scePower';
 
 const cameraProduct = 0x282;
 const microphoneProduct = 0x25B;
 const busDriver = 'USBBusDriver';
 const cameraDriver = 'USBCamDriver';
+const microphoneDriver = 'USBMicDriver';
+const usbDriverSize = 0x44;
+const usbDriverStart = 0x38;
+const usbDriverStop = 0x3c;
 
 interface UsbStateRequest { mask: number; mode: number; }
 
@@ -21,6 +27,7 @@ export class sceUsb {
         {usb, request}: {usb: sceUsb, request: UsbStateRequest},
     ) => usb.matchState(request));
     private drivers = new Set<string>();
+    private guestDrivers?: Map<string, {address: number; gp: number}>;
     private product = 0;
     private chargeRequested = false;
     private waiters?: KernelWaitQueue<UsbStateRequest>;
@@ -31,24 +38,73 @@ export class sceUsb {
 
     get chargingRequested() { return this.product !== 0 && this.chargeRequested; }
     get chargingSessionActive() { return this.product !== 0 && this.drivers.has(busDriver); }
-    get microphoneSessionActive() { return this.product === microphoneProduct && this.drivers.has('USBMicDriver'); }
+    get microphoneSessionActive() { return this.product === microphoneProduct && this.drivers.has(microphoneDriver); }
+    get accessoryAttached() {
+        return (this.product === cameraProduct && this.drivers.has(cameraDriver) && this.context.camera?.connected) ||
+            (this.microphoneSessionActive && this.context.microphone?.connected);
+    }
 
-    @nativeFunction(0xAE5DE6AF, 150)
-    @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number) {
-        this.drivers.add(driver);
-        this.updateState();
+    @nativeFunction(0xB1644BE7, 150)
+    @I32 sceUsbbdRegister(@U32 address: number, @CPUSTATE state: CpuState) {
+        const {memory} = this.context;
+        if (!address || (address & 3) || !memory.isValidRange(address, usbDriverSize)) return Errors.ERROR_USB_INVALID_ARGUMENT;
+        const nameAddress = memory.lwu(address);
+        if (!nameAddress || !memory.isValidRange(nameAddress, 1)) return Errors.ERROR_USB_INVALID_ARGUMENT;
+        const nameBuffer = memory.getPointerStream(nameAddress)!;
+        const name = nameBuffer.readStringz();
+        if (!name || nameBuffer.position === name.length) return Errors.ERROR_USB_INVALID_ARGUMENT;
+        const registered = this.guestDrivers ??= new Map();
+        if (registered.has(name) || this.drivers.has(name)) return Errors.ERROR_USB_ALREADY_DONE;
+        registered.set(name, {address, gp: state.GP});
         return 0;
     }
 
+    @nativeFunction(0xC1E2A540, 150)
+    @I32 sceUsbbdUnregister(@U32 address: number) {
+        if (!address || (address & 3)) return Errors.ERROR_USB_INVALID_ARGUMENT;
+        for (const [name, driver] of this.guestDrivers ?? []) {
+            if ((driver.address & Memory.MASK) !== (address & Memory.MASK)) continue;
+            if (this.drivers.has(name)) return Errors.ERROR_USB_ALREADY_DONE;
+            this.guestDrivers!.delete(name);
+            return 0;
+        }
+        return Errors.ERROR_USB_DRIVER_NOT_FOUND;
+    }
+
+    private callDriver(name: string, offset: number, size: number, args: number, state?: CpuState) {
+        // These drivers already have a host implementation of their transport.
+        if (name === busDriver || name === cameraDriver || name === microphoneDriver) return 0;
+        const driver = this.guestDrivers?.get(name);
+        if (!driver || !state) return 0;
+        const {memory, interop} = this.context;
+        const callback = memory.lwu(driver.address + offset);
+        if (!callback) return 0;
+        if ((callback & 3) || !memory.isValidRange(callback, 4)) return Errors.ERROR_USB_INVALID_ARGUMENT | 0;
+        return interop.execute(state, callback, [size, args], driver.gp) | 0;
+    }
+
+    @nativeFunction(0xAE5DE6AF, 150)
+    @I32 sceUsbStart(@STRING driver: string, @U32 size: number, @U32 args: number, @CPUSTATE state?: CpuState) {
+        if (this.guestDrivers?.has(driver) && this.drivers.has(driver)) return Errors.ERROR_USB_ALREADY_DONE;
+        const result = this.callDriver(driver, usbDriverStart, size, args, state);
+        if (result < 0) return result;
+        this.drivers.add(driver);
+        this.updateState();
+        return result;
+    }
+
     @nativeFunction(0xC2464FA0, 150)
-    @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number) {
+    @I32 sceUsbStop(@STRING driver: string, @U32 size: number, @U32 args: number, @CPUSTATE state?: CpuState) {
+        if (this.guestDrivers?.has(driver) && !this.drivers.has(driver)) return Errors.ERROR_USB_ALREADY_DONE;
+        const result = this.callDriver(driver, usbDriverStop, size, args, state);
+        if (result < 0) return result;
         this.drivers.delete(driver);
         if (!this.drivers.size || driver === cameraDriver || driver === busDriver ||
-                (this.product === microphoneProduct && driver === 'USBMicDriver')) {
+                (this.product === microphoneProduct && driver === microphoneDriver)) {
             this.sceUsbDeactivate(this.product);
         }
         this.updateState();
-        return 0;
+        return result;
     }
 
     @nativeFunction(0x586DB82C, 150)
@@ -84,7 +140,7 @@ export class sceUsb {
     }
 
     @nativeFunction(0xC21645A4, 150)
-    @I32 sceUsbGetState() { return this.currentState() || 0x80243007; }
+    @I32 sceUsbGetState() { return this.currentState() || Errors.ERROR_USB_BUS_DRIVER_NOT_STARTED; }
 
     @nativeFunction(0x112CC951, 150)
     @I32 sceUsbGetDrvState(@STRING driver: string | null) {
@@ -155,6 +211,17 @@ export class sceUsb {
     @I32 sceUsbWaitCancel(@THREAD thread: Thread) {
         const preempt = this.waiters?.finishAll(Errors.ERROR_USB_WAIT_CANCELLED, thread.priority);
         return thread.rescheduleAfterWake(preempt ?? false);
+    }
+}
+
+export class sceUsbAcc {
+    constructor(private context: EmulatorContext) { }
+
+    @nativeFunction(0x79A1C743, 270)
+    @I32 sceUsbAccGetAuthStat() {
+        // The media ports supply frames and samples. Access to those ports
+        // does not establish authentication of a physical PSP accessory.
+        return this.context.usb?.accessoryAttached ? Errors.ERROR_USBACC_NOT_AUTHENTICATED : Errors.ERROR_USB_BUS_DRIVER_NOT_STARTED;
     }
 }
 
