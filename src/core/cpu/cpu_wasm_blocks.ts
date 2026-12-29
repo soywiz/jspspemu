@@ -246,6 +246,7 @@ const vectors = {
     vlgb: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vlgb, 0),
     vsbn: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vsbn, i.VT),
     vwbn: (s, i) => s.vfpuExponent(i.VD, i.VS, i.ONE_TWO, VfpuExponentOperation.Vwbn, i.IMM8),
+    vsocp: (s, i) => s.vfpuSaturatedComplement(i.VD, i.VS, i.ONE_TWO),
 } satisfies Record<string, (state: CpuState, instruction: Instruction) => void>;
 const vectorIndex = new Map(Object.keys(vectors).map((name, index) => [name, index]));
 const vectorHandlers = Object.values(vectors);
@@ -1198,6 +1199,24 @@ class BlockEmitter {
         return this.storeVector(code, getVectorRegs(VD, size));
     }
 
+    private vectorSaturatedComplement(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const input = getVectorRegs(VS, size), output = size === VectorSize.Single ? VectorSize.Pair : VectorSize.Quad;
+        const left = (source & ~0xf00ff) | 0x50050;
+        const right = (target & ~0xff) | 0xf011;
+        const maskedLanes = destination >>> 8;
+        const code: number[] = [];
+        for (let lane = 0; lane < output; lane++) {
+            if (maskedLanes & (1 << lane)) continue;
+            code.push(Op.Const, 0,
+                ...this.floatFromVectorBits(this.vectorLaneBits(input, left, lane, true)!, true), Op.F64PromoteF32,
+                ...this.vectorLaneBits(input, right, lane)!, Op.F32ReinterpretI32, Op.F64PromoteF32, Op.F64Add,
+                ...f64Zero, Op.F64Max, ...vectorWeightConstants[1], Op.F64Min, ...this.arithmeticBits());
+        }
+        // The instruction saturates its own results. D can only mask lanes.
+        return this.storeVector(code, getVectorRegs(VD, output), maskedLanes);
+    }
+
     private vectorArithmetic(di: DecodedInstruction, source = 0xe4, target = 0xe4, destination = 0) {
         if (di.type.name === 'vdiv') return this.vectorDivide(di, source, target, destination);
         if (this.simdEnabled && di.instruction.ONE_TWO >= VectorSize.Triple && source === 0xe4 && target === 0xe4 && destination === 0) {
@@ -1426,9 +1445,9 @@ class BlockEmitter {
         const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', convert = vectorConversions.has(name), initialize = vectorInitializers.has(name);
         const halfCross = name === 'vcrs.t', determinant = name === 'vdet', pairCross = name === 'vcrsp.p';
-        const exponent = vectorExponentOps.has(name);
+        const exponent = vectorExponentOps.has(name), saturatedComplement = name === 'vsocp';
         const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert ||
-            halfCross || determinant || pairCross || exponent;
+            halfCross || determinant || pairCross || exponent || saturatedComplement;
         if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
@@ -1438,7 +1457,8 @@ class BlockEmitter {
             else d = bits & 0xfff;
         }
         if (!compare && !initialize &&
-            ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant && !pairCross && !exponent && (d & 0x55)) ||
+            ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant &&
+                !pairCross && !exponent && !saturatedComplement && (d & 0x55)) ||
                 (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
@@ -1463,6 +1483,7 @@ class BlockEmitter {
             halfCross ? this.vectorHalfCross(op, s, t, d) :
             pairCross ? this.vectorCrossPair(op, fallback, s, t, d) :
             exponent ? this.vectorExponent(op, s, t, d) :
+            saturatedComplement ? this.vectorSaturatedComplement(op, s, t, d) :
             determinant || name === 'vdot' ? this.vectorDot(op, fallback, s, t, d) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
         if (prefixesClear) return fast;
@@ -1916,6 +1937,7 @@ class BlockEmitter {
             else if (op === 'vcrs.t') fast = this.vectorHalfCross(di);
             else if (op === 'vcrsp.s') fast = this.write(vfpuBase + di.instruction.VD, constant(0));
             else if (vectorExponentOps.has(op)) fast = this.vectorExponent(di);
+            else if (op === 'vsocp') fast = this.vectorSaturatedComplement(di);
             else if (!this.shared) return fallback;
             else switch (op) {
                 case 'vmov': case 'vcst': fast = this.vectorMove(di); break;
@@ -2182,7 +2204,7 @@ class BlockEmitter {
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
                 const sequence = op && (this.shared || op.type.name === 'vdiv' || op.type.name === 'vsgn' || op.type.name === 'vcrs.t' ||
-                    vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) ||
+                    op.type.name === 'vsocp' || vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name) ||
                     vectorConversions.has(op.type.name) || vectorExponentOps.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
@@ -2225,7 +2247,7 @@ class BlockEmitter {
                     break;
                 case 'vmov': case 'vzero': case 'vone': case 'vidt': case 'viim': case 'vfim': case 'vcst':
                 case 'vcmovt': case 'vcmovf':
-                case 'vabs': case 'vneg': case 'vsgn': case 'vsat0': case 'vsat1': case 'vocp':
+                case 'vabs': case 'vneg': case 'vsgn': case 'vsat0': case 'vsat1': case 'vocp': case 'vsocp':
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':
                 case 'vmscl':
                 case 'vadd': case 'vsub': case 'vmul': case 'vscl': case 'vdiv': case 'vmin': case 'vmax':

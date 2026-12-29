@@ -2549,6 +2549,58 @@ describe('shared worker CPU blocks', () => {
         });
     }
 
+    for (const shared of [true, false]) {
+        it(`compiles VFPU saturated complement in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            config.vfpuPrecision = shared ? 'fast' : 'accurate';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            state.RA = entry + 0x800;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const opcodes = [0xd0450000, 0xd04500a0, 0xd0458021, 0xd0458080];
+            const cases = opcodes.flatMap(word => [false, true].map(prefixed => prefixed
+                ? [0xdc02101b, 0xdd0409e4, 0xde000455, 0x03e00008, word]
+                : [0x03e00008, word]));
+            cases.forEach((words, index) => {
+                const pc = entry + index * 32;
+                words.forEach((word, lane) => memory.sw(pc + lane * 4, word));
+                state.icache.prepareWasmRegion(pc, blocks);
+            });
+            await blocks.flush();
+            let hostCalls = 0;
+            const complement = state.vfpuSaturatedComplement.bind(state);
+            state.vfpuSaturatedComplement = (...args) => { hostCalls++; complement(...args); };
+            const inputs = [
+                [0xbe800000, 0x3e800000, 0x3f800000, 0x40000000],
+                [0x3f7fffff, 0x3f800001, 0x00800000, 0x807fffff],
+                [0xff800000, 0x7f800000, 0x80000000, 0x00000000],
+                [0x7f800123, 0xffc12345, 0x80000001, 0x007fffff],
+            ];
+            const snapshot = () => [state.PC, ...state.vfpr_i, ...state.vfprc, ...state.vfpuSourceLatch, state.hasVfpuPrefix].join();
+            for (const [index, words] of cases.entries()) for (const input of inputs) for (const inherited of [false, true]) {
+                const pc = entry + index * 32;
+                const reset = () => {
+                    state.setPC(pc);
+                    state.eatPrefixes();
+                    state.vfpr_i.fill(0x3f123456);
+                    state.vfpuSourceLatch.fill(-7);
+                    input.forEach((bits, lane) => state.vfpr_i[32 * lane] = bits);
+                    if (inherited) state.setVpfxt(0x000102e4);
+                };
+                reset();
+                for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+                const expected = snapshot();
+                reset();
+                hostCalls = 0;
+                assert.ok(blocks.execute(state, words.length));
+                assert.equal(snapshot(), expected);
+                assert.equal(hostCalls, Number(inherited));
+            }
+        });
+    }
+
     it('keeps vector immediates, trig and overlapping arithmetic linked and consumes destination prefixes', async () => {
         const words = [
             0xdf803800, // vfim.s S000, 0.5 (masked)
