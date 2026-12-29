@@ -357,6 +357,78 @@ describe('shared worker CPU blocks', () => {
             assert.ok(instructions.mfic.match(words[0]));
             assert.ok(instructions.mtic.match(words[1]));
         });
+
+        it(`samples COP0 counters at the guest instruction in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+            const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
+            memory.setDataCacheEnabled(false);
+            const config = new CpuConfig();
+            config.backend = 'wasm';
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            let clock = new KernelClock(() => {});
+            Object.defineProperty(state, 'kernelClock', {get: () => clock});
+            const words = [
+                0x10000001, // beq zero, zero, read_count
+                0x24080001, // addiu t0, zero, 1 in the linked branch's delay slot
+                0x40024800, // mfc0 v0, Count
+                0x40864800, // mtc0 a2, Count
+                0x04830001, // bgezl a0, next
+                0x40875800, // mtc0 a3, Compare in the taken delay slot
+                0x40035800, // mfc0 v1, Compare
+                0x03e00008, // jr ra
+                0x40094800, // mfc0 t1, Count in the return delay slot
+            ];
+            words.forEach((word, i) => memory.sw(entry + i * 4, word));
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+
+            const reset = (condition: number) => {
+                clock = new KernelClock(() => {});
+                clock.writeCpuCount(0x1000);
+                clock.writeCpuCompare(0x70000000);
+                state.setPC(entry);
+                state.RA = entry + 0x800;
+                state.setGPR(4, condition);
+                state.setGPR(6, 0xfffffff0);
+                state.setGPR(7, 0x76543210);
+                for (const register of [2, 3, 8, 9]) state.setGPR(register, 0);
+            };
+            const result = () => [
+                state.getGPR(2), state.getGPR(3), state.getGPR(8), state.getGPR(9),
+                state.PC, state.nPC, clock.readCpuCount(), clock.readCpuCompare(), clock.microseconds,
+            ].join();
+            for (const condition of [-1, 0]) {
+                reset(condition);
+                for (let i = 0; i < words.length && state.PC !== state.RA; i++) {
+                    interpretCpuInstruction(state);
+                    state.checkCycles(1);
+                }
+                assert.equal(state.PC, state.RA);
+                const expected = result();
+                assert.equal(state.getGPR(2), 0x1001);
+                assert.equal(state.getGPR(3), condition < 0 ? 0x70000000 : 0x76543210);
+
+                reset(condition);
+                assert.equal(blocks.execute(state, 1), false);
+                assert.equal(state.PC, entry);
+                for (let i = 0; i < words.length && state.PC !== state.RA; i++) {
+                    assert.equal(blocks.execute(state, words.length), true);
+                }
+                assert.equal(result(), expected);
+            }
+            reset(0);
+            state.executionDeadline = Number.MAX_VALUE;
+            let fired = false;
+            clock.schedule(words.length / 222, () => { fired = true; });
+            const yielded = await assert.catchExceptionAsync(() => blocks.execute(state, clock));
+            assert.ok(CpuBreakException.is(yielded));
+            assert.equal(state.PC, state.RA);
+            assert.equal(clock.cyclesUntilDeadline, 0);
+            assert.equal(fired, false);
+            assert.equal(clock.runDue(), true);
+            assert.equal(fired, true);
+            assert.equal(config.compilation.javascript.count, 0);
+        });
     }
 
     it('returns from COP0 exceptions inside Wasm and respects an annulled delay slot', async () => {
@@ -1044,16 +1116,18 @@ describe('shared worker CPU blocks', () => {
     });
 
     it('dispatches native syscall exits with the correct return PC and guest clock', async () => {
-        for (const delayed of [false, true]) {
-            const {state, memory, clock} = setup(delayed ? [0x03e00008, 0] : [0]);
+        for (const delayed of [false, true]) for (const withCounter of [false, true]) {
+            const prefix = withCounter ? [0x24090001, 0x400a4800] : []; // addiu t1, zero, 1 / mfc0 t2, Count
+            const words = [...prefix, ...(delayed ? [0x03e00008, 0] : [0])];
+            const {state, memory, clock} = setup(words);
             state.config.backend = 'wasm';
-            const target = delayed ? CpuSpecialAddresses.EXIT_INTERRUPT : entry + 4;
+            const target = delayed ? CpuSpecialAddresses.EXIT_INTERRUPT : entry + words.length * 4;
             state.RA = target | 3; // JR must discard the two low bits.
             const calls: [number, number, number][] = [];
             const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
                 call: () => { calls.push([state.PC, state.nPC, state.getGPR(4)]); state.V0 = 42; },
             }));
-            memory.sw(delayed ? entry + 4 : entry, (syscall << 6) | 12);
+            memory.sw(entry + (words.length - 1) * 4, (syscall << 6) | 12);
             const cache = state.icache;
             const blocks = cache.prepareWasmBlocks()!;
             cache.prepareWasmRegion(entry, blocks);
@@ -1070,7 +1144,7 @@ describe('shared worker CPU blocks', () => {
             assert.equal(calls.length, 1);
             assert.equal(calls[0].join(), [target, target + 4, 17].join());
             assert.equal(state.V0, 42);
-            assert.equal(Math.round(clock.microseconds * 222), delayed ? 3 : 2);
+            assert.equal(Math.round(clock.microseconds * 222), words.length + 1);
             assert.equal(state.config.compilation.javascript.count, 0);
         }
     });

@@ -147,7 +147,7 @@ const enum Transfer { LoadQuad, StoreQuad, LoadScalar, StoreScalar, StoreWordLef
     ConvertToInt, Convert, Sqrt, Immediate, Vector, Cache, Compare, ReadControl, HomogeneousDots,
     ScalarArithmetic, LoadHalfwords, LoadUnsignedHalfwords, ReadScalarControl, WriteScalarControl,
     ReadVectorControl, WriteVectorControl, WriteDelayedVectorCondition, WriteScalarComparison,
-    ReadCop0, WriteCop0, ReadCop0Control, WriteCop0Control, ReadInterruptControl, WriteInterruptControl }
+    ReadCop0, WriteCop0, ReadCop0Control, WriteCop0Control, ReadInterruptControl, WriteInterruptControl, CpuCounter }
 
 // Four scalar destinations in one column, with a common input vector and
 // consecutive columns of a matrix. Reject even partial input/output aliasing.
@@ -2128,7 +2128,6 @@ class BlockEmitter {
             case 'mtc1': return this.write(fs + 32, this.read(rt));
             case 'cfc1': return rt ? transfer(Transfer.ReadScalarControl, rt, constant(rd)) : [];
             case 'ctc1': return rd === 31 ? transfer(Transfer.WriteScalarControl, rd, this.read(rt)) : [];
-            // Count and Compare observe the time at their own instruction, before the block's deferred transfers.
             case 'mfc0': return di.accessesCpuCounter ? undefined : rt ? transfer(Transfer.ReadCop0, rt, constant(rd)) : [];
             case 'mtc0': return di.accessesCpuCounter ? undefined : transfer(Transfer.WriteCop0, rd, this.read(rt));
             case 'cfc0': return rt ? transfer(Transfer.ReadCop0Control, rt, constant(rd)) : [];
@@ -2218,6 +2217,13 @@ class BlockEmitter {
         return this.write(pendingHandoff, constant(pc | breakHandoff | (delayed ? breakDelaySlot : 0)));
     }
 
+    private cpuCounter(di: DecodedInstruction, preceding: number) {
+        // Local 1 carries the remaining budget on entry to this block. Pay up
+        // to the transfer's instruction so Count and Compare observe its time.
+        return [...constant(Transfer.CpuCounter), ...get(1), ...constant(preceding), Op.Sub,
+            ...constant(di.instruction.IDATA), Op.Call, 2];
+    }
+
     private likelyBranchWithHandoff(di: DecodedInstruction, delay: number[], executed: number, body: number[]) {
         if (!di.type.isLikely) return;
         const test = this.integerBranchTest(di, di.type.name.slice(0, -1));
@@ -2250,6 +2256,7 @@ class BlockEmitter {
                 const integer: number[] = [];
                 const delay = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
                     breakInDelaySlot ? this.writeBreakHandoff(slot.PC, true) :
+                    slot?.accessesCpuCounter ? this.cpuCounter(slot, count + (compareBeforeBranch ? 2 : 1)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
                 if (hasBreakpoint && delay && !compareBeforeBranch) {
                     target = this.likelyBranchWithHandoff(branch, delay, count + 2, body);
@@ -2290,6 +2297,11 @@ class BlockEmitter {
             const accessOp = loads[di.type.name] || stores[di.type.name];
             if (accessOp) {
                 this.access(di, accessOp, body);
+                count++;
+                continue;
+            }
+            if (di.accessesCpuCounter) {
+                body.push(...this.cpuCounter(di, count));
                 count++;
                 continue;
             }
@@ -2583,6 +2595,7 @@ export class WasmBlockCache {
     private compilingRegions = 0;
     private disabled = false;
     private active?: CpuState;
+    private remainingClockBudget = 0;
 
     static createWithWorkerBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
                                onCompilerIdle: (cache: WasmBlockCache) => void) {
@@ -2672,6 +2685,14 @@ export class WasmBlockCache {
                     case Transfer.StoreQuadRight: state.svr_q(value, reg); break;
                     case Transfer.ReadCop0: this.gpr[reg] = state.readCop0(value); break;
                     case Transfer.WriteCop0: state.writeCop0(reg, value); break;
+                    case Transfer.CpuCounter: {
+                        state.advanceWasmCpuCycles(this.remainingClockBudget - reg);
+                        this.remainingClockBudget = reg;
+                        scalar.IDATA = value;
+                        if (scalar.rs === 4) state.writeCop0(scalar.rd, state.getGPR(scalar.rt));
+                        else state.setGPR(scalar.rt, state.readCop0(scalar.rd));
+                        break;
+                    }
                     case Transfer.ReadCop0Control: this.gpr[reg] = state.readCop0Control(value); break;
                     case Transfer.WriteCop0Control: state.writeCop0Control(reg, value); break;
                     case Transfer.ReadInterruptControl: this.gpr[reg] = state.IC; break;
@@ -3141,6 +3162,7 @@ export class WasmBlockCache {
         r[useVramFastPath] = +(this.vramPages !== undefined && this.memory.canAccessVramWithPages(this.vramPages));
         r[vectorCondition] = state.vfprc[VFPU_CTRL.CC];
         r[pendingHandoff] = 0;
+        this.remainingClockBudget = budget;
         let next: number;
         try {
             next = this.run(pc, budget);
@@ -3149,7 +3171,7 @@ export class WasmBlockCache {
             this.publishVramStores();
             this.publishVectorComparison(state);
         }
-        const elapsed = budget - r[remaining];
+        const elapsed = this.remainingClockBudget - r[remaining];
         if (!elapsed) return false;
         state.LO = r[lo];
         state.HI = r[hi];

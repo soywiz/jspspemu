@@ -1382,6 +1382,12 @@ export class CpuState extends Instruction {
         this.checkCompiledCycles(clock, 1, countHostCycles, 0);
     }
 
+    advanceWasmCpuCycles(cycles: number) {
+        // The dispatcher polls the scheduler after charging the rest of the batch.
+        this.kernelClock?.advance(cycles);
+        if (!this.insideInterrupt && this.executionDeadline !== Infinity) this.cycles += cycles;
+    }
+
     completeWasmBreak(pc: number, delayed: boolean, clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
         // A BREAK without a guest handler can yield before its own cycle is
         // charged. Previous instructions, including its branch, have run.
