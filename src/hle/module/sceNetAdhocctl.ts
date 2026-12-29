@@ -166,14 +166,19 @@ export class sceNetAdhocctl {
     }
 
     @nativeFunction(0xEC0635C1, 150)
-    @I32 sceNetAdhocctlCreate(@STRING group: string | null) {
-        return this.connect(group, 1110000);
+    @I32 sceNetAdhocctlCreate(@PTR name: Stream | string | null) {
+        return this.connect(this.readGroupName(name), 1110000);
     }
 
     @nativeFunction(0x0AD043ED, 150)
-    @I32 sceNetAdhocctlConnect(@STRING group: string | null) {
+    @I32 sceNetAdhocctlConnect(@PTR name: Stream | string | null) {
+        const group = this.readGroupName(name);
         const network = this.scannedNetworks.find(entry => entry.group === group && !entry.mode);
         return this.connect(group, network ? 3450000 : 4100000, network, true);
+    }
+
+    private readGroupName(name: Stream | string | null) {
+        return typeof name === 'string' ? name : name?.readStringz(8) ?? null;
     }
 
     @nativeFunction(0x5E7F79C9, 150)

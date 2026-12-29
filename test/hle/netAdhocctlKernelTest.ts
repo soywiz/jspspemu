@@ -7,6 +7,36 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP ad hoc control driver imports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
         const interpreted = backend === 'interpreter';
+        it(`reads only the eight-byte group field through Create and Connect on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {netManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                threadManager.clock.leaveIdle();
+                const thread = threadManager.create('Ad Hoc group field', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, emulator.context, thread.state);
+                const lib = 'sceNetAdhocctl';
+                const product = 0x08830000, group = product + 16;
+                const groupName = new TextEncoder().encode('GameShar\x01\0');
+                for (const nid of [0x0AD043ED, 0xEC0635C1]) {
+                    assert.equal(call(lib, 0xE26F226E, 0x2000, 0x20, product), 0);
+                    memory.writeUint8Array(group, new TextEncoder().encode('GameSha!\0'));
+                    assert.equal(call(lib, nid, group), SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT);
+                    memory.writeUint8Array(group, groupName);
+                    assert.equal(call(lib, nid, group), 0);
+                    threadManager.clock.advanceMicroseconds(4200000);
+                    while (threadManager.clock.runDue()) { }
+                    assert.equal(netManager.adhocGroup, 'GameShar');
+                    assert.equal(memory.lbu(group + 8), 1);
+                    assert.equal(call(lib, 0x9D689E13), 0);
+                }
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
         it(`looks up WLAN game mode peers and shares drop settings through the driver on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
