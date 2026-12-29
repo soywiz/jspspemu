@@ -48,6 +48,9 @@ export async function checkDialogs() {
         check(await selection === '0', 'Confirm must use the current selection during a transition');
         const question = dialogs.show('Continue?', {yesNo: true, defaultNo: true});
         check((dialog.getAnimations({subtree: true}).length > 0) === motion, 'Confirmation motion must follow the preference');
+        const surface = dialog.getAnimations().some(animation =>
+            animation instanceof CSSAnimation && animation.animationName === 'psp-surface-in');
+        check(surface === motion, 'The dialog surface should animate only when motion is enabled');
         press('ArrowLeft');
         press('Enter');
         check(await question === true && !dialog.open, 'A queued dialog must allow immediate confirmation');
