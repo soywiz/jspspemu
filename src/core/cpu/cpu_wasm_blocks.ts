@@ -6,7 +6,7 @@ import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions, reservedInstruction} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
     vfpuIdentityMask, VfpuExponentOperation, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
-import {exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
+import {arcSineSegments, exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
 
@@ -33,6 +33,8 @@ const mathTablesSize = mathTables.reduce((size, table) => size + table.byteLengt
 const sineTableOffset = mathTablesOffset + mathTablesSize;
 const exponentTableOffset = sineTableOffset + sineSegments.byteLength;
 const exponentTablesSize = exponentTableOffset + exponentSegments.byteLength - mathTablesOffset;
+const arcSineTableOffset = exponentTableOffset + exponentSegments.byteLength;
+const arcSineTablesSize = arcSineTableOffset + arcSineSegments.byteLength - mathTablesOffset;
 const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2 }
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
@@ -487,14 +489,21 @@ class BlockEmitter {
         return [...constant(packed), ...constant(exponent), Op.Call, this.shared ? vramStoreImport + 1 : vramStoreImport];
     }
 
-    private vectorUnaryMath(di: DecodedInstruction, operation: TableMathOperation | VfpuTrigOperation, helper: number, negateInput = false) {
+    private vectorUnaryMath(di: DecodedInstruction,
+                            operation: TableMathOperation | VfpuTrigOperation | VfpuMathOperation.ArcSine,
+                            helper: number, negateInput = false, source = 0xe4, destination = 0) {
         const {VD, VS, ONE_TWO: size} = di.instruction;
         const fn = helper + Number(this.shared);
-        const code = getVectorRegs(VS, size).flatMap(reg => [
-            Op.Const, 0, ...this.read(vfpuBase + reg), ...(negateInput ? [...signBit, Op.Xor] : []),
-            ...constant(operation), Op.Call, fn,
-        ]);
-        return this.storeVector(code, getVectorRegs(VD, size));
+        const last = size - 1;
+        const masked = ((destination >>> 8) & 1) << last;
+        const code = getVectorRegs(VS, size).flatMap((reg, lane) => {
+            if (masked & (1 << lane)) return [];
+            // Unary math uses prefix lane zero for the final component only.
+            const bits = lane === last ? this.vectorLaneBits([reg], source, 0) : this.read(vfpuBase + reg);
+            const result = bits ? [...bits, ...(negateInput ? [...signBit, Op.Xor] : []), ...constant(operation), Op.Call, fn] : constant(0);
+            return [Op.Const, 0, ...result, ...(lane === last ? this.saturateVectorLane(destination & 3) : [])];
+        });
+        return this.storeVector(code, getVectorRegs(VD, size), masked);
     }
 
     private vectorRotate(di: DecodedInstruction) {
@@ -600,14 +609,44 @@ class BlockEmitter {
         ];
     }
 
+    private fixedAngleFloat(table: number, fractionalBits: number, segment: number, fixed: number, shift: number) {
+        return [
+            ...get(segment), Op.Load, 2, ...unsignedLeb(this.scratch + table + 12), ...put(shift),
+            ...get(fixed), ...get(shift), Op.Shl, ...get(fixed), ...constant(0), ...get(shift), Op.Sub, Op.ShrS,
+            ...get(shift), ...constant(0), Op.GeS, Op.Select,
+            Op.F32ConvertI32S, ...constant((127 - fractionalBits) << 23), Op.F32ReinterpretI32, Op.F32Mul,
+            Op.I32ReinterpretF32,
+        ];
+    }
+
     trig() {
         const word = 0, operation = 1;
         const sign = 2, exponent = 3, shift = 4, significand = 5, phase = 6, halfTurn = 7;
         const angle = 8, segment = 9, remainder = 10, distance = 11, fixed = 12;
         const quarter = 0x00800000;
         const cosine = [...get(operation), ...constant(VfpuTrigOperation.Cosine), Op.Eq];
+        const arcSine = this.tableBytes >= arcSineTablesSize ? [
+            ...get(operation), ...constant(VfpuMathOperation.ArcSine), Op.Eq, Op.If, voidType,
+            ...get(word), ...signBit, Op.And, ...put(sign),
+            ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, angle,
+            ...constant(0x3f800000), Op.GtU, Op.If, voidType,
+                ...get(sign), ...constant(0x7f800001), Op.Or, Op.Return,
+            Op.End,
+            ...get(angle), Op.F32ReinterpretI32, ...constant(0x4b000000), Op.F32ReinterpretI32, Op.F32Mul,
+            Op.Misc, 0, Op.LocalTee, angle,
+            Op.Eqz, Op.If, voidType, ...get(sign), Op.Return, Op.End,
+            ...get(angle), ...constant(quarter), Op.Eq, Op.If, voidType,
+                ...get(sign), ...constant(0x3f800000), Op.Or, Op.Return,
+            Op.End,
+            ...get(angle), ...constant(16), Op.ShrU, ...constant(4), Op.Shl, ...put(segment),
+            ...get(angle), ...constant(0xffff), Op.And, ...put(remainder),
+            ...this.interpolateMathSegment(arcSineTableOffset, segment, remainder, distance),
+            ...constant(-2), ...constant(-4), ...get(segment), Op.Eqz, Op.Select, Op.And, ...put(fixed),
+            ...this.fixedAngleFloat(arcSineTableOffset, 30, segment, fixed, shift), ...get(sign), Op.Or, Op.Return,
+            Op.End,
+        ] : [];
         return [
-            1, 11, i32,
+            1, 11, i32, ...arcSine,
             ...constant(0), ...get(word), ...signBit, Op.And, ...cosine, Op.Select,
             ...get(operation), ...constant(VfpuTrigOperation.NegativeSine), Op.Eq, ...constant(31), Op.Shl, Op.Xor, ...put(sign),
             ...get(word), ...constant(23), Op.ShrU, ...constant(255), Op.And, Op.LocalTee, exponent,
@@ -639,11 +678,7 @@ class BlockEmitter {
             ...get(remainder), ...constant(0xffff), Op.And, ...put(remainder),
             ...this.interpolateMathSegment(sineTableOffset, segment, remainder, distance),
             ...constant(-4), Op.And, ...put(fixed),
-            ...get(segment), Op.Load, 2, ...unsignedLeb(this.scratch + sineTableOffset + 12), ...put(shift),
-            ...get(fixed), ...get(shift), Op.Shl, ...get(fixed), ...constant(0), ...get(shift), Op.Sub, Op.ShrS,
-            ...get(shift), ...constant(0), Op.GeS, Op.Select,
-            Op.F32ConvertI32S, ...constant((127 - 28) << 23), Op.F32ReinterpretI32, Op.F32Mul,
-            Op.I32ReinterpretF32, ...get(sign), Op.Or, Op.End,
+            ...this.fixedAngleFloat(sineTableOffset, 28, segment, fixed, shift), ...get(sign), Op.Or, Op.End,
         ];
     }
 
@@ -965,17 +1000,21 @@ class BlockEmitter {
         });
     }
 
-    private vectorConditionalMove(di: DecodedInstruction) {
+    private vectorConditionalMove(di: DecodedInstruction, sourcePrefix = 0xe4, targetPrefix = 0xe4, destPrefix = 0) {
         const {VD, VS, VCMOV_CC, ONE_TWO: size} = di.instruction;
         const source = getVectorRegs(VS, size), destination = getVectorRegs(VD, size);
         const invert = di.type.name === 'vcmovf' ? [Op.Eqz] : [];
+        const masked = destPrefix >>> 8;
         const code: number[] = [];
         for (let lane = 0; lane < size; lane++) {
+            if (masked & (1 << lane)) continue;
             const bit = VCMOV_CC === 6 ? lane : VCMOV_CC;
-            code.push(Op.Const, 0, ...this.read(vfpuBase + source[lane]), ...this.read(vfpuBase + destination[lane]),
-                ...this.read(vectorCondition), ...constant(1 << bit), Op.And, ...invert, Op.Select);
+            code.push(Op.Const, 0, ...this.vectorLaneBits(source, sourcePrefix, lane, true)!,
+                ...this.vectorLaneBits(destination, targetPrefix, lane, true)!,
+                ...this.read(vectorCondition), ...constant(1 << bit), Op.And, ...invert, Op.Select,
+                ...this.saturateVectorLane((destPrefix >>> (lane * 2)) & 3));
         }
-        return this.storeVector(code, destination);
+        return this.storeVector(code, destination, masked);
     }
 
     private matrixConstant(di: DecodedInstruction) {
@@ -1536,9 +1575,12 @@ class BlockEmitter {
         const compare = name === 'vcmp';
         const sum = name === 'vfad' || name === 'vavg';
         const move = name === 'vmov', convert = vectorConversions.has(name), initialize = vectorInitializers.has(name);
+        const conditional = name === 'vcmovt' || name === 'vcmovf';
+        const sqrt = name === 'vsqrt' && this.tableBytes >= mathTablesSize;
+        const asin = name === 'vasin' && this.tableBytes >= arcSineTablesSize;
         const halfCross = name === 'vcrs.t', determinant = name === 'vdet', pairCross = name === 'vcrsp.p';
         const exponent = vectorExponentOps.has(name), saturatedComplement = name === 'vsocp';
-        const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert ||
+        const readsLaneBits = sign || signum || arithmetic || minMax || setCompare || sum || move || convert || conditional || sqrt || asin ||
             halfCross || determinant || pairCross || exponent || saturatedComplement;
         if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
@@ -1548,7 +1590,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if (!compare && !initialize &&
+        if (!compare && !initialize && !conditional && !sqrt && !asin &&
             ((!arithmetic && !setCompare && !sum && !convert && !signum && !halfCross && !determinant &&
                 !pairCross && !exponent && !saturatedComplement && (d & 0x55)) ||
                 (d && !readsLaneBits))) return;
@@ -1572,6 +1614,9 @@ class BlockEmitter {
             signum ? this.vectorSignum(op, s, t, d) : minMax ? this.vectorMinMax(op, s, t, d) :
             setCompare ? this.vectorSetCompare(op, s, t, d) : sum ? this.vectorSum(op, fallback, s, t, d) :
             move ? this.vectorMove(op, s, d) : convert ? this.vectorConvert(op, s, d) :
+            conditional ? this.vectorConditionalMove(op, s, t, d) :
+            sqrt ? this.vectorUnaryMath(op, TableMathOperation.Sqrt, rootImport, false, s, d) :
+            asin ? this.vectorUnaryMath(op, VfpuMathOperation.ArcSine, trigImport, false, s, d) :
             halfCross ? this.vectorHalfCross(op, s, t, d) :
             pairCross ? this.vectorCrossPair(op, fallback, s, t, d) :
             exponent ? this.vectorExponent(op, s, t, d) :
@@ -2033,6 +2078,8 @@ class BlockEmitter {
                 const operation = op === 'vsin' ? VfpuTrigOperation.Sine :
                     op === 'vcos' ? VfpuTrigOperation.Cosine : VfpuTrigOperation.NegativeSine;
                 fast = this.vectorUnaryMath(di, operation, trigImport);
+            } else if (this.tableBytes >= arcSineTablesSize && op === 'vasin') {
+                fast = this.vectorUnaryMath(di, VfpuMathOperation.ArcSine, trigImport);
             } else if (op === 'vbfy1' || op === 'vbfy2') {
                 const wide = op === 'vbfy2', size = di.instruction.ONE_TWO;
                 if (size !== VectorSize.Quad && (wide || size !== VectorSize.Pair)) return fallback;
@@ -2695,6 +2742,9 @@ export class WasmBlockCache {
         }
         if (tableBytes >= exponentTablesSize) {
             new Int32Array(ram.buffer, scratch + exponentTableOffset, exponentSegments.length).set(exponentSegments);
+        }
+        if (tableBytes >= arcSineTablesSize) {
+            new Int32Array(ram.buffer, scratch + arcSineTableOffset, arcSineSegments.length).set(arcSineSegments);
         }
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);

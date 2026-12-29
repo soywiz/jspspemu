@@ -2974,7 +2974,7 @@ describe('shared worker CPU blocks', () => {
     }
 
     for (const shared of [true, false]) {
-        it(`matches sine and cosine tables in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+        it(`matches sine, cosine and arcsine tables in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
             const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
             memory.setDataCacheEnabled(false);
             const config = new CpuConfig();
@@ -2985,11 +2985,12 @@ describe('shared worker CPU blocks', () => {
             state.RA = entry + 0x800;
             const source = getVectorRegs(4, VectorSize.Quad);
             const operations = [
-                {word: 0xd0128488, kind: VfpuTrigOperation.Sine, target: getVectorRegs(8, VectorSize.Quad)},
-                {word: 0xd013848c, kind: VfpuTrigOperation.Cosine, target: getVectorRegs(12, VectorSize.Quad)},
-                {word: 0xd01a8484, kind: VfpuTrigOperation.NegativeSine, target: source},
+                {word: 0xd0128488, kind: VfpuMathOperation.Sine, target: getVectorRegs(8, VectorSize.Quad)},
+                {word: 0xd013848c, kind: VfpuMathOperation.Cosine, target: getVectorRegs(12, VectorSize.Quad)},
+                {word: 0xd0178490, kind: VfpuMathOperation.ArcSine, target: getVectorRegs(16, VectorSize.Quad)},
+                {word: 0xd01a8484, kind: VfpuMathOperation.NegativeSine, target: source},
             ];
-            const words = [operations[0].word, operations[1].word, 0x03e00008, operations[2].word];
+            const words = [...operations.slice(0, -1).map(operation => operation.word), 0x03e00008, operations[3].word];
             words.forEach((word, i) => memory.sw(entry + i * 4, word));
             const blocks = state.icache.prepareWasmBlocks()!;
             state.icache.prepareWasmRegion(entry, blocks);
@@ -3019,7 +3020,7 @@ describe('shared worker CPU blocks', () => {
                     assert.equal(state.PC, state.RA);
                     for (const {kind, target} of operations) {
                         assert.equal(target.map(reg => state.vfpr_i[reg]).join(),
-                            input.map(word => vfpuTrigBits(word, kind)).join());
+                            input.map(word => vfpuMathBits(word, kind)).join());
                     }
                 }
             });
@@ -4780,8 +4781,40 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr_i[116] >>> 0, 0x80000000);
             assert.equal(state.vfpr[56], 9);
             assert.equal(state.vfpr_i[88] >>> 0, 0xff800123);
-            assert.equal(calls.join(), masked ? 'constant,false' : 'false');
+            assert.equal(calls.join(), masked ? 'constant' : '');
         }
+    });
+
+    it('folds adjacent prefixes into roots, arcsine and conditional moves', async () => {
+        const words = [
+            0xdc0100e4, 0xde000001, // Negate the final input and saturate the final result.
+            0xd0178490,             // vasin.q
+            0xdc0001e4,             // Take the absolute value of the final input.
+            0xd0168488,             // vsqrt.q
+            0xdc0000e7, 0xdd00001b, 0xde000203,
+            0x03e00008,             // jr ra with a conditional move in the delay slot.
+            0xd2a69194,             // vcmovt.q
+        ];
+        const {state, memory} = setup(words);
+        const reference = new CpuState(memory, new SyscallManager({}), state.config);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        state.vfpr.fill(0.75);
+        const source = getVectorRegs(4, VectorSize.Quad);
+        for (const [lane, word] of [0xbf400000, 0x80000000, 0x7f800123, 0xbf000000].entries()) state.vfpr_i[source[lane]] = word;
+        state.vfprc[VFPU_CTRL.CC] = 0b0101;
+        state.setPC(entry);
+        reference.copyRegistersFrom(state);
+        reference.setPC(entry);
+        for (const word of words) interpretCpuInstruction(reference);
+        state.vfpuUnaryMath = () => { throw new Error('Prefixed unary math called the host helper'); };
+        state.vcmovtf = () => { throw new Error('Prefixed conditional move called the host helper'); };
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, reference.PC);
+        assert.equal(state.vfpr_i.join(), reference.vfpr_i.join());
+        assert.equal(state.vfprc.join(), reference.vfprc.join());
+        assert.equal(state.hasVfpuPrefix, false);
     });
 
     it('lowers VFPU min/max with raw NaN bits, signed ties, aliases and destination masks', async () => {
