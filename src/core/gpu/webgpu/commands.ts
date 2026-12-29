@@ -283,19 +283,40 @@ export function stencilReference(state: GpuState) {
 
 export interface Rect { x: number; y: number; width: number; height: number }
 
+const compareKey = {
+    never: 0, always: 1, equal: 2, 'not-equal': 3, less: 4, 'less-equal': 5, greater: 6, 'greater-equal': 7,
+} satisfies Record<GPUCompareFunction, number>;
+const stencilOperationKey = {
+    keep: 0, zero: 1, replace: 2, invert: 3, 'increment-clamp': 4, 'decrement-clamp': 5, 'increment-wrap': 6, 'decrement-wrap': 7,
+} satisfies Record<GPUStencilOperation, number>;
+const topologyKey = {
+    'triangle-list': 0, 'point-list': 1, 'line-list': 2, 'line-strip': 3, 'triangle-strip': 4,
+} satisfies Record<GPUPrimitiveTopology, number>;
+const blendFactorKey = {
+    zero: 0, one: 1, src: 2, 'one-minus-src': 3, 'src-alpha': 4, 'one-minus-src-alpha': 5,
+    dst: 6, 'one-minus-dst': 7, 'dst-alpha': 8, 'one-minus-dst-alpha': 9, 'src-alpha-saturated': 10, constant: 11,
+    'one-minus-constant': 12,
+} satisfies Record<GPUBlendFactor, number>;
+
 function pipelineKey(state: PipelineState) {
-    const {blend, cullMode} = state;
-    if (state.topology !== 'triangle-list' || state.stencil || state.stencilReadMask !== 255 || state.stencilWriteMask ||
-        (blend && (blend.operation !== 'add' || blend.srcFactor !== 'src-alpha' || blend.dstFactor !== 'one-minus-src-alpha'))) {
+    const {blend, cullMode, stencil} = state;
+    const shader = state.shader ? shaderVariants[state.shader].id : 0;
+    if ((blend && blend.operation !== 'add') || state.expandLines || shader >= 16 ||
+        (state.writeMask >>> 4) || ((state.stencilReadMask | state.stencilWriteMask) >>> 8)) {
         return JSON.stringify(state);
     }
-    // Opaque and source-alpha meshes only vary in the four color mask
-    // bits, depth write, blend enable, two cull bits, three compare bits and shader variant.
+    // Fit 17 raster bits, 8 blend bits and 28 stencil bits in one exact integer.
+    // Blend constants are dynamic, as is the stencil reference.
     const cull = cullMode === 'front' ? 1 : cullMode === 'back' ? 2 : 0;
-    const shader = state.shader ? shaderVariants[state.shader].id : 0;
-    return state.writeMask | (Number(state.depthWriteEnabled) << 4) | (Number(!!blend) << 5) |
-        (cull << 6) | (compare.indexOf(state.depthCompare) << 8) |
-        (shader << 11);
+    const raster = state.writeMask | (Number(state.depthWriteEnabled) << 4) | (cull << 5) |
+        (compareKey[state.depthCompare] << 7) | (shader << 10) | (topologyKey[state.topology] << 14);
+    const factors = blend ? 1 + (blendFactorKey[blend.srcFactor ?? 'one'] << 4) + blendFactorKey[blend.dstFactor ?? 'zero'] : 0;
+    const face = stencil ?
+        compareKey[stencil.compare ?? 'always'] | (stencilOperationKey[stencil.failOp ?? 'keep'] << 3) |
+        (stencilOperationKey[stencil.depthFailOp ?? 'keep'] << 6) | (stencilOperationKey[stencil.passOp ?? 'keep'] << 9) :
+        compareKey.always;
+    const stencilKey = (state.stencilReadMask << 20) | (state.stencilWriteMask << 12) | face;
+    return stencilKey * 2 ** 25 + (factors << 17) + raster;
 }
 
 export class Commands {

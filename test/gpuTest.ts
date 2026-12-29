@@ -2290,6 +2290,37 @@ describe('gpu', () => {
         assert.equal(distinct.size, 112);
     });
 
+    it('caches additive and stencil pipelines with exact numeric keys', () => {
+        const pipelines = new Map<number | string, GPURenderPipeline>();
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipelines, device: {createRenderPipeline: () => ({})},
+        });
+        const state: PipelineState = {
+            topology: 'triangle-list', shader: 'litUntexturedStrip', cullMode: 'front', writeMask: 15,
+            depthWriteEnabled: true, depthCompare: 'greater-equal', stencilReadMask: 255, stencilWriteMask: 255,
+            stencil: {compare: 'greater-equal', failOp: 'decrement-wrap', depthFailOp: 'decrement-wrap', passOp: 'decrement-wrap'},
+            blend: {operation: 'add', srcFactor: 'one-minus-constant', dstFactor: 'one-minus-constant'},
+        };
+        const pipeline = (changes?: Partial<PipelineState>) => commands['pipeline']({...state, ...changes});
+        const base = pipeline();
+        assert.equal(base, pipeline({stencil: {...state.stencil}, blend: {...state.blend}}));
+        const variants: Partial<PipelineState>[] = [
+            {topology: 'line-list'}, {shader: 'mesh'}, {cullMode: 'back'}, {writeMask: 14}, {depthWriteEnabled: false},
+            {depthCompare: 'greater'}, {stencilReadMask: 254}, {stencilWriteMask: 254},
+            {stencil: {...state.stencil, compare: 'greater'}}, {stencil: {...state.stencil, failOp: 'replace'}},
+            {stencil: {...state.stencil, depthFailOp: 'replace'}}, {stencil: {...state.stencil, passOp: 'replace'}},
+            {blend: {...state.blend, srcFactor: 'one'}}, {blend: {...state.blend, dstFactor: 'one'}},
+            {stencil: undefined}, {blend: undefined},
+        ];
+        assert.equal(new Set([base, ...variants.map(pipeline)]).size, variants.length + 1);
+        assert.ok([...pipelines.keys()].every(key => typeof key === 'number' && Number.isSafeInteger(key)));
+
+        assert.equal(pipeline({stencil: {passOp: 'replace'}}),
+            pipeline({stencil: {compare: 'always', failOp: 'keep', depthFailOp: 'keep', passOp: 'replace'}}));
+        assert.notEqual(base, pipeline({blend: {...state.blend, operation: 'reverse-subtract'}}));
+        assert.notEqual(base, pipeline({stencilReadMask: 511}));
+    });
+
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},
