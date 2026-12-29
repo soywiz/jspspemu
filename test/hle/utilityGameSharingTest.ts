@@ -187,11 +187,11 @@ describe('PSP Game Sharing utility', () => {
         }
     });
 
-    it('uses the sender’s product namespace and excludes other lobbies from the same Game Sharing group', () => {
+    it('pins the transfer group and uses the guest product for a separate multiplayer group', () => {
         const oldFactory = NetManager.adhocFactory;
         const network = new NetManager();
         network.gameSharingRoom = sharedRoom;
-        const product = Uint8Array.from([0, 0, 0, 0, ...new TextEncoder().encode('NPJH50492')]);
+        const product = Uint8Array.from([0, 0, 0, 0, ...new TextEncoder().encode('ULES00469')]);
         const differentHost = {...sharedRoom.network, bssid: Uint8Array.of(2, 9, 8, 7, 6, 5)};
         let endpointProduct = '';
         const connections: {room: AdhocNetwork; create: boolean; byName: boolean}[] = [];
@@ -225,6 +225,16 @@ describe('PSP Game Sharing utility', () => {
             network.leaveAdhocGroup();
             network.joinAdhocGroup('GameShar', undefined, false);
             assert.equal(connections[1]?.create, true);
+            network.leaveAdhocGroup();
+
+            const stopShareScan = network.scanAdhocNetworks(() => {});
+            assert.equal(endpointProduct, sharedRoom.product);
+            network.joinAdhocGroup('hbomSH', undefined, true);
+            assert.equal(endpointProduct, '00000000554c45533030343639');
+            stopShareScan?.();
+            assert.equal(connections[2]?.room.group, 'hbomSH');
+            assert.equal(connections[2]?.create, true);
+            assert.equal(connections[2]?.byName, true);
         } finally {
             network.leaveAdhocGroup();
             NetManager.adhocFactory = oldFactory;

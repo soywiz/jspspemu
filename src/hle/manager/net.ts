@@ -175,7 +175,13 @@ export class NetManager {
 		this.adhocChannel = channel || 1;
 	}
 
-	private get discoveryProduct() { return this.gameSharingRoom?.product ?? this.adhocProduct; }
+	private get discoveryProduct() {
+		const room = this.gameSharingRoom;
+		// The transfer group may use a system product code. Once the guest
+		// connects to another group, use the product it registered for play.
+		if (room && (this.adhocGroup === undefined || this.adhocGroup === room.network.group)) return room.product;
+		return this.adhocProduct;
+	}
 
 	getGameSharingRoom(): GameSharingRoom | undefined {
 		const network = this.adhocNetwork;
@@ -253,6 +259,7 @@ export class NetManager {
 	}
 
 	joinAdhocGroup(group: string, network: AdhocNetwork | undefined, joinByName: boolean) {
+		const previousProduct = this.discoveryProduct;
 		const room = this.gameSharingRoom?.network;
 		if (joinByName && !network && group === room?.group) {
 			network = room;
@@ -260,6 +267,7 @@ export class NetManager {
 		}
 		this.creating = !network;
 		this.adhocGroup = group;
+		if (this.discoveryProduct !== previousProduct) this.closeTransport();
 		this.adhocNetwork = network ?? {group, channel: this.adhocChannel, bssid: randomLocalMac()};
 		this.joinByName = joinByName;
 		this.relayPaused = false;
