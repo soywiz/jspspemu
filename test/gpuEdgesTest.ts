@@ -2280,6 +2280,45 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('truncates the horizontal bilinear blend before filtering vertically in every RGBA channel', async () => {
+        const {state, memory, buffer} = atlas();
+        const address = (Memory.MAIN_OFFSET + 0x100) | 0x40000000;
+        const texels = [0x05fe1368, 0xfd064bf1, 0x81dca213, 0x3936e7d4];
+        for (let index = 0; index < texels.length; index++) {
+            memory.sw(address + ((index >> 1) * 16 + (index & 1)) * 4, texels[index]);
+        }
+        state.data[Op.ALPHATESTENABLE] = 1;
+        const blend = (a: number, b: number, weight: number) => (a * (16 - weight) + b * weight) >> 4;
+        const expected = new Uint32Array(16 * 16);
+        const batches = [];
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            let rgba = 0;
+            for (let shift = 0; shift < 32; shift += 8) {
+                const channel = texels.map(value => (value >>> shift) & 255);
+                rgba |= blend(blend(channel[0], channel[1], x), blend(channel[2], channel[3], x), y) << shift;
+            }
+            expected[y * 16 + x] = rgba & 0xffffff;
+            state.data[Op.ATST] = 0xff0000 | ((rgba >>> 24) << 8) | TestFunctionEnum.Equal;
+            // Sample inside each four-bit weight interval to avoid rasterization ties.
+            const u = 0.5 + (x + 0.25) / 16, v = 0.5 + (y + 0.25) / 16;
+            const left = x * 4, top = y * 4;
+            const vertices = Float32Array.of(u,v,left,top,0, u,v,left+4,top,0,
+                u,v,left,top+4,0, u,v,left+4,top+4,0);
+            buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+            batches.push(buffer.createBatch(state, PrimitiveType.TriangleStrip));
+        }
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            await driver.drawBatchesTransfer(OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches));
+            const color = await pixels(driver);
+            for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+                assert.equal(color(x * 4 + 2, y * 4 + 2), expected[y * 16 + x], `Bilinear weights ${x}, ${y}`);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps four-bit bilinear weights at both seams of a non-power-of-two texture region', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
