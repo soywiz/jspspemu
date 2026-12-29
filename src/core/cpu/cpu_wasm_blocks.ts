@@ -4,7 +4,7 @@ import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} f
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
-    VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation} from './cpu_vfpu';
+    vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation} from './cpu_vfpu';
 import {reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
@@ -66,6 +66,7 @@ const vectorWeightConstants = Array.from({length: 16}, (_, bits) => {
     return float64Constant(Math.fround(bits & 8 ? -magnitude : magnitude));
 });
 const vectorPrefix = new Set(['vpfxs', 'vpfxt', 'vpfxd']);
+const vectorInitializers = new Set(['vzero', 'vone', 'vidt']);
 const vectorArithmetic = new Set(['vadd', 'vsub', 'vmul', 'vscl', 'vdiv']);
 const vectorSetComparisons = new Set(['vslt', 'vsge', 'vscmp']);
 
@@ -174,7 +175,7 @@ const vectors = {
     vrndf2: (s, i) => s.generateVfpuRandom(i.VD, i.ONE_TWO, 0x40000000),
     vzero: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0),
     vone: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 0x55),
-    vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1)))),
+    vidt: (s, i) => s.initVfpuVector(i.VD, i.ONE_TWO, vfpuIdentityMask(i.VD, i.ONE_TWO)),
     vcst: (s, i) => s.vfpuConstant(i.VD, i.ONE_TWO, i.IMM5),
     vabs: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, false),
     vneg: (s, i) => s.vfpuSign(i.VD, i.VS, i.ONE_TWO, true),
@@ -766,12 +767,29 @@ class BlockEmitter {
                 code.push(...this.write(vfpuBase + to[i], bits));
             }
         } else {
-            const value = di.type.name === 'vone' ? 1 :
-                di.type.name === 'vcst' ? VfpuConstants[di.instruction.IMM5]?.value ?? 0 : 0;
+            const value = VfpuConstants[di.instruction.IMM5]?.value ?? 0;
             const bits = constant(MathFloat.reinterpretFloatAsInt(value));
             for (const lane of to) code.push(...this.write(vfpuBase + lane, bits));
         }
         return code;
+    }
+
+    private vectorInitialize(di: DecodedInstruction, source = 0, destination = 0) {
+        const {VD, ONE_TWO: size} = di.instruction;
+        const name = di.type.name;
+        const selectors = name === 'vidt' ? vfpuIdentityMask(VD, size) : name === 'vone' ? 0x55 : 0;
+        return getVectorRegs(VD, size).flatMap((reg, lane) => {
+            if (destination & (1 << (8 + lane))) return [];
+            // These instructions force the constant selectors. The source
+            // prefix can still extend the constants or negate them.
+            const index = (selectors >>> (2 * lane)) & 3;
+            const extended = (source >>> (8 + lane)) & 1;
+            const sign = source & (1 << (16 + lane)) ? -1 : 1;
+            const value = Math.fround(sign * vfpuPrefixConstant(index, extended));
+            const saturation = (destination >>> (2 * lane)) & 3;
+            const result = saturation === 1 ? MathFloat.sat0(value) : saturation === 3 ? MathFloat.sat1(value) : value;
+            return this.write(vfpuBase + reg, constant(MathFloat.reinterpretFloatAsInt(result)));
+        });
     }
 
     private vectorConditionalMove(di: DecodedInstruction) {
@@ -1201,9 +1219,9 @@ class BlockEmitter {
         const setCompare = vectorSetComparisons.has(name);
         const compare = name === 'vcmp';
         const sum = name === 'vfad' || name === 'vavg';
-        const move = name === 'vmov', toFloat = name === 'vi2f';
+        const move = name === 'vmov', toFloat = name === 'vi2f', initialize = vectorInitializers.has(name);
         const readsLaneBits = sign || arithmetic || minMax || setCompare || sum || move || toFloat;
-        if (!readsLaneBits && !compare && name !== 'vdot' && name !== 'vmscl') return;
+        if (!readsLaneBits && !compare && !initialize && name !== 'vdot' && name !== 'vmscl') return;
         let s = 0xe4, t = 0xe4, d = 0;
         for (const prefix of prefixes) {
             const bits = prefix.instruction.IDATA;
@@ -1211,7 +1229,7 @@ class BlockEmitter {
             else if (prefix.type.name === 'vpfxt') t = bits & 0xfffff;
             else d = bits & 0xfff;
         }
-        if (!compare && ((!arithmetic && !setCompare && !sum && (d & 0x55)) || (d && !readsLaneBits))) return;
+        if (!compare && !initialize && ((!arithmetic && !setCompare && !sum && (d & 0x55)) || (d && !readsLaneBits))) return;
         if (name === 'vmscl') {
             const size = op.instruction.ONE_TWO;
             // VMSCL broadcasts T and this path accepts only plain S swizzles and zero literals.
@@ -1227,7 +1245,8 @@ class BlockEmitter {
         const call = (di: DecodedInstruction) => transfer(Transfer.Vector, vectorIndex.get(di.type.name)!, constant(di.instruction.IDATA));
         const consumerFallback = compare ? transfer(Transfer.Compare, op.PC, constant(op.instruction.IDATA)) : call(op);
         const fallback = [...prefixes.flatMap(call), ...consumerFallback];
-        const fast = compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
+        const fast = initialize ? this.vectorInitialize(op, s, d) :
+            compare ? this.emitVectorComparison(op, s, t) : sign ? this.vectorSign(op, s, d) : minMax ? this.vectorMinMax(op, s, t, d) :
             setCompare ? this.vectorSetCompare(op, s, t, d) : sum ? this.vectorSum(op, fallback, s, t, d) :
             move ? this.vectorMove(op, s, d) : toFloat ? this.vectorConvert(op, s, d) : name === 'vdot' ? this.vectorDot(op, fallback, s, t) :
             name === 'vmscl' ? this.matrixScale(op, s) : this.vectorArithmetic(op, s, t, d);
@@ -1601,9 +1620,10 @@ class BlockEmitter {
                 const wide = op === 'vbfy2', size = di.instruction.ONE_TWO;
                 if (size !== VectorSize.Quad && (wide || size !== VectorSize.Pair)) return fallback;
                 fast = this.vectorButterfly(di, wide);
-            } else if (!this.shared) return fallback;
+            } else if (vectorInitializers.has(op)) fast = this.vectorInitialize(di);
+            else if (!this.shared) return fallback;
             else switch (op) {
-                case 'vmov': case 'vzero': case 'vone': case 'vcst': fast = this.vectorMove(di); break;
+                case 'vmov': case 'vcst': fast = this.vectorMove(di); break;
                 case 'vcmovt': case 'vcmovf': fast = this.vectorConditionalMove(di); break;
                 case 'vabs': case 'vneg': fast = this.vectorSign(di); break;
                 case 'vsat0': case 'vsat1': fast = this.vectorSaturate(di); break;
@@ -1836,7 +1856,8 @@ class BlockEmitter {
                 const op = instructions[end];
                 // Allow the contiguous consumer past the nominal block limit,
                 // just as a branch can bring its delay slot past the limit.
-                const sequence = op && (this.shared || op.type.name === 'vdiv' || vectorSetComparisons.has(op.type.name)) &&
+                const sequence = op && (this.shared || op.type.name === 'vdiv' ||
+                    vectorSetComparisons.has(op.type.name) || vectorInitializers.has(op.type.name)) &&
                     this.prefixedVector(instructions.slice(j, end), op, prefixesClear);
                 if (sequence) {
                     body.push(...sequence);
@@ -1863,7 +1884,7 @@ class BlockEmitter {
             if (!bytes) break;
             switch (di.type.name) {
                 case 'vpfxs': case 'vpfxt': case 'vpfxd': prefixesClear = false; break;
-                case 'vmov': case 'vzero': case 'vone': case 'viim': case 'vfim': case 'vcst':
+                case 'vmov': case 'vzero': case 'vone': case 'vidt': case 'viim': case 'vfim': case 'vcst':
                 case 'vcmovt': case 'vcmovf':
                 case 'vabs': case 'vneg': case 'vsat0': case 'vsat1': case 'vocp':
                 case 'vmidt': case 'vmzero': case 'vmone': case 'vmmov':

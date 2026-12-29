@@ -19,7 +19,7 @@ import {Instructions} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
 import {DecodedInstruction, Instruction} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
-    vfpuHalfToFloatBits, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
+    vfpuHalfToFloatBits, vfpuIdentityMask, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
     VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation} from "./cpu_vfpu";
 import {compileWasmLoop, CpuCompilationStats, WasmLoop} from "./cpu_wasm";
 import {MipsDisassembler} from "./cpu_assembler";
@@ -2644,8 +2644,7 @@ export class CpuState extends Instruction {
     int_vsrt4() { this.vfpuSortPairs(this.VD, this.VS, this.ONE_TWO, true, true); this.advance_pc(); }
 
     int_vidt() {
-        const size = this.ONE_TWO;
-        this.initVfpuVector(this.VD, size, 1 << (2 * (this.VD & (size >= 3 ? 3 : 1))));
+        this.initVfpuVector(this.VD, this.ONE_TWO, vfpuIdentityMask(this.VD, this.ONE_TWO));
         this.advance_pc();
     }
 

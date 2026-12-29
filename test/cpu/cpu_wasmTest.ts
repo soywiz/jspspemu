@@ -2353,7 +2353,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.vfpr_i[12], 7 << 16);
         assert.equal(state.vfpr_i[44] >>> 0, 0x80000000);
         assert.equal(moves, 1);
-        assert.equal(fills, 1);
+        assert.equal(fills, 0);
     });
 
     it('sorts VFPU pairs in linked blocks with overlapping lanes, signed zeroes and masks', async () => {
@@ -2969,6 +2969,56 @@ describe('shared worker CPU blocks', () => {
             assert.equal(state.vfpr[10], 2);
         }
         assert.equal(destinations.join(), '9,8,9,9');
+    });
+
+    it('emits VFPU identity vectors and folds constant prefixes while preserving inherited state', async () => {
+        const words = [
+            0xd0030011, // vidt.s with a one outside the written width
+            0xd0030085, // vidt.p
+            0xd003800a, // vidt.t
+            0xdc0f0fe4, // vpfxs extends and negates the forced constants
+            0xdd00001b, // vpfxt is consumed as well
+            0xde00042d, // vpfxd masks lane 2 and sets different saturation modes
+            0xd00380af, // vidt.q with a transposed destination
+            0xdc0001e4, // vpfxs substitutes 1/3 for the first one
+            0xd0078090, // vone.q
+            0xdc0100e4, // vpfxs negates the first zero
+            0xd0068094, // vzero.q
+            0x03e00008, // jr ra
+            0xd0038099, // vidt.q in the delay slot
+        ];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        const init = state.initVfpuVector;
+        const setSource = state.setVpfxs;
+        let initCalls = 0, prefixCalls = 0;
+        state.initVfpuVector = function (...args) { initCalls++; init.apply(this, args); };
+        state.setVpfxs = function (...args) { prefixCalls++; setSource.apply(this, args); };
+        const snapshot = () => [...state.vfpr_i, ...state.vfprc, +state.hasVfpuPrefix, state.PC].join();
+        for (const inherited of [false, true]) {
+            const reset = () => {
+                state.setPC(entry);
+                state.eatPrefixes();
+                state.vfpr_i.fill(0x12345678);
+                if (inherited) {
+                    state.setVpfxs(0x10fe4);
+                    state.setVpfxt(0);
+                    state.setVpfxd(0x100);
+                }
+            };
+            reset();
+            for (let i = 0; i < words.length; i++) interpretCpuInstruction(state);
+            const expected = snapshot();
+            reset();
+            initCalls = prefixCalls = 0;
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(snapshot(), expected);
+            assert.equal(initCalls, Number(inherited));
+            assert.equal(prefixCalls, 0);
+        }
     });
 
     it('initializes VFPU matrices in worker blocks, consuming inherited prefixes and executing the delay slot', async () => {

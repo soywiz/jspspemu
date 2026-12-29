@@ -3,7 +3,7 @@ import {ANodeExpr, ANodeExprLValue, ANodeStm, MipsAstBuilder} from "./cpu_ast";
 import {CpuStateFields, VFPU_CTRL} from "./cpu_core";
 import {Instruction} from "./cpu_instruction";
 import {getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, VfpuExponentOperation,
-    vfpuHalfToFloatBits, VfpuMathOperation, vfpuPrefixConstant} from "./cpu_vfpu";
+    vfpuHalfToFloatBits, vfpuIdentityMask, VfpuMathOperation, vfpuPrefixConstant} from "./cpu_vfpu";
 import {guestMemoryBase, Memory, MemoryFields} from "../memory";
 
 const ast: MipsAstBuilder = new MipsAstBuilder();
@@ -502,7 +502,7 @@ export class InstructionAst {
     vavg(i: Instruction) { return this.vfpuSum(i, true); }
 
 	vidt(i: Instruction) {
-		return this.initVfpuVector(i, 1 << (2 * (i.VD & (i.ONE_TWO >= 3 ? 3 : 1))));
+		return this.initVfpuVector(i, vfpuIdentityMask(i.VD, i.ONE_TWO));
 	}
 
 	"vcrs.t"(i: Instruction) {
