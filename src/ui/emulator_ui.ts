@@ -229,15 +229,13 @@ export class SystemDialogs {
             const from = char === '' && start === end ? Math.max(0, start - 1) : start;
             input.setRangeText(char, from, end, 'end');
         };
-        const render = (page: number) => {
+        const render = (page: number, focusPageSwitch = false) => {
             this.keys.replaceChildren();
             for (const char of pages[page]) add(char, () => insert(char));
             if (pages.length > 1) {
                 const next = (page + 1) % pages.length;
-                add(pages[next].slice(0, 3), () => {
-                    render(next);
-                    this.keys.querySelector('button')?.focus();
-                });
+                const pageSwitch = add(pages[next].slice(0, 3), () => render(next, true));
+                if (focusPageSwitch) pageSwitch.focus({preventScroll: true});
             }
             if (normalizeOskText(' ', type, 1)) add('␣', () => insert(' '));
             add('⌫', () => insert(''));

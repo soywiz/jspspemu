@@ -63,11 +63,15 @@ export async function checkDialogs() {
     }
 }
 
-export async function checkKeyboardLayout() {
-    const pending = dialogs.show('NOMBRE DEL PERFIL', {
+export function keyboard(type = 8) {
+    return dialogs.show('NOMBRE DEL PERFIL', {
         language: PspLanguages.SPANISH,
-        input: {value: 'H', maxLength: 12, type: 8, password: false},
+        input: {value: 'H', maxLength: 12, type, password: false},
     });
+}
+
+export async function checkKeyboardLayout() {
+    const pending = keyboard();
     try {
         await Promise.all(dialog.getAnimations({subtree: true}).map(animation => animation.finished));
         const bounds = dialog.getBoundingClientRect();
@@ -86,6 +90,27 @@ export async function checkKeyboardLayout() {
         last.click();
         dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!.click();
         if (await pending !== 'HJ') throw new Error('The final column must insert its letter');
+    } finally {
+        dialogs.dismissAll();
+    }
+}
+
+export function checkKeyboardPageSwitch() {
+    void keyboard(13);
+    try {
+        const key = (label: string) => Array.from(dialog.querySelectorAll<HTMLButtonElement>('.psp-keys button'))
+            .find(button => button.textContent === label);
+        const input = dialog.querySelector<HTMLInputElement>('.psp-keyboard input')!;
+        key('abc')!.focus();
+        for (const [firstKey, nextPage] of [['a', '123'], ['1', 'ABC'], ['A', 'abc']]) {
+            document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', {
+                key: 'Enter', bubbles: true, cancelable: true,
+            }));
+            if (!key(firstKey) || document.activeElement !== key(nextPage)) {
+                throw new Error('Keyboard page changes must leave the page switch selected');
+            }
+        }
+        if (input.value !== 'H') throw new Error('Changing the keyboard page must preserve the text');
     } finally {
         dialogs.dismissAll();
     }
