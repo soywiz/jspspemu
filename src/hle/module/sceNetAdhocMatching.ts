@@ -6,7 +6,7 @@ import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
-import {registerStateTypes} from "../../global/state_callback";
+import {registerStateCallback, registerStateTypes} from "../../global/state_callback";
 import {ThreadManForUser as VariablePools} from "./threadman/ThreadManForUser_vpl";
 
 const MATCHING_LIMIT = 15;
@@ -17,7 +17,7 @@ const HELLO_HEADER_SIZE = 12;
 const PING_PACKET_SIZE = 10;
 const MATCHING_OPTION_HEADER_SIZE = 4;
 
-interface MatchingCallbackPacket {
+interface MatchingPacket {
 	poolId: number;
 	address: number;
 	payload: number;
@@ -27,7 +27,15 @@ interface MatchingCallback {
 	event: Event;
 	mac: Uint8Array;
 	data: Uint8Array;
-	packet?: MatchingCallbackPacket;
+	packet?: MatchingPacket;
+}
+
+interface MatchingSelection {
+	event: Event.Join | Event.Accept;
+	mac: Uint8Array;
+	length: number;
+	options?: MatchingPacket;
+	cancelRetry?: () => void;
 }
 
 export class sceNetAdhocMatching {
@@ -175,7 +183,7 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0x5E3D4B79, 150)
     @I32 sceNetAdhocMatchingSelectTarget(
         @I32 matchingId: number, @PTR macStream: Stream | null,
-        @I32 dataLength: number, @PTR dataPointer: Stream | null
+        @I32 dataLength: number, @PTR dataPointer: Stream | null, @THREAD thread: Thread
     ) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
@@ -184,20 +192,21 @@ export class sceNetAdhocMatching {
 		if (dataLength < 0 || dataLength > (dataPointer?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		const mac = macStream.readBytes(6);
 		if (!matching.knows(mac)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
-		return matching.selectTarget(mac, dataLength ? dataPointer!.readBytes(dataLength) : null);
+		return matching.selectTarget(thread, mac, dataLength ? dataPointer!.readBytes(dataLength) : null);
 	}
 
 	@nativeFunction(0xEA3C6108, 150)
-    @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream | null) {
-		return this.cancelTarget(matchingId, mac, 0, null);
+    @I32 sceNetAdhocMatchingCancelTarget(@I32 matchingId: number, @PTR mac: Stream | null, @THREAD thread: Thread) {
+		return this.cancelTarget(thread, matchingId, mac, 0, null);
 	}
 
 	@nativeFunction(0x8F58BEDF, 150)
-	@I32 sceNetAdhocMatchingCancelTargetWithOpt(@I32 matchingId: number, @PTR mac: Stream | null, @I32 length: number, @PTR data: Stream | null) {
-		return this.cancelTarget(matchingId, mac, length, data);
+	@I32 sceNetAdhocMatchingCancelTargetWithOpt(@I32 matchingId: number, @PTR mac: Stream | null,
+		@I32 length: number, @PTR data: Stream | null, @THREAD thread: Thread) {
+		return this.cancelTarget(thread, matchingId, mac, length, data);
 	}
 
-	private cancelTarget(matchingId: number, mac: Stream | null, length: number, data: Stream | null) {
+	private cancelTarget(thread: Thread, matchingId: number, mac: Stream | null, length: number, data: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
@@ -205,8 +214,7 @@ export class sceNetAdhocMatching {
 		if (length < 0 || length > (data?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
 		const address = mac.readBytes(6);
 		if (!matching.knows(address)) return Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET;
-		matching.cancelTarget(address, length ? data!.readBytes(length) : null);
-		return 0;
+		return matching.cancelTarget(thread, address, length ? data!.readBytes(length) : null);
 	}
 
 	/** Delete an Adhoc matching object */
@@ -273,7 +281,7 @@ export class sceNetAdhocMatching {
 		return 0;
 	}
 
-	allocateCallbackPacket(header: number, data: Uint8Array): MatchingCallbackPacket | undefined {
+	allocateMatchingPacket(header: number, data: Uint8Array): MatchingPacket | undefined {
 		const poolId = this.poolId;
 		if (poolId === undefined) return undefined;
 		const address = this.allocateFromMatchingPool(header + data.length);
@@ -283,7 +291,7 @@ export class sceNetAdhocMatching {
 		return {poolId, address, payload};
 	}
 
-	freeCallbackPackets(priority: number, packets: readonly MatchingCallbackPacket[]) {
+	freeMatchingPackets(priority: number, packets: readonly MatchingPacket[]) {
 		return this.freeMatchingBuffers(priority, packets.filter(packet => packet.poolId === this.poolId).map(packet => packet.address));
 	}
 
@@ -411,6 +419,13 @@ export class Matching {
 
 	joinMac = '00:00:00:00:00:00';
 
+	private static readonly retrySelection = registerStateCallback('matching.retrySelection', (matching: Matching) => {
+		const selection = matching.outgoingSelection;
+		if (!selection || !matching.running) return;
+		selection.cancelRetry = undefined;
+		matching.transmitSelection(selection, Infinity);
+	});
+
 	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number,
 		public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number,
 		public msgDelay: number, public callback: number, readonly receiveAllocation?: MemoryPartition,
@@ -432,10 +447,11 @@ export class Matching {
 	private cancelHello?: () => void;
 	private cancelPing?: () => void;
 	private parentFirstAt = Infinity;
+	private outgoingSelection?: MatchingSelection;
 	private onMessageCancelable: Cancelable | null = null;
 	private eventThread?: Thread;
 	private readonly callbackBuffers = new Map<Thread, MemoryPartition>();
-	private callbackPackets?: Map<Thread, MatchingCallbackPacket>;
+	private callbackPackets?: Map<Thread, MatchingPacket>;
 	private readonly pendingCallbacks: MatchingCallback[] = [];
 	private state = State.START;
 
@@ -470,6 +486,7 @@ export class Matching {
 		const cancelTimeout = this.context.threadManager.clock.schedule(timeout, () => {
 			this.removeMember(address);
 			this.state = State.START;
+			this.releaseSelection();
 			this.notify(Event.Timeout, mac, new Uint8Array(0));
 		});
 		this.members.set(address, {mac, cancelTimeout});
@@ -497,7 +514,7 @@ export class Matching {
 				this.releaseCallbackBuffer(thread);
 				if (this.eventThread === thread) {
 					this.eventThread = undefined;
-					this.matchingLibrary.freeCallbackPackets(thread.priority, this.takePendingCallbackPackets());
+					this.matchingLibrary.freeMatchingPackets(thread.priority, this.takePendingCallbackPackets());
 				}
 			};
 			thread.kernelEntry = () => this.dispatchCallback(thread);
@@ -533,11 +550,13 @@ export class Matching {
 			this.onMessageCancelable = null;
 		}
 		const queuedPackets = this.takePendingCallbackPackets();
+		const selectionOptions = this.takeSelection()?.options;
 		const thread = this.eventThread;
 		this.eventThread = undefined;
 		if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopEventThread(thread);
 		const allocations = [
-			this.pingAllocation, this.helloAllocation, ...(this.peerAllocations ?? []), ...queuedPackets.map(packet => packet.address),
+			this.pingAllocation, this.helloAllocation, selectionOptions?.address,
+			...(this.peerAllocations ?? []), ...queuedPackets.map(packet => packet.address),
 		];
 		this.helloAllocation = undefined;
 		this.pingAllocation = undefined;
@@ -565,7 +584,7 @@ export class Matching {
 		const packet = this.callbackPackets?.get(thread);
 		if (packet) {
 			this.callbackPackets!.delete(thread);
-			this.matchingLibrary.freeCallbackPackets(thread.priority, [packet]);
+			this.matchingLibrary.freeMatchingPackets(thread.priority, [packet]);
 		}
 	}
 
@@ -650,29 +669,66 @@ export class Matching {
 		this.sending.delete(address);
 	}
 
-	selectTarget(mac: Uint8Array, data: Uint8Array | null) {
+	selectTarget(thread: Thread, mac: Uint8Array, data: Uint8Array | null) {
 		const address = mac2string(mac);
 		if (this.members.has(address)) return Errors.ERROR_NET_MATCHING_ALREADY_ESTABLISHED;
 		if (this.state === State.JOIN_REQUESTED || this.state === State.JOIN_WAIT_COMPLETE) {
 			return Errors.ERROR_NET_MATCHING_REQUEST_IN_PROGRESS;
 		}
-		if (this.state === State.JOIN_RECEIVED && address === this.joinMac) {
-			this.state = State.JOIN_WAIT_COMPLETE;
-			this.sendMessage(Event.Accept, mac, data);
-		} else {
-			if (this.mode === Mode.Host) return Errors.ERROR_NET_MATCHING_TARGET_NOT_READY;
-			this.joinMac = address;
-			this.state = State.JOIN_REQUESTED;
-			this.sendMessage(Event.Join, mac, data);
+		const accepting = this.state === State.JOIN_RECEIVED && address === this.joinMac;
+		if (!accepting && this.mode === Mode.Host) return Errors.ERROR_NET_MATCHING_TARGET_NOT_READY;
+		let options: MatchingPacket | undefined;
+		if (this.poolAllocations && data?.length) {
+			options = this.matchingLibrary.allocateMatchingPacket(0, data);
+			if (!options) return Errors.ERROR_NET_MATCHING_NO_SPACE;
 		}
+		const event = accepting ? Event.Accept : Event.Join;
+		this.joinMac = address;
+		this.state = accepting ? State.JOIN_WAIT_COMPLETE : State.JOIN_REQUESTED;
+		if (this.poolAllocations) {
+			const selection: MatchingSelection = {event, mac: mac.slice(), length: data?.length ?? 0, options};
+			this.outgoingSelection = selection;
+			return thread.rescheduleAfterWake(this.transmitSelection(selection, thread.priority));
+		}
+		this.sendMessage(event, mac, data);
 		return 0;
 	}
 
-	cancelTarget(mac: Uint8Array, data: Uint8Array | null) {
+	private transmitSelection(selection: MatchingSelection, priority: number) {
+		const {event, mac, options, length} = selection;
+		const data = options ? this.context.memory.readBytes(options.payload, length) : new Uint8Array(0);
+		const packet = this.matchingLibrary.allocateMatchingPacket(MATCHING_OPTION_HEADER_SIZE, data);
+		if (!packet) {
+			const delay = Math.max(1, this.msgDelay);
+			selection.cancelRetry = this.context.threadManager.clock.schedule(delay, Matching.retrySelection(this));
+			return false;
+		}
+		// The transport owns its copy after the temporary guest packet is released.
+		const payload = this.context.memory.readBytes(packet.payload, length).slice();
+		const wake = this.matchingLibrary.freeMatchingPackets(priority, [packet]);
+		this.sendMessage(event, mac, payload);
+		return wake;
+	}
+
+	private takeSelection() {
+		const selection = this.outgoingSelection;
+		this.outgoingSelection = undefined;
+		selection?.cancelRetry?.();
+		return selection;
+	}
+
+	private releaseSelection(priority = this.context.threadManager.current?.priority ?? Infinity) {
+		const options = this.takeSelection()?.options;
+		return options !== undefined && this.matchingLibrary.freeMatchingPackets(priority, [options]);
+	}
+
+	cancelTarget(thread: Thread, mac: Uint8Array, data: Uint8Array | null) {
 		const address = mac2string(mac);
 		const event = this.removeMember(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
 		this.state = State.START;
+		const wake = this.releaseSelection(thread.priority);
 		this.sendMessage(event, mac, data);
+		return thread.rescheduleAfterWake(wake);
 	}
 
 	private sendMessage(event: Event, mac: Uint8Array, data: Uint8Array | null) {
@@ -682,9 +738,9 @@ export class Matching {
 	private queueCallback(event: Event, mac: Uint8Array, data: Uint8Array, header?: number) {
 		const thread = this.eventThread;
 		if (!thread) return true;
-		let packet: MatchingCallbackPacket | undefined;
+		let packet: MatchingPacket | undefined;
 		if (header !== undefined && this.poolAllocations) {
-			packet = this.matchingLibrary.allocateCallbackPacket(header, data);
+			packet = this.matchingLibrary.allocateMatchingPacket(header, data);
 			if (!packet) return false;
 		}
 		this.pendingCallbacks.push({event, mac, data, packet});
@@ -707,6 +763,7 @@ export class Matching {
 				if (this.mode === Mode.Client) return;
 				if (!this.rememberPeer(address)) return;
 				if (!this.queueCallback(event, frommac, data, MATCHING_OPTION_HEADER_SIZE)) return;
+				this.releaseSelection();
 				this.state = State.JOIN_RECEIVED;
 				this.joinMac = address;
 				return;
@@ -714,11 +771,13 @@ export class Matching {
 				if (this.state !== State.JOIN_REQUESTED || this.joinMac !== address) return;
 				// A synchronous transport can deliver the peer's Complete reply inside sendMessage.
 				if (!this.queueCallback(event, frommac, data, MATCHING_OPTION_HEADER_SIZE)) return;
+				this.releaseSelection();
 				this.state = State.JOIN_WAIT_COMPLETE;
 				this.sendMessage(Event.Complete, frommac, null);
 				return;
 			case Event.Complete:
 				if (this.state !== State.JOIN_WAIT_COMPLETE || this.joinMac !== address) return;
+				this.releaseSelection();
 				this.refreshMember(address, frommac);
 				this.parentFirstAt = this.context.threadManager.clock.microseconds + this.keepaliveInterval;
 				this.state = State.COMPLETED;
@@ -744,6 +803,7 @@ export class Matching {
 			case Event.Left:
 				if (!this.knows(frommac)) return;
 				this.removeMember(address);
+				this.releaseSelection();
 				this.state = State.START;
 				break;
 		}

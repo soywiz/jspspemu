@@ -530,13 +530,13 @@ describe('PSP Ad Hoc sockets', () => {
                 deliver('Complete', peer);
                 assert.equal(matching(0xEA3C6108, id, destination), 0);
                 deliver('Hello', peer);
-                stat(320, 32);
+                stat(336, 32);
                 assert.equal(matching(0x32B156B3, id), 0);
-                stat(320, 160);
+                stat(336, 160);
                 assert.equal(matching(0x7945ECDA), 0);
 
                 id = create(432, 1);
-                stat(320, 160);
+                stat(336, 160);
                 deliver('Join', peer);
                 stat(344, 56);
                 deliver('Join', nextPeer);
@@ -546,9 +546,9 @@ describe('PSP Ad Hoc sockets', () => {
                 assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
                 deliver('Complete', peer);
                 deliver('Left', peer);
-                stat(344, 56);
+                stat(360, 56);
                 assert.equal(matching(0x32B156B3, id), 0);
-                stat(344, 208);
+                stat(360, 208);
                 assert.equal(matching(0x7945ECDA), 0);
             } finally {
                 emulator.stop();
@@ -656,6 +656,105 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(352, 648);
                 assert.equal(matching(0x32B156B3, id), 0);
                 stat(352, 800);
+                assert.equal(matching(0x7945ECDA), 0);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
+        it(`retries a matching request when the guest wire buffer does not fit on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
+            const port = 3658;
+            let endpoint!: AdhocEndpoint;
+            const sent: {payload: Uint8Array; destination: Uint8Array}[] = [];
+            NetManager.adhocFactory = local => {
+                endpoint = local;
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
+                    send(packet, destination) {
+                        if (packet.type === 'Join') sent.push({payload: packet.payload, destination: destination.slice()});
+                    },
+                };
+            };
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {netManager, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                netManager.joinAdhocGroup('MATCHPOOL', undefined, false);
+                const caller = threadManager.create('Matching outgoing packet probe', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                state.SP -= 0x20;
+                memory.sw(state.SP, 0);
+                const stats = 0x08830000, destination = stats + 16, data = destination + 8, held = data + 64;
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                assert.equal(matching(0x2A2A1E07, 400), 0);
+                const [pool] = context.kernelObjects.ids(KernelObjectType.VariablePool);
+                const id = matching(0xCA5EDA6F, 2, 2, port, 64, 200000, 200000, 5, 200000);
+                assert.equal(id, 1);
+                assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
+                const deliver = (type: string) => endpoint.packet({type, port, mac: peer, payload: new Uint8Array(0)});
+                const select = (length: number) => matching(0x5E3D4B79, id, destination, length, length ? data : 0);
+                const reserve = () => {
+                    assert.equal(call('ThreadManForUser', 0xAF36D708, pool, 24, held), 0);
+                    return memory.lwu(held);
+                };
+                const release = (address: number) => assert.equal(call('ThreadManForUser', 0xB736E9FF, pool, address), 0);
+                const stat = (peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, stats), 0);
+                    assert.equal(memory.lwu(stats + 4), peak);
+                    assert.equal(memory.lwu(stats + 8), free);
+                };
+                const advanceRetry = () => {
+                    threadManager.clock.advanceMicroseconds(200000);
+                    while (threadManager.clock.runDue()) { }
+                };
+                memory.writeUint8Array(destination, peer);
+                memory.writeUint8Array(data, Uint8Array.of(5, 8, 13, 21, 34));
+                deliver('Hello');
+                stat(320, 48);
+                let blocker = reserve();
+                assert.equal(select(40), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                stat(320, 16);
+                assert.equal(select(5), 0);
+                stat(368, 0);
+                assert.equal(select(0), Errors.ERROR_NET_MATCHING_REQUEST_IN_PROGRESS);
+                memory.memset(data, 0xff, 5);
+                memory.memset(destination, 0, 6);
+                advanceRetry();
+                assert.equal(sent.length, 0);
+                release(blocker);
+                advanceRetry();
+                assert.equal(sent.length, 1);
+                assert.equal(sent[0].payload.join(), '5,8,13,21,34');
+                assert.equal(sent[0].destination.join(), peer.join());
+                memory.writeUint8Array(destination, peer);
+                stat(368, 32);
+                deliver('Accept');
+                deliver('Complete');
+                stat(368, 48);
+
+                assert.equal(matching(0xEA3C6108, id, destination), 0);
+                blocker = reserve();
+                assert.equal(select(5), 0);
+                assert.equal(matching(0xEA3C6108, id, destination), 0);
+                stat(368, 16);
+                release(blocker);
+                advanceRetry();
+                assert.equal(sent.length, 1);
+
+                blocker = reserve();
+                assert.equal(select(5), 0);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(368, 144);
+                release(blocker);
+                advanceRetry();
+                assert.equal(sent.length, 1);
                 assert.equal(matching(0x7945ECDA), 0);
             } finally {
                 emulator.stop();
