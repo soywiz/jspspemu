@@ -47,6 +47,16 @@ interface MatchingTransmission {
 	mac: Uint8Array;
 	length: number;
 	buffer: Uint8Array | MatchingPacket;
+	retry?: boolean;
+	cancel?: () => void;
+}
+
+interface MatchingDataSend {
+	id: number;
+	mac: Uint8Array;
+	payload: Uint8Array;
+	deadline: number;
+	transmission?: MatchingTransmission;
 	cancel?: () => void;
 }
 
@@ -442,14 +452,23 @@ export class Matching {
 		({matching, transmission}: {matching: Matching; transmission: MatchingTransmission}) => {
 			if (!matching.transmissions?.delete(transmission)) return;
 			const {event, mac, length, buffer} = transmission;
+			const address = mac2string(mac);
 			try {
-				if (!matching.running || !matching.isConnected(mac2string(mac))) return;
+				if (event === Event.Data) {
+					const send = matching.sending.get(address);
+					if (send?.transmission === transmission) send.transmission = undefined;
+					else if (transmission.retry) return;
+				}
+				if (!matching.running || !matching.isConnected(address)) return;
 				const data = buffer instanceof Uint8Array ? buffer : matching.context.memory.readBytes(buffer.payload, length).slice();
 				matching.sendMessage(event, mac, data);
 			} finally {
 				if (!(buffer instanceof Uint8Array)) matching.matchingLibrary.freeMatchingPackets(Infinity, [buffer]);
 			}
 		});
+
+	private static readonly retryData = registerStateCallback('matching.retryData',
+		({matching, address, id}: {matching: Matching; address: string; id: number}) => matching.advanceDataSend(address, id));
 
 	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number,
 		public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number,
@@ -466,7 +485,8 @@ export class Matching {
 	private readonly candidates = new Set<string>();
 	private peerAllocations?: number[];
 	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
-	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
+	private readonly sending = new Map<string, MatchingDataSend>();
+	private receivedData?: Map<string, number>;
 	private transmissions?: Set<MatchingTransmission>;
 	private nextDataId = 0;
 	private transmitUntil = 0;
@@ -550,6 +570,8 @@ export class Matching {
 
 	private finishDataOutsideRoster(roster?: Set<string>) {
 		for (const address of this.sending.keys()) if (!roster?.has(address)) this.finishData(address);
+		const receivedData = this.receivedData;
+		if (receivedData) for (const address of receivedData.keys()) if (!roster?.has(address)) receivedData.delete(address);
 	}
 
 	private refreshMember(address: string, mac: Uint8Array) {
@@ -564,6 +586,7 @@ export class Matching {
 
 	private removeMember(address: string) {
 		this.finishData(address);
+		this.receivedData?.delete(address);
 		this.members.get(address)?.cancelTimeout();
 		if (this.establishedByAccept === address) this.establishedByAccept = undefined;
 		this.members.delete(address);
@@ -621,8 +644,9 @@ export class Matching {
 		this.candidates.clear();
 		for (const member of this.members.values()) member.cancelTimeout();
 		this.members.clear();
-		for (const send of this.sending.values()) send.cancel();
+		for (const send of this.sending.values()) send.cancel?.();
 		this.sending.clear();
+		this.receivedData?.clear();
 		const transmissionPackets: number[] = [];
 		for (const transmission of this.transmissions ?? []) {
 			transmission.cancel?.();
@@ -741,34 +765,70 @@ export class Matching {
 		const payload = new Uint8Array(data.length + MATCHING_DATA_SEQUENCE_SIZE);
 		new DataView(payload.buffer).setUint32(0, id, true);
 		payload.set(data, MATCHING_DATA_SEQUENCE_SIZE);
+		const destination = mac.slice();
+		const transmission = this.prepareDataTransmission(destination, payload);
+		if (!transmission) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
+		const clock = this.context.threadManager.clock;
+		clock.advanceMicroseconds(150 + data.byteLength * 0.015);
+		this.nextDataId = (id + 1) >>> 0;
+		const send: MatchingDataSend = {id, mac: destination, payload, deadline: clock.microseconds + timeout, transmission};
+		this.sending.set(address, send);
+		this.scheduleDataTick(address, send, timeout);
+		this.queueTransmission(transmission);
+		return 0;
+	}
+
+	private prepareDataTransmission(mac: Uint8Array, payload: Uint8Array, retry = false): MatchingTransmission | undefined {
 		let buffer: Uint8Array | MatchingPacket = payload;
 		if (this.poolAllocations) {
 			// Reserve the wire opcode along with the payload until the transmitter hands it off.
 			const packet = this.matchingLibrary.allocateMatchingPacket(MATCHING_OPCODE_SIZE, payload);
-			if (!packet) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+			if (!packet) return undefined;
 			buffer = packet;
 		}
-		const destination = mac.slice();
-		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
-		this.context.threadManager.clock.advanceMicroseconds(150 + data.byteLength * 0.015);
-		this.nextDataId = (id + 1) >>> 0;
-		const cancel = this.context.threadManager.clock.schedule(timeout, () => {
-			this.sending.delete(address);
-			this.notify(Event.DataTimeout, destination, new Uint8Array(0));
-		});
-		this.sending.set(address, {id, cancel});
-		// AbortSendData stops waiting for the ACK, but the transmitter already accepted this packet.
-		this.queueTransmission({event: Event.Data, mac: destination, length: payload.length, buffer});
-		return 0;
+		return {event: Event.Data, mac, length: payload.length, buffer, retry};
+	}
+
+	private scheduleDataTick(address: string, send: MatchingDataSend, remaining: number) {
+		send.cancel = this.context.threadManager.clock.schedule(Math.min(this.msgDelay, remaining),
+			Matching.retryData({matching: this, address, id: send.id}));
+	}
+
+	private advanceDataSend(address: string, id: number) {
+		const send = this.sending.get(address);
+		if (!send || send.id !== id) return;
+		const remaining = send.deadline - this.context.threadManager.clock.microseconds;
+		if (remaining <= 0) {
+			this.finishData(address);
+			this.notify(Event.DataTimeout, send.mac, new Uint8Array(0));
+			return;
+		}
+		if (!send.transmission) {
+			const transmission = this.prepareDataTransmission(send.mac, send.payload, true);
+			if (transmission) {
+				send.transmission = transmission;
+				this.queueTransmission(transmission);
+			}
+		}
+		this.scheduleDataTick(address, send, remaining);
 	}
 
 	abortSend(mac: Uint8Array) {
+		// The initial packet has already been accepted by the transmitter.
 		this.finishData(mac2string(mac));
 	}
 
 	private finishData(address: string) {
-		this.sending.get(address)?.cancel();
+		const send = this.sending.get(address);
+		if (!send) return;
+		send.cancel?.();
 		this.sending.delete(address);
+		const transmission = send.transmission;
+		if (!transmission?.retry || !this.transmissions?.delete(transmission)) return;
+		transmission.cancel?.();
+		const {buffer} = transmission;
+		if (!(buffer instanceof Uint8Array)) this.matchingLibrary.freeMatchingPackets(this.context.threadManager.current?.priority ?? Infinity, [buffer]);
 	}
 
 	selectTarget(thread: Thread, mac: Uint8Array, data: Uint8Array | null) {
@@ -952,13 +1012,20 @@ export class Matching {
 				this.establishMember(address, frommac);
 				if (this.mode !== Mode.Client) this.sendMessage(Event.Complete, frommac, null);
 				return;
-			case Event.Data:
+			case Event.Data: {
 				if (!this.isConnected(address) || data.length <= MATCHING_DATA_SEQUENCE_SIZE ||
 					data.length + MATCHING_OPCODE_SIZE > this.bufSize) return;
-				if (!this.queueCallback(event, frommac, data.subarray(MATCHING_DATA_SEQUENCE_SIZE), MATCHING_OPTION_HEADER_SIZE)) return;
+				const id = new DataView(data.buffer, data.byteOffset, MATCHING_DATA_SEQUENCE_SIZE).getUint32(0, true);
+				const previous = this.receivedData?.get(address);
+				// Sequence numbers wrap at 32 bits. A retry of an accepted packet only needs an ACK.
+				if (previous === undefined || ((id - previous) | 0) > 0) {
+					if (!this.queueCallback(event, frommac, data.subarray(MATCHING_DATA_SEQUENCE_SIZE), MATCHING_OPTION_HEADER_SIZE)) return;
+					(this.receivedData ??= new Map()).set(address, id);
+				}
 				const ack = data.slice(0, MATCHING_DATA_SEQUENCE_SIZE);
 				this.queueTransmission({event: Event.DataConfirm, mac: frommac, length: ack.length, buffer: ack});
 				return;
+			}
 			case Event.DataConfirm:
 				if (data.length !== MATCHING_DATA_SEQUENCE_SIZE ||
 					this.sending.get(address)?.id !== new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true)) return;

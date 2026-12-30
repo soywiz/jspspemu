@@ -19,12 +19,17 @@ describe('PSP Ad Hoc sockets', () => {
             const resumes: (() => void)[] = [];
             const port = 3659;
             let dropNextRoster = false;
+            let dropPacket: 'Data' | 'DataConfirm' | undefined;
             NetManager.adhocFactory = endpoint => {
                 endpoints.set(endpoint.mac[5], endpoint);
                 return {
                     scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
                     send(packet, destination) {
                         if (packet.type === 'Data') dataPackets.push(packet);
+                        if (packet.type === dropPacket) {
+                            dropPacket = undefined;
+                            return;
+                        }
                         for (const peer of endpoints.values()) {
                             if (peer !== endpoint && (destination.every(byte => byte === 0) || peer.mac[5] === destination[5])) {
                                 if (dropNextRoster && packet.type === 'InternalRoster' && peer.mac[5] === 2) {
@@ -136,6 +141,7 @@ describe('PSP Ad Hoc sockets', () => {
                 assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_NO_SPACE);
                 assert.equal(dataPackets.length, 0);
                 release();
+                dropPacket = 'Data';
                 assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
                 const charge = beforeSend - first.free();
                 assert.ok(charge === 16 || charge === 24); // A near-fit VPL block can include one spare word pair.
@@ -145,7 +151,33 @@ describe('PSP Ad Hoc sockets', () => {
                 assert.equal(first.free(), beforeSend);
                 assert.equal(dataPackets.length, 1);
                 assert.equal(dataPackets[0].payload[4], 123);
+                assert.equal(dropPacket, undefined);
+
+                dropPacket = 'DataConfirm';
+                tick(200000);
                 tick(5000);
+                assert.equal(dataPackets.length, 2);
+                tick(5000);
+                assert.equal(dropPacket, undefined);
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_DATA_BUSY);
+                tick(200000);
+                tick(5000);
+                assert.equal(dataPackets.length, 3);
+                assert.equal(dataPackets.map(packet => packet.payload.join()).join('|'), Array(3).fill('0,0,0,0,123').join('|'));
+                tick(5000);
+                assert.equal(first.free(), beforeSend);
+
+                dropPacket = 'DataConfirm';
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
+                tick(5000);
+                tick(5000);
+                tick(200000);
+                assert.ok(first.free() < beforeSend);
+                const lateAck = dataPackets[3].payload.subarray(0, 4);
+                endpoints.get(2)!.packet({type: 'DataConfirm', port, mac: second.mac, payload: lateAck});
+                assert.equal(first.free(), beforeSend);
+                tick(5000);
+                assert.equal(dataPackets.length, 4);
                 assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
 
                 assert.equal(host.target(0xEA3C6108, second.mac), 0);
@@ -890,6 +922,12 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(360, 56);
                 advanceRadio();
                 assert.equal(dataAcknowledgments, 1);
+                deliver('Data', Uint8Array.of(3, 0, 0, 0, 71));
+                drain();
+                advanceRadio();
+                assert.equal(dataAcknowledgments, 2);
+                assert.equal(memory.lwu(results), 3);
+                stat(360, 56);
 
                 deliver('Left');
                 stat(360, 40);
