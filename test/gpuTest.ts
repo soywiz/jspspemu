@@ -5,7 +5,7 @@ import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
-import {SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
+import {rasterizeThroughTriangles, SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
 import {PatchBuffer} from "../src/core/gpu/gpu_bezier";
 import {GpuBoundingBox} from "../src/core/gpu/gpu_bounds";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
@@ -9318,6 +9318,64 @@ describe('gpu', () => {
         assert.equal(large.join(), '0,1,2,3,4,5,5,4,6');
         assert.equal(small[0], 99);
         assert.equal(primitiveIndices(PrimitiveType.Triangles, indices, false, scratch), indices);
+    });
+
+    it('draws a scaled flat rectangle with the same pixel coverage and fog as GE rasterization', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (NumericEnum.Float << 7) | (ColorEnum.Color8888 << 2) | (1 << 23);
+        state.data[GpuOpCodes.SHADEMODE] = 1;
+        const format = new VertexInfo().setState(state), {size, positionOffset, colorOffset} = format;
+        const points = [[-0.5, 1.5], [8.5, 1.5], [8.5, 11.5], [-0.5, 11.5]];
+        const vertices = new Uint8Array(points.length * size);
+        const view = new DataView(vertices.buffer);
+        for (const [i, [x, y]] of points.entries()) {
+            const start = i * size + positionOffset;
+            view.setFloat32(start, x, true);
+            view.setFloat32(start + 4, y, true);
+            view.setFloat32(start + 8, 32768, true);
+            view.setUint32(i * size + colorOffset, 0x84205af1, true);
+        }
+        const driver: WebGpuPspDrawDriver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            state, frame: {ratio: 4}, rasterPixels: new Uint8Array(0),
+        });
+        const fog = {color: 0x4ea618, factors: Uint8Array.of(184, 184, 184, 184)};
+        const render = (indices: Uint32Array, depth = false) =>
+            driver['rasterizeTriangleBatch'](vertices, format, indices, PrimitiveType.Triangles, depth, true, fog)!;
+        for (const indices of [Uint32Array.of(0, 1, 2, 0, 2, 3), Uint32Array.of(0, 1, 3, 1, 2, 3)]) {
+            const result = render(indices);
+            assert.equal(result.primitive, PrimitiveType.Triangles);
+            assert.equal(result.indices.length, 6);
+            assert.equal(result.includesFog, true);
+            const reference = rasterizeThroughTriangles(vertices, indices, format, true, new Uint8Array(128 * size), fog)!;
+            const source = new DataView(reference.buffer, reference.byteOffset, reference.byteLength);
+            const target = new DataView(result.pixels.buffer);
+            const xy = (offset: number) => [target.getFloat32(offset + positionOffset, true),
+                target.getFloat32(offset + positionOffset + 4, true)];
+            assert.equal(xy(0).join(), '0,1');
+            assert.equal(xy(2 * size).join(), '8,11');
+            assert.equal(reference.length / size, 80);
+            const color = source.getUint32(colorOffset, true);
+            const covered = new Set<number>();
+            for (let offset = 0; offset < reference.byteLength; offset += size) {
+                const x = source.getFloat32(offset + positionOffset, true);
+                const y = source.getFloat32(offset + positionOffset + 4, true);
+                assert.ok(x >= 0 && x < 8 && y >= 1 && y < 11);
+                covered.add(y * 8 + x);
+                assert.equal(source.getUint32(offset + colorOffset, true), color);
+            }
+            assert.equal(covered.size, 80);
+            for (let i = 0; i < 6; i++) assert.equal(target.getUint32(i * size + colorOffset, true), color);
+        }
+
+        const indices = Uint32Array.of(0, 1, 2, 0, 2, 3);
+        assert.equal(render(indices, true).primitive, PrimitiveType.Points);
+        assert.equal(render(Uint32Array.of(0, 1, 2, 0, 1, 2)).primitive, PrimitiveType.Points);
+        assert.equal(render(Uint32Array.of(0, 1, 2, 0, 1, 3)).primitive, PrimitiveType.Points);
+        fog.factors[2] = 185;
+        assert.equal(render(indices).primitive, PrimitiveType.Points);
+        fog.factors[2] = 184;
+        view.setUint32(colorOffset, 0x92402000, true);
+        assert.equal(render(indices).primitive, PrimitiveType.Points);
     });
 
     it('grows the sequential raster indices from the size of the first batch', () => {

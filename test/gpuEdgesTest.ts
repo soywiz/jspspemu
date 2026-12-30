@@ -1,5 +1,5 @@
 import '../src/emu/global';
-import {assert, describe, it} from './@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 import {createSharedMemory, Memory} from '../src/core/memory';
 import {GpuOpCodes as Op} from '../src/core/gpu/gpu_opcodes';
 import {ColorEnum, GpuState, NumericEnum, PrimitiveType, StencilOperationEnum, TestFunctionEnum, VertexInfo} from '../src/core/gpu/gpu_state';
@@ -55,6 +55,60 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('matches projected rectangle colors and coverage against scaled GE points', async () => {
+        const render = async (optimized: boolean) => {
+            const {state, memory, buffer} = atlas();
+            const data = state.data;
+            const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+            data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | (ColorEnum.Color8888 << 2);
+            data[Op.SHADEMODE] = 1;
+            data[Op.TEXTUREMAPENABLE] = 0;
+            data[Op.FOGENABLE] = data[Op.ALPHABLENDENABLE] = 1;
+            data[Op.ALPHA] = 0x32;
+            data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(24);
+            data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(12);
+            data[Op.VIEWPORTZ1] = data[Op.VIEWPORTZ2] = float24(32767);
+            data[Op.FCOL] = 0x705918;
+            data[Op.FFAR] = float24(0.75);
+            data[Op.FDIST] = float24(1);
+            state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+            state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+            state.viewMatrix.set(state.worldMatrix);
+
+            const format = new VertexInfo().setState(state);
+            const bytes = new Uint8Array(4 * format.size), view = new DataView(bytes.buffer);
+            for (const [i, [x, y]] of [[-0.8, -0.75], [0.8, -0.75], [0.8, 0.75], [-0.8, 0.75]].entries()) {
+                const base = i * format.size, pos = base + format.positionOffset;
+                view.setUint32(base + format.colorOffset, 0x952be5cf, true);
+                view.setFloat32(pos, x, true);
+                view.setFloat32(pos + 4, y, true);
+                view.setFloat32(pos + 8, 0, true);
+            }
+            buffer.addVertices(bytes, 4, bytes.length);
+            const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.TriangleFan)]);
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+            try {
+                driver.preciseBlending = false;
+                const rasterize = driver['rasterizeTriangleBatch'].bind(driver);
+                let primitive: PrimitiveType | undefined;
+                driver['rasterizeTriangleBatch'] = (...args) => {
+                    const result = optimized ? rasterize(...args) :
+                        Object_definePropertyTemporarilly(driver['frame'], 'ratio', {value: 1}, () => rasterize(...args));
+                    primitive = result?.primitive;
+                    return result;
+                };
+                await driver.drawBatchesTransfer(transfer);
+                assert.equal(primitive, optimized ? PrimitiveType.Triangles : PrimitiveType.Points);
+                return await pixels(driver);
+            } finally {
+                driver.dispose();
+            }
+        };
+        const points = await render(false), quad = await render(true);
+        assert.notEqual(points(96, 48), points(0, 0));
+        for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(quad(x, y), points(x, y));
+    });
+
     it('matches the dynamic WebKit shader for lit and fogged meshes with and without dithering at 4x', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

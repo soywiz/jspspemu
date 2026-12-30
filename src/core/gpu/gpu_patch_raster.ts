@@ -175,6 +175,71 @@ export class SmallDepthBuffer {
     }
 }
 
+// Two triangles with a shared diagonal and uniform attributes cover a rectangle
+// of GE pixel centers. Draw the edges of those pixels at host resolution.
+export function rasterizeFlatRectangle(input: DataView, indices: Uint32Array, format: VertexInfo, fog?: TriangleFog) {
+    if (indices.length !== 6) return;
+    const {size, positionOffset, colorOffset} = format;
+    const points = [];
+    const color = input.getUint32(indices[0] * size + colorOffset, true);
+    const depth = readDepth(input, indices[0] * size + positionOffset);
+    const factor = fog?.factors[indices[0]];
+    if (fog && factor === undefined) return;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const index of indices) {
+        const base = index * size, position = base + positionOffset;
+        if (input.getUint32(base + colorOffset, true) !== color || readDepth(input, position) !== depth ||
+            fog?.factors[index] !== factor) return;
+        const x = Math.trunc(input.getFloat32(position, true) * 16) / 16;
+        const y = Math.trunc(input.getFloat32(position + 4, true) * 16) / 16;
+        if (!(Math.abs(x) <= 4096 && Math.abs(y) <= 4096)) return;
+        points.push({x, y});
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+    }
+    if (left === right || top === bottom) return;
+    let first = 0, second = 0;
+    for (let i = 0; i < points.length; i++) {
+        const {x, y} = points[i];
+        if ((x !== left && x !== right) || (y !== top && y !== bottom)) return;
+        const corner = 1 << (Number(x === right) + 2 * Number(y === bottom));
+        if (i < 3) {
+            if (first & corner) return;
+            first |= corner;
+        } else {
+            if (second & corner) return;
+            second |= corner;
+        }
+    }
+    const diagonal = first & second;
+    if (diagonal !== 0b1001 && diagonal !== 0b0110) return;
+
+    left = Math.max(0, Math.ceil(left - 0.5));
+    top = Math.max(0, Math.ceil(top - 0.5));
+    right = Math.min(rasterWidth, Math.ceil(right - 0.5));
+    bottom = Math.min(rasterHeight, Math.ceil(bottom - 0.5));
+    if (left >= right || top >= bottom) return;
+
+    let shaded = color;
+    if (fog && factor !== undefined) {
+        shaded &= 0xff000000;
+        for (let shift = 0; shift < 24; shift += 8) {
+            const component = (color >>> shift) & 255, fogComponent = (fog.color >>> shift) & 255;
+            shaded |= ((component * factor + fogComponent * (255 - factor) + 255) >> 8) << shift;
+        }
+    }
+    const pixels = new Uint8Array(6 * size);
+    const output = new DataView(pixels.buffer);
+    for (const [i, corner] of [0, 1, 3, 0, 3, 2].entries()) {
+        const start = i * size;
+        writePosition(output, start + positionOffset, corner & 1 ? right : left, corner & 2 ? bottom : top, depth);
+        output.setUint32(start + colorOffset, shaded, true);
+    }
+    return pixels;
+}
+
 export function rasterizeThroughTriangles(vertices: Uint8Array, indices: Uint16Array | Uint32Array, format: VertexInfo,
                                           smooth: boolean, buffer: Uint8Array, fog?: TriangleFog) {
     const input = new DataView(vertices.buffer, vertices.byteOffset, vertices.byteLength);

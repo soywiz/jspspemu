@@ -16,7 +16,7 @@ import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxT
 import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
-import {rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
+import {rasterizeFlatRectangle, rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
@@ -68,7 +68,7 @@ function spriteReconstructionRegion(input: Uint8Array, format: VertexInfo, plane
 interface RasterizedPrimitiveBatch {
     pixels: Uint8Array;
     indices: Uint32Array;
-    primitive: PrimitiveType.Points;
+    primitive: PrimitiveType.Points | PrimitiveType.Triangles;
     lineEnds?: number[];
     includesFog?: boolean;
 }
@@ -881,6 +881,11 @@ export class WebGpuPspDrawDriver {
             varied = (depth && varies(format.positionOffset + 8)) || (smooth && varies(format.colorOffset));
         }
         if (!varied) return;
+        if (!depth && !this.preciseBlending && this.frame.ratio > 1) {
+            const rectangle = rasterizeFlatRectangle(view, triangles, format, fog);
+            if (rectangle) return {pixels: rectangle, indices: this.pointIndices(6), primitive: PrimitiveType.Triangles,
+                includesFog: fog !== undefined};
+        }
         const pixels = rasterizeThroughTriangles(input, triangles, format, smooth, this.pixelBuffer(format), fog);
         if (!pixels) return;
         return {pixels, indices: this.pointIndices(pixels.length / format.size), primitive: PrimitiveType.Points, includesFog: fog !== undefined};
@@ -1548,6 +1553,8 @@ export class WebGpuPspDrawDriver {
             this.preciseBlending || this.commands.dynamicEffects ? 0 : effects);
         if (bufferedPlanes && !this.commands.dynamicEffects) pipeline.shader = 'texturePlanes';
         if (keepColor) pipeline.writeMask = 0;
+        if (rasterized?.primitive === PrimitiveType.Triangles) pipeline.cullMode = 'none';
+
         if (clearStencil) {
             this.commands.copyDepthStencil();
             pipeline.depthCompare = 'always';
