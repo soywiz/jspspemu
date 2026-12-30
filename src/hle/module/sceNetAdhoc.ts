@@ -25,6 +25,16 @@ interface PdpDatagram {
     data: Uint8Array;
 }
 
+interface PdpTransmission {
+    module: sceNetAdhoc;
+    partition: MemoryPartition;
+    link: number;
+    destination: Uint8Array;
+    port: number;
+    sourcePort: number;
+    payload: Uint8Array;
+}
+
 interface PdpSocket {
     mac: Uint8Array;
     port: number;
@@ -92,6 +102,12 @@ export class sceNetAdhoc {
             const socket = module.pdps.get(id);
             if (socket) module.queuePdp(socket, {mac: packet.mac, port: packet.sourcePort ?? packet.port, data: packet.payload});
         });
+    private static readonly transmitPdp = registerStateCallback('adhoc.transmitPdp', (packet: PdpTransmission) => {
+        const network = packet.module.context.netManager;
+        if (packet.module.partition === packet.partition && network.adhocLinkEpoch === packet.link) {
+            network.send(packet.port, PDP_PACKET_TYPE, packet.destination, packet.payload, packet.sourcePort);
+        }
+    });
 
     private partition?: MemoryPartition;
     private readonly pdps = new Map<number, PdpSocket>();
@@ -104,6 +120,7 @@ export class sceNetAdhoc {
     private remotePackets?: Cancelable;
     private remotePeers?: Cancelable;
     private readonly wirelessTx = new WlanTransmitQueue(WLAN_TX_BYTES);
+    private wirelessTxLink?: number;
 
     constructor(private context: EmulatorContext) { }
 
@@ -258,7 +275,8 @@ export class sceNetAdhoc {
     @I32 sceNetAdhocPdpSend(@I32 id: number, @PTR destination: Stream | null, @U32 port: number,
         @PTR data: Stream | null, @I32 length: number, @U32 _timeout: number, @I32 flag: number, @THREAD thread: Thread) {
         if (!destination || destination.available < 6 || (flag & ~1) !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
-        if (!this.partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
+        const partition = this.partition;
+        if (!partition) return Errors.ERROR_NET_ADHOC_NOT_INITIALIZED;
         const source = this.pdps.get(id);
         if (!source) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
         if (source.alerts & SocketAlert.Send) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
@@ -275,6 +293,11 @@ export class sceNetAdhoc {
         if (!flag && !local && !broadcast && !network.adhocPeers.some(peer => peer.mac.every((byte, index) => byte === mac[index]))) {
             clock.advanceMicroseconds(8.5);
             return 0;
+        }
+        const link = network.adhocLinkEpoch;
+        if (!local && this.wirelessTxLink !== link) {
+            this.wirelessTx.clear();
+            this.wirelessTxLink = link;
         }
         const now = clock.microseconds;
         const transmittedAt = local ? now : this.wirelessTx.reserve(now, length);
@@ -294,11 +317,10 @@ export class sceNetAdhoc {
             // The legacy relay uses an all-zero destination for broadcast.
             // A unicast address can be overwritten by the guest before transmission.
             const destinationMac = broadcast ? new Uint8Array(6) : mac.slice();
-            const group = network.adhocGroup;
             const receiverWork = 1000 + length * 0.8;
-            clock.schedule(transmittedAt + receiverWork - clock.microseconds, () => {
-                if (network.adhocGroup === group) network.send(port, PDP_PACKET_TYPE, destinationMac, payload, source.port);
-            });
+            clock.schedule(transmittedAt + receiverWork - clock.microseconds, sceNetAdhoc.transmitPdp({
+                module: this, partition, link, destination: destinationMac, port, sourcePort: source.port, payload,
+            }));
         }
         return 0;
     }

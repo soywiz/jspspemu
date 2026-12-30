@@ -82,6 +82,8 @@ export class NetManager {
 	lan?: InetLan;
 	adhocGroup?: string;
 	adhocNetwork?: AdhocNetwork;
+	private linkEpoch?: number;
+	get adhocLinkEpoch() { return this.linkEpoch ?? 0; }
 	adhocPeers: AdhocPeer[] = [];
 	readonly onPacket = new Signal1<NetPacket>();
 	readonly onAdhocPeersChanged = new Signal1<AdhocPeer[]>();
@@ -280,6 +282,7 @@ export class NetManager {
 
 	joinAdhocGroup(group: string, network: AdhocNetwork | undefined, joinByName: boolean) {
 		const previousProduct = this.discoveryProduct;
+		this.linkEpoch = this.adhocLinkEpoch + 1;
 		const room = this.gameSharingRoom?.network;
 		if (joinByName && !network && group === room?.group) {
 			network = room;
@@ -377,6 +380,7 @@ export class NetManager {
 	}
 
 	pauseAdhocTransport() {
+		this.linkEpoch = this.adhocLinkEpoch + 1;
 		this.relayPaused = true;
 		this.cancelAdhocScan?.();
 		this.closeTransport();

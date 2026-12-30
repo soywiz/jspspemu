@@ -182,6 +182,80 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
+        it(`drops queued PDP sends when a socket library or link closes on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const sent: NetPacket[] = [];
+            NetManager.adhocFactory = () => ({
+                scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
+                send(packet) { sent.push(packet); },
+            });
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {netManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const thread = threadManager.create('PDP radio reset', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const product = 0x08830000, group = product + 16, source = group + 8;
+                const destination = source + 8, data = destination + 8, port = 3661;
+                const control = (nid: number, ...args: number[]) => call('sceNetAdhocctl', nid, ...args);
+                const adhoc = (nid: number, ...args: number[]) => call('sceNetAdhoc', nid, ...args);
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const connect = () => {
+                    assert.equal(control(0xEC0635C1, group), 0);
+                    advance(1110100);
+                };
+                const open = () => {
+                    memory.writeUint8Array(source, netManager.mac);
+                    return adhoc(0x6F92741B, source, port, 4096, 0);
+                };
+                const send = (socket: number, length: number, tag: number) => {
+                    memory.sb(data, tag);
+                    assert.equal(adhoc(0xABED3790, socket, destination, port, data, length, 0, 1), 0);
+                };
+                memory.memset(product, 0, 16);
+                memory.getPointerStream(group, 8)!.writeStringz('PDPTEST');
+                memory.writeUint8Array(destination, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                assert.equal(control(0xE26F226E, 0x2000, 0x20, product), 0);
+                connect();
+                assert.equal(adhoc(0xE1D621D7), 0);
+                const first = open();
+                assert.equal(first, 1);
+                send(first, 1, 0x11);
+                assert.equal(adhoc(0xA62C6F57), 0);
+                assert.equal(netManager.adhocGroup, 'PDPTEST');
+                assert.equal(adhoc(0xE1D621D7), 0);
+                const second = open();
+                assert.equal(second, first);
+                send(second, 1, 0x22);
+                advance(4000);
+                assert.equal(sent.map(packet => packet.payload[0]).join(), '34');
+
+                // Queue enough airtime to span a disconnect and a new connection using the same name.
+                for (let index = 0; index < 30; index++) send(second, 64 * 1024 - 64, 0x33);
+                assert.equal(control(0x34401D65), 0);
+                advance(10000);
+                advance(95000);
+                assert.equal(netManager.adhocGroup, undefined);
+                connect();
+                send(second, 1, 0x44);
+                advance(4000);
+                assert.equal(sent.map(packet => packet.payload[0]).join(), '34,68');
+                advance(1000000);
+                assert.equal(sent.map(packet => packet.payload[0]).join(), '34,68');
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
         it(`keeps the queued matching peer when the guest replaces its MAC buffer on ${backend}`, () => {
             const originalFactory = NetManager.adhocFactory;
             const peer = {mac: Uint8Array.of(2, 1, 2, 3, 4, 5), nickname: 'Host'};
