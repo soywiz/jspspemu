@@ -11,6 +11,129 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`copies ranges and duplicates external network buffers on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network copy fixture', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver';
+                const stats = 0x08930100, copyAll = 1_000_000_000;
+                assert.ok(call(lib, 0x0C391E9F, 0x4000) < 0x80000000);
+                const freeBytes = () => {
+                    assert.equal(call(lib, 0x4C2886CB, stats), 0);
+                    return memory.lwu(stats + 8);
+                };
+                const capacity = freeBytes();
+                const make = (header: boolean, bytes: number[]) => {
+                    const address = call(lib, header ? 0x4CF15C43 : 0xA493AA5F, 0, header ? 4 : 3);
+                    assert.ok(address > 0);
+                    memory.sw(address + 12, bytes.length);
+                    memory.writeUint8Array(memory.lwu(address + 8), Uint8Array.from(bytes));
+                    return address;
+                };
+                const makeExternal = (length: number) => {
+                    const header = make(true, []), storage = call(lib, 0x15CFE3C0, length);
+                    assert.ok(storage > 0);
+                    memory.sh(header + 18, 11);
+                    memory.sw(header + 8, storage);
+                    memory.sw(header + 12, length);
+                    memory.sw(header + 24, length);
+                    memory.sw(header + 48, storage);
+                    memory.sw(header + 52, 0);
+                    memory.sw(header + 56, 0);
+                    memory.sw(header + 60, length);
+                    memory.sw(header + 68, header);
+                    memory.sw(header + 72, header);
+                    memory.writeUint8Array(storage, Uint8Array.from({length}, (_, index) => index * 3 + (index >>> 8)));
+                    return {header, storage};
+                };
+                const free = (address: number) => assert.equal(call(lib, 0xF56FAC82, address), 0);
+
+                const input = make(true, [1, 2, 3, 4]), tail = make(false, [5, 6, 7, 8, 9]), auxiliary = make(false, []);
+                memory.sw(input, tail);
+                memory.sw(input + 24, 9);
+                memory.sw(input + 28, auxiliary);
+                memory.sw(input + 36, 0x12345678);
+                const ranged = call(lib, 0x456E3146, input, 0, 7, 0);
+                assert.ok(ranged > 0 && ranged !== input);
+                assert.equal(memory.lwu(ranged + 24), 7);
+                assert.equal(memory.lwu(ranged + 28), auxiliary);
+                assert.equal(memory.lwu(ranged + 36), 0x12345678);
+                assert.equal(memory.lhu(input + 18), 2);
+                assert.equal(memory.lwu(input + 28), 0);
+                assert.equal(memory.readBytes(memory.lwu(memory.lwu(ranged) + 8), 3).join(), '5,6,7');
+                free(ranged);
+                const offset = call(driver, 0x456E3146, input, 4, 3, 0);
+                assert.ok(offset > 0);
+                assert.equal(memory.lhu(offset + 18), 0);
+                assert.equal(memory.readBytes(offset + 20, 3).join(), '5,6,7');
+                free(offset);
+                assert.equal(call(lib, 0x456E3146, input, 0, 0, 0), 0);
+                free(input);
+                assert.equal(freeBytes(), capacity);
+
+                const external = makeExternal(2300);
+                const shared = call(driver, 0x456E3146, external.header, 17, 7, 0);
+                assert.equal(memory.lwu(shared + 8), external.storage + 17);
+                assert.equal(memory.lwu(shared + 68), external.header);
+                assert.equal(memory.lwu(external.header + 68), shared);
+                const separate = call(lib, 0x6AB53C27, external.header, 0, copyAll, 0);
+                const second = memory.lwu(separate);
+                assert.ok(separate > 0 && second > 0);
+                assert.equal(memory.lwu(separate + 12), 2048);
+                assert.equal(memory.lwu(second + 12), 252);
+                assert.equal(memory.lwu(separate + 24), 2300);
+                assert.equal(memory.lhu(separate + 18), 11);
+                assert.equal(memory.lhu(second + 18), 9);
+                assert.equal(memory.lbu(memory.lwu(second + 8)), 8);
+                const independent = memory.lwu(separate + 8);
+                assert.ok(independent !== external.storage);
+                memory.sb(external.storage + 17, 0x9a);
+                assert.equal(memory.lbu(memory.lwu(shared + 8)), 0x9a);
+                assert.equal(memory.lbu(independent + 17), 51);
+                free(separate);
+                free(external.header);
+                assert.equal(memory.lwu(shared + 68), shared);
+                assert.equal(memory.lbu(memory.lwu(shared + 8)), 0x9a);
+                free(shared);
+                assert.equal(freeBytes(), capacity);
+
+                const limited = makeExternal(352);
+                const reservation = call(lib, 0x15CFE3C0, freeBytes() - 920);
+                assert.ok(reservation > 0);
+                const inline = call(driver, 0x6AB53C27, limited.header, 0, 350, 0);
+                assert.equal(memory.lhu(inline + 18), 2);
+                assert.equal(memory.lwu(inline + 12), 208);
+                const rest = memory.lwu(inline);
+                assert.equal(memory.lwu(rest + 12), 142);
+                assert.equal(memory.lbu(memory.lwu(rest + 8)), 112);
+                free(inline);
+                free(limited.header);
+                assert.equal(call(lib, 0x76BAD213, reservation), 0);
+                assert.equal(freeBytes(), capacity);
+
+                const shortPool = make(true, [1, 2, 3]), shortTail = make(false, [4, 5, 6]), shortAux = make(false, []);
+                memory.sw(shortPool, shortTail);
+                memory.sw(shortPool + 28, shortAux);
+                const nearlyFull = call(lib, 0x15CFE3C0, freeBytes() - 400);
+                const beforeFailure = freeBytes();
+                assert.ok(nearlyFull > 0 && beforeFailure > 264 && beforeFailure < 528);
+                assert.equal(call(lib, 0x456E3146, shortPool, 0, 6, 0), 0);
+                assert.equal(memory.lwu(shortPool + 28), 0);
+                assert.equal(freeBytes(), beforeFailure + 264);
+                assert.equal(memory.lwu(shortPool), shortTail);
+                free(shortPool);
+                assert.equal(call(lib, 0x76BAD213, nearlyFull), 0);
+                assert.equal(freeBytes(), capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`pulls up fragmented network headers with the firmware configuration on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

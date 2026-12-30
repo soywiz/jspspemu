@@ -27,6 +27,8 @@ const messageInterfaceOffset = 20;
 const messageTotalLengthOffset = 24;
 const messageAuxiliaryOffset = 28;
 const mbufSize = 256;
+const mbufCopyAll = 1_000_000_000;
+const mbufClusterSize = 2048;
 const mbufInlineDataOffset = 20;
 const mbufPacketDataOffset = 48;
 const messageExternalStorage = 1;
@@ -953,9 +955,14 @@ export class sceNetIfhandle_driver {
 
     private moveMbufPacketHeader(from: number, to: number, flags: number) {
         const {memory} = this.context;
+        this.copyMbufPacketHeader(from, to, flags);
+        memory.sh(from + messageTypeOffset, flags & ~messageHasPacketHeader);
+    }
+
+    private copyMbufPacketHeader(from: number, to: number, flags: number) {
+        const {memory} = this.context;
         memory.copy(from + messageInterfaceOffset, to + messageInterfaceOffset, mbufPacketDataOffset - messageInterfaceOffset);
         memory.sh(to + messageTypeOffset, flags & ~messageExternalFlags);
-        memory.sh(from + messageTypeOffset, flags & ~messageHasPacketHeader);
         memory.sw(from + messageAuxiliaryOffset, 0);
     }
 
@@ -1063,6 +1070,102 @@ export class sceNetIfhandle_driver {
             if (!release.next) break;
         }
         if (concat.preempt) thread.rescheduleAfterWake(true);
+    }
+
+    @nativeFunction(0x456E3146, 150)
+    @U32 sceNetMCopym(@THREAD thread: Thread, @U32 message: number, @I32 offset: number, @I32 length: number, @I32 _allocationMode: number) {
+        return this.copyMbufChain(thread, message, offset, length, false);
+    }
+
+    @nativeFunction(0x6AB53C27, 150)
+    @U32 sceNetMDup(@THREAD thread: Thread, @U32 message: number, @I32 offset: number, @I32 length: number, @I32 _allocationMode: number) {
+        return this.copyMbufChain(thread, message, offset, length, true);
+    }
+
+    private copyMbufChain(thread: Thread, message: number, offset: number, length: number, deep: boolean) {
+        const {memory} = this.context;
+        if (!message || offset < 0 || length <= 0 || (!thread.isKernelMode && message >= 0x80000000)) return 0;
+        const whole = length === mbufCopyAll;
+        const copyPacketHeader = offset === 0;
+        let head = 0;
+        let tail = 0;
+        let remaining = length;
+        for (const fragment of this.messageFragments(message)) {
+            if (!fragment || !memory.isValidRange(fragment.address, mbufInlineDataOffset)) {
+                return this.releaseMbufs(thread, head, true, null);
+            }
+            if (offset > 0 && offset >= fragment.length) {
+                offset -= fragment.length;
+                continue;
+            }
+            const flags = memory.lhu(fragment.address + messageTypeOffset);
+            const external = (flags & messageExternalStorage) !== 0;
+            if ((external && !memory.isValidRange(fragment.address, mbufExternalPreviousOffset + 4)) ||
+                (fragment.length > 0 && !memory.isValidRange(fragment.data, fragment.length))) {
+                return this.releaseMbufs(thread, head, true, null);
+            }
+            do {
+                const hasHeader = !head && copyPacketHeader && (flags & messageHasPacketHeader) !== 0;
+                if (hasHeader && !memory.isValidRange(fragment.address, mbufPacketDataOffset)) return 0;
+                const copy = this.allocateMbuf(memory.lhu(fragment.address + messageKindOffset), hasHeader);
+                if (!copy) return this.releaseMbufs(thread, head, true, null);
+                if (tail) memory.sw(tail, copy);
+                else head = copy;
+                tail = copy;
+                if (hasHeader) {
+                    // The firmware transfers the auxiliary link while retaining the source packet header.
+                    this.copyMbufPacketHeader(fragment.address, copy, flags);
+                    if (!whole) memory.sw(copy + messageTotalLengthOffset, length);
+                }
+
+                const input = fragment.data + offset;
+                let count = Math.min(remaining, fragment.length - offset);
+                if (external && !deep) {
+                    if (!this.shareMbufExternalStorage(fragment.address, copy, input, flags)) return this.releaseMbufs(thread, head, true, null);
+                } else {
+                    const cluster = external ? this.allocateMbufCluster(copy) : 0;
+                    const output = cluster || memory.lwu(copy + messageDataOffset);
+                    const capacity = cluster ? mbufClusterSize : copy + mbufSize - output;
+                    count = Math.min(count, capacity);
+                    memory.copy(input, output, count);
+                }
+                memory.sw(copy + messageLengthOffset, count);
+                offset += count;
+                if (!whole) remaining -= count;
+                if (!remaining) return head;
+            } while (offset < fragment.length);
+            offset = 0;
+        }
+        return whole ? head : this.releaseMbufs(thread, head, true, null);
+    }
+
+    private shareMbufExternalStorage(from: number, to: number, data: number, flags: number) {
+        const {memory} = this.context;
+        const next = memory.lwu(from + mbufExternalNextOffset);
+        if ((next & 3) || !memory.isValidRange(next, mbufExternalPreviousOffset + 4)) return false;
+        memory.copy(from + mbufExternalDataOffset, to + mbufExternalDataOffset, mbufExternalNextOffset - mbufExternalDataOffset);
+        memory.sh(to + messageTypeOffset, memory.lhu(to + messageTypeOffset) | (flags & messageExternalFlags));
+        memory.sw(to + messageDataOffset, data);
+        memory.sw(to + mbufExternalNextOffset, next);
+        memory.sw(to + mbufExternalPreviousOffset, from);
+        memory.sw(from + mbufExternalNextOffset, to);
+        memory.sw(next + mbufExternalPreviousOffset, to);
+        return true;
+    }
+
+    private allocateMbufCluster(message: number) {
+        const data = this.sceNetMallocInternal(mbufClusterSize);
+        const {memory} = this.context;
+        memory.sw(message + mbufExternalDataOffset, data);
+        if (!data) return 0;
+        memory.sw(message + mbufExternalReleaseOffset, 0);
+        memory.sw(message + mbufExternalSizeOffset, 0);
+        memory.sw(message + mbufExternalArgumentOffset, mbufClusterSize);
+        memory.sw(message + mbufExternalNextOffset, message);
+        memory.sw(message + mbufExternalPreviousOffset, message);
+        memory.sw(message + messageDataOffset, data);
+        memory.sh(message + messageTypeOffset, memory.lhu(message + messageTypeOffset) | messageExternalFlags);
+        return data;
     }
 
     @nativeFunction(0x9A6261EC, 150)
