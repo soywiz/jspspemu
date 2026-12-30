@@ -240,10 +240,10 @@ describe('PSP Game Sharing utility', () => {
             const receiver = () => {
                 const received: number[] = [];
                 return receiveSharedGame(factory, listing, 'Player', active.signal, async (_name, data, launch) => {
-                    const {room, legacyHost} = launch;
+                    const {room, host} = launch;
                     assert.equal(data.byteLength, program.length);
                     assert.ok(new Uint8Array(data).every((byte, index) => byte === program[index]));
-                    assert.equal(legacyHost, undefined);
+                    assert.equal(host, undefined);
                     assert.equal(room?.product, sharedRoom.product);
                     assert.equal(room?.network.group, sharedRoom.network.group);
                     assert.equal(room?.network.bssid.join(), sharedRoom.network.bssid.join());
@@ -502,8 +502,8 @@ describe('PSP Game Sharing utility', () => {
                 const listing = await findShare(factory, signal, 'LEGACY');
                 assert.equal(await receiveSharedGame(factory, listing, 'Receiver', signal, async (_name, data, launch) => {
                     assert.equal(new Uint8Array(data).join(), payload.join());
-                    assert.equal(launch.legacyHost?.name, 'LEGACY');
-                    assert.equal(launch.legacyHost?.mac.join(), emulator.context.netManager.mac.join());
+                    assert.equal(launch.host?.name, 'LEGACY');
+                    assert.equal(launch.host?.mac.join(), emulator.context.netManager.mac.join());
                     return true;
                 }), true);
                 assert.equal(memory.lwu(context), table + 24);
@@ -595,16 +595,19 @@ describe('PSP Game Sharing utility', () => {
                 for (const [type, advertisedTitle, expected] of [[2, 'TESTPSP', payload], [1, title, pbp]] as const) {
                     params.sliceFrom(0x58).writeUInt32(type);
                     let deliveries = 0;
+                    let hostName: string | undefined, hostMac: string | undefined;
                     begin();
                     assert.equal(utility(0x0251B134, address), SceKernelErrors.ERROR_UTILITY_INVALID_STATUS);
                     assert.equal(update(), 0);
                     assert.equal(update(), 0);
                     const listing = await findShare(factory, AbortSignal.timeout(2000), advertisedTitle);
                     assert.ok(messages[messages.length - 1].includes('Waiting for a Game Sharing request'));
-                    const received = receiveSharedGame(factory, listing, 'Receiver', receiver.signal, async (name, data) => {
+                    const received = receiveSharedGame(factory, listing, 'Receiver', receiver.signal, async (name, data, launch) => {
                         assert.equal(name, 'TESTPSP');
                         assert.equal(status(), 2);
                         assert.equal(new Uint8Array(data).join(), expected.join());
+                        hostName = launch.host?.name;
+                        hostMac = launch.host && mac2string(launch.host.mac);
                         deliveries++;
                         return true;
                     });
@@ -612,6 +615,8 @@ describe('PSP Game Sharing utility', () => {
                     try { assert.equal(await received, true); }
                     finally { clearTimeout(receiverDeadline); }
                     assert.equal(deliveries, 1);
+                    assert.equal(hostName, 'TESTPSP');
+                    assert.equal(hostMac, mac2string(emulator.context.netManager.mac));
                     await end(0);
                 }
 

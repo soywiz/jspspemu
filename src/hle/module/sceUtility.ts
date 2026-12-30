@@ -961,9 +961,8 @@ export class sceUtility {
             const payloadInfo = sharedGameExtension(data) === 'pbp'
                 ? await readGameInfo(new MemoryAsyncStream(data)).catch(() => undefined) : undefined;
             // The game uses the PSP station address, distinct from the transfer endpoint.
-            const legacyHostMac = dialog.pointer.length === legacyGameSharingRequestSize ? netManager?.mac : undefined;
             const sent = await sendSharedGame(factory, {name: dialog.name, title: payloadInfo?.title ?? fallbackTitle,
-                player: config.nickname, data, limit: dialog.recipients, room, legacyHostMac}, transfer.signal, async (peer, signal) => {
+                player: config.nickname, data, limit: dialog.recipients, room, hostMac: netManager?.mac}, transfer.signal, async (peer, signal) => {
                 if (!showSystemMessage || signal.aborted) return false;
                 closeWaiting();
                 prompting = true;

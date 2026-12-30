@@ -1210,7 +1210,7 @@ export class Emulator {
             const parentUrl = url.replace(/\/[^//]+$/, '');
             console.info(`parentUrl: ${parentUrl}`);
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
-            const host = sharedGame?.legacyHost;
+            const host = sharedGame?.host;
             const guestArguments = host && new TextEncoder().encode(`${guestPath}\0${mac2string(host.mac)}\0${host.name}\0`);
             return await this._loadAndExecuteAsync(asyncStream, guestPath, {guestArguments, fromBuffer: sharedGame !== undefined});
         } catch (e) {
