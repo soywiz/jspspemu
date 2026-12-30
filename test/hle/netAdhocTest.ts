@@ -1,4 +1,6 @@
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {Emulator} from '../../src/emu/emulator';
+import {CpuBreakException} from '../../src/global/utils';
 import {KernelObjectType} from '../../src/hle/manager/kernelobjects';
 import {NetManager, type AdhocEndpoint, type NetPacket} from '../../src/hle/manager/net';
 import {SceKernelErrors as Errors} from '../../src/hle/SceKernelErrors';
@@ -547,6 +549,108 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(344, 56);
                 assert.equal(matching(0x32B156B3, id), 0);
                 stat(344, 208);
+                assert.equal(matching(0x7945ECDA), 0);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
+        it(`holds matching callback options until the guest returns and delivers Accept before Complete on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
+            const port = 3658;
+            let endpoint!: AdhocEndpoint;
+            const deliver = (type: string, payload = new Uint8Array(0)) => endpoint.packet({type, port, mac: peer, payload});
+            NetManager.adhocFactory = local => {
+                endpoint = local;
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
+                    send(packet) { if (packet.type === 'Complete') deliver('Complete'); },
+                };
+            };
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {netManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                netManager.joinAdhocGroup('MATCHPOOL', undefined, false);
+                const caller = threadManager.create('Matching option callback probe', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', emulator.context, caller.state);
+                state.SP -= 0x20;
+                const stats = 0x08830000, destination = stats + 16, results = stats + 32, handler = stats + 128;
+                memory.writeUint8Array(destination, peer);
+                memory.memset(results, 0, 32);
+                new MipsAssembler().assembleToMemory(memory, handler, [
+                    `lui $t1, ${results >>> 16}`, `ori $t1, $t1, ${results & 0xFFFF}`,
+                    'lw $t2, 0($t1)', 'sll $t3, $t2, 2', 'addu $t3, $t1, $t3',
+                    'sw $a1, 4($t3)', 'addiu $t2, $t2, 1', 'sw $t2, 0($t1)',
+                    'beq $a3, $zero, done', 'nop', 'lbu $t0, 0($t0)', 'sw $t0, 24($t3)',
+                    'done:', 'jr $ra', 'nop',
+                ]);
+                memory.sw(state.SP, handler);
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                const start = (size: number) => {
+                    assert.equal(matching(0x2A2A1E07, size), 0);
+                    const id = matching(0xCA5EDA6F, 2, 2, port, 64, 200000, 200000, 5, 200000);
+                    assert.ok(id > 0 && id <= 15);
+                    assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
+                    return id;
+                };
+                const stat = (peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, stats), 0);
+                    assert.equal(memory.lwu(stats + 4), peak);
+                    assert.equal(memory.lwu(stats + 8), free);
+                };
+                const worker = () => threadManager.threads.elements.find(thread => thread.name === 'SceNetAdhocMatchingEvent')!;
+                const step = () => {
+                    try { worker().runStep(); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                };
+                const drain = () => {
+                    for (let count = 0; count < 24 && worker().running; count++) step();
+                    assert.ok(!worker().running);
+                };
+
+                let id = start(1024);
+                const hello = Uint8Array.of(5, 8, 13, 21, 34);
+                deliver('Hello', hello);
+                hello[0] = 0xff;
+                stat(352, 640);
+                step();
+                assert.ok(worker().inCallback);
+                stat(352, 640);
+                drain();
+                assert.equal(memory.lwu(results + 24), 5);
+                stat(352, 672);
+
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Accept', Uint8Array.of(10, 11, 12, 13, 14, 15, 16));
+                stat(352, 648);
+                drain();
+                assert.equal(memory.getPointerU32Array(results, 16).join(), '3,1,6,7');
+                assert.equal(memory.lwu(results + 28), 10);
+                stat(352, 672);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(352, 800);
+                assert.equal(matching(0x7945ECDA), 0);
+
+                id = start(360);
+                deliver('Hello', Uint8Array.of(1));
+                drain();
+                assert.equal(memory.lwu(results), 3);
+                stat(352, 0);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(352, 136);
+                assert.equal(matching(0x7945ECDA), 0);
+
+                id = start(1024);
+                deliver('Hello', Uint8Array.of(1));
+                stat(352, 648);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(352, 800);
                 assert.equal(matching(0x7945ECDA), 0);
             } finally {
                 emulator.stop();

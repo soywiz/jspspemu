@@ -15,6 +15,20 @@ const MATCHING_CONTEXT_SIZE = 0x70;
 const MATCHING_PEER_SIZE = 92;
 const HELLO_HEADER_SIZE = 12;
 const PING_PACKET_SIZE = 10;
+const MATCHING_OPTION_HEADER_SIZE = 4;
+
+interface MatchingCallbackPacket {
+	poolId: number;
+	address: number;
+	payload: number;
+}
+
+interface MatchingCallback {
+	event: Event;
+	mac: Uint8Array;
+	data: Uint8Array;
+	packet?: MatchingCallbackPacket;
+}
 
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
@@ -251,7 +265,7 @@ export class sceNetAdhocMatching {
 		const hello = optLen && matching.mode !== Mode.Client ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
 		const result = matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition], hello);
 		if (result !== 0) {
-			return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, [pingAllocation, helloAllocation]), result);
+			return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread.priority, [pingAllocation, helloAllocation]), result);
 		}
 		matching.helloAllocation = helloAllocation;
 		matching.pingAllocation = pingAllocation;
@@ -259,14 +273,28 @@ export class sceNetAdhocMatching {
 		return 0;
 	}
 
-	private freeMatchingBuffers(thread: Thread, addresses: readonly (number | undefined)[]) {
+	allocateCallbackPacket(header: number, data: Uint8Array): MatchingCallbackPacket | undefined {
+		const poolId = this.poolId;
+		if (poolId === undefined) return undefined;
+		const address = this.allocateFromMatchingPool(header + data.length);
+		if (address === undefined) return undefined;
+		const payload = address + header;
+		this.context.memory.writeUint8Array(payload, data);
+		return {poolId, address, payload};
+	}
+
+	freeCallbackPackets(priority: number, packets: readonly MatchingCallbackPacket[]) {
+		return this.freeMatchingBuffers(priority, packets.filter(packet => packet.poolId === this.poolId).map(packet => packet.address));
+	}
+
+	private freeMatchingBuffers(priority: number, addresses: readonly (number | undefined)[]) {
 		const pool = this.matchingPool;
 		if (!pool) return false;
 		let freed = false;
 		for (const address of addresses) {
 			if (address !== undefined && pool.free(address)) freed = true;
 		}
-		return freed && pool.handoff(thread.priority);
+		return freed && pool.handoff(priority);
 	}
 
 	@nativeFunction(0xB5D96C2A, 150)
@@ -306,7 +334,7 @@ export class sceNetAdhocMatching {
 		matching.helloAllocation = allocation;
 		matching.hello = length ? data!.readBytes(length).slice() : new Uint8Array(0);
 		this.context.threadManager.clock.advanceMicroseconds(13 + length * 0.01);
-		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, [previous]));
+		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread.priority, [previous]));
 	}
 
 	@nativeFunction(0xC58BCD9E, 150)
@@ -366,7 +394,7 @@ export class sceNetAdhocMatching {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) this.context.threadManager.clock.advanceMicroseconds(369);
-		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, matching.stop()));
+		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread.priority, matching.stop()));
 	}
 }
 
@@ -407,11 +435,15 @@ export class Matching {
 	private onMessageCancelable: Cancelable | null = null;
 	private eventThread?: Thread;
 	private readonly callbackBuffers = new Map<Thread, MemoryPartition>();
-	private readonly pendingCallbacks: Array<{event: Event, mac: Uint8Array, data: Uint8Array}> = [];
+	private callbackPackets?: Map<Thread, MatchingCallbackPacket>;
+	private readonly pendingCallbacks: MatchingCallback[] = [];
 	private state = State.START;
 
 	get running() { return this.onMessageCancelable !== null; }
 	private get keepaliveInterval() { return this.pingDelay > 0 ? this.pingDelay : 2000000; }
+	private get matchingLibrary() {
+		return this.context.moduleManager.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)!;
+	}
 
 	getMembers() {
 		const local = this.context.netManager.mac;
@@ -465,7 +497,7 @@ export class Matching {
 				this.releaseCallbackBuffer(thread);
 				if (this.eventThread === thread) {
 					this.eventThread = undefined;
-					this.pendingCallbacks.length = 0;
+					this.matchingLibrary.freeCallbackPackets(thread.priority, this.takePendingCallbackPackets());
 				}
 			};
 			thread.kernelEntry = () => this.dispatchCallback(thread);
@@ -500,15 +532,23 @@ export class Matching {
 			this.onMessageCancelable.cancel();
 			this.onMessageCancelable = null;
 		}
-		this.pendingCallbacks.length = 0;
+		const queuedPackets = this.takePendingCallbackPackets();
 		const thread = this.eventThread;
 		this.eventThread = undefined;
 		if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopEventThread(thread);
-		const allocations = [this.pingAllocation, this.helloAllocation, ...(this.peerAllocations ?? [])];
+		const allocations = [
+			this.pingAllocation, this.helloAllocation, ...(this.peerAllocations ?? []), ...queuedPackets.map(packet => packet.address),
+		];
 		this.helloAllocation = undefined;
 		this.pingAllocation = undefined;
 		this.peerAllocations = undefined;
 		return allocations;
+	}
+
+	private takePendingCallbackPackets() {
+		const packets = this.pendingCallbacks.flatMap(callback => callback.packet ? [callback.packet] : []);
+		this.pendingCallbacks.length = 0;
+		return packets;
 	}
 
 	private stopEventThread(thread: Thread) {
@@ -518,9 +558,15 @@ export class Matching {
 
 	private releaseCallbackBuffer(thread: Thread) {
 		const args = this.callbackBuffers.get(thread);
-		if (!args) return;
-		this.callbackBuffers.delete(thread);
-		args.deallocate();
+		if (args) {
+			this.callbackBuffers.delete(thread);
+			args.deallocate();
+		}
+		const packet = this.callbackPackets?.get(thread);
+		if (packet) {
+			this.callbackPackets!.delete(thread);
+			this.matchingLibrary.freeCallbackPackets(thread.priority, [packet]);
+		}
 	}
 
 	private dispatchCallback(thread: Thread) {
@@ -529,15 +575,18 @@ export class Matching {
 			thread.suspend();
 			return;
 		}
-		const {event, mac, data} = callback;
+		const {event, mac, data, packet} = callback;
 		const memory = this.context.memory;
-		const args = this.context.memoryManager.kernelPartition.allocateLow(8 + MathUtils.nextAligned(data.length, 8), 'Matching callback');
+		if (packet) (this.callbackPackets ??= new Map()).set(thread, packet);
+		const size = packet ? 8 : 8 + MathUtils.nextAligned(data.length, 8);
+		const args = this.context.memoryManager.kernelPartition.allocateLow(size, 'Matching callback');
 		this.callbackBuffers.set(thread, args);
 		memory.memset(args.low, 0, args.size);
 		memory.writeUint8Array(args.low, mac);
-		if (data.length) memory.writeUint8Array(args.low + 8, data);
+		if (!packet && data.length) memory.writeUint8Array(args.low + 8, data);
+		const payload = data.length ? packet?.payload ?? args.low + 8 : 0;
 		thread.kernelEntry = undefined;
-		thread.beginCallback(this.callback, [this.id, event, args.low, data.length, data.length ? args.low + 8 : 0], () => {
+		thread.beginCallback(this.callback, [this.id, event, args.low, data.length, payload], () => {
 			this.releaseCallbackBuffer(thread);
 			if (this.eventThread !== thread) this.stopEventThread(thread);
 			else thread.kernelEntry = () => this.dispatchCallback(thread);
@@ -552,8 +601,7 @@ export class Matching {
 	private rememberPeer(address: string) {
 		if (this.candidates.has(address)) return true;
 		if (this.poolAllocations) {
-			const matching = this.context.moduleManager.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)!;
-			const allocation = matching.allocateFromMatchingPool(MATCHING_PEER_SIZE);
+			const allocation = this.matchingLibrary.allocateFromMatchingPool(MATCHING_PEER_SIZE);
 			if (allocation === undefined) return false;
 			(this.peerAllocations ??= []).push(allocation);
 		}
@@ -631,6 +679,19 @@ export class Matching {
 		this.context.netManager.send(this.port, Event[event], mac, data ?? new Uint8Array(0));
 	}
 
+	private queueCallback(event: Event, mac: Uint8Array, data: Uint8Array, header?: number) {
+		const thread = this.eventThread;
+		if (!thread) return true;
+		let packet: MatchingCallbackPacket | undefined;
+		if (header !== undefined && this.poolAllocations) {
+			packet = this.matchingLibrary.allocateCallbackPacket(header, data);
+			if (!packet) return false;
+		}
+		this.pendingCallbacks.push({event, mac, data, packet});
+		if (!thread.inCallback) thread.resume();
+		return true;
+	}
+
 	private notify(event: Event, frommac: Uint8Array, data: Uint8Array) {
 		const address = mac2string(frommac);
 
@@ -640,19 +701,22 @@ export class Matching {
 				return;
 			case Event.Hello:
 				if (this.mode === Mode.Host || this.state !== State.START) return;
-				if (!this.rememberPeer(address)) return;
-				break;
+				if (this.rememberPeer(address)) this.queueCallback(event, frommac, data, HELLO_HEADER_SIZE);
+				return;
 			case Event.Join:
 				if (this.mode === Mode.Client) return;
 				if (!this.rememberPeer(address)) return;
+				if (!this.queueCallback(event, frommac, data, MATCHING_OPTION_HEADER_SIZE)) return;
 				this.state = State.JOIN_RECEIVED;
 				this.joinMac = address;
-				break;
+				return;
 			case Event.Accept:
 				if (this.state !== State.JOIN_REQUESTED || this.joinMac !== address) return;
+				// A synchronous transport can deliver the peer's Complete reply inside sendMessage.
+				if (!this.queueCallback(event, frommac, data, MATCHING_OPTION_HEADER_SIZE)) return;
 				this.state = State.JOIN_WAIT_COMPLETE;
 				this.sendMessage(Event.Complete, frommac, null);
-				break;
+				return;
 			case Event.Complete:
 				if (this.state !== State.JOIN_WAIT_COMPLETE || this.joinMac !== address) return;
 				this.refreshMember(address, frommac);
@@ -684,11 +748,7 @@ export class Matching {
 				break;
 		}
 
-		const thread = this.eventThread;
-		if (thread) {
-			this.pendingCallbacks.push({event, mac: frommac, data});
-			if (!thread.inCallback) thread.resume();
-		}
+		this.queueCallback(event, frommac, data);
 	}
 }
 
