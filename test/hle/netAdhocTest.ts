@@ -471,6 +471,90 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
+        it(`keeps matching peer records in the guest pool until stopped on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            let endpoint!: AdhocEndpoint;
+            NetManager.adhocFactory = local => {
+                endpoint = local;
+                return {scan: () => () => {}, watch: () => () => {}, join() {}, send() {}, close() {}};
+            };
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {netManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                netManager.joinAdhocGroup('MATCHPOOL', undefined, false);
+                const thread = threadManager.create('Matching peer pool', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                state.SP -= 0x20;
+                memory.sw(state.SP, 0);
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                const port = 3658, output = 0x08830000, destination = output + 12;
+                const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
+                const nextPeer = Uint8Array.of(2, 1, 2, 3, 4, 6);
+                const deliver = (type: string, mac: Uint8Array) =>
+                    endpoint.packet({type, port, mac, payload: new Uint8Array(0)});
+                const stat = (peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, output), 0);
+                    assert.equal(memory.lwu(output + 4), peak);
+                    assert.equal(memory.lwu(output + 8), free);
+                };
+                const create = (size: number, mode: number) => {
+                    assert.equal(matching(0x2A2A1E07, size), 0);
+                    const id = matching(0xCA5EDA6F, mode, 2, port, 64, 200000, 200000, 5, 200000);
+                    assert.ok(id > 0 && id <= 15);
+                    assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
+                    return id;
+                };
+
+                let id = create(384, 2);
+                stat(216, 136);
+                deliver('Hello', peer);
+                stat(320, 32);
+                deliver('Hello', peer);
+                deliver('Hello', nextPeer);
+                stat(320, 32);
+                memory.writeUint8Array(destination, nextPeer);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET);
+                memory.writeUint8Array(destination, peer);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Accept', peer);
+                deliver('Complete', peer);
+                threadManager.clock.advanceMicroseconds(1000000);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Accept', peer);
+                deliver('Complete', peer);
+                assert.equal(matching(0xEA3C6108, id, destination), 0);
+                deliver('Hello', peer);
+                stat(320, 32);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(320, 160);
+                assert.equal(matching(0x7945ECDA), 0);
+
+                id = create(432, 1);
+                stat(320, 160);
+                deliver('Join', peer);
+                stat(344, 56);
+                deliver('Join', nextPeer);
+                memory.writeUint8Array(destination, nextPeer);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET);
+                memory.writeUint8Array(destination, peer);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Complete', peer);
+                deliver('Left', peer);
+                stat(344, 56);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(344, 208);
+                assert.equal(matching(0x7945ECDA), 0);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
         it(`keeps the queued matching peer when the guest replaces its MAC buffer on ${backend}`, () => {
             const originalFactory = NetManager.adhocFactory;
             const peer = {mac: Uint8Array.of(2, 1, 2, 3, 4, 5), nickname: 'Host'};

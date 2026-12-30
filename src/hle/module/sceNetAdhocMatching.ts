@@ -12,6 +12,7 @@ import {ThreadManForUser as VariablePools} from "./threadman/ThreadManForUser_vp
 const MATCHING_LIMIT = 15;
 const MEMBER_SIZE = 12;
 const MATCHING_CONTEXT_SIZE = 0x70;
+const MATCHING_PEER_SIZE = 92;
 const HELLO_HEADER_SIZE = 12;
 const PING_PACKET_SIZE = 10;
 
@@ -36,7 +37,7 @@ export class sceNetAdhocMatching {
 		return this.poolId === undefined ? undefined : this.variablePools.getPool(this.poolId);
 	}
 
-	private allocateFromMatchingPool(size: number) {
+	allocateFromMatchingPool(size: number) {
 		const pool = this.matchingPool;
 		if (!pool) return undefined;
 		const address = pool.tryAllocate(size);
@@ -250,7 +251,7 @@ export class sceNetAdhocMatching {
 		const hello = optLen && matching.mode !== Mode.Client ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
 		const result = matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition], hello);
 		if (result !== 0) {
-			return thread.rescheduleAfterWake(this.freePacketBuffers(thread, helloAllocation, pingAllocation), result);
+			return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, [pingAllocation, helloAllocation]), result);
 		}
 		matching.helloAllocation = helloAllocation;
 		matching.pingAllocation = pingAllocation;
@@ -258,12 +259,14 @@ export class sceNetAdhocMatching {
 		return 0;
 	}
 
-	private freePacketBuffers(thread: Thread, hello: number | undefined, ping?: number) {
+	private freeMatchingBuffers(thread: Thread, addresses: readonly (number | undefined)[]) {
 		const pool = this.matchingPool;
 		if (!pool) return false;
-		const freedPing = ping !== undefined && pool.free(ping);
-		const freedHello = hello !== undefined && pool.free(hello);
-		return (freedPing || freedHello) && pool.handoff(thread.priority);
+		let freed = false;
+		for (const address of addresses) {
+			if (address !== undefined && pool.free(address)) freed = true;
+		}
+		return freed && pool.handoff(thread.priority);
 	}
 
 	@nativeFunction(0xB5D96C2A, 150)
@@ -303,7 +306,7 @@ export class sceNetAdhocMatching {
 		matching.helloAllocation = allocation;
 		matching.hello = length ? data!.readBytes(length).slice() : new Uint8Array(0);
 		this.context.threadManager.clock.advanceMicroseconds(13 + length * 0.01);
-		return thread.rescheduleAfterWake(this.freePacketBuffers(thread, previous));
+		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, [previous]));
 	}
 
 	@nativeFunction(0xC58BCD9E, 150)
@@ -363,11 +366,7 @@ export class sceNetAdhocMatching {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) this.context.threadManager.clock.advanceMicroseconds(369);
-        matching.stop();
-		const wake = this.freePacketBuffers(thread, matching.helloAllocation, matching.pingAllocation);
-		matching.helloAllocation = undefined;
-		matching.pingAllocation = undefined;
-		return thread.rescheduleAfterWake(wake);
+		return thread.rescheduleAfterWake(this.freeMatchingBuffers(thread, matching.stop()));
 	}
 }
 
@@ -397,6 +396,7 @@ export class Matching {
 	helloAllocation?: number;
 	pingAllocation?: number;
 	private readonly candidates = new Set<string>();
+	private peerAllocations?: number[];
 	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
 	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
 	private nextDataId = 0;
@@ -437,7 +437,6 @@ export class Matching {
 		const timeout = this.keepaliveInterval * Math.max(1, this.initCount);
 		const cancelTimeout = this.context.threadManager.clock.schedule(timeout, () => {
 			this.removeMember(address);
-			this.candidates.delete(address);
 			this.state = State.START;
 			this.notify(Event.Timeout, mac, new Uint8Array(0));
 		});
@@ -505,6 +504,11 @@ export class Matching {
 		const thread = this.eventThread;
 		this.eventThread = undefined;
 		if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopEventThread(thread);
+		const allocations = [this.pingAllocation, this.helloAllocation, ...(this.peerAllocations ?? [])];
+		this.helloAllocation = undefined;
+		this.pingAllocation = undefined;
+		this.peerAllocations = undefined;
+		return allocations;
 	}
 
 	private stopEventThread(thread: Thread) {
@@ -543,6 +547,18 @@ export class Matching {
 	knows(mac: Uint8Array) {
 		const address = mac2string(mac);
 		return this.candidates.has(address) || this.members.has(address);
+	}
+
+	private rememberPeer(address: string) {
+		if (this.candidates.has(address)) return true;
+		if (this.poolAllocations) {
+			const matching = this.context.moduleManager.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)!;
+			const allocation = matching.allocateFromMatchingPool(MATCHING_PEER_SIZE);
+			if (allocation === undefined) return false;
+			(this.peerAllocations ??= []).push(allocation);
+		}
+		this.candidates.add(address);
+		return true;
 	}
 
 	// ACKs and matching data share the transmitter. A reply queued by the
@@ -624,13 +640,13 @@ export class Matching {
 				return;
 			case Event.Hello:
 				if (this.mode === Mode.Host || this.state !== State.START) return;
-				this.candidates.add(address);
+				if (!this.rememberPeer(address)) return;
 				break;
 			case Event.Join:
 				if (this.mode === Mode.Client) return;
+				if (!this.rememberPeer(address)) return;
 				this.state = State.JOIN_RECEIVED;
 				this.joinMac = address;
-				this.candidates.add(address);
 				break;
 			case Event.Accept:
 				if (this.state !== State.JOIN_REQUESTED || this.joinMac !== address) return;
