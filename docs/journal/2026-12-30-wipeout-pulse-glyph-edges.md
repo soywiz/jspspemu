@@ -17,6 +17,7 @@ PPSSPP's native software path evaluates a UV plane at the rectangle's covered pi
 - The web build, 1,643 unit tests, 14 server tests and four PSP autotests passed. The PSP cases covered rectangles, texture sampling, rotation and mipmaps. The server test needed a local listener outside the sandbox.
 - The bundled PSP sprite demo rendered through WebGPU at 4× in Chrome and WebKit. It used the installed WebKit executable because the revision requested by Playwright was absent.
 - Rechecked published `main` at `5a0ebeeb` in Chrome WebGPU with the same retail disc and the Spanish menu at 4×. Disabling only the sample bound reproduced the strokes with texture scaling off. Enabling the bound removed them with xBRZ on and off, and the draw trace recorded a reconstruction factor of zero for the projected glyph atlases in all three captures. The web build and all 86 WebGPU edge tests passed on this revision. Running the Deno tests outside the sandbox provided access to the local GPU adapter.
+- Repeated the three captures on published `main` at `8d795463` after the subsequent framebuffer and CPU changes. The same thin strokes returned only when the sample bound was disabled. The trace showed the bound active on all 588 sampled glyph draws with xBRZ enabled, with a reconstruction factor of zero. The web build and all 86 WebGPU edge tests passed again. The bundle served at `localhost:8000` also contained the corrected shader and draw condition.
 
 ## Screenshots
 
