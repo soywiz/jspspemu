@@ -2475,6 +2475,64 @@ describe('shared worker CPU blocks', () => {
         assert.equal(load(base + 4), 0x12345678);
     });
 
+    it('shares the Wasm guard for isolated integer and float word stores', async () => {
+        const words: number[] = [];
+        for (let offset = 0; offset < 64; offset += 4) words.push(0xac820000 | offset, 0xe4a10000 | offset);
+        words.push(0x03e00008, 0);
+        const {state, memory, clock} = setup(words);
+        state.config.backend = 'wasm';
+        let size = 0;
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions,
+            ({bytes}) => { size += bytes.length; });
+        const blocks = Object_definePropertyTemporarilly(globalThis, 'navigator',
+            {configurable: true, value: {userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15'}},
+            () => state.icache.prepareWasmBlocks()!);
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const data = entry + 0x1000, integer = 0x83745678 | 0, floatBits = 0x7f800123;
+        state.setGPR(4, (data | 0x40000000) + 3);
+        state.setGPR(5, ((data + 64) | 0x80000000) + 1);
+        state.V0 = integer;
+        state.fpr_i[1] = floatBits;
+        const bus: number[] = [];
+        const store = memory.sw.bind(memory);
+        memory.sw = (address, value) => { bus.push(address); store(address, value); };
+        const before = clock.microseconds;
+
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(Math.round((clock.microseconds - before) * 222), words.length);
+        assert.equal(state.PC, state.RA);
+        assert.equal(bus.length, 0);
+        for (let offset = 0; offset < 64; offset += 4) {
+            assert.equal(memory.lw(data + offset), integer);
+            assert.equal(memory.lw(data + 64 + offset), floatBits);
+        }
+        assert.ok(size < 1200, 'Shared stores exceeded their module size budget: ' + size);
+
+        const mmio = data | 0x10000000;
+        const writes: [number, number][] = [];
+        memory.wordMmio = {
+            readWord: () => undefined,
+            writeWord: (address, value) => { writes.push([address, value]); return true; },
+        };
+        state.setPC(entry);
+        const integerBus = (mmio | 0x40000000) + 3, floatBus = ((mmio + 64) | 0x80000000) + 1;
+        state.setGPR(4, integerBus);
+        state.setGPR(5, floatBus);
+        assert.ok(blocks.execute(state, words.length));
+        const expectedBus: number[] = [];
+        const expectedWrites: [number, number][] = [];
+        for (let offset = 0; offset < 64; offset += 4) {
+            expectedBus.push(integerBus + offset, (floatBus + offset) | 0);
+            expectedWrites.push([mmio + offset, integer], [mmio + 64 + offset, floatBits]);
+        }
+        assert.equal(bus.join(), expectedBus.join());
+        assert.equal(JSON.stringify(writes), JSON.stringify(expectedWrites));
+        assert.equal(memory.lw(data), integer);
+        assert.equal(memory.lw(data + 64), floatBits);
+    });
+
     it('elides data-cache allocation and fill only with coherent RAM', async () => {
         const words = [
             0xbc980000, // cache 0x18, 0(a0)

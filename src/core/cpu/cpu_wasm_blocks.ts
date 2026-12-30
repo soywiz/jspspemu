@@ -1,4 +1,5 @@
 import {BitUtils, MathFloat} from '../../global/math';
+import {isWebKit} from '../../global/browser';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
 import {instructionCacheLineSize} from '../cpu_instruction_cache';
 import {type CpuState, type FunctionInfo, DelaySlot, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
@@ -59,6 +60,7 @@ const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
 const rootImport = vramStoreImport + 1, trigImport = rootImport + 1;
 const scalarImport = trigImport + 1;
+const vramStoreFunction = 4;
 const exponentFunction = 8; // Last helper in the dispatcher module without the shared VRAM store.
 const busLoadFunction = exponentFunction + 2; // The shared VRAM store shifts the exponent helper by one.
 const vramNarrowStoreFunction = busLoadFunction + 1;
@@ -302,6 +304,7 @@ export interface WasmCompilerSettings {
     link: boolean;
     shared: boolean;
     observesFetches?: boolean;
+    compactWordStores?: boolean;
 }
 
 export interface WasmCompileRegion {
@@ -389,7 +392,8 @@ class BlockEmitter {
     private floatLocals = 2;
     constructor(private readonly scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
                 private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean,
-                private readonly tableBytes: number, private readonly observesFetches = false) {
+                private readonly tableBytes: number, private readonly observesFetches = false,
+                private readonly compactWordStores = false) {
         this.firstFloatLocal = this.firstExtraLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
@@ -434,7 +438,7 @@ class BlockEmitter {
 
     // Coherent RAM aliases share the same backing. Keep the original bus
     // address when calling into a device or resolving VRAM dependencies.
-    private access(di: DecodedInstruction, op: Op, code: number[] = []) {
+    private access(di: DecodedInstruction, op: Op, code: number[] = [], compactWordStores = false) {
         const {rs, rt, imm16} = di.instruction;
         const name = di.type.name;
         const index = rt + (name.endsWith('c1') ? 32 : 0);
@@ -446,6 +450,11 @@ class BlockEmitter {
         if (load && index) code.push(Op.Const, 0);
         code.push(...this.read(rs));
         if (imm16) code.push(...constant(imm16), Op.Add);
+        if (compactWordStores && op === Op.Store) {
+            // Reuse the dispatcher guard for isolated stores outside known loops.
+            code.push(...this.read(index), ...constant(Op.Store), Op.Call, 1);
+            return code;
+        }
         if (this.shared) {
             code.push(Op.LocalTee, 2, ...this.ramLimit, Op.If, load ? i32 : voidType,
                 Op.LocalGet, 2, ...constant(Memory.MASK & (-1 << align)), Op.And);
@@ -871,10 +880,16 @@ class BlockEmitter {
             ...get(2), ...constant(Op.Store8), Op.Eq, Op.If, voidType,
             ...get(0), ...get(1), ...get(2), Op.Call, vramByteStoreFunction, Op.Return, Op.End,
         ] : [];
+        const wordStore = width === 2 && this.compactWordStores ? [
+            ...get(2), ...constant(Op.Store), Op.Eq, Op.If, voidType,
+            ...get(0), ...this.ramLimit, Op.If, voidType,
+            ...get(0), ...constant(Memory.MASK & ~3), Op.And, ...get(1), Op.Store, 2, ...unsignedLeb(guestMemoryBase),
+            Op.Else, ...get(0), ...get(1), Op.Call, vramStoreFunction, Op.End, Op.Return, Op.End,
+        ] : [];
         const widthCheck = width === 2 ? [...get(2), ...constant(Op.Store16), Op.Eq, Op.And] : [];
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         return [
-            0, ...byteStore,
+            0, ...wordStore, ...byteStore,
             // Scratchpad is coherent and has no GE ownership to resolve.
             ...this.scratchpadOffset(), ...constant(Memory.SCRATCHPAD_SIZE), Op.LtU, ...widthCheck, Op.If, voidType,
             ...address, ...get(1), storeOp, align, ...unsignedLeb(guestMemoryBase), Op.Return, Op.End,
@@ -2589,7 +2604,8 @@ class BlockEmitter {
         return [di.PC + 8];
     }
 
-    block(instructions: DecodedInstruction[], start: number, owner: number, end = instructions.length): Block | undefined {
+    block(instructions: DecodedInstruction[], start: number, owner: number, end = instructions.length,
+          compactWordStores = false): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
         let lastFetchedLine = -1;
@@ -2706,7 +2722,7 @@ class BlockEmitter {
             }
             const accessOp = loads[di.type.name] || stores[di.type.name];
             if (accessOp) {
-                this.access(di, accessOp, body);
+                this.access(di, accessOp, body, compactWordStores);
                 observe?.(offset, di.PC, 1);
                 count++;
                 continue;
@@ -2920,7 +2936,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
         ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2, 2] : [3, 4, 1, 1, 4, 1])]),
         ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
             [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
-            section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, 4] : []),
+            section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, vramStoreFunction] : []),
                 ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
                 ...field('scalarArithmetic'), 0, shared ? 8 : 7,
                 ...(shared ? [...field('busLoad'), 0, busLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : [])])),
@@ -2950,7 +2966,7 @@ export class WasmRegionCompiler {
     }
 
     compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void) {
-        const {pages, link, shared} = this.settings;
+        const {pages, link, shared, compactWordStores: compactStores} = this.settings;
         const emitter = this.emitter;
         const modules: Promise<CompiledWasmModule>[] = [];
         const usedSlots = new Set<number>();
@@ -2969,13 +2985,16 @@ export class WasmRegionCompiler {
                 const pc = start + index * 4;
                 return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.decodeForExecution(word));
             });
+            // Avoid an imported Wasm call on stores in a guest loop.
+            const compactWordStores = shared && !!compactStores && !instructions.some(di =>
+                (di.type.isBranch || di.isUnconditionalFixedJump) && di.targetAddress <= di.PC);
             for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
                 const entry = entries[entryIndex], nextEntry = entries[entryIndex + 1];
                 // Fall through to the next prepared entry instead of emitting
                 // its straight-line instructions a second time. The emitter
                 // still sees the entire region for delay slots and lookahead.
                 const end = nextEntry > entry ? (nextEntry - start) >>> 2 : undefined;
-                const block = emitter.block(instructions, (entry - start) >>> 2, start, end);
+                const block = emitter.block(instructions, (entry - start) >>> 2, start, end, compactWordStores);
                 if (!block) continue;
                 const index = slot(entry);
                 // Avoid repeating module compilation overhead across dense
@@ -3073,9 +3092,15 @@ export class WasmBlockCache {
         const vector = new Instruction(0, 0);
         this.vramPages = this.usesMemoryBus ? undefined : workerVramPages(memory);
         const ramSize = memory.mainRamSize, vramPagesOffset = this.vramPages?.byteOffset ?? 0, simd = supportsWasmSimd();
-        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, !this.usesMemoryBus, tableBytes, observesFetches);
+        const shared = !this.usesMemoryBus;
+        // The smaller blocks help cold compilation in WebKit. Chromium
+        // executed the fully inlined stores faster in warmed game replays.
+        const compactWordStores = shared && !!compileRegions && compileSyscalls && isWebKit();
+        this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, compileSyscalls, shared,
+            tableBytes, observesFetches, compactWordStores);
         if (compileRegions && compileSyscalls) {
-            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link, shared: !this.usesMemoryBus, observesFetches};
+            this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link,
+                shared, observesFetches, compactWordStores};
         }
         const env: WebAssembly.ModuleImports = {
             ram, table: this.table,
