@@ -113,6 +113,91 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        for (const version of [0x0101, 0x0102]) it(`dispatches network callbacks for Ad Hoc ${version.toString(16)} on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            emulator.display.unregister();
+            const {context} = emulator;
+            const {threadManager, kernelObjects, memory} = context;
+            context.moduleManager.getGuestModuleVersion = name => name === 'sceNetAdhoc_Library' ? version : undefined;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Network callback fixture', 0x08800000, 0x20, 0x4000);
+                caller.id = threadManager.threadUids.allocate(caller);
+                caller.prepareStart(0, 0);
+                caller.start();
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const lib = 'sceNet_lib', log = 0x08931000;
+                const input = log + 0x100, event = input + 0x80, alert = event + 0x80;
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, input, [
+                    `lui r8,${log >>> 16}`, `ori r8,r8,${log & 0xFFFF}`,
+                    'lw r9,0(r8)', 'addiu r9,r9,1', 'sw r9,0(r8)', 'jr r31', 'nop',
+                ]);
+                assembler.assembleToMemory(memory, event, [
+                    `lui r8,${log >>> 16}`, `ori r8,r8,${log & 0xFFFF}`, 'sw r4,4(r8)', 'li r9,1', 'sw r9,8(r8)', 'jr r31', 'nop',
+                ]);
+                assembler.assembleToMemory(memory, alert, [
+                    `lui r8,${log >>> 16}`, `ori r8,r8,${log & 0xFFFF}`, 'sw r4,12(r8)', 'sw r5,16(r8)', 'li r2,87', 'jr r31', 'nop',
+                ]);
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x31, 0x2200), 0);
+                assert.equal(call(lib, 0xB3A48B7F, input, event), 0);
+                const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+                assert.equal(worker.priority, 0x31);
+                assert.equal(worker.stackPartition.size, 0x2200);
+                const step = (thread: typeof caller) => {
+                    try { thread.runStep(); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                };
+                const waitWorker = () => {
+                    for (let i = 0; i < 48 && worker.running; i++) step(worker);
+                    assert.ok(!worker.running);
+                };
+                waitWorker();
+                const eventId = kernelObjects.ids(KernelObjectType.EventFlag).find(id => {
+                    memory.sw(log + 0x30, 52);
+                    return threadManager.eventFlags.refer(id, memory.getPointerStream(log + 0x30, 52)) === 0 &&
+                        memory.readStringz(log + 0x34) === 'SceNetNetintr';
+                });
+                assert.ok(eventId);
+                assert.equal(call(lib, 0x94B44F26), 1);
+                assert.equal(call(lib, 0x05D525E4, 29), 0);
+                assert.equal(call(lib, 0x05D525E4, 29), 0);
+                waitWorker();
+                assert.equal(memory.lwu(log), 0);
+                assert.ok(worker.waitingPromise);
+                assert.equal(call(lib, 0x515B2F33, 1), 0);
+                waitWorker();
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(call('ThreadManForUser', 0x1FB15A32, eventId!, 8), 0);
+                waitWorker();
+                assert.equal(memory.lwu(log + 4), version === 0x0101 ? 0xFFFFFFFF : 0);
+                assert.equal(memory.lwu(log + 8), version === 0x0101 ? 1 : 0);
+                assert.equal(call(lib, 0x05D525E4, 29), 0);
+                assert.equal(call(lib, 0x949F1FBB), 0);
+                waitWorker();
+                assert.equal(memory.lwu(log), 1);
+
+                assert.equal(call(lib, 0x2E005032, alert), 0);
+                call(lib, 0x6B294EE4, 44, 13);
+                for (let i = 0; i < 16 && caller.inCallback; i++) step(caller);
+                assert.ok(!caller.inCallback);
+                assert.equal(caller.state.V0, 0);
+                assert.equal(memory.lwu(log + 12), 44);
+                assert.equal(memory.lwu(log + 16), 13);
+                assert.equal(call(lib, 0x33B230BD), 0);
+                assert.equal(call(lib, 0x6B294EE4, 200, 200), 0);
+                assert.equal(memory.lwu(log + 12), 44);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.ok(!threadManager.threadUids.has(worker.id));
+                assert.ok(!kernelObjects.ids(KernelObjectType.EventFlag).includes(eventId!));
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`uses the PSP thread record semaphore for targeted network waits on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
@@ -335,6 +420,7 @@ describe('PSP network utility exports', () => {
                 const stop = () => call(lib, 0xA93A93E9, record);
 
                 assert.equal(reset(0, 10), 0);
+                const calloutWorker = threadManager.threads.elements.find(thread => thread.name === 'SceNetCallout')!.id;
                 assert.equal(memory.lwu(record + 24), 10000);
                 assert.equal(memory.lwu(record + 28), 3);
                 const oldAlarm = memory.lwu(record + 32);
@@ -365,6 +451,7 @@ describe('PSP network utility exports', () => {
                 assert.equal(call('sceNet', 0x281928A9), 0);
                 runTimers(51000);
                 assert.equal(kernelObjects.ids(KernelObjectType.Alarm).length, 0);
+                assert.ok(!threadManager.threadUids.has(calloutWorker));
                 assert.equal(memory.lwu(results), 1);
             } finally {
                 resume();

@@ -96,6 +96,9 @@ const attachEventBit = 1;
 const detachEventBit = 2;
 const receiveEventBit = 4;
 const transmitEventBit = 8;
+const netintrDeviceEvent = 8;
+const netintrRequestEvent = 16;
+const netintrReceiveRequest = 1 << 29;
 
 interface MessageFragment {
     address: number;
@@ -159,12 +162,30 @@ interface NetThreadSleep {
 	alarm?: number;
 }
 
+interface NetWorkerOptions {
+	priority: number;
+	stackSize: number;
+}
+
+interface NetGuestCallback {
+	address: number;
+	gp: number;
+}
+
+interface SocketAlert {
+	thread: Thread;
+	socket: number;
+	flags: number;
+	semaphore: number;
+}
+
 export class sceNet {
 	private poolSize = 0;
 	private pool?: MemoryPartition;
 	private poolArena?: MemoryPartition;
 	private peakPoolUsage = 0;
-	calloutOptions?: {priority: number; stackSize: number};
+	calloutOptions?: NetWorkerOptions;
+	netintrOptions?: NetWorkerOptions;
 	constructor(private context: EmulatorContext) { }
 
 	get hasMemoryPool() { return this.pool !== undefined; }
@@ -226,6 +247,7 @@ export class sceNet {
 		}
 		this.poolSize = capacity;
 		this.calloutOptions = {priority: calloutprio, stackSize: Math.max(calloutstack, 0x200)};
+		this.netintrOptions = {priority: netintrprio, stackSize: Math.max(netintrstack, 0x200)};
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
 		return 0;
 	}
@@ -251,8 +273,10 @@ export class sceNet {
 		const netLib = modules.getInitializedInstance('sceNet_lib', sceNet_lib);
 		const synchronizationWake = netLib?.stopSynchronization(thread);
 		netLib?.stopCallouts(thread);
+		const netintrWake = netLib?.stopNetintr(thread);
 		const threadInfoWake = netLib?.stopThreadInfo(thread);
 		this.calloutOptions = undefined;
+		this.netintrOptions = undefined;
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
 			if (block.allocated) block.deallocate();
 		}
@@ -262,7 +286,7 @@ export class sceNet {
 		this.poolSize = 0;
 		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
-		return thread.rescheduleAfterWake(synchronizationWake === true || threadInfoWake === true ||
+		return thread.rescheduleAfterWake(synchronizationWake === true || threadInfoWake === true || netintrWake === true ||
 			interfaceWake === true || waiting === true || inetWake === true);
 	}
 
@@ -348,6 +372,13 @@ export class sceNet_lib {
 	private pendingSleepAborts?: Set<Thread>;
 	private threadInfos?: Map<number, NetThreadInfo>;
 	private threadInfoList?: MemoryPartition;
+	private netintrWorker?: Thread;
+	private netintrEventFlag?: number;
+	private netintrRequests = 0;
+	private receiveCallback?: NetGuestCallback;
+	private deviceEventCallback?: NetGuestCallback;
+	private socketAlertCallback?: NetGuestCallback;
+	private socketAlertSemaphore?: number;
 
 	private static readonly finishSplWait = registerStateCallback('scenet.finishSplWait',
 		({net, thread, acquired, resumeSleep}: {net: sceNet_lib; thread: Thread; acquired: number; resumeSleep: boolean}, result: number) => {
@@ -391,10 +422,184 @@ export class sceNet_lib {
 	private static readonly finishCallout = registerStateCallback('scenet.finishCallout',
 		({net, thread}: {net: sceNet_lib; thread: Thread}) => {
 			if (net.calloutWorker === thread) thread.kernelEntry = sceNet_lib.runCallout({net, thread});
-			else net.deleteCalloutWorker(thread);
+			else net.deleteWorker(thread, 'Network callout worker stopped');
 		});
 
+	private static readonly waitNetintr = registerStateCallback('scenet.waitNetintr',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.waitNetintr(thread));
+	private static readonly lockNetintr = registerStateCallback('scenet.lockNetintr',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.lockNetintr(thread));
+	private static readonly dispatchNetintr = registerStateCallback('scenet.dispatchNetintr',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.dispatchNetintr(thread));
+	private static readonly finishNetintr = registerStateCallback('scenet.finishNetintr',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => {
+			if (net.netintrWorker === thread) thread.kernelEntry = sceNet_lib.dispatchNetintr({net, thread});
+			else net.deleteWorker(thread, 'Network interrupt worker stopped');
+		});
+
+	private static readonly beginSocketAlert = registerStateCallback('scenet.beginSocketAlert',
+		({net, alert}: {net: sceNet_lib; alert: SocketAlert}) => net.beginSocketAlert(alert));
+	private static readonly grantSocketAlert = registerStateCallback('scenet.grantSocketAlert',
+		({net, alert}: {net: sceNet_lib; alert: SocketAlert}, result: number) => {
+			if (result === 0) return net.beginSocketAlert(alert);
+		});
+	private static readonly finishSocketAlert = registerStateCallback('scenet.finishSocketAlert',
+		({net, alert}: {net: sceNet_lib; alert: SocketAlert}) => net.finishSocketAlert(alert));
+
 	constructor(private context: EmulatorContext) { }
+
+	@nativeFunction(0xB3A48B7F, 150, {preferGuestExport: true})
+	@I32 sceNetRegisterNetintrCallbacks(@U32 receive: number, @U32 deviceEvent: number, @THREAD caller: Thread) {
+		if ((receive && !this.isCallbackAddress(receive)) || (deviceEvent && !this.isCallbackAddress(deviceEvent))) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		const options = this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.netintrOptions;
+		if (options && !this.startNetintr(options)) return SceKernelErrors.ERROR_NET_NO_SPACE;
+		this.receiveCallback = receive ? {address: receive, gp: caller.state.GP} : undefined;
+		this.deviceEventCallback = deviceEvent ? {address: deviceEvent, gp: caller.state.GP} : undefined;
+		return 0;
+	}
+
+	@nativeFunction(0x949F1FBB, 150, {preferGuestExport: true})
+	@I32 sceNetUnregisterNetintrCallbacks() {
+		this.receiveCallback = this.deviceEventCallback = undefined;
+		return 0;
+	}
+
+	@nativeFunction(0x05D525E4, 150, {preferGuestExport: true})
+	@I32 sceNetSignalNetintr(@I32 request: number, @THREAD caller: Thread) {
+		const options = this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.netintrOptions;
+		if (!options) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_EVENT_FLAG;
+		if (!this.startNetintr(options)) return SceKernelErrors.ERROR_NET_NO_SPACE;
+		this.netintrRequests |= 1 << request;
+		return caller.rescheduleAfterWake(caller.manager.eventFlags.set(this.netintrEventFlag!, netintrRequestEvent, caller.priority));
+	}
+
+	private startNetintr(options: NetWorkerOptions) {
+		if (this.netintrWorker) return true;
+		try {
+			const thread = this.createWorker('SceNetNetintr', options);
+			this.netintrEventFlag = thread.manager.eventFlags.create('SceNetNetintr', 0, 0);
+			this.netintrWorker = thread;
+			thread.kernelEntry = sceNet_lib.waitNetintr({net: this, thread});
+			thread.start();
+			return true;
+		} catch (error) {
+			if (error instanceof OutOfMemoryError) return false;
+			throw error;
+		}
+	}
+
+	private waitNetintr(thread: Thread) {
+		const output = this.context.memory.getPointerStream(thread.stackPartition.low, 4);
+		const wait = thread.manager.eventFlags.wait(thread, this.netintrEventFlag!, 0xffffffff, 0x11, output, null, AcceptCallbacks.NO);
+		if (typeof wait !== 'number') {
+			thread.kernelEntry = sceNet_lib.lockNetintr({net: this, thread});
+			thread.suspendUntilDone(wait);
+		} else if (wait === 0) this.lockNetintr(thread);
+		else thread.suspend();
+	}
+
+	private lockNetintr(thread: Thread) {
+		const lock = this.sceNetSplLock(thread);
+		if (typeof lock !== 'number') {
+			thread.kernelEntry = sceNet_lib.dispatchNetintr({net: this, thread});
+			thread.suspendUntilDone(lock);
+		} else if (lock >= 0) this.dispatchNetintr(thread);
+		else thread.suspend();
+	}
+
+	private dispatchNetintr(thread: Thread) {
+		const {memory} = this.context;
+		const events = memory.lwu(thread.stackPartition.low);
+		if (events & netintrDeviceEvent) {
+			memory.sw(thread.stackPartition.low, events & ~netintrDeviceEvent);
+			if (this.deviceEventCallback && this.context.moduleManager.getGuestModuleVersion('sceNetAdhoc_Library') === 0x0101) {
+				// The early Ad Hoc library receives an idle value when there is no device notice.
+				this.runNetintrCallback(thread, this.deviceEventCallback, [-1]);
+				return;
+			}
+		}
+		if ((this.netintrRequests & netintrReceiveRequest) && this.receiveCallback) {
+			this.netintrRequests &= ~netintrReceiveRequest;
+			this.runNetintrCallback(thread, this.receiveCallback, []);
+			return;
+		}
+		if (this.splOwner === thread) this.releaseSpl(thread);
+		thread.kernelEntry = sceNet_lib.waitNetintr({net: this, thread});
+	}
+
+	private runNetintrCallback(thread: Thread, callback: NetGuestCallback, args: number[]) {
+		thread.kernelEntry = undefined;
+		thread.beginCallback(callback.address, args, sceNet_lib.finishNetintr({net: this, thread}));
+		thread.state.GP = callback.gp;
+	}
+
+	@nativeFunction(0x2E005032, 150, {preferGuestExport: true})
+	@I32 sceNetRegisterSocketAlert(@U32 address: number, @THREAD caller: Thread) {
+		if (address && !this.isCallbackAddress(address)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		this.socketAlertCallback = address ? {address, gp: caller.state.GP} : undefined;
+		return 0;
+	}
+
+	@nativeFunction(0x33B230BD, 150, {preferGuestExport: true})
+	@I32 sceNetUnregisterSocketAlert() {
+		this.socketAlertCallback = undefined;
+		return 0;
+	}
+
+	@nativeFunction(0x6B294EE4, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetNotifySocketAlert(@I32 socket: number, @U32 flags: number, @THREAD thread: Thread) {
+		if (this.socketAlertSemaphore === undefined && !this.socketAlertCallback) return 0;
+		if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) {
+			return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		}
+		const {semaphores} = thread.manager;
+		const semaphore = this.socketAlertSemaphore ??= semaphores.create('SceNetSlpque', 0, 1, 1);
+		const alert = {thread, socket, flags, semaphore};
+		const wait = semaphores.wait(thread, semaphore, 1, null, AcceptCallbacks.NO, false, sceNet_lib.grantSocketAlert({net: this, alert}));
+		if (wait !== 0) return wait;
+		return thread.state.continueAfterSyscall(sceNet_lib.beginSocketAlert({net: this, alert}));
+	}
+
+	private beginSocketAlert(alert: SocketAlert) {
+		const callback = this.socketAlertCallback;
+		if (!callback) {
+			const wake = alert.thread.manager.semaphores.signal(alert.semaphore, 1, alert.thread.priority);
+			const result = typeof wake === 'number' ? wake : 0;
+			alert.thread.state.V0 = result;
+			return result;
+		}
+		alert.thread.beginCallback(callback.address, [alert.socket, alert.flags], sceNet_lib.finishSocketAlert({net: this, alert}));
+		alert.thread.state.GP = callback.gp;
+	}
+
+	private finishSocketAlert({thread, semaphore}: SocketAlert) {
+		const wake = thread.manager.semaphores.signal(semaphore, 1, thread.priority);
+		thread.state.V0 = thread.rescheduleAfterWake(wake);
+	}
+
+	private isCallbackAddress(address: number) { return !(address & 3) && this.context.memory.isValidRange(address, 4); }
+
+	stopNetintr(caller: Thread) {
+		const worker = this.netintrWorker, flag = this.netintrEventFlag, semaphore = this.socketAlertSemaphore;
+		this.netintrWorker = undefined;
+		this.netintrEventFlag = this.socketAlertSemaphore = undefined;
+		this.netintrRequests = 0;
+		this.sceNetUnregisterNetintrCallbacks();
+		this.sceNetUnregisterSocketAlert();
+		if (worker && (worker !== caller || !worker.inCallback)) this.deleteWorker(worker, 'Network interrupt worker stopped');
+		if (flag !== undefined) caller.manager.eventFlags.delete(flag, caller.priority);
+		return semaphore !== undefined && caller.manager.semaphores.delete(semaphore, caller.priority) === true;
+	}
+
+	private createWorker(name: string, {priority, stackSize}: NetWorkerOptions) {
+		const threadManager = this.context.threadManager;
+		const thread = threadManager.create(name, 0, priority, stackSize);
+		thread.id = threadManager.threadUids.allocate(thread);
+		thread.prepareStart(0, 0);
+		return thread;
+	}
 
 	@nativeFunction(0x94B44F26, 150, {preferGuestExport: true, disableInsideInterrupt: true})
 	@I32 sceNetSplLock(@THREAD thread: Thread) {
@@ -771,11 +976,8 @@ export class sceNet_lib {
 		const options = this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!.calloutOptions;
 		if (!options) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
 		if (!this.calloutWorker) {
-			const {priority, stackSize} = options;
 			try {
-				const thread = threadManager.create('SceNetCallout', 0, priority, stackSize);
-				thread.id = threadManager.threadUids.allocate(thread);
-				thread.prepareStart(0, 0);
+				const thread = this.createWorker('SceNetCallout', options);
 				thread.kernelEntry = sceNet_lib.runCallout({net: this, thread});
 				this.calloutWorker = thread;
 				thread.start();
@@ -839,12 +1041,14 @@ export class sceNet_lib {
 		for (const address of this.callouts?.keys() ?? []) this.cancelCallout(address);
 		const worker = this.calloutWorker;
 		this.calloutWorker = undefined;
-		if (worker && (worker !== caller || !worker.inCallback)) this.deleteCalloutWorker(worker);
+		if (worker && (worker !== caller || !worker.inCallback)) this.deleteWorker(worker, 'Network callout worker stopped');
 	}
 
-	private deleteCalloutWorker(worker: Thread) {
-		worker.stop('Network callout worker stopped');
+	private deleteWorker(worker: Thread, reason: string) {
+		worker.stop(reason);
+		if (worker.manager.threadUids.get(worker.id) !== worker) return;
 		worker.delete();
+		worker.manager.threadUids.remove(worker.id);
 	}
 }
 

@@ -196,15 +196,9 @@ export const unimplementedHle = [
         [0xE2F4F1C9, "sceNetIfDequeue"],
     ]],
     ["sceNet_lib", [
-        [0x05D525E4, "sceNet_lib_05D525E4"],
         [0x0A5A8751, "sceNet_lib_0A5A8751"],
         [0x1858883D, "sceNetRand"],
         [0x1F94AFD9, "sceNet_lib_1F94AFD9"],
-        [0x2E005032, "sceNet_lib_2E005032"],
-        [0x33B230BD, "sceNet_lib_33B230BD"],
-        [0x6B294EE4, "sceNet_lib_6B294EE4"],
-        [0x949F1FBB, "sceNet_lib_949F1FBB"],
-        [0xB3A48B7F, "sceNet_lib_B3A48B7F"],
         [0xD60225A3, "sceNet_lib_D60225A3"],
     ]],
     ["sceNpAuth", [

@@ -1,4 +1,5 @@
 import {readFileSync} from "node:fs";
+import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
@@ -770,6 +771,55 @@ describe('save states', () => {
             while (threadManager.clock.runDue()) {}
             assert.equal(thread(sleeper).waitingPromise, null);
             assert.equal(thread(sleeper).state.V0, 11);
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('restores a queued network receive callback through a persistent save slot', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const {context, memory} = emulator;
+        const {threadManager} = context;
+        const caller = threadManager.create('Network callback caller', CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
+        const callerId = caller.id = threadManager.threadUids.allocate(caller);
+        const lib = 'sceNet_lib', result = 0x08931000, handler = result + 0x100;
+        try {
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x4e, 0x49, 0x4e, 0x54).buffer);
+            new MipsAssembler().assembleToMemory(memory, handler, [
+                `lui r8,${result >>> 16}`, `ori r8,r8,${result & 0xFFFF}`,
+                'lw r9,0(r8)', 'addiu r9,r9,1', 'sw r9,0(r8)', 'jr r31', 'nop',
+            ]);
+            const call = syscallFixture(false, context, caller.state).call;
+            assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+            assert.equal(call(lib, 0xB3A48B7F, handler, 0), 0);
+            const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+            const workerId = worker.id;
+            const runWorker = () => {
+                const activeWorker = threadManager.threadUids.get(workerId)!;
+                for (let i = 0; i < 32 && activeWorker.running; i++) {
+                    try { activeWorker.runStep(); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                }
+                assert.ok(activeWorker.waitingPromise);
+            };
+            runWorker();
+            assert.equal(call(lib, 0x05D525E4, 29), 0);
+            assert.equal(call(lib, 0x05D525E4, 29), 0);
+            await emulator.saveState(3);
+            assert.equal(call(lib, 0x949F1FBB), 0);
+            runWorker();
+            assert.equal(memory.lwu(result), 0);
+
+            await emulator.loadState(3);
+            runWorker();
+            assert.equal(memory.lwu(result), 1);
+            const restored = syscallFixture(false, context, threadManager.threadUids.get(callerId)!.state).call;
+            assert.equal(restored('sceNet', 0x281928A9), 0);
+            assert.ok(!threadManager.threadUids.has(workerId));
         } finally {
             emulator.stop();
         }
