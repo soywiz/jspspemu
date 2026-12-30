@@ -3477,7 +3477,7 @@ describe('shared worker CPU blocks', () => {
     }
 
     for (const shared of [true, false]) {
-        it(`compiles VFPU base-2 exponentials and negative reciprocal in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
+        it(`compiles VFPU base-2 exponentials, logarithm and negative reciprocal in ${shared ? 'shared' : 'headless'} Wasm`, async () => {
             const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0xc000);
             memory.setDataCacheEnabled(false);
             const config = new CpuConfig();
@@ -3491,6 +3491,7 @@ describe('shared worker CPU blocks', () => {
             const operations = [
                 [0xd01484a4, VfpuMathOperation.Exp2],
                 [0xd01c84a4, VfpuMathOperation.ReciprocalExp2],
+                [0xd01584a4, VfpuMathOperation.Log2],
                 [0xd01884a4, VfpuMathOperation.NegativeReciprocal],
             ] as const;
             const blocks = state.icache.prepareWasmBlocks()!;
@@ -3500,6 +3501,14 @@ describe('shared worker CPU blocks', () => {
                 memory.sw(pc + 4, word);
                 state.icache.prepareWasmRegion(pc, blocks);
                 return pc;
+            });
+            const inPlaceLogarithms = [0xd0150404, 0xd0150484, 0xd0158404].map((word, index) => {
+                const pc = entry + 0x80 + index * 16;
+                memory.sw(pc, word);
+                memory.sw(pc + 4, 0x03e00008);
+                memory.sw(pc + 8, 0);
+                state.icache.prepareWasmRegion(pc, blocks);
+                return {pc, lanes: getVectorRegs(4, VectorSize.Single + index)};
             });
             await blocks.flush();
             const bits = MathFloat.reinterpretFloatAsInt;
@@ -3517,8 +3526,15 @@ describe('shared worker CPU blocks', () => {
             for (let exponent = 0; exponent < 255; exponent++) {
                 inputs.push([0, 0x7fffff, 0x805abc12, 0x80324fed].map(fraction => (exponent << 23) | fraction));
             }
+            // Exercise the logarithm's fractional rounding across segment
+            // boundaries and at exponents on either side of one.
+            for (const exponent of [1, 126, 127, 128, 129, 131, 135, 159, 191, 254]) {
+                for (let segment = 0; segment < 128; segment++) {
+                    inputs.push([0, 63, 32768, 65535].map(remainder => (exponent << 23) | (segment << 16) | remainder));
+                }
+            }
             Object_definePropertyTemporarilly(state, 'vfpuUnaryMath', {
-                configurable: true, value: () => { throw new Error('Unprefixed reciprocal or exponential called the host helper'); },
+                configurable: true, value: () => { throw new Error('Unprefixed VFPU math called the host helper'); },
             }, () => {
                 for (const [index, [, operation]] of operations.entries()) for (const input of inputs) {
                     state.setPC(addresses[index]);
@@ -3527,6 +3543,17 @@ describe('shared worker CPU blocks', () => {
                     assert.equal(state.PC, state.RA);
                     assert.equal(destination.map(reg => state.vfpr_i[reg]).join(),
                         input.map(value => vfpuMathBits(value, operation)).join());
+                }
+                for (const {pc, lanes} of inPlaceLogarithms) {
+                    state.setPC(pc);
+                    state.vfpr_i.fill(bits(9));
+                    const input = [0x3f7fffff, 0x3f800000, 0x7f7fffff];
+                    lanes.forEach((lane, index) => state.vfpr_i[lane] = input[index]);
+                    const expected = state.vfpr_i.slice();
+                    lanes.forEach(lane => expected[lane] = vfpuMathBits(expected[lane], VfpuMathOperation.Log2));
+                    assert.ok(blocks.execute(state, 3));
+                    assert.equal(state.PC, state.RA);
+                    assert.equal(state.vfpr_i.join(), expected.join());
                 }
             });
 

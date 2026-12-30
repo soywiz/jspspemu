@@ -6,7 +6,7 @@ import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions, reservedInstruction} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
     vfpuIdentityMask, VfpuExponentOperation, VfpuMathOperation, vfpuPrefixConstant, VfpuTrigOperation, isVfpuPrefixInstruction} from './cpu_vfpu';
-import {arcSineSegments, exponentSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
+import {arcSineSegments, exponentSegments, logarithmSegments, reciprocalSegments, reciprocalSqrtSegments, sineSegments, squareRootSegments} from './cpu_vfpu_tables';
 import {branchComparisons, constant, field, immediateBinary, immediateShift, Op, registerBinary, section, unsignedLeb} from './cpu_wasm';
 import type {KernelClock} from '../../hle/manager/kernelclock';
 
@@ -36,7 +36,10 @@ const exponentTableOffset = sineTableOffset + sineSegments.byteLength;
 const exponentTablesSize = exponentTableOffset + exponentSegments.byteLength - mathTablesOffset;
 const arcSineTableOffset = exponentTableOffset + exponentSegments.byteLength;
 const arcSineTablesSize = arcSineTableOffset + arcSineSegments.byteLength - mathTablesOffset;
-const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2 }
+const logarithmTableOffset = arcSineTableOffset + arcSineSegments.byteLength;
+const logarithmTablesSize = logarithmTableOffset + logarithmSegments.byteLength - mathTablesOffset;
+const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2, Log2 }
+const logarithmVectorSizeShift = 28;
 const vramWriteGroupSize = 32 * 4;
 const slots = 1 << 20;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
@@ -560,7 +563,7 @@ class BlockEmitter {
         const signed = (bits: number[]) => [...get(sign), ...bits, Op.Or];
         return [
             1, 6, i32,
-            ...is(TableMathOperation.Exp2), Op.If, voidType,
+            ...get(operation), ...constant(TableMathOperation.Exp2), Op.GeU, Op.If, voidType,
             ...get(word), ...get(operation), Op.Call, exponentFunction + Number(this.shared), Op.Return, Op.End,
             ...get(word), ...signBit, Op.And, ...put(sign),
             ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude, ...minNormal, Op.LtU,
@@ -591,12 +594,19 @@ class BlockEmitter {
         ];
     }
 
-    exponent2() {
+    exponentMath() {
         const word = 0, magnitude = 2, negative = 3, fixed = 4;
         const fraction = 5, segment = 6, remainder = 7, distance = 8;
         const one = constant(0x3f800000);
+        const hasLogarithm = this.tableBytes >= logarithmTablesSize;
         return [
-            1, 7, i32,
+            1, hasLogarithm ? 14 : 7, i32,
+            ...(hasLogarithm ? [
+                ...get(1), ...constant(1 << logarithmVectorSizeShift), Op.GeU, Op.If, voidType,
+                ...this.logarithmVector(), ...constant(0), Op.Return, Op.End,
+                ...get(1), ...constant(TableMathOperation.Log2), Op.Eq, Op.If, voidType,
+                ...this.logarithm2(), Op.Return, Op.End,
+            ] : []),
             ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude,
             ...constant(0x00800000), Op.LtU, Op.If, voidType, ...one, Op.Return, Op.End,
             ...get(magnitude), ...constant(0x7f800000), Op.GtU,
@@ -616,6 +626,77 @@ class BlockEmitter {
                 ...constant(-4), Op.And,
             Op.Else, ...one, Op.End,
             ...get(fixed), ...constant(0xff800000), Op.And, Op.Add, Op.End,
+        ];
+    }
+
+    private vectorLogarithm(di: DecodedInstruction) {
+        const {VD, VS, ONE_TWO: size} = di.instruction;
+        const pack = (reg: number) => getVectorRegs(reg, size).reduce((bits, lane, index) => bits | (lane << (index * 7)), 0);
+        return [...constant(pack(VS)), ...constant(pack(VD) | (size << logarithmVectorSizeShift)),
+            Op.Call, rootImport + Number(this.shared), Op.Drop];
+    }
+
+    private logarithmVector() {
+        const sources = 0, destinations = 1, count = 11, firstResult = 12;
+        const address = (packed: number, lane: number) => [
+            ...get(packed), ...constant(lane * 7), Op.ShrU, ...constant(127), Op.And, ...constant(2), Op.Shl,
+        ];
+        const inRange = (lane: number) => [...get(count), ...constant(lane), Op.GtU, Op.If, voidType];
+        const offset = unsignedLeb(this.scratch + 4 * vfpuBase);
+        const code = [...get(destinations), ...constant(logarithmVectorSizeShift), Op.ShrU, ...put(count)];
+        // Read every input before writing any result so overlapping lanes behave identically.
+        for (let lane = 0; lane < VectorSize.Quad; lane++) {
+            code.push(...inRange(lane), ...address(sources, lane), Op.Load, 2, ...offset,
+                ...constant(TableMathOperation.Log2), Op.Call, exponentFunction + Number(this.shared),
+                ...put(firstResult + lane), Op.End);
+        }
+        for (let lane = 0; lane < VectorSize.Quad; lane++) {
+            code.push(...inRange(lane), ...address(destinations, lane), ...get(firstResult + lane), Op.Store, 2, ...offset, Op.End);
+        }
+        return code;
+    }
+
+    private logarithm2() {
+        const word = 0, magnitude = 2, exponent = 3, segment = 4, remainder = 5, distance = 6;
+        const precision = 7, step = 8, curvature = 9, roundedCurvature = 10;
+        const table = this.scratch + logarithmTableOffset;
+        const negativeExponent = [...get(exponent), Op.Const, 0, Op.LtS];
+        const clearLowBits = (multiple: number) => [Op.Const, 0, ...get(multiple), Op.Sub, Op.And];
+        return [
+            ...get(word), ...constant(0x7fffffff), Op.And, Op.LocalTee, magnitude,
+            ...constant(0x00800000), Op.LtU, Op.If, voidType, ...constant(0xff800000), Op.Return, Op.End,
+            ...get(word), Op.Const, 0, Op.LtS, ...get(magnitude), ...constant(0x7f800000), Op.GtU,
+            Op.Or, Op.If, voidType, ...constant(0x7f800001), Op.Return, Op.End,
+            ...get(magnitude), ...constant(0x7f800000), Op.Eq,
+            Op.If, voidType, ...constant(0x7f800000), Op.Return, Op.End,
+            ...get(magnitude), ...constant(23), Op.ShrU, ...constant(127), Op.Sub, ...put(exponent),
+            ...get(magnitude), ...constant(16), Op.ShrU, ...constant(127), Op.And, ...constant(12), Op.Mul, ...put(segment),
+            ...get(magnitude), ...constant(0xffff), Op.And, Op.LocalTee, remainder,
+            ...constant(6), Op.ShrU, ...constant(512), Op.Sub, ...put(distance),
+            // Positive results use the exponent's leading bit to choose the interpolation grid.
+            ...constant(128), ...constant(1), ...constant(31), ...get(exponent), ...constant(1), Op.Or,
+            Op.Clz, Op.Sub, Op.Shl, ...negativeExponent, Op.Select, Op.LocalTee, precision,
+            ...constant(2), Op.Shl, ...put(step),
+            // Truncate the curvature towards zero before aligning the base and quadratic terms.
+            ...get(segment), Op.Load, 2, ...unsignedLeb(table + 8), Op.LocalTee, curvature,
+            ...get(curvature), ...constant(31), Op.ShrS, ...get(precision), ...constant(1), Op.Sub, Op.And,
+            Op.Add, ...clearLowBits(precision), ...put(roundedCurvature),
+            ...get(segment), Op.Load, 2, ...unsignedLeb(table),
+            ...get(curvature), ...get(roundedCurvature), Op.Sub, ...constant(1), Op.Shl, Op.Add, ...clearLowBits(precision),
+            ...get(roundedCurvature), ...get(distance), ...get(distance), Op.Mul, ...constant(255), Op.Add,
+            ...constant(8), Op.ShrU, Op.Mul, ...constant(9), Op.ShrS, ...clearLowBits(precision), Op.Add,
+            // Round the linear term in the same direction as the final grid. The other
+            // terms are integers, so the two floor operations (or two ceilings) compose.
+            ...get(segment), Op.Load, 2, ...unsignedLeb(table + 4), ...clearLowBits(step), Op.ExtendS,
+            ...get(remainder), Op.ExtendU, Op.I64Mul,
+            ...constant(131071), Op.Const, 0, ...negativeExponent, Op.Select, Op.ExtendU, Op.I64Add,
+            Op.I64Const, 17, Op.I64ShrS, Op.I32WrapI64, Op.Add,
+            ...get(step), ...constant(1), Op.Sub, Op.Const, 0, ...negativeExponent, Op.Select, Op.Add, ...clearLowBits(step),
+            // The signed 8.24 result fits in i32. Converting and scaling by 2^-24
+            // rounds once to f32, including at the transition through signed zero.
+            ...get(exponent), ...constant(24), Op.Shl, Op.Add, Op.F32ConvertI32S,
+            ...constant((127 - 24) << 23), Op.F32ReinterpretI32, Op.F32Mul,
+            Op.I32ReinterpretF32, ...constant(0x7fffffff), Op.And, ...get(exponent), ...signBit, Op.And, Op.Or,
         ];
     }
 
@@ -2189,6 +2270,8 @@ class BlockEmitter {
                 fast = this.vectorUnaryMath(di, operation, rootImport, op === 'vnrcp');
             } else if (this.tableBytes >= exponentTablesSize && (op === 'vexp2' || op === 'vrexp2')) {
                 fast = this.vectorUnaryMath(di, TableMathOperation.Exp2, rootImport, op === 'vrexp2');
+            } else if (this.tableBytes >= logarithmTablesSize && op === 'vlog2') {
+                fast = this.vectorLogarithm(di);
             } else if (op === 'vrot' && this.tableBytes >= mathTablesSize + sineSegments.byteLength) {
                 fast = this.vectorRotate(di);
             } else if (this.tableBytes >= mathTablesSize + sineSegments.byteLength && (op === 'vsin' || op === 'vcos' || op === 'vnsin')) {
@@ -2816,7 +2899,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const firstBlockFunction = importsVramStore ? 8 : 7;
     const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
         [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic(), emitter.exponent2(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
+            emitter.scalarArithmetic(), emitter.exponentMath(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
     // Code dominates module size. Write each finished body directly into the
     // final buffer instead of flattening and spreading all bytes repeatedly.
     const count = unsignedLeb(code.length);
@@ -2970,6 +3053,9 @@ export class WasmBlockCache {
         }
         if (tableBytes >= arcSineTablesSize) {
             new Int32Array(ram.buffer, scratch + arcSineTableOffset, arcSineSegments.length).set(arcSineSegments);
+        }
+        if (tableBytes >= logarithmTablesSize) {
+            new Int32Array(ram.buffer, scratch + logarithmTableOffset, logarithmSegments.length).set(logarithmSegments);
         }
         this.registers = new Int32Array(ram.buffer, scratch, scratchWords);
         this.gpr = this.registers.subarray(0, 32);
