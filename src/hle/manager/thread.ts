@@ -630,6 +630,7 @@ export class Thread {
     stop(reason: string) {
         if (this.active) this.manager.dispatchThreadEvent(this, ThreadEvent.Exit, this.manager.current?.state ?? this.state);
         this.startEventPending = false;
+        this.kernelEntry = undefined;
         this.workingDirectory = undefined;
         this.info?.cancel?.();
         for (const frame of this.callbackFrames) frame.info?.cancel?.();

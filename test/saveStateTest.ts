@@ -776,7 +776,7 @@ describe('save states', () => {
         }
     });
 
-    it('restores an attached Ethernet record and the network random stream through a persistent save slot', async () => {
+    it('restores an Ethernet link change and the network random stream through a persistent save slot', async () => {
         const emulator = new Emulator(createMemory());
         emulator.persistSaveStates = true;
         emulator.start();
@@ -785,6 +785,8 @@ describe('save states', () => {
         const {threadManager} = context;
         const caller = threadManager.create('Network save caller', CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
         const callerId = caller.id = threadManager.threadUids.allocate(caller);
+        const linkCaller = threadManager.create('Ethernet link save caller', CpuSpecialAddresses.EXIT_INTERRUPT, 0x21, 0x2000);
+        const linkCallerId = linkCaller.id = threadManager.threadUids.allocate(linkCaller);
         const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
         const handle = 0x08931000, mac = handle + 0x40, name = mac + 8;
         try {
@@ -810,8 +812,22 @@ describe('save states', () => {
             const record = memory.lwu(handle);
             assert.equal(call(lib, 0xD60225A3, mac), record);
             for (let i = 0; i < 519; i++) call(lib, 0x1858883D);
+            const activate = handle + 0x100;
+            new MipsAssembler().assembleToMemory(memory, activate, ['jr r31', 'nop']);
+            memory.sw(handle + 8, activate);
+            const linkCall = syscallFixture(false, context, linkCaller.state).call;
+            linkCall(lib, 0x5216CBF5, name);
+            for (let i = 0; i < 16 && linkCaller.inCallback; i++) {
+                try { linkCaller.runStep(); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+            }
+            const completion = memory.lwu(record + 0x100);
+            assert.equal(linkCaller.waitId, completion);
+            assert.equal(memory.lwu(record + 0x108), 1);
             await emulator.saveState(3);
             const next = [call(lib, 0x1858883D), call(lib, 0x1858883D), call(lib, 0x1858883D)];
+            call(driver, 0xF94BAF52, handle, 0, 17);
+            assert.equal(linkCaller.state.V0, 17);
             call(driver, 0x54D1AEA1, handle);
             runWorker();
             assert.equal(call(lib, 0xD60225A3, mac), 0);
@@ -819,6 +835,12 @@ describe('save states', () => {
             await emulator.loadState(3);
             const restored = syscallFixture(false, context, threadManager.threadUids.get(callerId)!.state).call;
             assert.equal(restored(lib, 0xD60225A3, mac), record);
+            const restoredLink = threadManager.threadUids.get(linkCallerId)!;
+            assert.equal(restoredLink.waitId, completion);
+            assert.equal(memory.lhu(record + 48), 0x8863);
+            restored(driver, 0xF94BAF52, handle, 0, 23);
+            assert.equal(restoredLink.state.V0, 23);
+            assert.equal(memory.lwu(record + 0x108), 0);
             assert.equal(next.join(), [restored(lib, 0x1858883D), restored('sceNet', 0x1858883D), restored(lib, 0x1858883D)].join());
             assert.equal(restored('sceNet', 0x281928A9), 0);
             assert.equal(restored(lib, 0xD60225A3, mac), 0);

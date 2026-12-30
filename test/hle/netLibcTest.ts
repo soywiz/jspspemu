@@ -2308,6 +2308,103 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`serializes link changes until the Ethernet driver acknowledges them on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const client = (name: string) => {
+                    const thread = threadManager.create(name, CpuSpecialAddresses.EXIT_INTERRUPT, 0x20, 0x2000);
+                    return {thread, call: syscallFixture(backend === 'interpreter', context, thread.state).call};
+                };
+                const first = client('Interface up'), second = client('Interface down'), driverThread = client('Ethernet driver');
+                const {call} = first;
+                const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
+                const handle = 0x08930200, mac = handle + 0x40, name = mac + 8, missing = name + 0x20;
+                const result = handle + 0x80, callback = handle + 0x100;
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, callback, [
+                    `lui r8,${result >>> 16}`, `ori r8,r8,${result & 0xFFFF}`,
+                    'lw r9,0(r8)', 'addiu r9,r9,1', 'sw r9,0(r8)', 'sw r4,4(r8)',
+                    'lw r9,0(r4)', 'lhu r9,48(r9)', 'sw r9,8(r8)', 'sw r5,12(r8)', 'sw r6,16(r8)', 'jr r31', 'li r2,-9',
+                ]);
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                memory.getPointerStream(name)!.writeStringz('eth');
+                memory.getPointerStream(missing)!.writeStringz('unused');
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                assert.equal(call(lib, 0x5216CBF5, missing), SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                call(driver, 0xAE81C0CB, handle, mac, name);
+                const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+                const run = (thread: typeof worker) => {
+                    for (let i = 0; i < 32 && thread.running; i++) {
+                        if (!thread.kernelEntry && thread.state.PC === CpuSpecialAddresses.EXIT_INTERRUPT) break;
+                        try { thread.runStep(); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                };
+                run(worker);
+                const record = memory.lwu(handle);
+                const completion = memory.lwu(record + 0x100), lock = memory.lwu(record + 0x104);
+                assert.equal(memory.lhu(record + 48), 0x8822);
+                memory.sw(handle + 8, callback);
+                memory.sw(handle + 12, callback);
+                call(lib, 0x5216CBF5, name);
+                run(first.thread);
+                assert.equal(first.thread.waitId, completion);
+                assert.equal(memory.lhu(record + 48), 0x8863);
+                assert.equal(memory.lwu(result + 8), 0x8823);
+                assert.equal(memory.lwu(result + 4), handle);
+                second.call(lib, 0xD2422E4D, name);
+                assert.equal(second.thread.waitId, lock);
+                assert.equal(memory.lwu(result), 1);
+                driverThread.call(driver, 0xF94BAF52, handle, 0, -37);
+                assert.equal(first.thread.state.V0 >>> 0, 0xFFFFFFDB);
+                run(second.thread);
+                assert.equal(second.thread.waitId, completion);
+                assert.equal(memory.lhu(record + 48), 0x8822);
+                assert.equal(memory.lwu(result + 8), 0x8862);
+                driverThread.call(driver, 0xF94BAF52, handle, 0, 17);
+                assert.equal(second.thread.state.V0, 17);
+                assert.equal(memory.lwu(record + 0x108), 0);
+                assert.equal(second.call(lib, 0xD2422E4D, name), 0);
+                assert.equal(memory.lwu(result), 2);
+
+                call(lib, 0x5216CBF5, name);
+                run(first.thread);
+                assert.equal(first.thread.waitId, completion);
+                driverThread.call(driver, 0xF94BAF52, handle, 0, 0);
+                memory.sh(record + 48, 0x8963);
+                memory.sw(handle + 20, callback);
+                call(lib, 0x5216CBF5, name);
+                run(first.thread);
+                assert.equal(first.thread.waitId, completion);
+                assert.equal(memory.lwu(result + 12), 5);
+                const request = memory.lwu(result + 16);
+                assert.equal(memory.getPointerStream(request, 16)!.readStringz(), 'eth');
+                assert.equal(memory.lhu(request + 16), 0x8963);
+                driverThread.call(driver, 0xF94BAF52, handle, 0, 0);
+
+                call(lib, 0xD2422E4D, name);
+                run(first.thread);
+                assert.equal(first.thread.waitId, completion);
+                second.call(lib, 0x5216CBF5, name);
+                assert.equal(second.thread.waitId, lock);
+                assert.equal(driverThread.call(driver, 0xC9344A59, handle), 0);
+                assert.equal(first.thread.waitingPromise, null);
+                assert.equal(second.thread.waitingPromise, null);
+                assert.equal(first.thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+                assert.equal(second.thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+                assert.equal(driverThread.call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`routes filtered Ethernet packets through the guest receive context on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
@@ -2322,6 +2419,7 @@ describe('PSP network utility exports', () => {
                 const handle = 0x08930200, mac = handle + 0x40, name = mac + 8, queue = handle + 0x60;
                 const result = handle + 0x80, stats = handle + 0xA0;
                 const filter = handle + 0x100, select = filter + 0x40, receive = select + 0x80, release = receive + 0x40;
+                const activate = release + 0x40, acknowledge = activate + 0x40;
                 const assembler = new MipsAssembler();
                 const resultAddress = [`lui r8,${result >>> 16}`, `ori r8,r8,${result & 0xFFFF}`];
                 assembler.assembleToMemory(memory, filter, [...resultAddress, 'lw r2,16(r8)', 'jr r31', 'nop']);
@@ -2335,6 +2433,12 @@ describe('PSP network utility exports', () => {
                 ]);
                 assembler.assembleToMemory(memory, release, [
                     ...resultAddress, 'sw r4,24(r8)', 'jr r31', 'nop',
+                ]);
+                const sendEvent = context.moduleManager.getByName(driver).getByNid(0xF94BAF52);
+                assembler.assembleToMemory(memory, acknowledge, ['jr r31', `syscall ${caller.state.syscallManager.register(sendEvent)}`]);
+                assembler.assembleToMemory(memory, activate, [
+                    'addiu r29,r29,-16', 'sw r31,12(r29)', 'li r5,0', 'li r6,0', `jal ${acknowledge}`, 'nop',
+                    'lw r31,12(r29)', 'jr r31', 'addiu r29,r29,16',
                 ]);
                 memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
                 memory.getPointerStream(name)!.writeStringz('eth');
@@ -2354,7 +2458,12 @@ describe('PSP network utility exports', () => {
                 };
                 runWorker();
                 const record = memory.lwu(handle);
-                memory.sh(record + 48, 1);
+                memory.sw(handle + 8, activate);
+                call(lib, 0x5216CBF5, name);
+                for (let i = 0; i < 16 && caller.inCallback; i++) step(caller);
+                assert.equal(caller.waitingPromise, null);
+                assert.equal(caller.state.V0, 0);
+                assert.equal(memory.lhu(record + 48), 0x8863);
                 assert.equal(call(driver, 0x0542835F, filter, 0, 0), 0);
                 const room = () => {
                     assert.equal(call(driver, 0x4C2886CB, stats), 0);

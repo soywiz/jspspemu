@@ -86,9 +86,14 @@ const ethernetRecordSize = 0x140;
 const ethernetNameOffset = 20;
 const ethernetFlagsOffset = 48;
 const ethernetInterfaceUp = 1;
+const ethernetInterfaceRunning = 0x40;
+const ethernetInterfacePromiscuous = 0x100;
+const ethernetInterfaceDefaultFlags = 0x8822;
 const ethernetMacOffset = 0xec;
 const ethernetCommandSignalOffset = 0x100;
 const ethernetCommandLockOffset = 0x104;
+const ethernetCommandPendingOffset = 0x108;
+const ethernetCommandResultOffset = 0x10c;
 const ethernetEventHeadOffset = 0x110;
 const ethernetEventTailOffset = 0x114;
 const ethernetEventFlagOffset = 0x118;
@@ -173,6 +178,20 @@ interface NetThreadSleep {
 interface NetWorkerOptions {
 	priority: number;
 	stackSize: number;
+}
+
+interface EthernetLinkChange {
+    thread: Thread;
+    net: sceNet_lib;
+    record: number;
+    handle: number;
+    up: boolean;
+    lock: number;
+    signal: number;
+    splToken?: number;
+    pending?: boolean;
+    previousExit?: Thread['onExit'];
+    exit?: Thread['onExit'];
 }
 
 interface NetGuestCallback {
@@ -547,6 +566,21 @@ export class sceNet_lib {
 		return driver?.findAttachedEthernetRecord(address) ?? 0;
 	}
 
+	@nativeFunction(0x5216CBF5, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigUpInterface(@PTR name: Stream | null, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, true);
+	}
+
+	@nativeFunction(0xD2422E4D, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigDownInterface(@PTR name: Stream | null, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, false);
+	}
+
+	private configureInterface(name: Stream | null, thread: Thread, up: boolean) {
+		const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
+		return driver?.changeEthernetLink(this, thread, name, up) ?? SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
+	}
+
 	private startNetintr(options: NetWorkerOptions) {
 		if (this.netintrWorker) return true;
 		try {
@@ -766,6 +800,10 @@ export class sceNet_lib {
 		if (this.splSemaphore === undefined) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
 		this.splOwner = undefined;
 		return thread.manager.semaphores.signal(this.splSemaphore, 1, thread.priority);
+	}
+
+	releaseOwnedSpl(thread: Thread) {
+		if (this.splOwner === thread) return this.releaseSpl(thread);
 	}
 
 	@nativeFunction(0x205E8D17, 150, {preferGuestExport: true, disableInsideInterrupt: true})
@@ -1264,6 +1302,36 @@ export class sceNetIfhandle_driver {
             thread.state.V1 = resultHigh;
         });
 
+    private static readonly beginLinkChange = registerStateCallback('netIfhandle.beginLinkChange',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}) => driver.beginLinkChange(change));
+
+    private static readonly grantLinkLock = registerStateCallback('netIfhandle.grantLinkLock',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}, result: number) => {
+            if (result !== 0) return;
+            driver.armLinkChange(change);
+            change.thread.kernelEntry = sceNetIfhandle_driver.beginLinkChange({driver, change});
+        });
+
+    private static readonly applyLinkChange = registerStateCallback('netIfhandle.applyLinkChange',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}) => driver.applyLinkChange(change, change.thread.state.V0));
+
+    private static readonly finishLinkCallback = registerStateCallback('netIfhandle.finishLinkCallback',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}) => driver.waitForLinkResult(change));
+
+    private static readonly finishLinkChange = registerStateCallback('netIfhandle.finishLinkChange',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}, result: number) => driver.finishLinkChange(change, result));
+
+    private static readonly releaseLinkWait = registerStateCallback('netIfhandle.releaseLinkWait',
+        ({thread, signal}: EthernetLinkChange) => thread.manager.semaphores.releaseWaiter(signal, thread));
+
+    private static readonly abandonLinkChange = registerStateCallback('netIfhandle.abandonLinkChange',
+        ({driver, change}: {driver: sceNetIfhandle_driver; change: EthernetLinkChange}, status: number) => {
+            change.net.releaseOwnedSpl(change.thread);
+            change.splToken = undefined;
+            driver.finishLinkChange(change, SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
+            change.previousExit?.(status);
+        });
+
     private static readonly finishReceiveFilter = registerStateCallback('netIfhandle.finishReceiveFilter', (
         {driver, thread, packet, consumed}: {driver: sceNetIfhandle_driver; thread: Thread; packet: number; consumed: boolean},
         result: number,
@@ -1588,8 +1656,141 @@ export class sceNetIfhandle_driver {
 
     acknowledgeNetintrTransitions(thread: Thread, events: number) {
         const {semaphores} = thread.manager;
-        if ((events & attachEventBit) && this.pendingAttach) semaphores.signal(this.pendingAttach.semaphore, 1, thread.priority);
+        if ((events & attachEventBit) && this.pendingAttach) {
+            const {memory} = this.context;
+            const flags = this.pendingAttach.record + ethernetFlagsOffset;
+            memory.sh(flags, memory.lhu(flags) | ethernetInterfaceDefaultFlags);
+            semaphores.signal(this.pendingAttach.semaphore, 1, thread.priority);
+        }
         if ((events & detachEventBit) && this.pendingDetach) semaphores.signal(this.pendingDetach.semaphore, 1, thread.priority);
+    }
+
+    changeEthernetLink(net: sceNet_lib, thread: Thread, name: Stream | null, up: boolean) {
+        const {memory} = this.context;
+        const record = this.findAttachedRecordByName(name);
+        const handle = record && this.findEthernetHandle(thread, record);
+        if (!handle || !record) return SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
+        if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) {
+            return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        }
+        const lock = memory.lw(record + ethernetCommandLockOffset);
+        const signal = memory.lw(record + ethernetCommandSignalOffset);
+        const change: EthernetLinkChange = {thread, net, record, handle, up, lock, signal};
+        const wait = thread.manager.semaphores.wait(thread, lock, 1, null, AcceptCallbacks.NO, false,
+            sceNetIfhandle_driver.grantLinkLock({driver: this, change}));
+        if (wait !== 0) return wait;
+        this.armLinkChange(change);
+        return thread.state.continueAfterSyscall(sceNetIfhandle_driver.beginLinkChange({driver: this, change}));
+    }
+
+    private findAttachedRecordByName(name: Stream | null) {
+        if (!name?.available) return undefined;
+        for (const record of this.attachedEthernetRecords ?? []) {
+            const stored = this.context.memory.getPointerStream(record + ethernetNameOffset, 16);
+            if (compareBytes(stored, name.slice(), 16, true) === 0) return record;
+        }
+        return undefined;
+    }
+
+    private armLinkChange(change: EthernetLinkChange) {
+        change.previousExit = change.thread.onExit;
+        change.thread.onExit = change.exit = sceNetIfhandle_driver.abandonLinkChange({driver: this, change});
+    }
+
+    private beginLinkChange(change: EthernetLinkChange) {
+        const {net, thread} = change;
+        thread.kernelEntry = undefined;
+        const spl = net.sceNetSplLock(thread);
+        if (typeof spl === 'number') return this.applyLinkChange(change, spl);
+        thread.kernelEntry = sceNetIfhandle_driver.applyLinkChange({driver: this, change});
+        thread.suspendUntilDone(spl);
+    }
+
+    private applyLinkChange(change: EthernetLinkChange, spl: number) {
+        const {memory} = this.context;
+        const {thread, handle, record, up} = change;
+        thread.kernelEntry = undefined;
+        if (spl !== 0 && spl !== 1) {
+            thread.state.V0 = this.finishLinkChange(change, spl);
+            return;
+        }
+        change.splToken = spl;
+        if (!this.attachedEthernetRecords?.has(record) || this.ethernetHandles?.get(handle) !== record) {
+            thread.state.V0 = this.finishLinkChange(change, SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE);
+            return;
+        }
+
+        const address = record + ethernetFlagsOffset;
+        const previous = memory.lhu(address);
+        const flags = up ? previous | ethernetInterfaceUp : previous & ~ethernetInterfaceUp;
+        memory.sh(address, flags);
+        memory.sw(record + ethernetCommandResultOffset, 0);
+        const running = (flags & ethernetInterfaceRunning) !== 0;
+        const updateDriverFlags = up && running && (flags & ethernetInterfacePromiscuous) !== 0;
+        if (up === running && !updateDriverFlags) {
+            thread.state.V0 = this.finishLinkChange(change, 0);
+            return;
+        }
+        const offset = updateDriverFlags ? ethernetIoctlCallbackOffset : up ? ethernetUpCallbackOffset : ethernetDownCallbackOffset;
+        const callback = memory.lwu(handle + offset);
+        const args = [handle];
+        const originalStack = thread.state.SP;
+        const request = updateDriverFlags ? originalStack - 48 : originalStack;
+        if (updateDriverFlags) {
+            if (request < thread.stackPartition.low || !memory.isValidRange(request, 32)) {
+                thread.state.V0 = this.finishLinkChange(change, SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
+                return;
+            }
+            memory.memset(request, 0, 32);
+            memory.copy(record + ethernetNameOffset, request, 16);
+            memory.sh(request + 16, flags);
+            args.push(5, request);
+        }
+        change.pending = true;
+        memory.sw(record + ethernetCommandPendingOffset, memory.lw(record + ethernetCommandPendingOffset) + 1);
+        if (this.isGuestCallbackAddress(callback)) {
+            thread.beginCallback(callback, args, sceNetIfhandle_driver.finishLinkCallback({driver: this, change}));
+            if (updateDriverFlags) thread.state.SP = request;
+        } else {
+            this.waitForLinkResult(change);
+        }
+    }
+
+    private waitForLinkResult(change: EthernetLinkChange) {
+        const {memory} = this.context;
+        const {net, thread, handle, record, up, signal} = change;
+        if (this.ethernetHandles?.get(handle) === record) {
+            const address = record + ethernetFlagsOffset;
+            const flags = memory.lhu(address);
+            memory.sh(address, up ? flags | ethernetInterfaceRunning : flags & ~ethernetInterfaceRunning);
+        }
+        if (change.splToken) {
+            net.releaseOwnedSpl(thread);
+            change.splToken = undefined;
+        }
+        const wait = thread.manager.semaphores.wait(thread, signal, 1, null, AcceptCallbacks.NO, false,
+            sceNetIfhandle_driver.finishLinkChange({driver: this, change}));
+        if (typeof wait === 'number') {
+            thread.state.V0 = this.finishLinkChange(change, wait);
+        } else {
+            wait.release = sceNetIfhandle_driver.releaseLinkWait(change);
+            thread.suspendUntilDone(wait);
+        }
+    }
+
+    private finishLinkChange(change: EthernetLinkChange, result: number) {
+        const {memory} = this.context;
+        const {net, thread, handle, record, lock, previousExit} = change;
+        const live = this.ethernetHandles?.get(handle) === record;
+        if (change.pending && live) {
+            const pending = record + ethernetCommandPendingOffset;
+            memory.sw(pending, Math.max(0, memory.lw(pending) - 1));
+            if (result === 0) result = memory.lw(record + ethernetCommandResultOffset);
+        }
+        if (change.splToken) net.releaseOwnedSpl(thread);
+        if (thread.onExit === change.exit) thread.onExit = previousExit;
+        if (live) thread.manager.semaphores.signal(lock, 1, thread.priority);
+        return result;
     }
 
     @nativeFunction(0xB8188F96, 150)
@@ -2532,8 +2733,8 @@ export class sceNetIfhandle_driver {
         if ((handle & 3) || !memory.isValidRange(handle, 4)) return;
         const record = memory.lwu(handle);
         if ((record & 3) || !memory.isValidRange(record, 0x110)) return;
-        memory.sw(record + 0x10c, result);
-        this.semaphores.sceKernelSignalSema(thread, memory.lw(record + 0x100), 1);
+        memory.sw(record + ethernetCommandResultOffset, result);
+        this.semaphores.sceKernelSignalSema(thread, memory.lw(record + ethernetCommandSignalOffset), 1);
     }
 
     @nativeFunction(0x263767F6, 150)
