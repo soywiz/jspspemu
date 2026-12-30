@@ -20,6 +20,55 @@ function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) =
 
 describe('USB camera', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reports USB accessory information errors without writing guest output on ${backend}`, () => {
+            const emulator = new Emulator(create());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const {state} = context.threadManager.create('Accessory query', 0, 0x20);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, state);
+                const output = 0x08830000, bus = output + 0x20, cam = output + 0x40;
+                memory.sw(output, 0x11223344);
+                memory.sw(output + 4, 0x55667788);
+                memory.getPointerStream(bus, 0x20)!.writeStringz('USBBusDriver');
+                memory.getPointerStream(cam, 0x20)!.writeStringz('USBCamDriver');
+                const info = (address = output) => call('sceUsbAcc', 0x0CD7D4AA, address);
+                const usb = (nid: number, ...args: number[]) => call('sceUsb', nid, ...args);
+                const status = () => call('sceUsbAcc', 0x79A1C743);
+                const checkOutput = () => {
+                    assert.equal(memory.lwu(output), 0x11223344);
+                    assert.equal(memory.lwu(output + 4), 0x55667788);
+                };
+
+                assert.equal(info(0), SceKernelErrors.ERROR_USB_INVALID_ARGUMENT);
+                assert.equal(info(0x88010000), SceKernelErrors.ERROR_USB_INVALID_ARGUMENT);
+                assert.equal(info(Memory.MAIN_OFFSET + memory.mainRamSize - 7), SceKernelErrors.ERROR_USB_INVALID_ARGUMENT);
+                assert.equal(info(), SceKernelErrors.ERROR_USB_BUS_DRIVER_NOT_STARTED);
+                assert.equal(usb(0xAE5DE6AF, bus, 0, 0), 0);
+                emulator.setUsbHostConnection(true);
+                assert.equal(info(), SceKernelErrors.ERROR_USB_BUS_DRIVER_NOT_STARTED);
+                checkOutput();
+
+                let token = 0;
+                emulator.camera.onRequest = request => { token = request?.token ?? 0; };
+                assert.equal(usb(0xAE5DE6AF, cam, 0, 0), 0);
+                assert.equal(usb(0x586DB82C, 0x282), 0);
+                assert.ok(token > 0);
+                emulator.camera.receive({token, connected: true});
+                assert.equal(info(), SceKernelErrors.ERROR_USBACC_NOT_AUTHENTICATED);
+                assert.equal(info(), status());
+                assert.equal(info(0), SceKernelErrors.ERROR_USB_INVALID_ARGUMENT);
+                checkOutput();
+
+                emulator.camera.receive({token, connected: false});
+                assert.equal(info(), SceKernelErrors.ERROR_USB_BUS_DRIVER_NOT_STARTED);
+                checkOutput();
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`applies white balance from setup and IOCTL imports on ${backend}`, () => {
             const emulator = new Emulator(create());
             emulator.cpuConfig.backend = backend;

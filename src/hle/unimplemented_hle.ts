@@ -324,9 +324,6 @@ export const unimplementedHle = [
         [0x4E537366, "sceUsbGetDrvList"],
         [0x8BFC3DE8, "sceUsb_8BFC3DE8"],
     ]],
-    ["sceUsbAcc", [
-        [0x0CD7D4AA, "sceUsbAccGetInfo"],
-    ]],
     ["sceUsbMic", [
         [0x45310F07, "sceUsbMicInputInitEx"],
     ]],

@@ -217,8 +217,19 @@ export class sceUsb {
 export class sceUsbAcc {
     constructor(private context: EmulatorContext) { }
 
+    @nativeFunction(0x0CD7D4AA, 270)
+    @I32 sceUsbAccGetInfo(@U32 output: number) {
+        // SceUsbAccInfo is an eight-byte output in the guest user address space.
+        if (output >= 0x80000000 || !this.context.memory.isValidRange(output, 8)) return Errors.ERROR_USB_INVALID_ARGUMENT;
+        return this.accessoryError;
+    }
+
     @nativeFunction(0x79A1C743, 270)
     @I32 sceUsbAccGetAuthStat() {
+        return this.accessoryError;
+    }
+
+    private get accessoryError() {
         // The media ports supply frames and samples. Access to those ports
         // does not establish authentication of a physical PSP accessory.
         return this.context.usb?.accessoryAttached ? Errors.ERROR_USBACC_NOT_AUTHENTICATED : Errors.ERROR_USB_BUS_DRIVER_NOT_STARTED;
