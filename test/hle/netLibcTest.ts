@@ -23,6 +23,10 @@ describe('PSP network utility exports', () => {
                 const term = () => call('sceNet', 0x281928A9);
                 const stat = () => call('sceNet', 0xCC393E48, output);
 
+                for (const library of ['sceNetIfhandle_lib', 'sceNetIfhandle_driver']) {
+                    assert.equal(call(library, 0x4C2886CB, 0), SceKernelErrors.ERROR_NET_INVALID_ARGUMENT);
+                }
+
                 assert.equal(init(0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE);
                 assert.equal(init(0x20000, 7), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY);
                 assert.equal(init(freeBefore + 0x100), SceKernelErrors.ERROR_KERNEL_NO_MEMORY);
@@ -34,6 +38,15 @@ describe('PSP network utility exports', () => {
                 assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x20000);
                 assert.equal(stat(), 0);
                 assert.equal(memory.lwu(output), 0x1ffe0);
+                for (const library of ['sceNetIfhandle_lib', 'sceNetIfhandle_driver']) {
+                    const internal = output + 16;
+                    memory.memset(internal, 0xa5, 16);
+                    assert.equal(call(library, 0x4C2886CB, internal), 0);
+                    for (let offset = 0; offset < 12; offset += 4) {
+                        assert.equal(memory.lwu(internal + offset), memory.lwu(output + offset));
+                    }
+                    assert.equal(memory.lwu(internal + 12), 0xa5a5a5a5);
+                }
                 assert.equal(init(0x20000), 0);
                 assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x20000);
                 assert.equal(init(freeBefore + 0x100), SceKernelErrors.ERROR_KERNEL_NO_MEMORY);
@@ -57,6 +70,10 @@ describe('PSP network utility exports', () => {
                 assert.equal(arena.getTotalFreeMemory(), freeBefore);
                 assert.equal(stat(), 0);
                 assert.equal(memory.lwu(output), 0);
+                assert.equal(call('sceNetIfhandle_lib', 0x4C2886CB, output + 16), 0);
+                for (let offset = 0; offset < 12; offset += 4) {
+                    assert.equal(memory.lwu(output + 16 + offset), memory.lwu(output + offset));
+                }
             } finally {
                 emulator.stop();
             }

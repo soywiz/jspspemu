@@ -168,6 +168,11 @@ export class sceNetIfhandle_driver {
 
     constructor(private context: EmulatorContext) { }
 
+    @nativeFunction(0x4C2886CB, 150)
+    @I32 sceNetGetMallocStatInternal(@PTR stat: Stream | null) {
+        return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!.sceNetGetMallocStat(stat);
+    }
+
     @nativeFunction(0x15CFE3C0, 150)
     @U32 sceNetMallocInternal(@U32 size: number) {
         const partition = this.context.memoryManager.userPartition;
