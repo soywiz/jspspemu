@@ -10,6 +10,7 @@ import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 import {ThreadManForUser as ThreadManForUserSema} from './threadman/ThreadManForUser_sema';
+import {ThreadManForUser as ThreadManForUserVpl} from './threadman/ThreadManForUser_vpl';
 
 const poolHeaderSize = 0x20;
 const poolBlockAlignment = 8;
@@ -222,6 +223,9 @@ export class sceNetIfhandle {
 
 export class sceNetIfhandle_driver {
     private readonly allocations = new Map<number, MemoryPartition>();
+    // Undefined selects the HLE allocator. -1 records that the guest sceNet PRX closed its VPL.
+    private interfacePoolId?: number;
+    private interfacePoolPeak = 0;
 
     constructor(private context: EmulatorContext) { }
 
@@ -229,6 +233,36 @@ export class sceNetIfhandle_driver {
 
     private get semaphores() {
         return this.context.moduleManager.getByName('ThreadManForUser').getInstance(ThreadManForUserSema)!;
+    }
+
+    private get variablePools() {
+        return this.context.moduleManager.getByName('ThreadManForUser').getInstance(ThreadManForUserVpl)!;
+    }
+
+    private get selectedInterfacePoolId() {
+        const id = this.interfacePoolId;
+        if (id === -1 && this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.hasMemoryPool) {
+            return undefined;
+        }
+        return id;
+    }
+
+    @nativeFunction(0x0C391E9F, 150)
+    @I32 sceNetIfhandleCreatePool(@THREAD thread: Thread, @U32 size: number) {
+        const id = this.variablePools.sceKernelCreateVpl('SceNet', 2, 0, size, thread);
+        if (id > 0) {
+            this.interfacePoolId = id;
+            this.interfacePoolPeak = 0;
+        }
+        return id;
+    }
+
+    @nativeFunction(0x29ED84C5, 150)
+    @I32 sceNetIfhandleDeletePool(@THREAD thread: Thread) {
+        const id = this.interfacePoolId;
+        this.interfacePoolId = -1;
+        if (id !== undefined && id > 0) this.variablePools.sceKernelDeleteVpl(thread, id);
+        return 0;
     }
 
     @nativeFunction(0x2162EE67, 150)
@@ -279,12 +313,30 @@ export class sceNetIfhandle_driver {
     }
 
     @nativeFunction(0x4C2886CB, 150)
-    @I32 sceNetGetMallocStatInternal(@PTR stat: Stream | null) {
-        return this.net.sceNetGetMallocStat(stat);
+    @I32 sceNetGetMallocStatInternal(@THREAD thread: Thread, @U32 stat: number) {
+        const output = this.context.memory.getPointerStream(stat);
+        const id = this.selectedInterfacePoolId;
+        if (id === undefined) return this.net.sceNetGetMallocStat(output);
+        if (!output || output.available < 12 || (!thread.isKernelMode && stat >= 0x80000000)) {
+            return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        }
+        const pool = this.variablePools.getPool(id);
+        if (!pool) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_VPOOL;
+        output.writeUInt32(pool.capacity).writeUInt32(this.interfacePoolPeak).writeUInt32(pool.freeSize);
+        return 0;
     }
 
     @nativeFunction(0x15CFE3C0, 150)
     @U32 sceNetMallocInternal(@U32 size: number) {
+        const id = this.selectedInterfacePoolId;
+        if (id !== undefined) {
+            const pool = this.variablePools.getPool(id);
+            if (!pool) return 0;
+            const address = pool.tryAllocate(size);
+            if (address === undefined) return 0;
+            this.interfacePoolPeak = Math.max(this.interfacePoolPeak, pool.capacity - pool.freeSize);
+            return address;
+        }
         const net = this.context.moduleManager.getInitializedInstance('sceNet', sceNet);
         if (net?.hasMemoryPool) return net.allocatePoolMemory(size, interfaceAllocation)?.low ?? 0;
         const partition = this.context.memoryManager.userPartition;
@@ -301,9 +353,13 @@ export class sceNetIfhandle_driver {
     }
 
     @nativeFunction(0x76BAD213, 150)
-    @I32 sceNetFreeInternal(@U32 address: number) {
+    @I32 sceNetFreeInternal(@THREAD thread: Thread, @U32 address: number) {
         const block = this.allocationAt(address);
+        const id = this.selectedInterfacePoolId;
         if (block) this.releaseAllocation(block);
+        else if (id !== undefined && address && (thread.isKernelMode || address < 0x80000000)) {
+            this.variablePools.sceKernelFreeVpl(thread, id, address & Memory.MASK);
+        }
         return 0;
     }
 
@@ -372,15 +428,30 @@ export class sceNetIfhandle_driver {
     }
 
     @nativeFunction(0xF56FAC82, 150)
-    @I32 sceNetMFreem(@U32 message: number) {
+    @I32 sceNetMFreem(@THREAD thread: Thread, @U32 message: number) {
         const memory = this.context.memory;
+        const id = this.selectedInterfacePoolId;
+        const pool = id === undefined ? undefined : this.variablePools.getPool(id);
+        let result = 0;
+        let freedPoolBuffer = false;
         while (message) {
             const block = this.allocationAt(message);
-            if (!block || block.size < messageHeaderSize) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-            message = memory.lwu(message);
-            this.releaseAllocation(block);
+            const address = message & Memory.MASK;
+            const size = block?.size ?? pool?.allocationSize(address) ?? 0;
+            if (size < messageHeaderSize) {
+                result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                break;
+            }
+            const next = memory.lwu(message);
+            if (block) this.releaseAllocation(block);
+            else if (pool?.free(address)) freedPoolBuffer = true;
+            else {
+                result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                break;
+            }
+            message = next;
         }
-        return 0;
+        return pool && freedPoolBuffer ? thread.rescheduleAfterWake(pool.handoff(thread.priority), result) : result;
     }
 
     @nativeFunction(0xE2F4F1C9, 150)

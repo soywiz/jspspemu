@@ -81,14 +81,22 @@ class VariablePool {
 
     allocate(size: number, output: Stream | null) {
         if (!output) return false;
+        const address = this.tryAllocate(size);
+        if (address === undefined) return false;
+        output.writeUInt32(address);
+        return true;
+    }
+
+    tryAllocate(size: number) {
+        if (size <= 0) return undefined;
         const needed = Math.ceil(size / BLOCK_HEADER_SIZE) * BLOCK_HEADER_SIZE + BLOCK_HEADER_SIZE;
-        if (needed > this.freeSize) return false;
+        if (needed > this.freeSize) return undefined;
         let previous = this.cursor;
         for (let scanned = 0; scanned <= this.capacity / BLOCK_HEADER_SIZE; scanned++) {
             const block = this.memory.readUInt32(previous);
-            if (!this.validBlock(block)) return false;
+            if (!this.validBlock(block)) return undefined;
             const available = this.readSize(block);
-            if (block + available > this.last) return false;
+            if (block + available > this.last) return undefined;
             if (available >= needed) {
                 const remainder = available - needed;
                 const split = remainder >= 2 * BLOCK_HEADER_SIZE;
@@ -98,19 +106,23 @@ class VariablePool {
                     this.memory.writeInt32(block + 4, remainder / BLOCK_HEADER_SIZE);
                 } else {
                     const next = this.memory.readUInt32(block);
-                    if (!this.validBlock(next)) return false;
+                    if (!this.validBlock(next)) return undefined;
                     this.memory.writeInt32(previous, next);
                 }
                 this.writeBlock(address, this.sentinel, allocated);
                 this.blocks.set(address, allocated);
                 this.updateHeader(previous, allocated);
-                output.writeUInt32(address + BLOCK_HEADER_SIZE);
-                return true;
+                return address + BLOCK_HEADER_SIZE;
             }
             if (block === this.cursor) break;
             previous = block;
         }
-        return false;
+        return undefined;
+    }
+
+    allocationSize(address: number) {
+        const size = this.blocks.get(address - BLOCK_HEADER_SIZE);
+        return size === undefined ? 0 : size - BLOCK_HEADER_SIZE;
     }
 
     free(address: number) {
@@ -166,6 +178,8 @@ export class ThreadManForUser {
     constructor(private context: EmulatorContext) { }
 
     private readonly pools = new KernelObjectCollection<VariablePool>(this.context.kernelObjects, KernelObjectType.VariablePool);
+
+    getPool(id: number) { return this.pools.get(id); }
 
     @nativeFunction(0x56C039B5, 150)
     @I32 sceKernelCreateVpl(@STRING name: string | null, @U32 partitionId: number, @U32 attributes: number, @U32 size: number, @THREAD thread: Thread) {

@@ -49,6 +49,91 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`opens, restores and closes the firmware network variable pool on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network VPL fixture', 0, 0x20, 0x2000);
+                thread.id = context.threadManager.threadUids.allocate(thread);
+                context.symbolLookup = {getSymbolAt: () => null};
+                let {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver';
+                const info = 0x08930100, stats = info + 0x40;
+                const freeMemory = () => context.memoryManager.userPartition.getTotalFreeMemory();
+                const freeBefore = freeMemory();
+                const capacity = 0xfe8;
+                const checkStats = (peak: number, free: number) => {
+                    for (const library of [lib, driver]) {
+                        assert.equal(call(library, 0x4C2886CB, stats), 0);
+                        assert.equal(memory.lwu(stats), capacity);
+                        assert.equal(memory.lwu(stats + 4), peak);
+                        assert.equal(memory.lwu(stats + 8), free);
+                    }
+                };
+
+                assert.equal(call(lib, 0x0C391E9F, 0, 2, 0x1001), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE);
+                const id = call(lib, 0x0C391E9F, 0x1001);
+                assert.ok(id > 0 && id < 0x80000000);
+                assert.equal(freeBefore - freeMemory(), 0x1100);
+                memory.sw(info, 52);
+                assert.equal(call('ThreadManForUser', 0x39810265, id, info), 0);
+                assert.equal(memory.getPointerStream(info + 4)!.readStringz(32), 'SceNet');
+                assert.equal(memory.lwu(info + 40), capacity);
+                checkStats(0, capacity);
+
+                const first = call(lib, 0x15CFE3C0, 17);
+                const second = call(driver, 0x15CFE3C0, 96);
+                assert.ok(first > second && second > 0);
+                checkStats(136, capacity - 136);
+                assert.equal(call(driver, 0x15CFE3C0, 0x1001), 0);
+                assert.equal(call(driver, 0x76BAD213, first), 0);
+                checkStats(136, capacity - 104);
+                const third = call(lib, 0x15CFE3C0, 24);
+                assert.equal(third, first);
+                memory.sw(second, third);
+                memory.sw(third, 0);
+                await emulator.saveState();
+                assert.equal(call(driver, 0xF56FAC82, second), 0);
+                checkStats(136, capacity);
+                assert.equal(call(driver, 0x29ED84C5), 0);
+
+                await emulator.loadState();
+                ({memory, call} = syscallFixture(backend === 'interpreter', context, context.threadManager.threadUids.get(thread.id)!.state));
+                assert.equal(memory.lwu(second), third);
+                assert.equal(freeBefore - freeMemory(), 0x1100);
+                checkStats(136, capacity - 136);
+                assert.equal(call(driver, 0xF56FAC82, second), 0);
+                checkStats(136, capacity);
+
+                assert.equal(call(driver, 0x29ED84C5), 0);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+                assert.equal(call('ThreadManForUser', 0x39810265, id, info), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_VPOOL);
+                assert.equal(call(driver, 0x15CFE3C0, 32), 0);
+                memory.sw(stats, 0x11223344);
+                assert.equal(call(lib, 0x4C2886CB, stats), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_VPOOL);
+                assert.equal(memory.lwu(stats), 0x11223344);
+                assert.equal(freeMemory(), freeBefore);
+                const restarted = call(driver, 0x0C391E9F, 0x1001);
+                assert.ok(restarted > 0 && restarted < 0x80000000);
+                checkStats(0, capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+                assert.equal(freeMemory(), freeBefore);
+
+                assert.equal(call('sceNet', 0x39AF39A6, 0x1000, 0x20, 0x1000, 0x20, 0x1000), 0);
+                const common = call(lib, 0x15CFE3C0, 32);
+                assert.ok(common > 0);
+                assert.equal(call(driver, 0x4C2886CB, stats), 0);
+                assert.equal(memory.lwu(stats + 8), 0xfc0);
+                assert.equal(call(driver, 0x76BAD213, common), 0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.equal(freeMemory(), freeBefore);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`copies, trims and releases chained interface packet buffers on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
