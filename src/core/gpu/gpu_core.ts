@@ -452,7 +452,7 @@ export class PspGpuList {
 		return this.suspendedSignal !== null && this.compiledSdkVersion <= 0x02000010;
 	}
 
-    private get hasMoreInstructions() {
+    get hasMoreInstructions() {
 		const atStall = this.activeStall4 !== 0 && this.current4 === this.activeStall4;
 		return !this.gpu.renderPending && this.valid && !this.completed && !this.pendingFinish && !this.suspendedSignal && !this.invalidSignal &&
 			!atStall && this.status !== DisplayListStatus.Paused;
@@ -579,6 +579,7 @@ export class PspGpuList {
 					this.boundsVisible = this.testBoundingBox(param16(p, 0));
 					break;
 				case Op.END: {
+                    this.gpu.beforeListEnd(this);
 					this.finishPrimBatch();
 					const previous = this.commandWord(instructionPC4 - 1);
 					if ((previous >>> 24) === Op.SIGNAL) {
@@ -600,7 +601,6 @@ export class PspGpuList {
 						this.syncSignal = false;
 						break;
 					}
-					this.gpu.end();
 					if ((previous >>> 24) === Op.FINISH) this.finish(param16(previous, 0), current4);
 					else this.complete();
 					break loop;
@@ -1574,8 +1574,7 @@ export class PspGpu implements Component {
         return 0;
     }
 	
-	end() {
-	}
+    beforeListEnd(_list: PspGpuList) { }
 
 	textureFlush(state:GpuState) {
 	}

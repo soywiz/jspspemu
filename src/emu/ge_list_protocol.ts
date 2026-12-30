@@ -79,7 +79,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Wake, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Wake, DecodingStall, Count,
 }
 export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -182,6 +182,32 @@ export class GeListMailbox {
 
     tryStall(sequence: number, address: number) {
         return Atomics.compareExchange(this.words, ReplyWord.Stall, -sequence, (address & Memory.MASK) + 1) === -sequence;
+    }
+
+    // The GE opens the window for the current list before acknowledging its
+    // ordered update. The CPU may then move that same list's stall forward.
+    beginDecodingStall(address: number) {
+        Atomics.store(this.words, ReplyWord.DecodingStall, address >>> 2);
+    }
+
+    tryAdvanceDecodingStall(address: number) {
+        const current = Atomics.load(this.words, ReplyWord.DecodingStall);
+        const next = (address & Memory.MASK) >>> 2;
+        return current > 0 && next > current &&
+            Atomics.compareExchange(this.words, ReplyWord.DecodingStall, current, next) === current;
+    }
+
+    endDecodingStall(expected = 0) {
+        if (expected) {
+            for (let n = 0; n < 8192; n++) {
+                if (Atomics.load(this.words, ReplyWord.DecodingStall) !== expected) break;
+            }
+        }
+        return Atomics.exchange(this.words, ReplyWord.DecodingStall, 0) << 2;
+    }
+
+    openDrawingStall(address: number) {
+        Atomics.store(this.words, ReplyWord.Stall, drawingStall | ((address & Memory.MASK) >>> 2));
     }
 
     // A render barrier stops command fetch on a known, live list. While

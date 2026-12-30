@@ -1374,8 +1374,53 @@ describe('gpu', () => {
         }
     });
 
-    for (const ordered of [false, true]) it(ordered ? 'drains shared stalls before an ordered GE request' :
-        'accepts shared stalls until the texture barrier resolves', async () => {
+    it('advances a decoding GE list through forward shared stalls and closes the window at END', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const cpu = GeListMailbox.create(), ge = new GeListMailbox(cpu.buffer);
+        const worker = new GeListProcessor(memory, new GpuStats(), ge, () => {}, async () => {}, () => {}, true);
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        const updates: boolean[] = [];
+        const publish = ge.publish.bind(ge);
+        ge.publish = (sequence, result, failed) => {
+            publish(sequence, result, failed);
+            if (sequence !== 2) return;
+            updates.push(cpu.tryAdvanceDecodingStall(0));
+            updates.push(cpu.tryAdvanceDecodingStall(start));
+            updates.push(cpu.tryAdvanceDecodingStall((start + 8) | 0x40000000));
+        };
+        const endDecodingStall = ge.endDecodingStall.bind(ge);
+        ge.endDecodingStall = (expected) => {
+            if (expected === (start + 8) >>> 2) updates.push(cpu.tryAdvanceDecodingStall(start + 20));
+            return endDecodingStall(expected);
+        };
+        try {
+            memory.sw(start | 0x40000000, GpuOpCodes.NOP << 24);
+            memory.sw((start + 4) | 0x40000000, GpuOpCodes.NOP << 24);
+            memory.sw((start + 8) | 0x40000000, (GpuOpCodes.TMAP << 24) | 1);
+            memory.sw((start + 12) | 0x40000000, GpuOpCodes.FINISH << 24);
+            memory.sw((start + 16) | 0x40000000, GpuOpCodes.END << 24);
+            worker.handle({kind: 'command', sequence: 1, command: {kind: 'enqueue', start, stall: start, callback: 0,
+                head: false, sdk: 0, bytes: 0}, vram});
+            const id = cpu.wait(1);
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => 0}, () => {
+                worker.handle({kind: 'command', sequence: 2, command: {kind: 'stall', id, address: start + 4}, vram});
+            });
+            assert.equal(cpu.wait(2), 0);
+            assert.equal(updates.join(), 'false,false,true,true');
+            assert.equal(worker.gpu.state.data[GpuOpCodes.TMAP], 1);
+            assert.equal(cpu.tryAdvanceDecodingStall(start + 24), false);
+            worker.handle({kind: 'command', sequence: 3, command: {kind: 'stall', id, address: 0}, vram});
+            assert.equal(cpu.wait(3), SceKernelErrors.ERROR_ALREADY | 0);
+        } finally {
+            worker.close();
+        }
+    });
+
+    for (const webKit of [false, true]) for (const ordered of [false, true]) it(
+        (ordered ? 'drains shared draw stalls before an ordered request' :
+            'accepts shared draw stalls until the texture barrier resolves') + (webKit ? ' after WebKit GE decoding' : ''),
+        async () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const cpu = GeListMailbox.create(), ge = new GeListMailbox(cpu.buffer);
         const start = Memory.MAIN_OFFSET + 0x100;
@@ -1383,19 +1428,20 @@ describe('gpu', () => {
         const updates: boolean[] = [];
         const base = Memory.DEFAULT_FRAME_ADDRESS + 0x1000;
         const worker = new GeListProcessor(memory, new GpuStats(), ge, () => {}, async () => {
+            assert.ok(!cpu.tryAdvanceDecodingStall(start + 24));
             updates.push(cpu.tryAdvanceStall(start + 12, [{start: base, end: base + 2}]));
             updates.push(cpu.tryAdvanceStall(start + 8, [{start: base + 2, end: base + 4}]));
             updates.push(cpu.tryAdvanceStall(0));
             updates.push(cpu.tryAdvanceStall((start + 16) | 0x40000000, [{start: base + 4, end: base + 8}]));
-        }, () => {});
+        }, () => {}, webKit);
         const target = new GpuState();
         target.data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
         const draw = () => worker.gpu.queueBatch(worker.gpu.drawBuffer.createBatch(target, PrimitiveType.Triangles));
         const publish = ge.publish.bind(ge);
         ge.publish = (sequence, result, failed) => {
             publish(sequence, result, failed);
-            // The CPU can already be waiting for the next update when drawing begins.
-            if (sequence === 2) updates.push(cpu.tryStall(3, start + 8));
+            if (sequence === 2) updates.push(webKit ?
+                cpu.tryAdvanceDecodingStall(start + 8) : cpu.tryStall(3, start + 8));
         };
         try {
             const ops = [GpuOpCodes.CLOAD, GpuOpCodes.NOP, GpuOpCodes.NOP, GpuOpCodes.TEXTUREMAPENABLE,
@@ -1410,7 +1456,7 @@ describe('gpu', () => {
                 command: {kind: 'stall', id, address}, vram});
             Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => 0}, () => stall(2, start + 4));
             assert.equal(updates.join(), 'true,true,false,false,true');
-            assert.equal(cpu.wait(3), 0);
+            if (!webKit) assert.equal(cpu.wait(3), 0);
             // The draw callback has returned, but its promise still holds command fetch.
             assert.ok(cpu.tryAdvanceStall(start + 20, [{start: base + 12, end: base + 16}]));
             assert.ok(!memory.hasCpuVramWrites(base, 16));

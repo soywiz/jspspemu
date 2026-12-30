@@ -53,6 +53,7 @@ class WorkerGpu extends PspGpu {
     readonly workerCallbacks = new Map<number, PspGpuCallback>();
     private stallList?: number;
     private stallSequence = 0;
+    private decodingStallList?: PspGpuList;
     private drawingStallList?: PspGpuList;
     private readonly stallWrites: VramRange[] = [];
 
@@ -72,9 +73,46 @@ class WorkerGpu extends PspGpu {
         }
     }
 
+    beginDecodingStall(list: PspGpuList) {
+        this.decodingStallList = list;
+        this.workerInterrupts.mailbox.beginDecodingStall(list.stall4 << 2);
+    }
+
+    private closeDecodingStall(poll = false) {
+        const list = this.decodingStallList;
+        if (!list) return false;
+        this.decodingStallList = undefined;
+        const address = this.workerInterrupts.mailbox.endDecodingStall(poll ? list.stall4 : 0);
+        if (address >>> 2 === list.stall4) return false;
+        list.updateStall(address);
+        return true;
+    }
+
+    advanceWithDecodingStall(list: PspGpuList, until: number) {
+        try {
+            for (;;) {
+                this.advanceLists();
+                const canContinue = this.currentList === list && !this.renderPending &&
+                    !this.workerInterrupts.mailbox.enqueuePending && performance.now() < until;
+                if (!this.closeDecodingStall(canContinue && list.isStalled) || !canContinue || !list.hasMoreInstructions) return;
+                this.beginDecodingStall(list);
+            }
+        } finally {
+            this.closeDecodingStall();
+        }
+    }
+
+    override beforeListEnd(list: PspGpuList) {
+        // Close before END can publish a callback or move on to another list.
+        if (this.decodingStallList === list) this.closeDecodingStall();
+    }
+
     override renderBarrier(list: PspGpuList) {
         const mailbox = this.workerInterrupts.mailbox;
-        if (this.stallList !== list.id || !mailbox.beginDrawingStall(this.stallSequence, list.stall4 << 2)) {
+        if (this.decodingStallList === list) {
+            this.closeDecodingStall();
+            mailbox.openDrawingStall(list.stall4 << 2);
+        } else if (this.stallList !== list.id || !mailbox.beginDrawingStall(this.stallSequence, list.stall4 << 2)) {
             return this.finishRenderTargetWrites();
         }
         this.drawingStallList = list;
@@ -129,7 +167,7 @@ export class GeListProcessor {
                 private reply: (message: GeListReply) => void,
                 private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[]) => Promise<void>,
                 private present: (frame: DisplayFrameBuffer) => void,
-                private readonly advanceAfterEnqueue = false) {
+                private readonly webKit = false) {
         this.interrupts = new GeWorkerInterrupts(mailbox, reply);
         this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
         this.vramPages = new Uint8Array(mailbox.pendingVram.length);
@@ -203,7 +241,7 @@ export class GeListProcessor {
                         this.mailbox.publish(request.sequence, result);
                         // WebKit can delay the posted list-runner task by a refresh or more.
                         // Release the CPU before advancing the newly acknowledged list.
-                        if (this.advanceAfterEnqueue && request.command.kind === 'enqueue' && !request.command.head &&
+                        if (this.webKit && request.command.kind === 'enqueue' && !request.command.head &&
                             this.gpu.currentList?.id === result) {
                             try { this.gpu.advanceLists(); }
                             catch (error) { this.reportError(error); }
@@ -270,6 +308,14 @@ export class GeListProcessor {
                 const status = this.gpu.updateStallAddr(id, address, true);
                 if (status !== 0 || !address || this.gpu.renderPending || performance.now() >= until) {
                     this.mailbox.publish(sequence, status);
+                    return;
+                }
+                const list = this.gpu.currentList;
+                if (this.webKit && list?.id === id && list.stall4 && list.hasMoreInstructions) {
+                    // Forward updates in this window only change the stall register.
+                    this.gpu.beginDecodingStall(list);
+                    this.mailbox.publish(sequence, status);
+                    this.gpu.advanceWithDecodingStall(list, until);
                     return;
                 }
                 this.mailbox.offerStall(sequence + 1);

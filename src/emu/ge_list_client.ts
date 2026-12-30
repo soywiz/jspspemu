@@ -146,7 +146,10 @@ export class GeListClient implements GeInterface {
         const vram = this.vramChanges();
         if (command.kind === 'stall' && !this.failure && this.stallList === command.id &&
             this.stallTranslation === vram.translation) {
-            if (!vram.writes.length && this.mailbox.tryStall(sequence, command.address)) return this.mailbox.wait(sequence, true);
+            if (!vram.writes.length) {
+                if (this.webKit && this.mailbox.tryAdvanceDecodingStall(command.address)) return 0;
+                if (this.mailbox.tryStall(sequence, command.address)) return this.mailbox.wait(sequence, true);
+            }
             if (this.mailbox.tryAdvanceStall(command.address, vram.writes)) return 0;
         }
         this.send({kind: 'command', sequence, command, vram});
