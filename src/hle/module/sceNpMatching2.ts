@@ -17,7 +17,8 @@ const directoryAgent = 'PS3Community-agent/1.0.0 libhttp/1.0.0';
 const directoryTimeout = 20_000_000;
 const directoryLimit = 64 * 1024;
 const serverInfoEvent = 1;
-const serverInfoSize = 4;
+const worldInfoListEvent = 2;
+const resultSize = 4;
 const requestOptionsSize = 16;
 const requestDelay = 1000;
 const discoveries = new WeakMap<MemoryPartition, () => void>();
@@ -62,27 +63,30 @@ interface RequestOptions {
     gp: number;
 }
 
-interface ServerInfoRequest {
+interface MatchingRequest {
     contextId: number;
     options: RequestOptions;
     data: MemoryPartition;
+    event?: number;
+    error?: RequestError;
     aborted?: boolean;
     cancelWake?: () => void;
 }
 
 export class sceNpMatching2 {
-    private static readonly queueServerInfo = registerStateCallback('npMatching2.queueServerInfo', (
+    // Keep the original callback identifiers for pending requests in existing save states.
+    private static readonly queueResult = registerStateCallback('npMatching2.queueServerInfo', (
         {module, requestId}: {module: sceNpMatching2; requestId: number},
-    ) => module.queueServerInfo(requestId));
-    private static readonly deliverServerInfo = registerStateCallback('npMatching2.deliverServerInfo', (
+    ) => module.queueResult(requestId));
+    private static readonly deliverResult = registerStateCallback('npMatching2.deliverServerInfo', (
         {module, requestId}: {module: sceNpMatching2; requestId: number}, thread: Thread,
-    ) => module.deliverServerInfo(requestId, thread));
+    ) => module.deliverResult(requestId, thread));
 
     private pool?: MemoryPartition;
     private contexts?: Map<number, MemoryPartition>;
     private directories?: Map<number, MatchingDirectory>;
     private defaultOptions?: Map<number, RequestOptions>;
-    private requests?: Map<number, ServerInfoRequest>;
+    private requests?: Map<number, MatchingRequest>;
     private nextRequestId?: number;
     private peakUsage?: number;
 
@@ -229,6 +233,16 @@ export class sceNpMatching2 {
     @nativeFunction(0x4EE3A8EC, 150)
     @I32 sceNpMatching2GetServerInfo(@I32 id: number, @U32 server: number, @U32 optionsAddress: number,
         @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestServer(id, server, optionsAddress, assigned, state.GP, serverInfoEvent);
+    }
+
+    @nativeFunction(0xA53E7C69, 150)
+    @I32 sceNpMatching2GetWorldInfoList(@I32 id: number, @U32 server: number, @U32 optionsAddress: number,
+        @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestServer(id, server, optionsAddress, assigned, state.GP, worldInfoListEvent);
+    }
+
+    private requestServer(id: number, server: number, optionsAddress: number, assigned: number, gp: number, event: number) {
         const error = this.checkRequestContext(id);
         if (error !== undefined) return error;
         const directory = this.directories?.get(id);
@@ -238,11 +252,10 @@ export class sceNpMatching2 {
             (assigned && ((assigned & 3) || !memory.isValidRange(assigned, 4)))) return RequestError.InvalidRequestParameter;
         const serverId = memory.lhu(server);
         if (!serverId) return RequestError.InvalidServerId;
+        if (!directory.servers.includes(serverId)) return RequestError.ServerNotFound;
         const status = directory.statuses?.get(serverId);
-        if (status === undefined) {
-            return directory.servers.includes(serverId) ? RequestError.ServerNotAvailable : RequestError.ServerNotFound;
-        }
-        const options = optionsAddress ? this.readRequestOptions(optionsAddress, state.GP) : this.defaultOptions?.get(id);
+        if (event === serverInfoEvent && status === undefined) return RequestError.ServerNotAvailable;
+        const options = optionsAddress ? this.readRequestOptions(optionsAddress, gp) : this.defaultOptions?.get(id);
         if (!options) return RequestError.InvalidRequestParameter;
 
         const requestId = this.nextRequestId ?? 1;
@@ -250,18 +263,23 @@ export class sceNpMatching2 {
         const pool = this.pool!;
         let data;
         try {
-            data = pool.allocateHigh(serverInfoSize, 'NP Matching2 server info', 4);
+            data = pool.allocateHigh(resultSize, 'NP Matching2 request', 4);
         } catch (error) {
             if (error instanceof OutOfMemoryError) return RequestError.OutOfMemory;
             throw error;
         }
         this.updatePeakUsage(pool);
         this.nextRequestId = requestId + 1;
-        memory.writeInt32(data.low, serverId | status << 16);
+        const request: MatchingRequest = {contextId: id, options, data, event};
+        if (event === worldInfoListEvent) {
+            // The public directory advertises agents. World data requires a matching service.
+            request.error = RequestError.ServerNotAvailable;
+        } else {
+            memory.writeInt32(data.low, serverId | status! << 16);
+        }
         if (assigned) memory.writeInt32(assigned, requestId);
-        const request: ServerInfoRequest = {contextId: id, options, data};
         (this.requests ??= new Map()).set(requestId, request);
-        request.cancelWake = threadManager.clock.schedule(requestDelay, sceNpMatching2.queueServerInfo({module: this, requestId}));
+        request.cancelWake = threadManager.clock.schedule(requestDelay, sceNpMatching2.queueResult({module: this, requestId}));
         return 0;
     }
 
@@ -288,22 +306,22 @@ export class sceNpMatching2 {
         return {callback, argument: memory.lwu(address + 4), gp};
     }
 
-    private queueServerInfo(requestId: number) {
+    private queueResult(requestId: number) {
         const request = this.requests?.get(requestId);
         if (!request) return;
         request.cancelWake = undefined;
-        this.context.callbackManager.deferAction(sceNpMatching2.deliverServerInfo({module: this, requestId}));
+        this.context.callbackManager.deferAction(sceNpMatching2.deliverResult({module: this, requestId}));
     }
 
-    private deliverServerInfo(requestId: number, thread: Thread) {
+    private deliverResult(requestId: number, thread: Thread) {
         const request = this.requests?.get(requestId);
         if (!request) return;
         this.requests!.delete(requestId);
         const {callback, argument, gp} = request.options;
-        const error = request.aborted ? RequestError.RequestAborted : 0;
+        const error = request.aborted ? RequestError.RequestAborted : request.error ?? 0;
         try {
             this.context.interop.execute(thread.state, callback,
-                [request.contextId, requestId, serverInfoEvent, error, error ? 0 : request.data.low, argument], gp);
+                [request.contextId, requestId, request.event ?? serverInfoEvent, error, error ? 0 : request.data.low, argument], gp);
         } finally {
             request.data.deallocate();
         }

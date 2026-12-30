@@ -147,7 +147,7 @@ describe('PSP NP Matching2 directory discovery', () => {
                 new MipsAssembler().assembleToMemory(control.memory, handler, [
                     `lui $t2, ${record >>> 16}`, `ori $t2, $t2, ${record & 0xFFFF}`,
                     'sw $a0, 0($t2)', 'sw $a1, 4($t2)', 'sw $a2, 8($t2)', 'sw $a3, 12($t2)',
-                    'sw $t1, 16($t2)', 'sw $gp, 20($t2)', 'addu $t3, $zero, $zero',
+                    'sw $t1, 16($t2)', 'sw $gp, 20($t2)', 'sw $t0, 28($t2)', 'addu $t3, $zero, $zero',
                     'beq $t0, $zero, done', 'nop', 'lw $t3, 0($t0)',
                     'done:', 'jr $ra', 'sw $t3, 24($t2)',
                 ]);
@@ -162,9 +162,10 @@ describe('PSP NP Matching2 directory discovery', () => {
                     assert.equal(control.memory.lwu(assigned + 4), 0xEEBBAADD);
                     return control.memory.lwu(assigned);
                 };
-                const checkCallback = (contextId: number, id: number, error: number, payload: number) => {
+                const checkCallback = (contextId: number, id: number, error: number, payload: number, event = 1) => {
                     const words = Array.from({length: 7}, (_, index) => control.memory.lwu(record + 4 * index));
-                    assert.equal(words.join(','), [contextId, id, 1, error, 0xABC123, savedGp, payload].join(','));
+                    assert.equal(words.join(','), [contextId, id, event, error, 0xABC123, savedGp, payload].join(','));
+                    assert.equal(control.memory.lwu(record + 28) === 0, error !== 0);
                     assert.equal(startGuest.state.GP, savedGp + 4);
                     control.memory.sw(record, 0);
                 };
@@ -191,6 +192,33 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(matching(0x4EE3A8EC, first, serverRequest, options, assigned), 0x80550C0A);
                 assert.equal(control.memory.lwu(assigned), aborted);
 
+                const requestWorlds = (contextId: number, requestOptions = options) =>
+                    matching(0xA53E7C69, contextId, serverRequest, requestOptions, assigned);
+                const freeRequestSpace = () => {
+                    assert.equal(matching(0x22F38DAF, buffer), 0);
+                    return control.memory.lwu(buffer + 8);
+                };
+                const idleSpace = freeRequestSpace();
+                assert.equal(requestWorlds(second), 0x80550C09);
+                assert.equal(requestWorlds(first), 0x80550C0A);
+                control.memory.sh(serverRequest, 41);
+                assert.equal(requestWorlds(first, options + 1), 0x80550CCA);
+                assert.equal(control.memory.lwu(assigned), aborted);
+                assert.equal(requestWorlds(first, 0), 0);
+                const worlds = control.memory.lwu(assigned);
+                assert.ok(worlds > aborted);
+                assert.equal(freeRequestSpace(), idleSpace - 4);
+                assert.equal(control.memory.lwu(record), 0);
+                pumpCallbacks();
+                checkCallback(first, worlds, 0x80550C0E, 0, 2);
+                assert.equal(freeRequestSpace(), idleSpace);
+                assert.equal(requestWorlds(first), 0);
+                const canceledWorlds = control.memory.lwu(assigned);
+                assert.equal(matching(0xFADBA9DB, canceledWorlds), 0);
+                pumpCallbacks();
+                checkCallback(first, canceledWorlds, 0x80550C18, 0, 2);
+                assert.equal(freeRequestSpace(), idleSpace);
+
                 start(second);
                 respond(await accept('NPWR00002_00'), 404, xml('NPWR00002_00'));
                 assert.equal(await settle(startGuest.thread), 0x805508A6);
@@ -210,9 +238,12 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(control.memory.lhu(output), 62);
                 assert.equal(list(first, 1), 1);
                 assert.equal(control.memory.lhu(output), 41);
-                const discarded = requestInfo(first, 41);
+                assert.equal(requestWorlds(first), 0);
+                const discarded = control.memory.lwu(assigned);
                 assert.equal(stop(first), 0);
                 assert.equal(matching(0xFADBA9DB, discarded), 0x80550C17);
+                pumpCallbacks();
+                assert.equal(control.memory.lwu(record), 0);
                 const remaining = requestInfo(second, 62);
                 pumpCallbacks();
                 checkCallback(second, remaining, 0, 0x0001003E);
@@ -230,15 +261,19 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(await settle(startGuest.thread), 0);
                 assert.equal(names.join(','), Array(7).fill(hostname).join(','));
                 client.context.netManager.leaveInfrastructure();
-                const queued = requestInfo(restored, 7);
-                advanceCallbackClock();
-                assert.ok(client.context.callbackManager.hasDeferredCallbacks);
-                await client.saveState();
-                pumpCallbacks();
-                checkCallback(restored, queued, 0, 0x00040007);
-                await client.loadState();
-                pumpCallbacks();
-                checkCallback(restored, queued, 0, 0x00040007);
+                const checkSnapshotReplay = async (id: number, error: number, payload: number, event: number) => {
+                    advanceCallbackClock();
+                    assert.ok(client.context.callbackManager.hasDeferredCallbacks);
+                    await client.saveState();
+                    pumpCallbacks();
+                    checkCallback(restored, id, error, payload, event);
+                    await client.loadState();
+                    pumpCallbacks();
+                    checkCallback(restored, id, error, payload, event);
+                };
+                await checkSnapshotReplay(requestInfo(restored, 7), 0, 0x00040007, 1);
+                assert.equal(requestWorlds(restored), 0);
+                await checkSnapshotReplay(control.memory.lwu(assigned), 0x80550C0E, 0, 2);
             } finally {
                 for (const release of resume) release();
                 for (const emulator of consoles) emulator.stop();
