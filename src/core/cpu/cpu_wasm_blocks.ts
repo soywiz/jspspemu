@@ -128,6 +128,9 @@ const reverseBits = [0x55555555, 0x33333333, 0x0f0f0f0f, 0x00ff00ff].flatMap((ma
 ]).concat(constant(16), Op.Rotr);
 
 const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul.s': Op.F32Mul, 'div.s': Op.F32Div};
+const scalarRamMinLength = 8;
+const scalarRamRegisterLocals = 32;
+const isScalarRamOperation = (name: string) => name === 'lwc1' || name === 'swc1' || !!floats[name];
 const isScalarCompare = ({instruction}: DecodedInstruction) => (instruction.IDATA & 0xffe00030) === 0x46000030;
 const isCop1Branch = (di?: DecodedInstruction) => di !== undefined && (di.instruction.IDATA & 0xffe00000) === 0x45000000;
 const needsScalarCompareHandoff = (next?: DecodedInstruction) =>
@@ -376,12 +379,13 @@ class BlockEmitter {
     private readonly loads: number[][];
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
-    private readonly firstFloatLocal: number;
+    private readonly firstExtraLocal: number;
+    private firstFloatLocal: number;
     private floatLocals = 2;
     constructor(private readonly scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
                 private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean,
                 private readonly tableBytes: number, private readonly observesFetches = false) {
-        this.firstFloatLocal = simdEnabled ? vectorResult + 1 : 4;
+        this.firstFloatLocal = this.firstExtraLocal = simdEnabled ? vectorResult + 1 : 4;
         this.offsets = Array.from({length: scratchWords}, (_, i) => unsignedLeb(scratch + i * 4));
         const reads = (op: Op) => this.offsets.map((offset, index) => index ? [Op.Const, 0, op, 2, ...offset] : constant(0));
         this.loads = reads(Op.Load);
@@ -841,6 +845,87 @@ class BlockEmitter {
             ...transfer(signed ? Transfer.LoadHalfwords : Transfer.LoadUnsignedHalfwords, destinations,
                 [...this.read(rs), ...constant(imm16), Op.Add]),
             Op.End);
+        return {code, count};
+    }
+
+    private hasScalarRamRun(instructions: DecodedInstruction[], start: number) {
+        let length = 0;
+        for (let i = start, end = Math.min(start + 64, instructions.length); i < end; i++) {
+            const {type} = instructions[i];
+            if (type.hasDelayedBranch || type.isSyscall || type.isBreak) break;
+            length = isScalarRamOperation(type.name) ? length + 1 : 0;
+            if (length === scalarRamMinLength) return true;
+        }
+        return false;
+    }
+
+    private scalarRamRun(instructions: DecodedInstruction[], start: number, budget: number) {
+        if (budget < scalarRamMinLength) return;
+        const windows = new Map<number, {low: number; high: number; local: number}>();
+        const limit = Math.min(start + Math.min(budget, 32), instructions.length);
+        let end = start, arithmetic = 0, accesses = 0;
+        for (; end < limit; end++) {
+            const {instruction, type} = instructions[end];
+            if (floats[type.name]) {
+                arithmetic++;
+                continue;
+            }
+            if (type.name !== 'lwc1' && type.name !== 'swc1') break;
+            const {rs, imm16} = instruction;
+            let window = windows.get(rs);
+            if (!window) {
+                if (windows.size === 2) break;
+                window = {low: imm16, high: imm16, local: 2 + windows.size};
+                windows.set(rs, window);
+            }
+            if ((window.low ^ imm16) & 3) break;
+            window.low = Math.min(window.low, imm16);
+            window.high = Math.max(window.high, imm16);
+            accesses++;
+        }
+        const count = end - start;
+        if (count < scalarRamMinLength || arithmetic < 3 || accesses < 3) return;
+
+        // These instructions leave their GPR bases unchanged. Prove that the
+        // whole run uses ordinary RAM and the fast scalar mode before caching
+        // FPRs, so none of its memory or arithmetic needs a host call.
+        const code = [...this.read(scalarMode), Op.Eqz];
+        for (const [rs, {low, high, local}] of windows) {
+            code.push(...this.read(rs), ...constant(low), Op.Add, ...constant(ramBusMask), Op.And, Op.LocalTee, local,
+                ...constant(Memory.MAIN_OFFSET), Op.Sub, ...constant(this.ramSize - (high - low)), Op.LtU, Op.And);
+        }
+        code.push(Op.If, voidType);
+        for (const {local} of windows.values()) code.push(...get(local), ...constant(-4), Op.And, ...put(local));
+
+        const dirty = new Set<number>();
+        const read = (register: number, asFloat = false) => {
+            if (!dirty.has(register)) return this.read(register + 32, asFloat ? Op.F32Load : Op.Load);
+            const bits = get(this.firstExtraLocal + register);
+            if (asFloat) bits.push(Op.F32ReinterpretI32);
+            return bits;
+        };
+        const write = (register: number, bits: number[]) => {
+            dirty.add(register);
+            code.push(...bits, ...put(this.firstExtraLocal + register));
+        };
+        for (let i = start; i < end; i++) {
+            const {instruction, type} = instructions[i];
+            const operation = floats[type.name];
+            if (operation) {
+                const {fd, fs, ft} = instruction;
+                write(fd, [...read(fs, true), ...read(ft, true), operation, Op.I32ReinterpretF32]);
+                continue;
+            }
+            const {rs, rt, imm16} = instruction;
+            const {local, low} = windows.get(rs)!;
+            const offset = unsignedLeb(guestMemoryBase + imm16 - low);
+            if (type.name === 'lwc1') write(rt, [...get(local), Op.Load, 2, ...offset]);
+            else code.push(...get(local), ...read(rt), Op.Store, 2, ...offset);
+        }
+        for (const register of dirty) code.push(...this.write(register + 32, get(this.firstExtraLocal + register)));
+        code.push(Op.Else);
+        for (let i = start; i < end; i++) code.push(...this.instruction(instructions[i])!);
+        code.push(Op.End);
         return {code, count};
     }
 
@@ -2431,6 +2516,9 @@ class BlockEmitter {
             // CACHE can evict or reorder this line before the next instruction runs.
             if (changesCache) lastFetchedLine = -1;
         } : undefined;
+        const scalarLocals = this.shared && !this.observesFetches && this.hasScalarRamRun(instructions, start)
+            ? scalarRamRegisterLocals : 0;
+        this.firstFloatLocal = this.firstExtraLocal + scalarLocals;
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
         let stopsDispatch = false, extraBudget = 0;
@@ -2503,6 +2591,15 @@ class BlockEmitter {
                 observe?.(offset, di.PC, 1);
                 count++;
                 continue;
+            }
+            if (scalarLocals && isScalarRamOperation(di.type.name)) {
+                const run = this.scalarRamRun(instructions, j, 64 - count);
+                if (run) {
+                    body.push(...run.code);
+                    count += run.count;
+                    j += run.count - 1;
+                    continue;
+                }
             }
             const accessRun = !this.shared ? undefined : di.type.name === 'lh' || di.type.name === 'lhu'
                 ? this.halfwordLoadRun(instructions, j, 64 - count)
@@ -2610,7 +2707,9 @@ class BlockEmitter {
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget when the dispatcher must stop and return to JavaScript.
-        const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
+        const locals = this.simdEnabled ? [3 + Number(!!scalarLocals), 2, i32, 3, v128] : [2 + Number(!!scalarLocals), 2, i32];
+        if (scalarLocals) locals.push(scalarLocals, i32);
+        locals.push(this.floatLocals, f64);
         return {pc, owner, count, stopsDispatch, targets: target ?? [pc + count * 4], code: [
             ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count + extraBudget), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,

@@ -95,6 +95,60 @@ describe('shared worker CPU blocks', () => {
         assert.equal(clock.microseconds, words.length / 222);
     });
 
+    it('keeps scalar RAM calculations in Wasm locals and publishes the register bits on exit', async () => {
+        const load = (ft: number, rs: number, offset: number) => 0xc4000000 | rs << 21 | ft << 16 | offset;
+        const store = (ft: number, rs: number, offset: number) => 0xe4000000 | rs << 21 | ft << 16 | offset;
+        const scalar = (op: number, fd: number, fs: number, ft: number) => 0x46000000 | ft << 16 | fs << 11 | fd << 6 | op;
+        const words = [load(0, 4, 0), load(1, 5, 0), scalar(2, 2, 0, 1), store(2, 4, 4),
+            load(3, 5, 4), scalar(0, 2, 2, 3), load(4, 4, 4), scalar(1, 5, 4, 2), store(5, 5, 8),
+            0x44061000, // mfc1 a2, f2
+            0x03e00008, 0];
+        const {state, memory, clock} = setup(words);
+        const data = entry + 0x1000, other = data + 32;
+        state.config.backend = 'wasm';
+        let declaredScalarLocals = false;
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler({...settings, simd: false})
+            .compile(regions, ({bytes}) => {
+                // A function that uses the fast path declares two address
+                // locals, the integer FPU bit locals and the usual F64 locals.
+                const locals = [3, 2, 0x7f, 32, 0x7f, 2, 0x7c];
+                declaredScalarLocals ||= bytes.some((_, index) => locals.every((byte, i) => byte === bytes[index + i]));
+            });
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(declaredScalarLocals);
+        assert.equal(blocks.execute(state, words.length - 1), false);
+
+        const reset = (address: number, fcr31: number) => {
+            state.setPC(entry);
+            state.fcr31 = fcr31;
+            state.setGPR(4, data | 0x40000000);
+            state.setGPR(5, address);
+            state.fpr_i.fill(0x7f812345);
+            memory.sw(data, 0x3f800001);
+            memory.sw(data + 4, 0x80000000);
+            memory.sw(address, 0x3f800001);
+            memory.sw(address + 4, 0x00800000);
+            memory.sw(address + 8, 0xdeadbeef);
+        };
+        const values = (address: number) => [state.fcr31, state.PC, state.getGPR(6),
+            memory.lw(data + 4), memory.lw(address + 8), ...state.fpr_i].join();
+        // The FPU mode and the scratchpad source independently require the
+        // ordinary instruction path. The alias uses the fast RAM path.
+        for (const [address, fcr31] of [[other, 0], [other, 0x01810041], [Memory.SCRATCHPAD_OFFSET + 16, 0]]) {
+            reset(address, fcr31);
+            for (const _ of words) interpretCpuInstruction(state);
+            // Fast scalar Wasm leaves the exception flags unchanged.
+            if (fcr31 === 0) state.fcr31 = 0;
+            const expected = values(address);
+            reset(address, fcr31);
+            assert.ok(blocks.execute(state, words.length));
+            assert.equal(values(address), expected);
+        }
+        assert.equal(clock.microseconds, words.length * 3 / 222);
+    });
+
     it('updates scalar FPU exception bits in Wasm for normal results and exact zeros', async () => {
         const {state, memory} = setup([]);
         state.config.backend = 'wasm';
