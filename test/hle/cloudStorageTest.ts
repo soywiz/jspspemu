@@ -1,5 +1,5 @@
 import {assert, describe, it} from '../@microtest';
-import {DropboxSaves, SaveUploads, type Transfer} from '../../src/ui/dropbox_saves';
+import {DropboxSaves, SaveUploads, type DropboxDirectoryStore, type Transfer} from '../../src/ui/dropbox_saves';
 import {DropboxSession, type SessionStore} from '../../src/ui/dropbox_session';
 import {serveSaveMirror, workerSaveMirror} from '../../src/emu/save_mirror_port';
 import {FileOpenFlags} from '../../src/hle/vfs/vfs';
@@ -150,6 +150,12 @@ function dropbox() {
     const metadata = new Map<string, any>();
     const downloads: string[] = [], uploads: string[] = [], lists: string[] = [];
     let version = 0;
+    const cursors = new Map<string, Map<string, any>>();
+    const page = (entries: any[]) => {
+        const cursor = String(cursors.size);
+        cursors.set(cursor, new Map(metadata));
+        return Response.json({entries, has_more: false, cursor});
+    };
     const transfer: Transfer = async (method, args, body) => {
         const path = String(args.path);
         const existing = metadata.get(path);
@@ -158,8 +164,15 @@ function dropbox() {
         if (method === 'list_folder') {
             lists.push(path);
             if (path.length > 0 && !existing) return missing();
-            return Response.json({entries: [...metadata.values()].filter(e => e.path_display.startsWith(path + '/') &&
-                (args.recursive || !e.path_display.slice(path.length + 1).includes('/'))), has_more: false});
+            return page([...metadata.values()].filter(e => e.path_display.startsWith(path + '/') &&
+                (args.recursive || !e.path_display.slice(path.length + 1).includes('/'))));
+        }
+        if (method === 'list_folder/continue') {
+            const previous = cursors.get(String(args.cursor));
+            if (!previous) return Response.json({error: {'.tag': 'reset'}}, {status: 409});
+            return page([...Array.from(previous.keys()).filter(path => !metadata.has(path))
+                .map(path => ({'.tag': 'deleted', path_lower: path.toLowerCase()})),
+                ...[...metadata.values()].filter(entry => previous.get(entry.path_display) !== entry)]);
         }
         if (method === 'get_metadata') return existing ? Response.json(existing) : missing();
         if (method === 'create_folder_v2') {
@@ -483,6 +496,10 @@ describe('Dropbox saves', () => {
         const saveRoot = '/PSP/SAVEDATA';
         cloud.metadata.set('/PSP', {'.tag': 'folder', path_display: '/PSP'});
         cloud.metadata.set(saveRoot, {'.tag': 'folder', path_display: saveRoot});
+        cloud.metadata.set('/MUSIC', {'.tag': 'folder', path_display: '/MUSIC'});
+        cloud.metadata.set('/MUSIC/WIPEOUT', {'.tag': 'folder', path_display: '/MUSIC/WIPEOUT'});
+        cloud.metadata.set('/MUSIC/WIPEOUT/PLAYLIST.TXT', {'.tag': 'file', path_display: '/MUSIC/WIPEOUT/PLAYLIST.TXT',
+            client_modified: '2026-01-01T00:00:00Z', size: 10});
         for (const [index, folder] of folders.entries()) {
             cloud.metadata.set('/' + folder, {'.tag': 'folder', path_display: '/' + folder});
             if (index % 2 === 0) {
@@ -492,16 +509,17 @@ describe('Dropbox saves', () => {
         }
         let continuations = 0;
         const remote = new DropboxSaves(async (method, args, bytes) => {
-            if (method === 'list_folder' && args.path === saveRoot && args.recursive) {
-                cloud.lists.push(saveRoot);
-                const entries = Array.from(cloud.metadata.values()).filter(entry => entry.path_display.startsWith(saveRoot + '/'));
+            if (method === 'list_folder' && args.path === '' && args.recursive) {
+                assert.equal(args.include_deleted, true);
+                cloud.lists.push('ROOT');
+                const entries = Array.from(cloud.metadata.values());
                 return Response.json({entries: entries.slice(0, 40), has_more: true, cursor: 'savepage'});
             }
             if (method === 'list_folder/continue') {
                 assert.equal(args.cursor, 'savepage');
                 continuations++;
-                const entries = Array.from(cloud.metadata.values()).filter(entry => entry.path_display.startsWith(saveRoot + '/'));
-                return Response.json({entries: entries.slice(40), has_more: false});
+                const entries = Array.from(cloud.metadata.values());
+                return Response.json({entries: entries.slice(40), has_more: false, cursor: 'root-complete'});
             }
             return cloud.transfer(method, args, bytes);
         });
@@ -517,7 +535,10 @@ describe('Dropbox saves', () => {
                 assert.equal((await entry.enumerateAsync()).length, index % 2 === 0 ? 1 : 0);
                 entry.close();
             }
-            assert.equal(cloud.lists.join(','), '/PSP,' + saveRoot);
+            const music = await card.openDirectoryAsync('MUSIC/WIPEOUT');
+            assert.equal((await music.enumerateAsync())[0].size, 10);
+            music.close();
+            assert.equal(cloud.lists.join(','), 'ROOT');
             assert.equal(continuations, 1);
             assert.equal(cloud.downloads.length, 0);
         } finally {
@@ -526,9 +547,13 @@ describe('Dropbox saves', () => {
         }
     });
 
-    it('keeps state slots current and rechecks the savedata tree after an upload or a new mount', async () => {
+    it('updates local writes without polling and refreshes the tree once the minute expires', async () => {
         const cloud = dropbox();
-        const remote = cloud.open();
+        let now = 0, continuations = 0;
+        const remote = new DropboxSaves((method, args, bytes) => {
+            if (method === 'list_folder/continue') continuations++;
+            return cloud.transfer(method, args, bytes);
+        }, undefined, () => now);
         const list = remote.mountedListing();
         assert.equal(await list(dir), undefined);
         await remote.write(dir, record(dir));
@@ -540,11 +565,99 @@ describe('Dropbox saves', () => {
         assert.equal((await list(dir))?.length, 0);
 
         await cloud.open().write(file, record(file, 9));
-        assert.equal((await remote.mountedListing()(dir))![0].name, file);
+        assert.equal((await remote.mountedListing()(dir))?.length, 0);
         await cloud.open().write(slot, record(slot, 3));
+        now = 59_999;
+        await remote.refreshDirectory();
+        assert.equal(await list('PSP/SAVESTATES'), undefined);
+        assert.equal(continuations, 0);
+
+        now = 60_000;
+        await Promise.all([remote.refreshDirectory(), remote.mountedListing()('PSP/SAVESTATES')]);
+        assert.equal(continuations, 1);
+        assert.equal((await list(dir))![0].name, file);
         assert.equal((await list('PSP/SAVESTATES'))![0].size, 1);
         await cloud.open().write(slot, record(slot, 3, 4));
+        await remote.refreshDirectory();
+        assert.equal((await list('PSP/SAVESTATES'))![0].size, 1);
+        assert.equal(continuations, 1);
+        now = 120_000;
+        await remote.refreshDirectory();
         assert.equal((await list('PSP/SAVESTATES'))![0].size, 2);
+        assert.equal(continuations, 2);
+        assert.equal(cloud.lists.length, 1);
+    });
+
+    it('reopens the cursor cache, applies paginated moves and deletions, and rebuilds on reset', async () => {
+        const folder = (path_display: string) => ({'.tag': 'folder', path_display});
+        const savedFile = (path_display: string) => ({'.tag': 'file', path_display, size: 12, client_modified: '2026-01-01T00:00:00Z'});
+        const deleted = (path_lower: string) => ({'.tag': 'deleted', path_lower});
+        const pages = new Map<string, Response>([
+            ['', Response.json({entries: [folder('/MUSIC/OLD'), savedFile('/MUSIC/OLD/ITEM.TXT'), savedFile('/REMOVED.TXT'),
+                savedFile('/ISO/LOCAL.ISO'), folder('/MUSIC/REPLACED'), savedFile('/MUSIC/REPLACED/CHILD.TXT')], has_more: false, cursor: 'first'})],
+            ['first', Response.json({entries: [deleted('/music/old'), deleted('/removed.txt'), savedFile('/MUSIC/NEW/ITEM.TXT')],
+                has_more: true, cursor: 'more'})],
+            ['more', Response.json({entries: [folder('/MUSIC/NEW'), savedFile('/MUSIC/REPLACED')], has_more: false, cursor: 'complete'})],
+            ['complete', Response.json({entries: [], has_more: false, cursor: 'empty'})],
+            ['empty', Response.json({error: {'.tag': 'reset'}}, {status: 409})],
+        ]);
+        const calls: string[] = [];
+        const transfer: Transfer = async (method, args) => {
+            assert.ok(method === 'list_folder' || method === 'list_folder/continue');
+            const key = String(method === 'list_folder' ? args.path : args.cursor);
+            calls.push(key || 'ROOT');
+            const response = pages.get(key);
+            assert.ok(response, 'Unexpected Dropbox directory request for ' + key);
+            return response!.clone();
+        };
+        let cached: Awaited<ReturnType<DropboxDirectoryStore['load']>>;
+        const store: DropboxDirectoryStore = {
+            async load() { return structuredClone(cached); },
+            async save(state) { cached = structuredClone(state); },
+        };
+        const first = new DropboxSaves(transfer, store).mountedListing();
+        assert.equal((await first('music/old'))![0].name, 'MUSIC/OLD/ITEM.TXT');
+        assert.equal(await first('iso'), undefined);
+
+        let now = 0;
+        const reopened = new DropboxSaves(transfer, store, () => now);
+        const list = reopened.mountedListing();
+        const [moved, missing, root] = await Promise.all([list('music/new'), list('music/old'), list('', true)]);
+        assert.equal(moved![0].name, 'MUSIC/NEW/ITEM.TXT');
+        assert.equal(missing, undefined);
+        assert.equal(root!.some(entry => entry.name === 'REMOVED.TXT' || entry.name === 'MUSIC/REPLACED/CHILD.TXT'), false);
+        assert.equal(root!.find(entry => entry.name === 'MUSIC/REPLACED')!.directory, false);
+        now = 60_000;
+        await reopened.refreshDirectory();
+        assert.equal(cached!.cursor, 'empty');
+        pages.set('', Response.json({entries: [folder('/FRESH')], has_more: false, cursor: 'rebuilt'}));
+        now = 120_000;
+        await reopened.refreshDirectory();
+        assert.equal((await list(''))!.map(entry => entry.name).join(), 'FRESH');
+        assert.equal(calls.join(), 'ROOT,first,more,complete,empty,ROOT');
+    });
+
+    it('uploads with the cached revision and lets Dropbox reject a stale revision', async () => {
+        const cloud = dropbox();
+        const other = cloud.open();
+        await other.write(file, record(file, 3));
+        const calls: string[] = [];
+        const remote = new DropboxSaves((method, args, bytes) => {
+            calls.push(method);
+            return cloud.transfer(method, args, bytes);
+        });
+        const list = remote.mountedListing();
+        await list(dir);
+        calls.length = 0;
+        await remote.write(file, record(file, 4));
+        await remote.write(file, record(file, 4, 4));
+        assert.equal((await list(dir))![0].size, 2);
+        assert.equal(calls.join(), 'upload,upload');
+        await other.write(file, record(file, 5));
+        calls.length = 0;
+        await assert.catchExceptionAsync(() => remote.write(file, record(file, 6)));
+        assert.equal(calls.join(), 'upload');
+        assert.equal((await other.read(file))!.content[0], 5);
     });
 
     it('uses the exact PSP folders, raw file bytes, and external changes on every listing', async () => {

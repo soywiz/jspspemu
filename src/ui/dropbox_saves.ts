@@ -8,9 +8,12 @@ export class SaveConflict extends Error {
     constructor() { super('Dropbox (HTTP 409).'); }
 }
 
+class ExpiredDirectoryCursor extends SaveConflict {}
+
 type Metadata = {
     '.tag'?: 'file' | 'folder' | 'deleted';
-    path_display: string;
+    path_display?: string;
+    path_lower?: string;
     client_modified?: string;
     server_modified?: string;
     rev?: string;
@@ -20,50 +23,101 @@ type Metadata = {
 function parent(name: string) { return name.substring(0, name.lastIndexOf('/')); }
 function invalid() { return new Error('Invalid Dropbox file metadata'); }
 
-const savedata = 'PSP/SAVEDATA';
-const savedataKey = savedata.toLowerCase();
-const listingLifetime = 5000;
-
-function isSavedata(name: string) {
-    const key = name.toLowerCase();
-    return key === savedataKey || key.startsWith(savedataKey + '/');
-}
-
-function indexSavedata(entries: SaveInfo[] | undefined) {
-    if (!entries) return;
-    const folders = new Map<string, SaveInfo[]>([[savedataKey, []]]);
-    for (const entry of entries) {
-        const key = entry.name.toLowerCase();
-        if (entry.directory && !folders.has(key)) folders.set(key, []);
-        const directory = parent(key);
-        const children = folders.get(directory);
-        if (children) children.push(entry);
-        else folders.set(directory, [entry]);
-    }
-    return {entries, folders};
-}
+const listingLifetime = 60_000;
 
 function info(entry: Metadata): SaveInfo {
-    const name = entry.path_display.slice(1);
+    const path = entry.path_display ?? entry.path_lower ?? '';
+    const name = path.slice(1);
     const directory = entry['.tag'] === 'folder';
     const size = directory ? 0 : entry.size;
     const date = directory ? new Date(0) : new Date(entry.client_modified ?? entry.server_modified ?? '');
-    if (!entry.path_display.startsWith('/') || !isMirrorPath(name) || size === undefined ||
+    if (!path.startsWith('/') || !(directory ? isMirrorFolder(name) : isMirrorPath(name)) || size === undefined ||
         !Number.isSafeInteger(size) || size < 0 || !Number.isFinite(date.getTime())) throw invalid();
     return {name, directory, exists: true, date, size};
 }
 
+type DirectoryEntry = SaveInfo & {rev?: string};
+type DirectoryState = {cursor: string; entries: DirectoryEntry[]};
+export type DropboxDirectoryStore = {
+    load(): Promise<DirectoryState | undefined>;
+    save(state: DirectoryState): Promise<void>;
+};
+
+type DirectoryChange = {name: string; entry?: DirectoryEntry};
+type DirectoryNode = {entry: DirectoryEntry; children?: Map<string, DirectoryNode>};
+const directoryEntry = (name: string): DirectoryEntry => ({name, directory: true, exists: true, size: 0, date: new Date(0)});
+
+class DirectoryTree {
+    private readonly root: DirectoryNode = {entry: directoryEntry(''), children: new Map()};
+
+    find(name: string) {
+        let node: DirectoryNode | undefined = this.root;
+        if (name) for (const part of name.toLowerCase().split('/')) node = node?.children?.get(part);
+        return node;
+    }
+
+    apply({name, entry}: DirectoryChange) {
+        const parts = name.split('/'), leaf = parts.pop()!.toLowerCase();
+        let children = this.root.children!;
+        let path = '';
+        for (const part of parts) {
+            path = path ? path + '/' + part : part;
+            const key = part.toLowerCase();
+            let node = children.get(key);
+            if (!node?.children) {
+                if (!entry) return;
+                node = {entry: directoryEntry(path), children: new Map()};
+                children.set(key, node);
+            }
+            children = node.children!;
+        }
+        if (!entry) children.delete(leaf);
+        else children.set(leaf, {entry, children: entry.directory ? children.get(leaf)?.children ?? new Map() : undefined});
+    }
+
+    list(name: string, recursive: boolean, includeVirtual = false) {
+        const node = this.find(name);
+        if (!node?.children) return;
+        const entries: DirectoryEntry[] = [];
+        const append = (folder: DirectoryNode) => {
+            for (const child of folder.children!.values()) {
+                if (includeVirtual || isMirrorPath(child.entry.name)) entries.push(child.entry);
+                if (recursive && child.children) append(child);
+            }
+        };
+        append(node);
+        return entries;
+    }
+
+    copy() {
+        const tree = new DirectoryTree();
+        for (const entry of this.list('', true, true)!) tree.apply({name: entry.name, entry});
+        return tree;
+    }
+}
+
 // The app folder is the Memory Stick root. Files keep their PSP paths.
 export class DropboxSaves implements SaveMirror {
-    private savedataRevision = 0;
+    private snapshot?: {expires: number; cursor: string; tree: DirectoryTree; view: DirectoryTree; recheckWrites: Set<string>};
+    private refreshing?: Promise<void>;
+    private pending = Promise.resolve();
 
-    constructor(private transfer: Transfer) {}
+    constructor(private transfer: Transfer, private directoryStore?: DropboxDirectoryStore, private now = () => performance.now()) {}
+
+    private enqueue<T>(operation: () => Promise<T>) {
+        const result = this.pending.then(operation);
+        this.pending = result.then(() => {}, () => {});
+        return result;
+    }
 
     private async request(method: Method, args: Record<string, unknown>, bytes?: Uint8Array) {
         const response = await this.transfer(method, args, bytes);
         if (response.status === 409) {
             const {error} = await response.json();
             const cause = error?.[error['.tag']];
+            if (method === 'list_folder/continue' && (error?.['.tag'] === 'reset' || cause?.['.tag'] === 'not_found')) {
+                throw new ExpiredDirectoryCursor();
+            }
             if (cause?.['.tag'] === 'not_found' && method !== 'upload' && method !== 'create_folder_v2') return;
             if (method === 'create_folder_v2' && cause?.conflict?.['.tag'] === 'folder') return;
             throw new SaveConflict();
@@ -82,7 +136,7 @@ export class DropboxSaves implements SaveMirror {
             const page = await response.json();
             for (const entry of page.entries as Metadata[]) {
                 if (entry['.tag'] !== 'file' && entry['.tag'] !== 'folder') continue;
-                const name = entry.path_display.slice(1);
+                const name = (entry.path_display ?? entry.path_lower ?? '').slice(1);
                 if (!isMirrorPath(name) || !name.toLowerCase().startsWith(prefix) ||
                     (!recursive && name.includes('/', prefix.length))) continue;
                 entries.push(info(entry));
@@ -95,25 +149,66 @@ export class DropboxSaves implements SaveMirror {
     }
 
     mountedListing(): SaveMirror['list'] {
-        let snapshot: {revision: number; expires: number; tree: ReturnType<typeof indexSavedata>} | undefined;
-        let refreshing: Promise<void> | undefined;
         return async (directory, recursive = false) => {
-            if (!isMirrorFolder(directory) || !isSavedata(directory)) return this.list(directory, recursive);
-            // Some games enumerate every save directory serially across the worker port.
-            while (!snapshot || snapshot.revision !== this.savedataRevision || snapshot.expires <= performance.now()) {
-                const revision = this.savedataRevision;
-                refreshing ??= this.list(savedata, true).then(entries => {
-                    snapshot = {revision, expires: performance.now() + listingLifetime, tree: indexSavedata(entries)};
-                }).finally(() => { refreshing = undefined; });
-                await refreshing;
-            }
-            const tree = snapshot.tree;
-            const key = directory.toLowerCase();
-            const children = tree?.folders.get(key);
-            if (!recursive || !children || !tree) return children;
-            if (key === savedataKey) return tree.entries;
-            return tree.entries.filter(entry => entry.name.toLowerCase().startsWith(key + '/'));
+            if (!isMirrorFolder(directory)) return;
+            await this.refreshDirectory();
+            return this.snapshot!.view.list(directory, recursive);
         };
+    }
+
+    async refreshDirectory() {
+        if (this.snapshot && this.snapshot.expires > this.now()) return;
+        return this.refreshing ??= this.enqueue(() => this.fetchDirectory()).finally(() => { this.refreshing = undefined; });
+    }
+
+    private async fetchDirectory() {
+        let tree = this.snapshot?.tree ?? new DirectoryTree();
+        let cursor = this.snapshot?.cursor;
+        if (!this.snapshot) {
+            const saved = await this.directoryStore?.load().catch(() => undefined);
+            if (saved?.cursor && Array.isArray(saved.entries)) {
+                for (const entry of saved.entries) tree.apply({name: entry.name, entry});
+                cursor = saved.cursor;
+            }
+        }
+        let previousCursor = cursor;
+        let result;
+        try { result = await this.directoryChanges(cursor); }
+        catch (error) {
+            if (!cursor || !(error instanceof ExpiredDirectoryCursor)) throw error;
+            tree = new DirectoryTree();
+            previousCursor = undefined;
+            result = await this.directoryChanges();
+        }
+        // Publish the tree and cursor together after all pages validate.
+        for (const change of result.changes) tree.apply(change);
+        this.snapshot = {expires: this.now() + listingLifetime, cursor: result.cursor, tree, view: tree, recheckWrites: new Set()};
+        if (this.directoryStore && (previousCursor !== result.cursor || result.changes.length)) {
+            await this.directoryStore.save({cursor: result.cursor, entries: tree.list('', true, true)!}).catch(() => {});
+        }
+    }
+
+    private async directoryChanges(cursor?: string) {
+        let response = cursor ? await this.request('list_folder/continue', {cursor}) :
+            await this.request('list_folder', {path: '', recursive: true, include_deleted: true});
+        const changes: DirectoryChange[] = [];
+        for (;;) {
+            if (!response) throw invalid();
+            const page = await response.json();
+            if (typeof page.cursor !== 'string' || !page.cursor || !Array.isArray(page.entries)) throw invalid();
+            for (const entry of page.entries as Metadata[]) {
+                const path = entry.path_display ?? entry.path_lower;
+                if (!path?.startsWith('/') || path.length === 1) continue;
+                const name = path.slice(1);
+                if (!isMirrorFolder(name)) continue;
+                if (entry['.tag'] === 'deleted') changes.push({name});
+                else if (entry['.tag'] === 'folder' || (entry['.tag'] === 'file' && isMirrorPath(name))) {
+                    changes.push({name, entry: {...info(entry), rev: entry.rev}});
+                }
+            }
+            if (!page.has_more) return {cursor: page.cursor as string, changes};
+            response = await this.request('list_folder/continue', {cursor: page.cursor});
+        }
     }
 
     async read(name: string): Promise<StorageRecord | undefined> {
@@ -142,37 +237,64 @@ export class DropboxSaves implements SaveMirror {
 
     async write(name: string, record: StorageRecord | undefined, queuedAt = Infinity) {
         if (!isMirrorPath(name)) throw invalid();
-        try {
-            await this.writeRemote(name, record, queuedAt);
-        } finally {
-            // Invalidate before the uploader removes its local pending marker.
-            if (isSavedata(name)) this.savedataRevision++;
-        }
+        return this.enqueue(async () => {
+            const snapshot = this.snapshot;
+            try {
+                const change = await this.writeRemote(name, record, queuedAt);
+                if (!snapshot) return;
+                // Dropbox may collapse an upload followed by a deletion into an empty delta.
+                // Keep the tree paired with the cursor separate from the locally confirmed writes.
+                if (snapshot.view === snapshot.tree) snapshot.view = snapshot.tree.copy();
+                snapshot.view.apply(change);
+                snapshot.recheckWrites.delete(name.toLowerCase());
+            } catch (error) {
+                // Retry a failed upload against its live revision without re-polling the tree.
+                if (record && !record.directory) snapshot?.recheckWrites.add(name.toLowerCase());
+                throw error;
+            }
+        });
     }
 
-    private async writeRemote(name: string, record: StorageRecord | undefined, queuedAt: number) {
-        if (record?.directory) return this.mkdir(name);
-        const remote = await this.metadata(name);
-        if (remote && info(remote).date.getTime() > queuedAt) throw new SaveConflict();
+    private async writeRemote(name: string, record: StorageRecord | undefined, queuedAt: number): Promise<DirectoryChange> {
+        if (record?.directory) {
+            await this.mkdir(name);
+            return {name, entry: directoryEntry(name)};
+        }
+        const snapshot = this.snapshot;
+        const tree = record && snapshot && snapshot.expires > this.now() && !snapshot.recheckWrites.has(name.toLowerCase())
+            ? snapshot.view : undefined;
+        const indexed = tree?.find(name)?.entry;
+        const useIndex = tree && (!indexed || indexed.directory || indexed.rev);
+        const metadata = useIndex ? undefined : await this.metadata(name);
+        const remote = useIndex ? indexed : metadata && {...info(metadata), rev: metadata.rev};
+        if (remote && remote.date.getTime() > queuedAt) throw new SaveConflict();
         const path = '/' + name;
         if (!record) {
-            if (!remote) return;
+            if (!remote) return {name};
             // Dropbox deletes folders recursively. Refuse to remove files that
             // were added by hand after the game enumerated the directory.
-            if (remote['.tag'] === 'folder') {
+            if (remote.directory) {
                 const listing = await this.request('list_folder', {path, recursive: false});
-                if (!listing) return;
+                if (!listing) return {name};
                 const page = await listing.json();
                 if (page.entries.length || page.has_more) throw new SaveConflict();
             }
             await this.request('delete_v2', {path, parent_rev: remote.rev});
-            return;
+            return {name};
         }
         if (remote && !remote.rev) throw new SaveConflict();
-        if (!remote) await this.mkdir(parent(name));
+        if (!remote && !tree?.find(parent(name))?.children) await this.mkdir(parent(name));
         const mode = remote ? {'.tag': 'update', update: remote.rev} : 'add';
         const client_modified = record.date.toISOString().replace(/\.\d{3}Z$/, 'Z');
-        await this.request('upload', {path, mode, client_modified, mute: true, strict_conflict: true}, record.content);
+        const response = await this.request('upload', {path, mode, client_modified, mute: true, strict_conflict: true}, record.content);
+        try {
+            const uploaded: Metadata | undefined = await response?.json();
+            if (uploaded?.['.tag'] === 'file') {
+                const entry = info(uploaded);
+                if (entry.name.toLowerCase() === name.toLowerCase()) return {name: entry.name, entry: {...entry, rev: uploaded.rev}};
+            }
+        } catch { /* The next delta can confirm the successful upload's metadata. */ }
+        return {name, entry: {name, directory: false, exists: true, size: record.content.length, date: record.date}};
     }
 
     async replace(added: Iterable<StorageRecord> | AsyncIterable<StorageRecord>, removed: string[]) {

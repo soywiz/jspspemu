@@ -55,6 +55,11 @@ const storage = () => database ??= indexedDbOpenAsync('psp_storage', 3, ['files'
     database = undefined;
     throw error;
 });
+let directoryDatabase: ReturnType<typeof indexedDbOpenAsync> | undefined;
+const directoryStorage = () => directoryDatabase ??= indexedDbOpenAsync('jspspemu.dropbox.directory', 3, ['tree']).catch(error => {
+    directoryDatabase = undefined;
+    throw error;
+});
 type Progress = (text: string) => void;
 
 async function backup(progress: Progress) {
@@ -111,7 +116,13 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
                 if (session.account !== owner) throw new Error(t(unavailable));
                 return transfer(method, args, bytes);
             };
-            uploads = new SaveUploads(owner, storage(), new DropboxSaves(scoped));
+            uploads = new SaveUploads(owner, storage(), new DropboxSaves(scoped, {
+                load: async () => (await directoryStorage()).getAsync(owner),
+                save: async state => {
+                    const db = await directoryStorage();
+                    if (session.account === owner) await db.replaceAsync([[owner, state]], []);
+                },
+            }));
         }
         return uploads;
     }
@@ -150,7 +161,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         try {
             await current.flush();
             if (uploads !== current) return;
-            if (checkRemote) await current.remote.list('PSP');
+            if (checkRemote) await current.remote.refreshDirectory();
             if (uploads !== current) return;
             if (syncing && !timer) {
                 syncing = false;
@@ -274,7 +285,8 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
             if (saves !== uploads || warning === unavailable || session.account !== saves.owner) return fallback;
             try {
-                return await operation();
+                const result = await operation();
+                return saves === uploads && session.account === saves.owner ? result : fallback;
             } catch (error) {
                 if (saves === uploads) failed(error);
                 return fallback;
@@ -296,8 +308,11 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         };
     }
     return {mount, async check() {
-        if (!uploads) return;
-        // Opening the slot picker needs only the current SAVESTATES listing.
+        const current = uploads;
+        if (!current) return;
+        try { await current.remote.refreshDirectory(); }
+        catch (error) { if (uploads === current) failed(error); }
+        if (uploads !== current) return;
         await updateSlots().catch(error => console.warn('Save slots', error));
     }, get warning() { return warning ? t(warning) : undefined; }};
 }
