@@ -99,10 +99,6 @@ export class NetManager {
 	private readonly initialMac = randomLocalMac();
 	mac = this.initialMac;
 
-	get discoverySettleUs() {
-		return transports.has(this) ? 102400 : 0;
-	}
-
 	get hasActiveRelay() {
 		return transports.has(this) || !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 ||
 			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;

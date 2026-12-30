@@ -6,6 +6,7 @@ import {I32, nativeFunction, PTR} from "../utils";
 const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done }
 const enum Result { PeerFound, Cancelled, NoPeer }
 const enum DiscoverError { AlreadyStarted = 0x80411301, InvalidParameter = 0x80411302, CannotSuspend = 0x80411303 }
+const BEACON_INTERVAL_US = 102400;
 
 interface Discovery {
     group: string;
@@ -135,11 +136,10 @@ export class sceNetAdhocDiscover {
                     operation.peerSince = undefined;
                     break;
                 }
-                // A direct channel can open and close within a single radio
-                // beacon. Give both control threads one beacon to see the peer
+                // Both consoles must have time to observe the new radio peer
                 // before a successful Discover caller can immediately leave.
                 operation.peerSince ??= now;
-                if (now - operation.peerSince >= this.context.netManager.discoverySettleUs) {
+                if (now - operation.peerSince >= BEACON_INTERVAL_US) {
                     return this.finish(operation, Result.PeerFound);
                 }
                 break;

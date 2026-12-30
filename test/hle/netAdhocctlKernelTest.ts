@@ -314,6 +314,66 @@ describe('PSP ad hoc control driver imports', () => {
             }
         });
 
+        it(`observes a peer for one beacon before reporting discovery success on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {netManager, threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Ad hoc discovery beacon', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, context, thread.state);
+                const discover = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const product = 0x08830000, params = product + 32;
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                memory.sw(params, 0);
+                memory.getPointerStream(params + 4, 8)!.writeStringz('CARDS');
+                memory.sw(params + 12, 10);
+                memory.sw(params + 16, -1);
+                netManager.watchAdhocDiscovery = (_group, available) => {
+                    available(true);
+                    return () => {};
+                };
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const update = 0x52DE1B97, status = 0x944DDBC6;
+                assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(discover(0x941B3877, params), 0);
+                assert.equal(discover(update), 0);
+                advance(4_010_000);
+                assert.equal(discover(update), 0);
+                advance(1_200_000);
+
+                const peer = {mac: Uint8Array.of(2, 1, 2, 3, 4, 5), nickname: 'Remote'};
+                netManager.adhocPeers = [peer];
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 1);
+                assert.equal(memory.lwu(params + 16), 0xffffffff);
+                advance(90000);
+                // A short-lived peer must never complete the guest search.
+                netManager.adhocPeers = [];
+                assert.equal(discover(update), 0);
+                netManager.adhocPeers = [peer];
+                assert.equal(discover(update), 0);
+                advance(90000);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 1);
+                advance(15000);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 2);
+                assert.equal(memory.lwu(params + 16), 0);
+            } finally {
+                emulator.stop();
+                resume();
+            }
+        });
+
         it(`restarts an unfinished discovery after network shutdown on the ${backend}`, () => {
             const factory = NetManager.adhocFactory;
             const watches: ((host: boolean) => void)[] = [];
