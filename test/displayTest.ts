@@ -468,10 +468,12 @@ describe('PSP scheduler clock', () => {
                 hostMs = 5000;
                 clock.advanceMicroseconds(25_000_000);
                 clock.idle();
-                assert.equal(delay, 110);
+                assert.equal(delay, 26);
+                hostMs += 16;
                 assert.equal(clock.eventMicroseconds, 25_000_000);
-                hostMs += delay;
+                hostMs += delay - 16;
                 wake();
+                assert.equal(clock.microseconds, 25_010_000);
                 clock.idle();
                 assert.equal(delay, 5);
                 hostMs += delay;

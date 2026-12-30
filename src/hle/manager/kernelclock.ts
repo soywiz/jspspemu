@@ -11,7 +11,7 @@ const MAX_HOST_TIMEOUT = 0x7FFFFFFF;
 const CYCLES_PER_MILLISECOND = CYCLES_PER_MICROSECOND * 1000;
 const MAX_IDLE_OVERRUN_MS = 32;
 const MAX_PLAYBACK_OVERRUN_MS = 64;
-const MAX_IDLE_CATCH_UP_MS = 100;
+const MAX_IDLE_CATCH_UP_MS = 16;
 const MAX_HOST_CLOCK_LEAD_MS = 0.75;
 const FRAME_PACING_MS = 100;
 const FRAME_LEAD_MS = 8;
@@ -244,8 +244,8 @@ export class KernelClock {
             const observedOffset = this.idleStart - guestMs;
             const offset = this.hostClockOffset ?? observedOffset;
             const maxOverrun = this.cycles < this.playbackUntil ? MAX_PLAYBACK_OVERRUN_MS : MAX_IDLE_OVERRUN_MS;
-            // A busy loading loop can run seconds ahead before the first idle.
-            // Bound the wall-clock correction, leaving guest deadlines intact.
+            // A busy loading loop can run far ahead before the first idle.
+            // Keep about one frame of host catch-up, plus the time until the next guest event.
             this.hostClockOffset = Math.min(observedOffset + MAX_IDLE_CATCH_UP_MS,
                 Math.max(observedOffset - maxOverrun, offset));
             this.idleStart = this.hostClockOffset + guestMs;
