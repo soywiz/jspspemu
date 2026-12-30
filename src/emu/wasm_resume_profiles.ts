@@ -5,15 +5,19 @@ import {Memory} from '../core/memory';
 import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 
 const maxProfiles = 8;
+const maxBootProfiles = 4;
 const maxBatches = 256;
 const maxWords = 256 * 1024;
 const maxFollowupBatches = 128;
 const maxFollowupWords = 64 * 1024;
 const followupBoundaries = [32, 96, 160, 240];
+const bootFollowupBoundaries = [8, ...followupBoundaries];
 const followupLead = 24;
 const followupBatchesPerVblank = 8;
 const minFollowupRegions = 192;
 const profileOrderKey = 'recent';
+const bootProfileOrderKey = 'recent-boot';
+const bootProfilePrefix = 'boot:';
 let database: Promise<MyStorage> | undefined;
 
 function open() {
@@ -81,8 +85,12 @@ function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegi
 
 function followupKey(key: string, start: number) { return `${key}/followup/${start}`; }
 
+function followupBounds(key: string) {
+    return key.startsWith(bootProfilePrefix) ? bootFollowupBoundaries : followupBoundaries;
+}
+
 function profileKeys(key: string) {
-    return [key, ...followupBoundaries.slice(0, -1).map(start => followupKey(key, start))];
+    return [key, ...followupBounds(key).slice(0, -1).map(start => followupKey(key, start))];
 }
 
 export async function readWasmFollowupProfile(key: string, start: number) {
@@ -103,10 +111,12 @@ async function write(key: string, batches: WasmCompileRegion[][], signal?: Abort
         });
         if (signal?.aborted) return;
         let removed: string[] = [];
-        await storage.updateAsync<string[]>(profileOrderKey, previous => {
+        const boot = key.startsWith(bootProfilePrefix);
+        const orderKey = boot ? bootProfileOrderKey : profileOrderKey;
+        await storage.updateAsync<string[]>(orderKey, previous => {
             const recent = [key, ...(Array.isArray(previous) ? previous : []).filter(item =>
-                typeof item === 'string' && item !== key && item !== profileOrderKey)];
-            removed = recent.splice(maxProfiles);
+                typeof item === 'string' && item !== key && item !== orderKey)];
+            removed = recent.splice(boot ? maxBootProfiles : maxProfiles);
             return recent;
         });
         if (removed.length) await storage.replaceAsync([], removed.flatMap(profileKeys));
@@ -200,10 +210,11 @@ export function captureWasmFollowup(key: string, cache: InstructionCache, displa
                                     signal: AbortSignal) {
     const blocks = cache.blocks;
     if (!blocks?.usesCompilerWorker || signal.aborted) return;
-    const restoredAt = display.vblankCount;
+    const startedAt = display.vblankCount;
     // Bound each interval separately so early code does not fill the entire profile.
-    for (let index = 0; index < followupBoundaries.length - 1; index++) {
-        const start = followupBoundaries[index], end = followupBoundaries[index + 1];
+    const boundaries = followupBounds(key);
+    for (let index = 0; index < boundaries.length - 1; index++) {
+        const start = boundaries[index], end = boundaries[index + 1];
         const batches: WasmCompileRegion[][] = [];
         let words = 0, count = 0;
         let prefetch: WasmCompileRegion[][] | undefined;
@@ -224,7 +235,7 @@ export function captureWasmFollowup(key: string, cache: InstructionCache, displa
             return true;
         };
         const vblank = display.vblank.add(frame => {
-            const age = frame - restoredAt;
+            const age = frame - startedAt;
             if (cache.blocks !== blocks) return stop();
             if (age >= end) {
                 stop();
@@ -242,9 +253,22 @@ export function captureWasmFollowup(key: string, cache: InstructionCache, displa
         });
         signal.addEventListener('abort', stop, {once: true});
         void readWasmFollowupProfile(key, start).then(batches => {
-            if (!signal.aborted && batches?.length && cache.blocks === blocks && display.vblankCount - restoredAt < end) {
+            if (!signal.aborted && batches?.length && cache.blocks === blocks && display.vblankCount - startedAt < end) {
                 prefetch = batches;
             }
         });
     }
+}
+
+// Executable boots use the same local artifacts and live code validation as restores.
+export function prepareWasmBootProfile(game: string, cache: InstructionCache, display: PspDisplay, signal: AbortSignal) {
+    if (signal.aborted) return;
+    const blocks = cache.prepareWasmBlocks();
+    if (!blocks?.usesCompilerWorker) return;
+    const key = bootProfilePrefix + game;
+    void readWasmResumeProfile(key).then(batches => {
+        if (batches?.length && !signal.aborted && cache.blocks === blocks) cache.prepareWasmResume(batches, signal)?.();
+    }).catch(() => undefined);
+    captureWasmResumeProfile(key, cache, display, signal);
+    captureWasmFollowup(key, cache, display, signal);
 }

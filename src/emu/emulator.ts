@@ -84,7 +84,7 @@ import {decodeState, encodeState, legacyStateBackends, prepareStateResources, St
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
@@ -1172,7 +1172,15 @@ export class Emulator {
                 if (!replacing) this.launchStateGame = this.persistentState?.game;
                 // The restored scheduler already contains the running guest threads.
                 if (boot.resumeState) await this.restoreState(undefined, boot.resumeState);
-                else thread.start();
+                else {
+                    const game = this.persistentState?.game;
+                    if (game && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions) {
+                        this.wasmResume?.abort();
+                        const warmup = this.wasmResume = new AbortController();
+                        prepareWasmBootProfile(game, this.threadManager.instructionCache, this.display, warmup.signal);
+                    }
+                    thread.start();
+                }
                 if (replacing) this.onStateSlotsChanged?.();
                 return;
             }

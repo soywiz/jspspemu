@@ -1009,6 +1009,53 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('captures the early executable boot interval and offers it on a later launch', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const submitted: number[] = [];
+        state.config.compileWasmRegions = async (_settings, regions, options) => {
+            if (options?.optional) submitted.push(regions[0].start);
+            return [];
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const key = 'boot:early-executable';
+        const vblank = (frame: number) => {
+            display.vblankCount = frame;
+            display.vblank.dispatch(frame);
+        };
+        const first = new AbortController(), reopened = new AbortController();
+        try {
+            captureWasmFollowup(key, state.icache, display, first.signal);
+            vblank(7);
+            assert.equal(blocks.onDemandRegions, undefined);
+            vblank(8);
+            assert.ok(blocks.onDemandRegions);
+            const starts = Array.from({length: 8}, (_, index) => entry + index * 96);
+            for (const base of starts) {
+                assert.ok(blocks.onDemandRegions!(Array.from({length: 24}, (_, index) => {
+                    const start = base + index * 4;
+                    return {start, words: Int32Array.of(0x2402002a), entries: [start]};
+                })));
+            }
+            vblank(32);
+            assert.equal((await readWasmFollowupProfile(key, 8))?.length, 8);
+            first.abort();
+            captureWasmFollowup(key, state.icache, display, reopened.signal);
+            await readWasmFollowupProfile(key, 8);
+            vblank(33);
+            assert.equal(submitted.join(), starts.join());
+            reopened.abort();
+            assert.equal(display.vblank.length, 0);
+            await clearWasmResumeProfile(key);
+            assert.equal(await readWasmFollowupProfile(key, 8), undefined);
+        } finally {
+            first.abort();
+            reopened.abort();
+            await clearWasmResumeProfile(key);
+        }
+    });
+
     it('seeds a new save profile from the compiled code that runs after saving', async () => {
         const words = [0x24020007, 0x03e00008, 0];
         const {state, memory} = setup(words);
