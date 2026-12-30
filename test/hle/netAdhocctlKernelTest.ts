@@ -7,6 +7,52 @@ import {syscallFixture} from './syscallFixture';
 describe('PSP ad hoc control driver imports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
         const interpreted = backend === 'interpreter';
+        it(`returns from a nested guest import in an Ad Hoc control handler on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {callbackManager, threadManager} = emulator.context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const clock = threadManager.clock;
+                clock.leaveIdle();
+                const thread = threadManager.create('Ad Hoc handler caller', 0, 0x20, 0x2000);
+                const {memory, call, modules, state} = syscallFixture(interpreted, emulator.context, thread.state);
+                const library = 'sceNetAdhocctl';
+                const product = 0x08830000, group = product + 16, result = product + 32;
+                const handler = product + 0x100, timeStub = product + 0x180;
+                const getTime = modules.getByName('ThreadManForUser').getByNid(0x82BC5777);
+                const timeSyscall = state.syscallManager.register(getTime);
+                memory.memset(product, 0, 16);
+                memory.getPointerStream(group, 8)!.writeStringz('CALLBK');
+                memory.sw(result, 0);
+                memory.sw(result + 4, 0);
+                memory.sw(timeStub, 0x03e00008); // jr $ra
+                memory.sw(timeStub + 4, (timeSyscall << 6) | 0x0c);
+                const code = [
+                    0x27bdfff0, 0xafbf000c,            // Save the handler's return address.
+                    0x3c090883, 0xad240020,            // result[0] = event.
+                    0x0c000000 | (timeStub >>> 2), 0,  // Call the guest time import.
+                    0x3c090883, 0xad220024,            // result[1] = time.
+                    0x8fbf000c, 0x03e00008, 0x27bd0010,
+                ];
+                memory.getPointerU32Array(handler, code.length * 4).set(code);
+
+                assert.equal(call(library, 0xE26F226E, 0x2000, 0x30, product), 0);
+                assert.equal(call(library, 0x20B317A0, handler, 0), 0);
+                assert.equal(call(library, 0xEC0635C1, group), 0);
+                clock.advanceMicroseconds(1200000);
+                while (clock.runDue()) { }
+                callbackManager.executeLaterPendingWithinThread(thread);
+                assert.equal(memory.lwu(result), 1);
+                assert.ok(memory.lwu(result + 4) >= 1200000);
+                assert.equal(callbackManager.hasDeferredCallbacks, false);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`reads only the eight-byte group field through Create and Connect on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

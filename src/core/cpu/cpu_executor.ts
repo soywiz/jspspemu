@@ -93,9 +93,9 @@ export class CpuExecutor {
         }
     }
 
-    private static dispatch(state: CpuState) {
+    private static dispatch(state: CpuState, remaining = Infinity) {
         const clock = state.kernelClock;
-        while (true) {
+        while (remaining-- > 0) {
             if (state.icache.observesFetches && (state.PC & ~Memory.MASK)) {
                 CpuExecutor.interpretAliasedInstructions(state);
                 continue;
@@ -127,11 +127,8 @@ export class CpuExecutor {
                 CpuExecutor.runWasm(state, 100000);
             } else {
                 CpuExecutor.finishDelaySlots(state);
-                if (state.icache.observesFetches && (state.PC & ~Memory.MASK)) {
-                    CpuExecutor.interpretAliasedInstructions(state);
-                    return;
-                }
-                state.getFunction(state.PC).execute(state);
+                // A region can end at an import even when the guest call has more work.
+                CpuExecutor.dispatch(state, 100000);
             }
         } catch (e) {
             if (CpuBreakException.is(e)) return;
