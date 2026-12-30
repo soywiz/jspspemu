@@ -557,23 +557,24 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
-        it(`holds matching callback options until the guest returns and delivers Accept before Complete on ${backend}`, () => {
+        it(`holds matching packets through Accept, Complete and departure callbacks on ${backend}`, () => {
             const originalFactory = NetManager.adhocFactory;
             const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
             const port = 3658;
             let endpoint!: AdhocEndpoint;
+            let accepts = 0;
             const deliver = (type: string, payload = new Uint8Array(0)) => endpoint.packet({type, port, mac: peer, payload});
             NetManager.adhocFactory = local => {
                 endpoint = local;
                 return {
                     scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
-                    send(packet) { if (packet.type === 'Complete') deliver('Complete'); },
+                    send(packet) { if (packet.type === 'Accept') accepts++; },
                 };
             };
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
-            const {netManager, threadManager} = emulator.context;
+                const {netManager, threadManager, kernelObjects} = emulator.context;
             const resume = threadManager.pauseForSnapshot();
             try {
                 netManager.joinAdhocGroup('MATCHPOOL', undefined, false);
@@ -592,9 +593,9 @@ describe('PSP Ad Hoc sockets', () => {
                 ]);
                 memory.sw(state.SP, handler);
                 const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
-                const start = (size: number) => {
+                const start = (size: number, mode = 2) => {
                     assert.equal(matching(0x2A2A1E07, size), 0);
-                    const id = matching(0xCA5EDA6F, 2, 2, port, 64, 200000, 200000, 5, 200000);
+                    const id = matching(0xCA5EDA6F, mode, 2, port, 64, 200000, 200000, 5, 200000);
                     assert.ok(id > 0 && id <= 15);
                     assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
                     return id;
@@ -633,6 +634,13 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(352, 648);
                 let timerDelivered = false;
                 threadManager.clock.schedule(0, () => { timerDelivered = true; });
+                step();
+                for (let count = 0; count < 8 && worker().inCallback; count++) step();
+                assert.equal(memory.lwu(results), 2);
+                stat(352, 648);
+                step();
+                assert.ok(worker().inCallback);
+                stat(352, 648);
                 drain();
                 assert.ok(timerDelivered);
                 assert.equal(memory.getPointerU32Array(results, 16).join(), '3,1,6,7');
@@ -642,20 +650,53 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(352, 800);
                 assert.equal(matching(0x7945ECDA), 0);
 
+                memory.memset(results, 0, 32);
+                id = start(432, 1);
+                const [pool] = kernelObjects.ids(KernelObjectType.VariablePool);
+                deliver('Join');
+                drain();
+                assert.equal(memory.lwu(results), 1);
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                assert.equal(accepts, 1);
+                const held = stats + 12;
+                assert.equal(call('ThreadManForUser', 0xAF36D708, pool, 48, held), 0);
+                const blocker = memory.lwu(held);
+                deliver('Complete');
+                drain();
+                assert.equal(memory.lwu(results), 1);
+                stat(360, 0);
+                assert.equal(call('ThreadManForUser', 0xB736E9FF, pool, blocker), 0);
+                threadManager.clock.advanceMicroseconds(201000);
+                while (threadManager.clock.runDue()) { }
+                assert.equal(accepts, 2);
+                deliver('Complete');
+                stat(360, 40);
+                drain();
+                assert.equal(memory.lwu(results + 8), 7);
+                stat(360, 56);
+                deliver('Left');
+                stat(360, 40);
+                drain();
+                assert.equal(memory.lwu(results + 12), 3);
+                stat(360, 56);
+                assert.equal(matching(0x32B156B3, id), 0);
+                stat(360, 208);
+                assert.equal(matching(0x7945ECDA), 0);
+
                 id = start(360);
                 deliver('Hello', Uint8Array.of(1));
                 drain();
                 assert.equal(memory.lwu(results), 3);
-                stat(352, 0);
+                stat(360, 0);
                 assert.equal(matching(0x32B156B3, id), 0);
-                stat(352, 136);
+                stat(360, 136);
                 assert.equal(matching(0x7945ECDA), 0);
 
                 id = start(1024);
                 deliver('Hello', Uint8Array.of(1));
-                stat(352, 648);
+                stat(360, 648);
                 assert.equal(matching(0x32B156B3, id), 0);
-                stat(352, 800);
+                stat(360, 800);
                 assert.equal(matching(0x7945ECDA), 0);
             } finally {
                 emulator.stop();
