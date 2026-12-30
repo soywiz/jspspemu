@@ -498,7 +498,7 @@ export class Matching {
 		this.finishData(address);
 		this.members.get(address)?.cancelTimeout();
 		if (this.establishedByAccept === address) this.establishedByAccept = undefined;
-		return this.members.delete(address);
+		this.members.delete(address);
 	}
 
 	private establishMember(address: string, mac: Uint8Array) {
@@ -720,7 +720,7 @@ export class Matching {
 		// The transport owns its copy after the temporary guest packet is released.
 		const payload = this.context.memory.readBytes(packet.payload, length).slice();
 		const wake = this.matchingLibrary.freeMatchingPackets(priority, [packet]);
-		if (event === Event.Accept) this.scheduleSelectionRetry(selection);
+		this.scheduleSelectionRetry(selection);
 		this.sendMessage(event, mac, payload);
 		return wake;
 	}
@@ -744,11 +744,37 @@ export class Matching {
 
 	cancelTarget(thread: Thread, mac: Uint8Array, data: Uint8Array | null) {
 		const address = mac2string(mac);
-		const event = this.removeMember(address) ? Event.Left : this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
+		const pending = address === this.joinMac &&
+			(this.state === State.JOIN_RECEIVED || this.state === State.JOIN_REQUESTED || this.state === State.JOIN_WAIT_COMPLETE);
+		const member = this.members.has(address);
+		if (!pending && !member) return 0;
+		const event = member || this.state === State.JOIN_WAIT_COMPLETE ? Event.Left
+			: this.state === State.JOIN_RECEIVED ? Event.Reject : Event.Cancel;
+
+		let wakePacket = false;
+		let payload = data;
+		if (this.poolAllocations) {
+			// Firmware tries the wire allocation while the old selection options are still live.
+			const packet = this.matchingLibrary.allocateMatchingPacket(MATCHING_OPTION_HEADER_SIZE, data ?? new Uint8Array(0));
+			if (packet) {
+				payload = this.context.memory.readBytes(packet.payload, data?.length ?? 0).slice();
+				wakePacket = this.matchingLibrary.freeMatchingPackets(thread.priority, [packet]);
+			} else {
+				// An unsent rejection leaves the incoming request available for a later call.
+				if (event === Event.Reject) return 0;
+				payload = null;
+			}
+		}
+		const wakeSelection = this.leavePeer(address, thread.priority);
+		if (!this.poolAllocations || payload !== null) this.sendMessage(event, mac, payload);
+		return thread.rescheduleAfterWake(wakePacket || wakeSelection);
+	}
+
+	private leavePeer(address: string, priority?: number) {
+		this.removeMember(address);
+		if (address !== this.joinMac && this.state !== State.COMPLETED) return false;
 		this.state = State.START;
-		const wake = this.releaseSelection(thread.priority);
-		this.sendMessage(event, mac, data);
-		return thread.rescheduleAfterWake(wake);
+		return this.releaseSelection(priority);
 	}
 
 	private sendMessage(event: Event, mac: Uint8Array, data: Uint8Array | null) {
@@ -832,10 +858,13 @@ export class Matching {
 			case Event.Disconnect:
 			case Event.Left:
 				if (!this.knows(frommac)) return;
-				if (!this.queueCallback(event, frommac, data, event === Event.Left ? MATCHING_OPTION_HEADER_SIZE : undefined)) return;
-				this.removeMember(address);
-				this.releaseSelection();
-				this.state = State.START;
+				if (event === Event.Reject && (address !== this.joinMac || this.state !== State.JOIN_REQUESTED)) return;
+				if (event === Event.Cancel && (address !== this.joinMac ||
+					(this.state !== State.JOIN_RECEIVED && this.state !== State.JOIN_WAIT_COMPLETE))) return;
+				if (event === Event.Left && !this.members.has(address)) return;
+				const header = event === Event.Disconnect ? undefined : MATCHING_OPTION_HEADER_SIZE;
+				if (!this.queueCallback(event, frommac, data, header)) return;
+				this.leavePeer(address);
 				return;
 		}
 

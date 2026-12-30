@@ -711,12 +711,14 @@ describe('PSP Ad Hoc sockets', () => {
             const port = 3658;
             let endpoint!: AdhocEndpoint;
             const sent: {payload: Uint8Array; destination: Uint8Array}[] = [];
+            let cancels = 0;
             NetManager.adhocFactory = local => {
                 endpoint = local;
                 return {
                     scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
                     send(packet, destination) {
                         if (packet.type === 'Join') sent.push({payload: packet.payload, destination: destination.slice()});
+                        if (packet.type === 'Cancel') cancels++;
                     },
                 };
             };
@@ -776,6 +778,9 @@ describe('PSP Ad Hoc sockets', () => {
                 assert.equal(sent[0].destination.join(), peer.join());
                 memory.writeUint8Array(destination, peer);
                 stat(368, 32);
+                advanceRetry();
+                assert.equal(sent.length, 2);
+                assert.equal(sent[1].payload.join(), '5,8,13,21,34');
                 deliver('Accept');
                 deliver('Complete');
                 stat(368, 48);
@@ -784,10 +789,13 @@ describe('PSP Ad Hoc sockets', () => {
                 blocker = reserve();
                 assert.equal(select(5), 0);
                 assert.equal(matching(0xEA3C6108, id, destination), 0);
+                assert.equal(cancels, 0);
                 stat(368, 16);
                 release(blocker);
                 advanceRetry();
-                assert.equal(sent.length, 1);
+                assert.equal(sent.length, 2);
+                assert.equal(matching(0xEA3C6108, id, destination), 0);
+                assert.equal(cancels, 0);
 
                 blocker = reserve();
                 assert.equal(select(5), 0);
@@ -795,7 +803,92 @@ describe('PSP Ad Hoc sockets', () => {
                 stat(368, 144);
                 release(blocker);
                 advanceRetry();
-                assert.equal(sent.length, 1);
+                assert.equal(sent.length, 2);
+                assert.equal(matching(0x7945ECDA), 0);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
+        it(`preserves a rejection that could not be sent and clears a local leave when matching is out of memory on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
+            const port = 3658;
+            let endpoint!: AdhocEndpoint;
+            const departures: NetPacket[] = [];
+            NetManager.adhocFactory = local => {
+                endpoint = local;
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
+                    send(packet) { if (['Reject', 'Cancel', 'Left'].includes(packet.type)) departures.push(packet); },
+                };
+            };
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const resume = context.threadManager.pauseForSnapshot();
+            try {
+                context.netManager.joinAdhocGroup('MATCHPOOL', undefined, false);
+                const caller = context.threadManager.create('Matching cancellation probe', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                state.SP -= 0x20;
+                memory.sw(state.SP, 0);
+                const stats = 0x08830000, destination = stats + 16, data = destination + 8, held = data + 8;
+                memory.writeUint8Array(destination, peer);
+                memory.writeUint8Array(data, Uint8Array.of(5, 8, 13, 21));
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                assert.equal(matching(0x2A2A1E07, 416), 0);
+                const [pool] = context.kernelObjects.ids(KernelObjectType.VariablePool);
+                const id = matching(0xCA5EDA6F, 1, 2, port, 64, 200000, 200000, 5, 200000);
+                assert.equal(id, 1);
+                assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
+                const deliver = (type: string) => endpoint.packet({type, port, mac: peer, payload: new Uint8Array(0)});
+                const cancel = () => matching(0xEA3C6108, id, destination);
+                const reject = () => matching(0x8F58BEDF, id, destination, 4, data);
+                const reserve = () => {
+                    assert.equal(call('ThreadManForUser', 0xAF36D708, pool, 32, held), 0);
+                    return memory.lwu(held);
+                };
+                const release = (address: number) => assert.equal(call('ThreadManForUser', 0xB736E9FF, pool, address), 0);
+                const stat = (peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, stats), 0);
+                    assert.equal(memory.lwu(stats + 4), peak);
+                    assert.equal(memory.lwu(stats + 8), free);
+                };
+                const members = () => {
+                    assert.equal(matching(0xC58BCD9E, id, stats, 0), 0);
+                    return memory.lwu(stats) / 12;
+                };
+
+                deliver('Join');
+                stat(344, 40);
+                let blocker = reserve();
+                assert.equal(reject(), 0);
+                assert.equal(departures.length, 0);
+                stat(344, 0);
+                release(blocker);
+                assert.equal(reject(), 0);
+                assert.equal(departures.length, 1);
+                assert.equal(departures[0].type, 'Reject');
+                assert.equal(departures[0].payload.join(), '5,8,13,21');
+                assert.equal(cancel(), 0);
+                assert.equal(departures.length, 1);
+                stat(360, 40);
+
+                deliver('Join');
+                assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
+                deliver('Complete');
+                assert.equal(members(), 2);
+                blocker = reserve();
+                assert.equal(cancel(), 0);
+                assert.equal(members(), 1);
+                assert.equal(departures.length, 1);
+                release(blocker);
+                assert.equal(cancel(), 0);
+                assert.equal(departures.length, 1);
                 assert.equal(matching(0x7945ECDA), 0);
             } finally {
                 emulator.stop();
