@@ -8,6 +8,47 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`waits for interface semaphores shared with the kernel on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const waiter = context.threadManager.create('Network semaphore waiter', 0, 0x20, 0x2000);
+                const signaler = context.threadManager.create('Network semaphore signaler', 0, 0x30, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, waiter.state);
+                const signal = syscallFixture(backend === 'interpreter', context, signaler.state).call;
+                const name = 0x08930100, timeout = name + 0x20;
+                memory.getPointerStream(name)!.writeStringz('SceNetFixture');
+                const id = call('ThreadManForUser', 0xD6DA4BA1, name, 0, 1, 2, 0);
+                assert.ok(id > 0 && id < 0x80000000);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver';
+
+                assert.equal(call(lib, 0x2162EE67, id, 1), 0);
+                assert.equal(call(driver, 0x2162EE67, id, 1), SceKernelErrors.ERROR_KERNEL_SEMA_ZERO);
+                assert.equal(call(driver, 0x30602CE9, id, 2), 0);
+                assert.equal(call('ThreadManForUser', 0x58B1F937, id, 2), 0);
+                assert.equal(call(driver, 0xD5DA7B3C, id, 1, timeout | 0x80000000), SceKernelErrors.ERROR_NET_INVALID_ARG);
+                assert.equal(call(lib, 0x2162EE67, id, 0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_COUNT);
+
+                memory.sw(timeout, 100000);
+                call(lib, 0xD5DA7B3C, id, 1, timeout);
+                assert.ok(waiter.waitingPromise);
+                assert.equal(signal(lib, 0x30602CE9, id, 1), 0);
+                assert.equal(waiter.waitingPromise, null);
+                assert.equal(waiter.state.V0, 0);
+                assert.ok(memory.lwu(timeout) > 0 && memory.lwu(timeout) < 100000);
+                assert.equal(call(driver, 0x2162EE67, id, 1), SceKernelErrors.ERROR_KERNEL_SEMA_ZERO);
+
+                assert.equal(signal('ThreadManForUser', 0x3F53E640, id, 1), 0);
+                assert.equal(call(driver, 0xD5DA7B3C, id, 1, 0), 0);
+                assert.equal(call('ThreadManForUser', 0x28B6489C, id), 0);
+                assert.equal(call(lib, 0xD5DA7B3C, id, 1, 0), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`copies, trims and releases chained interface packet buffers on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

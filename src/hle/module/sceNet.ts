@@ -9,6 +9,7 @@ import {FBYTES, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
+import {ThreadManForUser as ThreadManForUserSema} from './threadman/ThreadManForUser_sema';
 
 const poolHeaderSize = 0x20;
 const poolBlockAlignment = 8;
@@ -225,6 +226,26 @@ export class sceNetIfhandle_driver {
     constructor(private context: EmulatorContext) { }
 
     private get net() { return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!; }
+
+    private get semaphores() {
+        return this.context.moduleManager.getByName('ThreadManForUser').getInstance(ThreadManForUserSema)!;
+    }
+
+    @nativeFunction(0x2162EE67, 150)
+    @I32 sceNetIfhandlePollSema(@I32 id: number, @I32 count: number) {
+        return this.semaphores.sceKernelPollSema(id, count);
+    }
+
+    @nativeFunction(0x30602CE9, 150)
+    @I32 sceNetIfhandleSignalSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number) {
+        return this.semaphores.sceKernelSignalSema(thread, id, count);
+    }
+
+    @nativeFunction(0xD5DA7B3C, 150)
+    @I32 sceNetIfhandleWaitSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number, @U32 timeout: number) {
+        if (!thread.isKernelMode && timeout >= 0x80000000) return SceKernelErrors.ERROR_NET_INVALID_ARG;
+        return this.semaphores.sceKernelWaitSema(thread, id, count, this.context.memory.getPointerStream(timeout));
+    }
 
     private allocationAt(address: number) {
         const physical = address & Memory.MASK;
