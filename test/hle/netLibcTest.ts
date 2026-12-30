@@ -78,6 +78,83 @@ describe('PSP network utility exports', () => {
                 emulator.stop();
             }
         });
+
+        it(`accounts for allocations in the common network pool on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network pool accounting', 0, 0x20, 0x2000);
+                thread.id = context.threadManager.threadUids.allocate(thread);
+                context.symbolLookup = {getSymbolAt: () => null};
+                const {memory} = context;
+                let {call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const output = 0x08930000;
+                const pool = context.memoryManager.userPartition;
+                const allocate = (size: number) => call('sceNetIfhandle_lib', 0x15CFE3C0, size);
+                const free = (address: number) => call('sceNetIfhandle_driver', 0x76BAD213, address);
+                const init = (size: number) => call('sceNet', 0x39AF39A6, size, 0x20, 0x1000, 0x20, 0x1000);
+                const expectStats = (capacity: number, peak: number, available: number, library = 'sceNet') => {
+                    const nid = library === 'sceNet' ? 0xCC393E48 : 0x4C2886CB;
+                    assert.equal(call(library, nid, output), 0);
+                    assert.equal(memory.lwu(output), capacity);
+                    assert.equal(memory.lwu(output + 4), peak);
+                    assert.equal(memory.lwu(output + 8), available);
+                };
+                const reserved = pool.getTotalFreeMemory();
+                const capacity = 0x1000 - 0x20;
+                assert.equal(init(0x1000), 0);
+                expectStats(capacity, 0, capacity);
+
+                const first = allocate(65);
+                const second = allocate(40);
+                assert.ok(first > 0 && second >= first + 65);
+                memory.sw(first, 0x87654321);
+                assert.equal(pool.getTotalFreeMemory(), reserved - 0x1000);
+                expectStats(capacity, 112, capacity - 112, 'sceNetIfhandle_lib');
+                assert.equal(free(first + 4), 0);
+                assert.equal(allocate(capacity), 0);
+                assert.equal(init(0x80), SceKernelErrors.ERROR_KERNEL_NO_MEMORY);
+                assert.equal(memory.lwu(first), 0x87654321);
+                expectStats(capacity, 112, capacity - 112);
+                assert.equal(free(first), 0);
+                assert.equal(free(first), 0);
+                expectStats(capacity, 112, capacity - 40, 'sceNetIfhandle_driver');
+                assert.equal(allocate(65), first);
+                assert.equal(free(first), 0);
+                assert.equal(free(second), 0);
+                expectStats(capacity, 112, capacity);
+
+                assert.equal(call('sceNetInet', 0x17943399), 0);
+                expectStats(capacity, 112, capacity - 32);
+                const socket = call('sceNetInet', 0x8B7B220F, 2, 2, 0);
+                assert.ok(socket > 0 && socket < 256);
+                const outstanding = allocate(128);
+                assert.ok(outstanding > 0);
+                memory.sw(outstanding, 0x34128765);
+                expectStats(capacity, 160, capacity - 160);
+                await emulator.saveState();
+                assert.equal(call('sceNetInet', 0x8D7284EA, socket), 0);
+                assert.equal(free(outstanding), 0);
+                expectStats(capacity, 160, capacity - 32);
+                assert.equal(call('sceNetInet', 0xA9ED66B9), 0);
+                expectStats(capacity, 160, capacity);
+
+                await emulator.loadState();
+                ({call} = syscallFixture(backend === 'interpreter', context, context.threadManager.threadUids.get(thread.id)!.state));
+                expectStats(capacity, 160, capacity - 160);
+                assert.equal(memory.lwu(outstanding), 0x34128765);
+                assert.equal(call('sceNetInet', 0x8D7284EA, socket), 0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.equal(pool.getTotalFreeMemory(), reserved);
+                expectStats(0, 0, 0);
+                assert.equal(init(0x1000), 0);
+                expectStats(capacity, 0, capacity);
+            } finally {
+                emulator.stop();
+            }
+        });
     }
 
     it('matches DNS replies to the request before reading the wire answer', () => {

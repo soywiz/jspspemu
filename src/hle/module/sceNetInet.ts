@@ -8,8 +8,10 @@ import type {InetLan, InetLanPacket} from '../manager/inet_lan';
 import {decodePtp, encodePtp, PtpMessage, RemotePtpConnection} from '../manager/adhoc_ptp';
 import {readInetMessage} from "../manager/inet_message";
 import {KernelWaitQueue} from "../manager/waitqueue";
+import type {MemoryPartition} from '../manager/memory';
 import {WlanTransmitQueue} from '../manager/wlan_tx';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import {sceNet} from './sceNet';
 
 const AF_INET = 2;
 const SOCK_DGRAM = 2;
@@ -84,6 +86,7 @@ const WLAN_TX_BYTES = 44 * 1024;
 const WLAN_UDP_PAYLOAD = 1472;
 const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
+const SOCKET_BITMAP_SIZE = (SOCKET_LIMIT + 1) / 8;
 const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
 
 export function inetErrnoToPspError(errno: number) {
@@ -158,6 +161,7 @@ export class sceNetInet {
     private initialized = false;
     private errno = new WeakMap<Thread, number>();
     private readonly sockets = new Map<number, InetSocket>();
+    private socketBitmap?: MemoryPartition;
     private readonly waiters = new KernelWaitQueue<InetWait>(this, 'sceNetInet');
     private nextSocket = 1;
     private nextPort = 49152;
@@ -248,6 +252,13 @@ export class sceNetInet {
     @nativeFunction(0x17943399, 150)
     @I32 sceNetInetInit() {
         if (this.initialized) return SceKernelErrors.ERROR_NET_INET_ALREADY_INITIALIZED;
+        const net = this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!;
+        if (net.hasMemoryPool) {
+            const bitmap = net.allocatePoolMemory(SOCKET_BITMAP_SIZE, 'sceNetInet descriptors');
+            if (!bitmap) return SceKernelErrors.ERROR_NET_NO_SPACE;
+            this.socketBitmap = bitmap;
+            this.context.memory.memset(bitmap.low, 0, SOCKET_BITMAP_SIZE);
+        }
         this.initialized = true;
         this.errno = new WeakMap();
         this.context.threadManager.clock.advanceMicroseconds(690);
@@ -263,6 +274,8 @@ export class sceNetInet {
             this.releaseLanTcp(session, true);
         }
         this.sockets.clear();
+        if (this.socketBitmap?.allocated) this.socketBitmap.deallocate();
+        this.socketBitmap = undefined;
         this.wirelessTx.clear();
         this.nextSocket = 1;
         this.nextPort = 49152;
@@ -343,11 +356,34 @@ export class sceNetInet {
 
     private registerSocket(socket: InetSocket, thread: Thread) {
         if (this.sockets.size >= SOCKET_LIMIT) return this.fail(thread, EMFILE);
-        while (this.sockets.has(this.nextSocket)) this.nextSocket = this.nextSocket % SOCKET_LIMIT + 1;
-        const id = this.nextSocket;
+        let id = this.nextSocket;
+        while (this.hasSocketId(id)) {
+            id = id % SOCKET_LIMIT + 1;
+            if (id === this.nextSocket) break;
+        }
+        // The socket records remain authoritative if guest RAM contains stale bits.
+        while (this.sockets.has(id)) id = id % SOCKET_LIMIT + 1;
         this.nextSocket = id % SOCKET_LIMIT + 1;
         this.sockets.set(id, socket);
+        this.setSocketId(id, true);
         return this.succeed(thread, id);
+    }
+
+    private hasSocketId(id: number) {
+        const bitmap = this.socketBitmap;
+        if (!bitmap?.allocated) return this.sockets.has(id);
+        const flags = this.context.memory.lwu(bitmap.low + (id >>> 5) * 4);
+        return (flags & (1 << (id & 31))) !== 0;
+    }
+
+    private setSocketId(id: number, used: boolean) {
+        const bitmap = this.socketBitmap;
+        if (!bitmap?.allocated) return;
+        const memory = this.context.memory;
+        const address = bitmap.low + (id >>> 5) * 4;
+        const mask = 1 << (id & 31);
+        const flags = memory.lwu(address);
+        memory.sw(address, used ? flags | mask : flags & ~mask);
     }
 
     @nativeFunction(0x8B7B220F, 150)
@@ -385,6 +421,7 @@ export class sceNetInet {
 
     private removeSocket(id: number, socket: InetSocket, reset: boolean) {
         this.sockets.delete(id);
+        this.setSocketId(id, false);
         this.closeSocket(socket, reset);
         for (const waiting of socket.listener?.pending ?? []) this.closeSocket(waiting, true);
         socket.listener = undefined;

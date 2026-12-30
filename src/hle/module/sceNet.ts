@@ -10,10 +10,41 @@ import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 
+const poolHeaderSize = 0x20;
+const poolBlockAlignment = 8;
+const interfaceAllocation = 'sceNetMallocInternal';
+
 export class sceNet {
 	private poolSize = 0;
 	private pool?: MemoryPartition;
+	private poolArena?: MemoryPartition;
+	private peakPoolUsage = 0;
 	constructor(private context: EmulatorContext) { }
+
+	get hasMemoryPool() { return this.pool !== undefined; }
+
+	private get poolFreeSize() { return this.poolArena?.getTotalFreeMemory() ?? this.poolSize; }
+
+	allocatePoolMemory(size: number, name: string) {
+		const pool = this.pool;
+		if (!pool || size <= 0 || size > this.poolFreeSize) return undefined;
+		const low = pool.low + poolHeaderSize;
+		const arena = this.poolArena ??= new MemoryPartition('sceNet allocations', low, low + this.poolSize, true);
+		const aligned = Math.ceil(size / poolBlockAlignment) * poolBlockAlignment;
+		try {
+			const block = arena.allocateLow(aligned, name, poolBlockAlignment);
+			this.peakPoolUsage = Math.max(this.peakPoolUsage ?? 0, this.poolSize - this.poolFreeSize);
+			return block;
+		} catch (error) {
+			if (error instanceof OutOfMemoryError) return undefined;
+			throw error;
+		}
+	}
+
+	freePoolMemory(address: number, name: string) {
+		const block = this.poolArena?.childPartitions.find(block => block.allocated && block.low === address && block.name === name);
+		block?.deallocate();
+	}
 
 	@nativeFunction(0x39AF39A6, 150)
 	@I32 sceNetInit(
@@ -27,6 +58,10 @@ export class sceNet {
 		if (memoryPoolSize <= 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
 		if (calloutprio < 8 || calloutprio > 0x77 || netintrprio < 8 || netintrprio > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
 		const reserved = Math.ceil(memoryPoolSize / memoryBlockAlignment) * memoryBlockAlignment;
+		const capacity = Math.max(0, memoryPoolSize - poolHeaderSize);
+		const replacingPool = this.poolSize !== capacity || this.pool?.size !== reserved;
+		// Reallocation can change the address of every block handed to the driver.
+		if (replacingPool && this.poolFreeSize !== this.poolSize) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
 		const previous = this.pool;
 		if (previous?.size !== reserved && (!previous || !previous.resize(0, reserved - previous.size))) {
 			try {
@@ -37,7 +72,11 @@ export class sceNet {
 			}
 			previous?.deallocate();
 		}
-		this.poolSize = Math.max(0, memoryPoolSize - 0x20);
+		if (replacingPool) {
+			this.poolArena = undefined;
+			this.peakPoolUsage = 0;
+		}
+		this.poolSize = capacity;
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
 		return 0;
 	}
@@ -51,9 +90,14 @@ export class sceNet {
 		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();
+		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
+			if (block.allocated) block.deallocate();
+		}
+		this.poolArena = undefined;
 		this.pool?.deallocate();
 		this.pool = undefined;
 		this.poolSize = 0;
+		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
 		return 0;
 	}
@@ -117,7 +161,7 @@ export class sceNet {
 	@nativeFunction(0xCC393E48, 150)
 	@I32 sceNetGetMallocStat(@PTR stat: Stream | null) {
 		if (!stat || stat.available < 12) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-		stat.writeUInt32(this.poolSize).writeUInt32(this.poolSize).writeUInt32(this.poolSize);
+		stat.writeUInt32(this.poolSize).writeUInt32(this.peakPoolUsage ?? 0).writeUInt32(this.poolFreeSize);
 		return 0;
 	}
 }
@@ -168,18 +212,22 @@ export class sceNetIfhandle_driver {
 
     constructor(private context: EmulatorContext) { }
 
+    private get net() { return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!; }
+
     @nativeFunction(0x4C2886CB, 150)
     @I32 sceNetGetMallocStatInternal(@PTR stat: Stream | null) {
-        return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!.sceNetGetMallocStat(stat);
+        return this.net.sceNetGetMallocStat(stat);
     }
 
     @nativeFunction(0x15CFE3C0, 150)
     @U32 sceNetMallocInternal(@U32 size: number) {
+        const net = this.net;
+        if (net.hasMemoryPool) return net.allocatePoolMemory(size, interfaceAllocation)?.low ?? 0;
         const partition = this.context.memoryManager.userPartition;
         if (!size || size > partition.size) return 0;
         const reserved = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
         try {
-            const block = partition.allocateLow(reserved, 'sceNetMallocInternal', memoryBlockAlignment);
+            const block = partition.allocateLow(reserved, interfaceAllocation, memoryBlockAlignment);
             this.allocations.set(block.low, block);
             return block.low;
         } catch (error) {
@@ -195,6 +243,8 @@ export class sceNetIfhandle_driver {
         if (block) {
             block.deallocate();
             this.allocations.delete(physical);
+        } else {
+            this.net.freePoolMemory(physical, interfaceAllocation);
         }
         return 0;
     }
