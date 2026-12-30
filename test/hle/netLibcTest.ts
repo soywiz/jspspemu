@@ -11,6 +11,81 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`pulls up fragmented network headers with the firmware configuration on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network pullup fixture', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver';
+                const stats = 0x08930100, config = stats + 0x20;
+                assert.equal(call(lib, 0x5FB31C72, config, config + 4, config + 8, config + 12), 0);
+                assert.equal(memory.lwu(config + 4), 0);
+                call(driver, 0x62B20015, 0x102, 10, 0x304, 0xffffaabb);
+                memory.sw(config + 4, 0x1234);
+                assert.equal(call(lib, 0x5FB31C72, config, 0, config + 8, config + 12), 0);
+                assert.equal(memory.lwu(config), 0x102);
+                assert.equal(memory.lwu(config + 4), 0x1234);
+                assert.equal(memory.lwu(config + 8), 0x304);
+                assert.equal(memory.lwu(config + 12), 0xffffaabb);
+                assert.equal(call(driver, 0x5FB31C72, config, (config + 4) | 0x80000000, 0, 0), SceKernelErrors.ERROR_NET_INVALID_ARG);
+                assert.equal(call('sceNet', 0x39AF39A6, 0x1000, 0x20, 0x1000, 0x20, 0x1000), 0);
+                assert.equal(call(lib, 0x5FB31C72, config, config + 4, config + 8, config + 12), 0);
+                assert.ok(memory.readBytes(config, 16).every(byte => byte === 0));
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                call(driver, 0x62B20015, 0, 10, 0, 0);
+
+                const freeBytes = () => {
+                    assert.equal(call(lib, 0x4C2886CB, stats), 0);
+                    return memory.lwu(stats + 8);
+                };
+                assert.ok(call(lib, 0x0C391E9F, 0x1200) < 0x80000000);
+                const capacity = freeBytes();
+                const make = (header: boolean, bytes: number[]) => {
+                    const address = call(lib, header ? 0x4CF15C43 : 0xA493AA5F, 0, 1);
+                    assert.ok(address > 0);
+                    memory.sw(address + 12, bytes.length);
+                    memory.writeUint8Array(memory.lwu(address + 8), Uint8Array.from(bytes));
+                    return address;
+                };
+                const header = make(true, [1, 2]), tail = make(false, [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+                memory.sw(header, tail);
+                memory.sw(header + 24, 14);
+                assert.equal(call(driver, 0x49EDBB18, header, 5), header);
+                assert.equal(memory.lwu(header + 12), 12);
+                assert.equal(memory.lwu(header + 24), 14);
+                assert.equal(memory.readBytes(header + 48, 12).join(), '1,2,3,4,5,6,7,8,9,10,11,12');
+                assert.equal(memory.lwu(tail + 8), tail + 30);
+                assert.equal(memory.lwu(tail + 12), 2);
+                assert.equal(call(lib, 0xF56FAC82, header), 0);
+
+                call(lib, 0x0FB8AE0D);
+                assert.equal(call(driver, 0x5FB31C72, config, config + 4, config + 8, config + 12), 0);
+                assert.ok(memory.readBytes(config, 16).every(byte => byte === 0));
+                const terminal = make(true, [101, 102, 103, 104]);
+                memory.sw(terminal + 24, 4);
+                memory.sw(terminal + 36, 0xaabbccdd);
+                const pulled = call(lib, 0x49EDBB18, terminal, 2);
+                assert.ok(pulled > 0 && pulled !== terminal);
+                assert.equal(memory.lwu(pulled), terminal);
+                assert.equal(memory.lhu(pulled + 18), 2);
+                assert.equal(memory.lhu(terminal + 18), 0);
+                assert.equal(memory.lwu(pulled + 36), 0xaabbccdd);
+                assert.equal(memory.lwu(pulled + 12), 2);
+                assert.equal(memory.lwu(terminal + 12), 2);
+                assert.equal(call(lib, 0xF56FAC82, pulled), 0);
+                const short = make(false, [1, 2]);
+                memory.sw(short, make(false, [3]));
+                assert.equal(call(lib, 0x49EDBB18, short, 4), 0);
+                assert.equal(freeBytes(), capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`releases shared external network storage in the guest thread on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
@@ -89,7 +164,9 @@ describe('PSP network utility exports', () => {
                 assert.equal(memory.lwu(log + 4), data);
                 assert.equal(memory.lwu(log + 8), 64);
                 assert.equal(freeBytes(), capacity - 2 * 264 - 72);
+                signal(lib, 0x62B20015, 0x10, 10, 0x30, 0x40);
                 await emulator.saveState();
+                signal(driver, 0x0FB8AE0D);
                 assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
                 assert.equal(runCallback(), successor);
                 assert.equal(freeBytes(), capacity - 264 - 72);
@@ -99,6 +176,8 @@ describe('PSP network utility exports', () => {
                 ({memory, call} = syscallFixture(interpreted, context, caller.state));
                 signal = syscallFixture(interpreted, context, signaler.state).call;
                 assert.ok(caller.waitingPromise);
+                assert.equal(signal(lib, 0x5FB31C72, 0, stats + 12, 0, 0), 0);
+                assert.equal(memory.lwu(stats + 12), 10);
                 assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
                 assert.equal(runCallback(), successor);
                 ({memory, call} = syscallFixture(interpreted, context, caller.state));
@@ -128,6 +207,26 @@ describe('PSP network utility exports', () => {
                 assert.equal(memory.lwu(successor + 24), 0x89abcdef);
                 assert.equal(call(lib, 0x76BAD213, payload), 0);
                 assert.equal(call(lib, 0xF56FAC82, successor), 0);
+
+                const externalHead = call(lib, 0x4CF15C43, 0, 1), externalData = call(lib, 0x15CFE3C0, 64);
+                const unconsumed = call(lib, 0xA493AA5F, 0, 1);
+                markExternal(externalHead, externalData, 1);
+                memory.sw(externalHead, unconsumed);
+                memory.sw(unconsumed + 12, 6);
+                memory.sw(externalData, 0x66554433);
+                call(driver, 0x62B20015, 0, 10, 0, 0);
+                call(driver, 0x49EDBB18, externalHead, 4);
+                runCallback();
+                assert.ok(caller.waitingPromise);
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                const pulled = runCallback();
+                assert.ok(pulled > 0 && pulled !== externalHead);
+                assert.equal(memory.lwu(pulled + 12), 4);
+                assert.equal(memory.lwu(pulled), unconsumed);
+                assert.equal(memory.lwu(pulled + 48), 0x66554433);
+                assert.equal(memory.lwu(log), 3);
+                assert.equal(call(lib, 0x76BAD213, externalData), 0);
+                assert.equal(call(lib, 0xF56FAC82, pulled), 0);
                 assert.equal(freeBytes(), capacity);
                 assert.equal(call(lib, 0x29ED84C5), 0);
             } finally {

@@ -93,6 +93,12 @@ interface MbufConcat {
     preempt: boolean;
 }
 
+interface MbufPullup {
+    head: number;
+    remaining: number;
+    preempt: boolean;
+}
+
 interface EthernetTransition {
     handle: number;
     record: number;
@@ -160,6 +166,9 @@ export class sceNet {
 		if (replacingPool) {
 			this.poolArena = undefined;
 			this.peakPoolUsage = 0;
+		}
+		if (!previous) {
+			this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver)?.sceNetIfhandleResetMbufConfig();
 		}
 		this.poolSize = capacity;
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
@@ -305,6 +314,7 @@ export class sceNetIfhandle_driver {
     private pendingAttach?: EthernetTransition;
     private pendingDetach?: EthernetTransition;
     private packetCallbacks?: {filterReceive: number; filterTransmit: number; consumeReceive: number};
+    private mbufConfiguration?: readonly [number, number, number, number];
 
     private static readonly finishEthernetTransition = registerStateCallback('netIfhandle.finishEthernetTransition', (
         {driver, thread, notice}: {driver: sceNetIfhandle_driver; thread: Thread; notice: EthernetTransition}, result: number,
@@ -366,6 +376,14 @@ export class sceNetIfhandle_driver {
     ) => {
         concat.preempt = release.preempt || concat.preempt;
         driver.appendMbufs(thread, concat, release.next, true);
+    });
+
+    private static readonly resumeMbufPullup = registerStateCallback('netIfhandle.resumeMbufPullup', (
+        {driver, thread, pullup}: {driver: sceNetIfhandle_driver; thread: Thread; pullup: MbufPullup}, release: MbufRelease,
+    ) => {
+        pullup.preempt = release.preempt || pullup.preempt;
+        const head = driver.gatherMbufPrefix(thread, pullup, release.next, true);
+        if (head !== undefined) thread.state.V0 = head;
     });
 
     constructor(private context: EmulatorContext) { }
@@ -784,6 +802,31 @@ export class sceNetIfhandle_driver {
         return address;
     }
 
+    @nativeFunction(0x0FB8AE0D, 150)
+    @VOID sceNetIfhandleResetMbufConfig() {
+        this.mbufConfiguration = undefined;
+    }
+
+    @nativeFunction(0x62B20015, 150)
+    @VOID sceNetIfhandleSetMbufConfig(@U32 first: number, @U32 pullupMinimum: number, @U32 third: number, @U32 fourth: number) {
+        this.mbufConfiguration = [first, pullupMinimum, third, fourth];
+    }
+
+    @nativeFunction(0x5FB31C72, 150)
+    @I32 sceNetIfhandleGetMbufConfig(@THREAD thread: Thread, @U32 first: number, @U32 second: number, @U32 third: number, @U32 fourth: number) {
+        const {memory} = this.context;
+        const outputs = [first, second, third, fourth];
+        for (const address of outputs) {
+            if (address && ((address & 3) || !memory.isValidRange(address, 4) || (!thread.isKernelMode && address >= 0x80000000))) {
+                return SceKernelErrors.ERROR_NET_INVALID_ARG;
+            }
+        }
+        for (const [index, address] of outputs.entries()) {
+            if (address) memory.sw(address, this.mbufConfiguration?.[index] ?? 0);
+        }
+        return 0;
+    }
+
     @nativeFunction(0xA493AA5F, 150)
     @U32 sceNetMGet(@I32 _allocationMode: number, @I32 kind: number) {
         return this.allocateMbuf(kind, false);
@@ -897,12 +940,7 @@ export class sceNetIfhandle_driver {
         const prefix = this.allocateMbuf(memory.lhu(message + messageKindOffset), hasHeader);
         if (!prefix) return this.releaseMbufs(thread, message, true, null);
 
-        if (hasHeader) {
-            memory.copy(message + messageInterfaceOffset, prefix + messageInterfaceOffset, mbufPacketDataOffset - messageInterfaceOffset);
-            memory.sh(prefix + messageTypeOffset, flags & ~messageExternalFlags);
-            memory.sh(message + messageTypeOffset, flags & ~messageHasPacketHeader);
-            memory.sw(message + messageAuxiliaryOffset, 0);
-        }
+        if (hasHeader) this.moveMbufPacketHeader(message, prefix, flags);
         const headroom = mbufSize - mbufPacketDataOffset;
         if (length < headroom) {
             const data = memory.lwu(prefix + messageDataOffset);
@@ -911,6 +949,79 @@ export class sceNetIfhandle_driver {
         memory.sw(prefix, message);
         memory.sw(prefix + messageLengthOffset, length);
         return prefix;
+    }
+
+    private moveMbufPacketHeader(from: number, to: number, flags: number) {
+        const {memory} = this.context;
+        memory.copy(from + messageInterfaceOffset, to + messageInterfaceOffset, mbufPacketDataOffset - messageInterfaceOffset);
+        memory.sh(to + messageTypeOffset, flags & ~messageExternalFlags);
+        memory.sh(from + messageTypeOffset, flags & ~messageHasPacketHeader);
+        memory.sw(from + messageAuxiliaryOffset, 0);
+    }
+
+    @nativeFunction(0x49EDBB18, 150)
+    @U32 sceNetMPullup(@THREAD thread: Thread, @U32 message: number, @I32 length: number) {
+        const {memory} = this.context;
+        if (!message || (message & 3) || !memory.isValidRange(message, mbufInlineDataOffset) ||
+            (!thread.isKernelMode && message >= 0x80000000)) return 0;
+        const flags = memory.lhu(message + messageTypeOffset);
+        const data = memory.lwu(message + messageDataOffset);
+        const fragmentLength = memory.lw(message + messageLengthOffset);
+        const next = memory.lwu(message);
+        const reuse = !(flags & messageExternalStorage) && next !== 0 && data >= message + mbufInlineDataOffset &&
+            length >= 0 && data + length < message + mbufSize;
+        if (reuse && fragmentLength >= length) return message;
+        if (reuse && fragmentLength >= 0) {
+            return this.gatherMbufPrefix(thread, {head: message, remaining: length - fragmentLength, preempt: false}, next, false);
+        }
+
+        if (length < 0 || length > mbufSize - mbufPacketDataOffset) return this.releaseMbufs(thread, message, true, null);
+        const hasHeader = (flags & messageHasPacketHeader) !== 0;
+        if (hasHeader && !memory.isValidRange(message, mbufPacketDataOffset)) return 0;
+        const head = this.allocateMbuf(memory.lhu(message + messageKindOffset), hasHeader);
+        if (!head) return this.releaseMbufs(thread, message, true, null);
+        memory.sw(head + messageLengthOffset, 0);
+        if (hasHeader) this.moveMbufPacketHeader(message, head, flags);
+        return this.gatherMbufPrefix(thread, {head, remaining: length, preempt: false}, message, false);
+    }
+
+    private gatherMbufPrefix(thread: Thread, pullup: MbufPullup, source: number, resuming: boolean): number | undefined {
+        const {memory} = this.context;
+        const {head} = pullup;
+        while ((!resuming || pullup.remaining > 0) && source && source !== head && !(source & 3) && memory.isValidRange(source, messageHeaderSize)) {
+            const length = memory.lw(head + messageLengthOffset);
+            const inputLength = memory.lw(source + messageLengthOffset);
+            const output = memory.lwu(head + messageDataOffset) + length;
+            const input = memory.lwu(source + messageDataOffset);
+            const room = head + mbufSize - output;
+            const count = Math.min(inputLength, room, Math.max(pullup.remaining, this.mbufConfiguration?.[1] ?? 0));
+            if (count < 0 || (count > 0 && (!memory.isValidRange(input, count) || !memory.isValidRange(output, count)))) break;
+            memory.copy(input, output, count);
+            memory.sw(head + messageLengthOffset, length + count);
+            memory.sw(source + messageLengthOffset, inputLength - count);
+            pullup.remaining -= count;
+            if (count === inputLength) {
+                const release = this.newMbufRelease(source, false, sceNetIfhandle_driver.resumeMbufPullup({driver: this, thread, pullup}));
+                if (!this.runMbufRelease(thread, release, resuming)) return;
+                pullup.preempt = release.preempt || pullup.preempt;
+                source = release.next;
+            } else {
+                memory.sw(source + messageDataOffset, input + count);
+                if (!count && pullup.remaining > 0) break;
+            }
+            if (pullup.remaining <= 0) break;
+        }
+
+        if (pullup.remaining <= 0) {
+            memory.sw(head, source);
+            return pullup.preempt ? thread.rescheduleAfterWake(true, head) : head;
+        }
+        // The input is consumed even when a short chain cannot satisfy the pullup.
+        memory.sw(head, source === head ? 0 : source);
+        const release = this.newMbufRelease(head, true, sceNetIfhandle_driver.finishMbufReturn({thread, returnField: null}));
+        release.preempt = pullup.preempt;
+        if (!this.runMbufRelease(thread, release, resuming)) return;
+        return release.preempt ? thread.rescheduleAfterWake(true) : 0;
     }
 
     @nativeFunction(0x3E8DD3F8, 150)
