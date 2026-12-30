@@ -51,6 +51,7 @@ if (build.date) {
     builtAt.textContent = build.date.slice(0, 16).replace('T', ' ');
 }
 const screen = element('player-screen');
+const pspDialog = element<HTMLDialogElement>('psp-system-dialog');
 const message = element('screen-message');
 const dropMessage = element('drop-message');
 const screenTitle = element('screen-title');
@@ -272,10 +273,10 @@ function showHome(home: boolean) {
     if (home) {
         menu.select(0, false);
         if (playing) menu.highlight(resume, true);
-    } else if (playing) screen.focus({preventScroll: true});
+    } else focusPlayer();
 }
 function focusPlayer() {
-    if (playing && launcher.hidden) screen.focus({preventScroll: true});
+    if (playing && launcher.hidden && !controller?.focusSystemDialog()) screen.focus({preventScroll: true});
 }
 element('home-button').onclick = () => showHome(true);
 element('back-home').onclick = () => {
@@ -445,7 +446,7 @@ async function initializeController() {
     try {
         const args = [
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
-            touchControls, element('debug-overlay'), element<HTMLDialogElement>('psp-system-dialog'), screen,
+            touchControls, element('debug-overlay'), pspDialog,
         ] as const;
         initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
@@ -642,7 +643,7 @@ for (const button of [loadStateButton, quickLoad]) button.addEventListener('clic
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (!['F2', 'F3', 'F4', 'F6', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
-    if (event.target instanceof HTMLElement && event.target !== stateSlot &&
+    if (event.target instanceof HTMLElement && event.target !== stateSlot && !pspDialog.contains(event.target) &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
     if (event.key === 'F4') {
         event.preventDefault();
@@ -1125,7 +1126,7 @@ document.addEventListener('dragover', event => {
 document.addEventListener('drop', event => {
     setDragging(false);
     const file = event.dataTransfer?.files[0];
-    if (file && !document.querySelector('dialog:modal')) {
+    if (file && !pspDialog.open && !document.querySelector('dialog:modal')) {
         event.preventDefault();
         void load(file);
     }

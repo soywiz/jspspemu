@@ -26,12 +26,12 @@ export class EmulatorController {
     set onStateSlotsChanged(callback: () => void) { this.emulator.onStateSlotsChanged = callback; }
 
     static async create(canvas: HTMLCanvasElement, webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
-                        debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement, worker: boolean) {
+                        debugTools: HTMLElement, systemDialog: HTMLDialogElement, worker: boolean) {
         const emulator = new Emulator();
         const driver = worker ? await WorkerPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory) :
             await WebGpuPspDrawDriver.create(webgpuCanvas, emulator.gpuStats, emulator.memory);
         const controller = new EmulatorController(emulator, driver, canvas, webgpuCanvas, touchControls, debugTools);
-        const dialogs = new SystemDialogs(systemDialog, screen, active => {
+        const dialogs = controller.dialogs = new SystemDialogs(systemDialog, active => {
             controller.dialogOpen = active;
             emulator.controller?.setHostInputBlocked(active || controller.menuOpen);
         });
@@ -47,6 +47,7 @@ export class EmulatorController {
     }
 
     private touch: Html5Touch;
+    private dialogs!: SystemDialogs;
     private menuOpen = false;
     private dialogOpen = false;
     private readonly audio = new Html5Audio2();
@@ -201,6 +202,8 @@ export class EmulatorController {
         this.menuOpen = open;
         this.emulator.controller?.setHostInputBlocked(open || this.dialogOpen);
     }
+
+    focusSystemDialog() { return this.dialogs.focus(); }
 
     get hasSavedState() { return this.emulator.hasSavedState; }
     hasStateInSlot(slot: number) { return this.emulator.hasStateInSlot(slot); }

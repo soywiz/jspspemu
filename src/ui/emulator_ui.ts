@@ -49,15 +49,15 @@ export class SystemDialogs {
     private readonly input = this.keyboard.querySelector('input')!;
     private readonly keys = this.keyboard.querySelector<HTMLElement>('.psp-keys')!;
     private readonly gamepad = new Html5Gamepad();
-    private readonly resize = new ResizeObserver(() => this.position());
     private requests: DialogRequest[] = [];
     private active?: DialogRequest;
+    private focused?: HTMLElement;
     private frame = 0;
     private previousButtons = 0;
     private armedButtons = 0;
     private previousDirection = 0;
 
-    constructor(private dialog: HTMLDialogElement, private screen: HTMLElement, private captureInput: (active: boolean) => void) {
+    constructor(private dialog: HTMLDialogElement, private captureInput: (active: boolean) => void) {
         this.accept.addEventListener('click', () => this.active?.finish(this.active.options.input ? this.input.value : true));
         this.input.addEventListener('input', event => {
             if (!(event as InputEvent).isComposing) this.normalizeInput();
@@ -79,6 +79,9 @@ export class SystemDialogs {
             this.cancel();
         });
         dialog.addEventListener('keydown', event => this.handleKey(event));
+        dialog.addEventListener('focusin', event => {
+            if (event.target instanceof HTMLElement) this.focused = event.target;
+        });
     }
 
     show(message: string, options: SystemMessageOptions = {}): Promise<SystemMessageResult> {
@@ -116,12 +119,12 @@ export class SystemDialogs {
         this.active?.finish();
     }
 
-    private position() {
-        const {left, top, width, height} = this.screen.getBoundingClientRect();
-        this.dialog.style.left = `${left}px`;
-        this.dialog.style.top = `${top}px`;
-        this.dialog.style.width = `${width}px`;
-        this.dialog.style.height = `${height}px`;
+    focus() {
+        if (!this.active) return false;
+        this.resetGamepadInput();
+        if (this.focused?.isConnected && !this.focused.hidden) this.focused.focus({preventScroll: true});
+        else this.focusDefault();
+        return true;
     }
 
     private openNext() {
@@ -160,26 +163,33 @@ export class SystemDialogs {
         this.progress.hidden = !progress;
         this.progress.replaceChildren();
         if (progress) progress.onmessage = ({data}: MessageEvent<SystemProgressRow[]>) => this.renderProgress(data);
-        this.position();
-        this.dialog.showModal();
+        this.dialog.show();
+        this.focusDefault();
+        if (input) this.input.select();
+        this.captureInput(true);
+        this.resetGamepadInput();
+        this.frame = requestAnimationFrame(this.pollGamepad);
+    }
+
+    private resetGamepadInput() {
+        this.gamepad.computeFrame();
+        this.previousButtons = this.gamepad.data.buttons;
+        this.previousDirection = this.gamepadDirection();
+        this.armedButtons = 0;
+    }
+
+    private focusDefault() {
+        const {input, browser, cancelOnly, yesNo, defaultNo} = this.active!.options;
         if (this.picker) {
             if (this.enterHint.hidden) this.back.focus();
             else this.picker.focus();
         } else if (input) {
             this.input.focus();
-            this.input.select();
         } else if (browser) {
             (browser.url ? this.browserLink : this.back).focus();
         } else if (cancelOnly) {
             this.back.focus();
         } else (yesNo && defaultNo ? this.decline : this.accept).focus();
-        this.captureInput(true);
-        this.resize.observe(this.screen);
-        this.gamepad.computeFrame();
-        this.previousButtons = this.gamepad.data.buttons;
-        this.previousDirection = this.gamepadDirection();
-        this.armedButtons = 0;
-        this.frame = requestAnimationFrame(this.pollGamepad);
     }
 
     private close() {
@@ -188,8 +198,8 @@ export class SystemDialogs {
         this.picker = undefined;
         this.input.value = '';
         this.keys.replaceChildren();
-        this.resize.disconnect();
         this.dialog.close();
+        this.focused = undefined;
         this.captureInput(false);
     }
 
@@ -318,6 +328,15 @@ export class SystemDialogs {
         this.gamepad.computeFrame();
         const {buttons} = this.gamepad.data;
         const direction = this.gamepadDirection();
+        // Keep polling edges while the player overlay owns input, so held buttons
+        // cannot confirm the PSP dialog when the overlay closes.
+        if (this.dialog.closest('[inert]') || document.querySelector('dialog:modal')) {
+            this.previousButtons = buttons;
+            this.previousDirection = direction;
+            this.armedButtons = 0;
+            this.frame = requestAnimationFrame(this.pollGamepad);
+            return;
+        }
         if (direction && direction !== this.previousDirection) this.select(direction);
         this.previousDirection = direction;
         const released = this.armedButtons & this.previousButtons & ~buttons;

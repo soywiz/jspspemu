@@ -7,7 +7,7 @@ import {PspLanguages} from '../src/hle/structs';
 
 const dialog = document.querySelector<HTMLDialogElement>('#psp-system-dialog')!;
 const screen = document.querySelector<HTMLElement>('#player-screen')!;
-const dialogs = new SystemDialogs(dialog, screen, () => {});
+const dialogs = new SystemDialogs(dialog, () => {});
 
 export function picker(icons: Uint8Array[] = []) {
     const entries = ['El bosque', 'La aldea', 'El castillo', 'El puerto', 'La torre'].map((name, i) => ({
@@ -30,8 +30,30 @@ export async function checkDialogs() {
         const buttons = dialog.querySelectorAll<HTMLButtonElement>('.psp-save-icons button');
         const center = buttons[1].getBoundingClientRect().top;
         const below = buttons[2].getBoundingClientRect().top;
+        const overlayButton = document.querySelector<HTMLButtonElement>('#home-button')!;
+        check(!dialog.matches(':modal'), 'The PSP dialog must leave the player overlay interactive');
         press('ArrowDown');
         check(document.activeElement === buttons[2], 'Selection must change immediately');
+        const shine = dialog.getAnimations({subtree: true}).find(animation =>
+            animation instanceof CSSAnimation && animation.animationName === 'psp-highlight');
+        check(!!shine === motion, 'The slot sheen must follow the browser motion preference');
+        if (shine) {
+            const opacity = () => Number(getComputedStyle(buttons[2], '::after').opacity);
+            shine.pause();
+            const duration = Number(shine.effect!.getTiming().duration);
+            shine.currentTime = 0;
+            check(opacity() === 0, 'The slot sheen must start invisible');
+            shine.currentTime = duration * .28;
+            check(opacity() > 0, 'The slot sheen must become visible during the sweep');
+            shine.currentTime = duration * .85;
+            check(opacity() === 0, 'The slot sheen must disappear between sweeps');
+        }
+        check(screen.contains(dialog), 'The PSP dialog must be part of the game screen');
+        const overlayVisible = overlayButton.getClientRects().length > 0;
+        if (overlayVisible) {
+            overlayButton.focus();
+            check(document.activeElement === overlayButton, 'The player menu must remain focusable');
+        }
         const slide = buttons[2].getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform');
         check(!!slide === motion, 'Thumbnail motion must follow the browser preference');
         if (slide) {

@@ -123,7 +123,6 @@ export function setupMenu(home: () => void, back: () => void) {
 
     function command(key: Command, gamepad = false) {
         const modal = document.activeElement?.closest<HTMLDialogElement>('dialog:modal') ?? document.querySelector<HTMLDialogElement>('dialog:modal');
-        if (modal?.id === 'psp-system-dialog') return false;
         const focus = document.activeElement;
         if (key === 'remove') {
             if (modal || launcher.hidden) return false;
@@ -190,7 +189,7 @@ export function setupMenu(home: () => void, back: () => void) {
         const key = keys.get(e.key);
         if (!key || (launcher.hidden && !document.querySelector('dialog:modal') && e.key !== 'Escape')) return;
         const target = e.target as HTMLElement;
-        if (target.closest('#psp-system-dialog')) return;
+        if (target.closest('#psp-system-dialog') && (e.key !== 'Escape' || !launcher.closest('.playing'))) return;
         if (target.closest('input,textarea,select') && e.key !== 'Escape') return;
         if (e.key === 'Enter' && target.closest('a,button')) return;
         if (e.repeat && (key === 'enter' || key === 'back')) { e.preventDefault(); return; }

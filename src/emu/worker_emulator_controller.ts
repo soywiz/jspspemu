@@ -119,11 +119,11 @@ export class WorkerEmulatorController implements DebugRenderer {
     private statsTimer?: number;
 
     constructor(private canvas: HTMLCanvasElement, private webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
-                debugTools: HTMLElement, systemDialog: HTMLDialogElement, screen: HTMLElement) {
+                debugTools: HTMLElement, systemDialog: HTMLDialogElement) {
         this.width = webgpuCanvas.width;
         this.height = webgpuCanvas.height;
         this.touch = new Html5Touch(touchControls);
-        this.dialogs = new SystemDialogs(systemDialog, screen, blocked => {
+        this.dialogs = new SystemDialogs(systemDialog, blocked => {
             this.inputBlocked = blocked;
             if (blocked) this.session?.input.publish(0, 128, 128);
         });
@@ -385,6 +385,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.menuOpen = open;
         if (open) this.session?.input.publish(0, 128, 128);
     }
+    focusSystemDialog() { return this.dialogs.focus(); }
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     get generatedFrames() { return this.session?.mailbox.generatedFrames ?? 0; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
