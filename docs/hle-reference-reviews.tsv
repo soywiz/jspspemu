@@ -126,7 +126,6 @@ sceChkreg_driver	0x54495B19	Partial local behavior	Matches the combined media an
 sceCodec	0x376399B6	Different firmware library	The clock output operation resolves in sceCodec_driver. See https://github.com/uofw/uofw/blob/master/src/kd/codec/exports.exp.
 sceDmacplus	0x282CA0D7	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
 sceDmacplus	0x3438DA0B	Different firmware library	Both NIDs resolve in sceDmacplus_driver. See https://pspdev.github.io/psplibdoc/modules/dmacplus.prx_sceDmacplus_driver.html.
-sceHeap	0x2A0C2009	Reference placeholder	PPSSPP mallinfo leaves the guest statistics buffer unpopulated.
 sceGameUpdate	0x596AD78C	Partial local behavior	Checks the loaded title's public manifest over HTTPS, validates the Patapon 3 16-byte output record and reports documented connection and parser errors. A matching manifest can establish that no newer version is listed. Applying an advertised update and the positive firmware result layout remain open.
 sceGameUpdate	0x5F5D98A6	Partial local behavior	Cancels the active manifest exchange and finishes the waiting guest with the Game Update aborted result. Canceling a package download and exact physical timing remain open.
 sceGameUpdate	0xBB4B68DE	Verified local behavior	Closes an idle update session and keeps an active check intact until it resolves or is canceled. The original Patapon 3 worker calls Term after its check.

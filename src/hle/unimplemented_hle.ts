@@ -97,9 +97,6 @@ export const unimplementedHle = [
         [0x282CA0D7, "sceDmacplusSc2MeLLI"],
         [0x3438DA0B, "sceDmacplusSc2MeLLI"],
     ]],
-    ["sceHeap", [
-        [0x2A0C2009, "sceHeapGetMallinfo"],
-    ]],
     ["sceHprm_driver", [
         [0x748FC3C8, "sceHprm_driver_DC895B2B"],
         [0xDC895B2B, "sceHprm_driver_DC895B2B"],

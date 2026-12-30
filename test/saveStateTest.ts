@@ -1608,6 +1608,47 @@ describe('save states', () => {
         }
     });
 
+    it('restores a grown user heap and its allocation statistics from a save slot', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const {context, memory} = emulator;
+        const {threadManager, memoryManager} = context;
+        const thread = threadManager.create('Saved heap', CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
+        const threadId = thread.id = threadManager.threadUids.allocate(thread);
+        const guest = () => syscallFixture(false, context, threadManager.threadUids.get(threadId)!.state).call;
+        const name = 0x08930100, info = name + 0x40;
+        const library = 'sceHeap';
+        try {
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x48, 0x45, 0x41, 0x50).buffer);
+            memory.getPointerStream(name)!.writeStringz('Saved heap');
+            const available = memoryManager.userPartition.getTotalFreeMemory();
+            const call = guest();
+            const heap = call(library, 0x7DE281C2, name, 4096, 1, 0);
+            const allocation = call(library, 0xA8E102A0, heap, 4096);
+            assert.ok(allocation > 0);
+            memory.sw(allocation, 0x789abcde);
+            await emulator.saveState(3);
+            assert.equal(call(library, 0x70210B73, heap), 0);
+            assert.equal(memoryManager.userPartition.getTotalFreeMemory(), available);
+
+            await emulator.loadState(3);
+            const restored = guest();
+            assert.equal(memory.lwu(allocation), 0x789abcde);
+            assert.equal(restored(library, 0x2A0C2009, heap, info), 0);
+            assert.equal(memory.lwu(info), 8448);
+            assert.equal(memory.lwu(info + 4), 1);
+            assert.equal(memory.lwu(info + 12), 2);
+            assert.equal(memory.lwu(info + 32), 4168);
+            assert.equal(restored(library, 0x2ABADC63, heap, allocation), 0);
+            assert.equal(memoryManager.userPartition.getTotalFreeMemory(), available - 4096);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();
