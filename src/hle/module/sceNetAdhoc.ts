@@ -11,6 +11,7 @@ import {wlanFramePayload, WlanTransmitQueue} from '../manager/wlan_tx';
 import {Thread} from "../manager/thread";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
 import {I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {sceNet} from './sceNet';
 
 const PDP_PACKET_TYPE = 'sceNetAdhocPdpSend';
 const PDP_STAT_SIZE = 20;
@@ -24,6 +25,8 @@ interface PdpDatagram {
     port: number;
     data: Uint8Array;
 }
+
+type BufferedPdpDatagram = Pick<PdpDatagram, 'mac' | 'port'> & {buffer: MemoryPartition; length: number};
 
 interface PdpTransmission {
     module: sceNetAdhoc;
@@ -41,7 +44,7 @@ interface PdpSocket {
     capacity: number;
     queuedBytes: number;
     alerts: number;
-    datagrams: PdpDatagram[];
+    datagrams: (PdpDatagram | BufferedPdpDatagram)[];
     listener: Cancelable;
 }
 
@@ -146,7 +149,7 @@ export class sceNetAdhoc {
         this.remotePackets?.cancel();
         this.remotePeers?.cancel();
         this.remotePackets = this.remotePeers = undefined;
-        for (const socket of this.pdps.values()) socket.listener.cancel();
+        for (const socket of this.pdps.values()) this.closePdp(socket);
         this.pdps.clear();
         for (const socket of this.ptps.values()) this.closePtp(socket);
         this.ptps.clear();
@@ -264,7 +267,7 @@ export class sceNetAdhoc {
         if (flag !== 0) return Errors.ERROR_NET_ADHOC_INVALID_ARGUMENT;
         const socket = this.pdps.get(id);
         if (!socket) return Errors.ERROR_NET_ADHOC_INVALID_SOCKET_ID;
-        socket.listener.cancel();
+        this.closePdp(socket);
         this.pdps.delete(id);
         this.wakeSocketWaiters();
         this.context.threadManager.clock.advanceMicroseconds(12);
@@ -340,15 +343,21 @@ export class sceNetAdhoc {
             if (socket.alerts & SocketAlert.Receive) return Errors.ERROR_NET_ADHOC_SOCKET_ALERTED;
             const packet = socket.datagrams[0];
             if (!packet) return undefined;
+            const lengthInBytes = 'buffer' in packet ? packet.length : packet.data.length;
             const capacity = Math.min(length.slice().readInt32(), data.available);
             mac?.writeBytes(packet.mac);
             port?.writeUInt16(packet.port);
-            length.writeInt32(packet.data.length);
-            if (packet.data.length > capacity) return Errors.ERROR_NET_ADHOC_NOT_ENOUGH_SPACE;
-            data.writeBytes(packet.data);
-            thread.manager.clock.advanceMicroseconds(13 + packet.data.length * 0.011);
+            length.writeInt32(lengthInBytes);
+            if (lengthInBytes > capacity) return Errors.ERROR_NET_ADHOC_NOT_ENOUGH_SPACE;
+            if ('buffer' in packet) {
+                data.writeBytes(this.context.memory.readBytes(packet.buffer.low, lengthInBytes));
+                packet.buffer.deallocate();
+            } else {
+                data.writeBytes(packet.data);
+            }
+            thread.manager.clock.advanceMicroseconds(13 + lengthInBytes * 0.011);
             socket.datagrams.shift();
-            socket.queuedBytes -= packet.data.length;
+            socket.queuedBytes -= lengthInBytes;
             return 0;
         };
 
@@ -393,9 +402,24 @@ export class sceNetAdhoc {
         if (!socket.capacity || socket.queuedBytes + packet.data.length > socket.capacity) return;
         // An empty datagram still uses a queue entry.
         if (socket.datagrams.length >= socket.capacity) return;
-        socket.datagrams.push(packet);
+        const net = this.context.moduleManager.getInitializedInstance('sceNet', sceNet);
+        if (net?.hasMemoryPool) {
+            const buffer = net.allocatePoolMemory(Math.max(1, packet.data.length), 'PDP receive data');
+            if (!buffer) return;
+            this.context.memory.writeUint8Array(buffer.low, packet.data);
+            socket.datagrams.push({mac: packet.mac, port: packet.port, buffer, length: packet.data.length});
+        } else {
+            socket.datagrams.push(packet);
+        }
         socket.queuedBytes += packet.data.length;
         this.wakeSocketWaiters();
+    }
+
+    private closePdp(socket: PdpSocket) {
+        socket.listener.cancel();
+        for (const packet of socket.datagrams) {
+            if ('buffer' in packet) packet.buffer.deallocate();
+        }
     }
 
     private pollOrWait(check: () => number | undefined, timeout: number, flag: number, thread: Thread) {

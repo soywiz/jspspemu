@@ -252,8 +252,8 @@ export class sceNetInet {
     @nativeFunction(0x17943399, 150)
     @I32 sceNetInetInit() {
         if (this.initialized) return SceKernelErrors.ERROR_NET_INET_ALREADY_INITIALIZED;
-        const net = this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!;
-        if (net.hasMemoryPool) {
+        const net = this.context.moduleManager.getInitializedInstance('sceNet', sceNet);
+        if (net?.hasMemoryPool) {
             const bitmap = net.allocatePoolMemory(SOCKET_BITMAP_SIZE, 'sceNetInet descriptors');
             if (!bitmap) return SceKernelErrors.ERROR_NET_NO_SPACE;
             this.socketBitmap = bitmap;

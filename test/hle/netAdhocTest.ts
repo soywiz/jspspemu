@@ -6,6 +6,101 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP Ad Hoc sockets', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`accounts for queued PDP receive data on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const peers = new Set<AdhocEndpoint>();
+            NetManager.adhocFactory = endpoint => {
+                peers.add(endpoint);
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {},
+                    send(packet, destination) {
+                        for (const peer of peers) {
+                            if (peer !== endpoint && peer.mac.join() === destination.join()) peer.packet(packet);
+                        }
+                    },
+                    close() { peers.delete(endpoint); },
+                };
+            };
+            const emulators = [new Emulator(), new Emulator()];
+            const resume: (() => void)[] = [];
+            try {
+                const self = 0x08830000, destination = self + 8, sender = destination + 8;
+                const sourcePort = sender + 8, length = sourcePort + 4, used = length + 4, payload = used + 16;
+                const port = 3662, capacity = 0x60;
+                const [host, client] = emulators.map((emulator, index) => {
+                    emulator.cpuConfig.backend = backend;
+                    emulator.start();
+                    const {context} = emulator;
+                    const {threadManager, netManager} = context;
+                    resume.push(threadManager.pauseForSnapshot());
+                    threadManager.clock.leaveIdle();
+                    const thread = threadManager.create('PDP pool accounting', 0, 0x20, 0x2000);
+                    const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                    const adhoc = (nid: number, ...args: number[]) => call('sceNetAdhoc', nid, ...args);
+                    assert.equal(call('sceNet', 0x39AF39A6, index === 0 ? 0x20000 : capacity + 0x20, 32, 0x1000, 32, 0x1000), 0);
+                    assert.equal(adhoc(0xE1D621D7), 0);
+                    netManager.joinAdhocGroup('PDPPOOL', undefined, false);
+                    memory.writeUint8Array(self, netManager.mac);
+                    const open = () => adhoc(0x6F92741B, self, port, 4096, 0);
+                    return {clock: threadManager.clock, mac: netManager.mac, memory, call, adhoc, open, socket: open()};
+                });
+                assert.equal(host.socket, 1);
+                assert.equal(client.socket, 1);
+                host.memory.writeUint8Array(destination, client.mac);
+                const send = (size: number, value: number) => {
+                    host.memory.memset(payload, value, size);
+                    assert.equal(host.adhoc(0xABED3790, host.socket, destination, port, size ? payload : 0, size, 0, 1), 0);
+                    host.clock.advanceMicroseconds(4000);
+                    while (host.clock.runDue()) { }
+                };
+                const recv = (socket: number, size: number) => {
+                    client.memory.sw(length, size);
+                    return client.adhoc(0xDFE53E03, socket, sender, sourcePort, payload, length, 0, 1);
+                };
+                const stat = (peak: number, free: number) => {
+                    assert.equal(client.call('sceNet', 0xCC393E48, used), 0);
+                    assert.equal(client.memory.lwu(used), capacity);
+                    assert.equal(client.memory.lwu(used + 4), peak);
+                    assert.equal(client.memory.lwu(used + 8), free);
+                };
+
+                send(65, 0x39);
+                send(25, 0x92);
+                stat(72, 24);
+                client.memory.memset(payload, 0xaa, 128);
+                assert.equal(recv(client.socket, 32), Errors.ERROR_NET_ADHOC_NOT_ENOUGH_SPACE);
+                assert.equal(client.memory.lwu(length), 65);
+                assert.equal(client.memory.lhu(sourcePort), port);
+                assert.equal(client.memory.readBytes(sender, 6).join(), host.mac.join());
+                assert.equal(client.memory.lbu(payload), 0xaa);
+                stat(72, 24);
+                assert.equal(recv(client.socket, 128), 0);
+                assert.ok(client.memory.readBytes(payload, 65).every(byte => byte === 0x39));
+                assert.equal(client.memory.lbu(payload + 65), 0xaa);
+                assert.equal(recv(client.socket, 128), Errors.ERROR_NET_ADHOC_WOULD_BLOCK);
+                stat(72, capacity);
+
+                send(0, 0);
+                stat(72, 88);
+                assert.equal(recv(client.socket, 0), 0);
+                assert.equal(client.memory.lwu(length), 0);
+                stat(72, capacity);
+                send(25, 0xfb);
+                stat(72, 64);
+                assert.equal(client.adhoc(0x7F27BB5E, client.socket, 0), 0);
+                stat(72, capacity);
+                assert.equal(client.open(), 2);
+                send(32, 0x57);
+                stat(72, 64);
+                assert.equal(client.adhoc(0xA62C6F57), 0);
+                stat(72, capacity);
+            } finally {
+                emulators.forEach(emulator => emulator.stop());
+                resume.forEach(restore => restore());
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
         it(`accounts for receive buffers in the ad hoc matching pool on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

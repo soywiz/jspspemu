@@ -8,6 +8,67 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`copies and releases chained interface packet buffers on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network message chain', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const driver = 'sceNetIfhandle_driver', library = 'sceNetIfhandle_lib';
+                const allocate = () => call(library, 0x15CFE3C0, 80);
+                const copy = (header: number, offset: number, bytes: number, output: number) =>
+                    call(driver, 0x9A6261EC, header, offset, bytes, output);
+                const output = 0x08930000;
+                const reserved = 0x1000 - 0x20;
+                const expectFree = (bytes: number) => {
+                    assert.equal(call('sceNet', 0xCC393E48, output + 0x20), 0);
+                    assert.equal(memory.lwu(output + 0x28), bytes);
+                };
+                assert.equal(call('sceNet', 0x39AF39A6, 0x1000, 32, 0x1000, 32, 0x1000), 0);
+                const first = allocate(), empty = allocate(), last = allocate(), nextPacket = allocate();
+                assert.ok(first > 0 && last > empty && nextPacket > last);
+                const header = (node: number, next: number, packet: number, data: number[]) => {
+                    memory.sw(node, next);
+                    memory.sw(node + 4, packet);
+                    memory.sw(node + 8, node + 64);
+                    memory.sw(node + 12, data.length);
+                    memory.writeUint8Array(node + 64, Uint8Array.from(data));
+                };
+                header(first, empty, nextPacket, [1, 2, 3]);
+                header(empty, last, 0, []);
+                header(last, 0, 0, [4, 5, 6, 7]);
+                header(nextPacket, 0, 0, [8, 9]);
+                expectFree(reserved - 320);
+
+                memory.memset(output, 0xa5, 8);
+                assert.equal(copy(first, 1, 5, output), 0);
+                assert.equal(memory.readBytes(output, 8).join(), '2,3,4,5,6,165,165,165');
+                assert.equal(call(library, 0x9A6261EC, first, 3, 4, output), 0);
+                assert.equal(memory.readBytes(output, 4).join(), '4,5,6,7');
+                memory.memset(output, 0x19, 8);
+                assert.equal(copy(first, 6, 2, output), SceKernelErrors.ERROR_NET_INVALID_ARGUMENT);
+                assert.equal(copy(first, 0, 1, 0x0f000000), SceKernelErrors.ERROR_NET_INVALID_ARGUMENT);
+                assert.equal(memory.lhu(output), 0x1919);
+                memory.sw(last, first | 0x40000000);
+                assert.equal(copy(first, 1, 7, output), SceKernelErrors.ERROR_NET_INVALID_ARGUMENT);
+                assert.equal(memory.lhu(output), 0x1919);
+                memory.sw(last, 0);
+                assert.equal(call(library, 0xF56FAC82, first), 0);
+                expectFree(reserved - 80);
+                assert.equal(memory.lbu(nextPacket + 64), 8);
+                assert.equal(allocate(), first);
+                header(first, 0, 0, []);
+                assert.equal(call(driver, 0xF56FAC82, nextPacket), 0);
+                assert.equal(call(driver, 0xF56FAC82, first), 0);
+                assert.equal(call(library, 0xF56FAC82, 0), 0);
+                expectFree(reserved);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`reserves the common network pool in guest RAM on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

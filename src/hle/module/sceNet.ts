@@ -13,6 +13,10 @@ import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 const poolHeaderSize = 0x20;
 const poolBlockAlignment = 8;
 const interfaceAllocation = 'sceNetMallocInternal';
+// An mbuf chains payload fragments at +0 and separately links queued packets at +4.
+const messageDataOffset = 8;
+const messageLengthOffset = 12;
+const messageHeaderSize = 16;
 
 export class sceNet {
 	private poolSize = 0;
@@ -41,9 +45,8 @@ export class sceNet {
 		}
 	}
 
-	freePoolMemory(address: number, name: string) {
-		const block = this.poolArena?.childPartitions.find(block => block.allocated && block.low === address && block.name === name);
-		block?.deallocate();
+	findPoolMemory(address: number, name: string) {
+		return this.poolArena?.childPartitions.find(block => block.allocated && block.low === address && block.name === name);
 	}
 
 	@nativeFunction(0x39AF39A6, 150)
@@ -214,6 +217,17 @@ export class sceNetIfhandle_driver {
 
     private get net() { return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!; }
 
+    private allocationAt(address: number) {
+        const physical = address & Memory.MASK;
+        const net = this.context.moduleManager.getInitializedInstance('sceNet', sceNet);
+        return this.allocations.get(physical) ?? net?.findPoolMemory(physical, interfaceAllocation);
+    }
+
+    private releaseAllocation(block: MemoryPartition) {
+        this.allocations.delete(block.low);
+        block.deallocate();
+    }
+
     @nativeFunction(0x4C2886CB, 150)
     @I32 sceNetGetMallocStatInternal(@PTR stat: Stream | null) {
         return this.net.sceNetGetMallocStat(stat);
@@ -221,8 +235,8 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0x15CFE3C0, 150)
     @U32 sceNetMallocInternal(@U32 size: number) {
-        const net = this.net;
-        if (net.hasMemoryPool) return net.allocatePoolMemory(size, interfaceAllocation)?.low ?? 0;
+        const net = this.context.moduleManager.getInitializedInstance('sceNet', sceNet);
+        if (net?.hasMemoryPool) return net.allocatePoolMemory(size, interfaceAllocation)?.low ?? 0;
         const partition = this.context.memoryManager.userPartition;
         if (!size || size > partition.size) return 0;
         const reserved = Math.ceil(size / memoryBlockAlignment) * memoryBlockAlignment;
@@ -238,13 +252,60 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0x76BAD213, 150)
     @I32 sceNetFreeInternal(@U32 address: number) {
-        const physical = address & Memory.MASK;
-        const block = this.allocations.get(physical);
-        if (block) {
-            block.deallocate();
-            this.allocations.delete(physical);
-        } else {
-            this.net.freePoolMemory(physical, interfaceAllocation);
+        const block = this.allocationAt(address);
+        if (block) this.releaseAllocation(block);
+        return 0;
+    }
+
+    @nativeFunction(0x9A6261EC, 150)
+    @I32 sceNetMCopydata(@U32 message: number, @I32 offset: number, @I32 length: number, @U32 output: number) {
+        if (offset < 0 || length < 0) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        if (!output || !length) return 0;
+        const memory = this.context.memory;
+        if (!memory.isValidRange(output, length)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        const visited = new Set<number>();
+        const parts: {address: number; length: number}[] = [];
+        let remaining = length;
+        // Validate the requested span before writing, including links through empty fragments.
+        while (remaining > 0) {
+            const physical = message & Memory.MASK;
+            if ((message & 3) || !memory.isValidRange(message, messageHeaderSize) || visited.has(physical)) {
+                return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            }
+            visited.add(physical);
+            const size = memory.lw(message + messageLengthOffset);
+            if (size < 0) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            if (offset >= size) {
+                offset -= size;
+            } else {
+                const data = memory.lwu(message + messageDataOffset);
+                const count = Math.min(remaining, size - offset);
+                if (!memory.isValidRange(data, offset + count)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                parts.push({address: data + offset, length: count});
+                remaining -= count;
+                offset = 0;
+            }
+            message = memory.lwu(message);
+        }
+
+        const copied = new Uint8Array(length);
+        let position = 0;
+        for (const part of parts) {
+            copied.set(memory.readBytes(part.address, part.length), position);
+            position += part.length;
+        }
+        memory.writeUint8Array(output, copied);
+        return 0;
+    }
+
+    @nativeFunction(0xF56FAC82, 150)
+    @I32 sceNetMFreem(@U32 message: number) {
+        const memory = this.context.memory;
+        while (message) {
+            const block = this.allocationAt(message);
+            if (!block || block.size < messageHeaderSize) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            message = memory.lwu(message);
+            this.releaseAllocation(block);
         }
         return 0;
     }

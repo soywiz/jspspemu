@@ -206,6 +206,10 @@ export class ModuleManager {
 
     get initializedModules() { return Object.keys(this.moduleWrappers); }
 
+    getInitializedInstance<T>(name: string, moduleClass: abstract new (...args: any[]) => T) {
+        return this.moduleWrappers[this.aliases[name] ?? name]?.getInstance(moduleClass);
+    }
+
     registerUnimplemented(catalog: readonly (readonly [string, readonly UnimplementedExport[]])[]) {
         this.registrations.unimplemented = new Map(catalog);
     }
