@@ -34,6 +34,39 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('links dense region requests in modules of up to 256 entries', async () => {
+        const {state, memory} = setup([]);
+        const regions = Array.from({length: 24}, (_, regionIndex) => {
+            const start = entry + regionIndex * 0x100;
+            const entries = Array.from({length: 12}, (_, index) => start + index * 8);
+            const words = Int32Array.from(entries.flatMap((_, index) => [
+                0x03e00008, 0x24020000 | (regionIndex * entries.length + index), // jr ra; addiu v0, zero, value
+            ]));
+            words.forEach((word, index) => memory.sw(start + index * 4, word));
+            return {start, words, entries};
+        });
+        state.config.backend = 'wasm';
+        let compiled!: Promise<CompiledWasmModule[]>;
+        state.config.compileWasmRegions = (settings, regions) => {
+            compiled = new WasmRegionCompiler(settings).compile(regions);
+            return compiled;
+        };
+        const activate = state.icache.prepareWasmResume([regions], new AbortController().signal)!;
+        const modules = await compiled;
+        assert.equal(modules.map(module => module.entries.length).join(), '256,32');
+        activate();
+
+        const blocks = state.icache.blocks!;
+        state.RA = entry + 0x2000;
+        for (const [result, pc] of regions.flatMap(region => region.entries).entries()) {
+            state.setPC(pc);
+            assert.ok(blocks.execute(state, 2));
+            assert.equal(state.V0, result);
+            assert.equal(state.PC, state.RA);
+        }
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('shares a straight-line suffix between Wasm entries without skipping guest cycles', async () => {
         const increment = 0x24420001; // addiu v0, v0, 1
         const join = entry + 10 * 4;

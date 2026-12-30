@@ -327,6 +327,7 @@ export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmC
                                   options?: WasmCompileOptions) => Promise<CompiledWasmModule[]>;
 
 export const wasmRegionsPerRequest = 24;
+const maxRegionModuleEntries = 256;
 
 interface PendingWasmRegion extends WasmCompileRegion {
     reservation: {owner: number};
@@ -2893,7 +2894,9 @@ export class WasmRegionCompiler {
                 const block = emitter.block(instructions, (entry - start) >>> 2, start, end);
                 if (!block) continue;
                 const index = slot(entry);
-                if (blocks.length === 128 || usedSlots.has(index)) submit();
+                // Avoid repeating module compilation overhead across dense
+                // region requests. Colliding table slots still need separate modules.
+                if (blocks.length === maxRegionModuleEntries || usedSlots.has(index)) submit();
                 blocks.push(block);
                 usedSlots.add(index);
             }
