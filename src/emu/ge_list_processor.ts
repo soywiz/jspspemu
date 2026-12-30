@@ -53,6 +53,7 @@ class WorkerGpu extends PspGpu {
     readonly workerCallbacks = new Map<number, PspGpuCallback>();
     private stallList?: number;
     private stallSequence = 0;
+    private drawingStallList?: PspGpuList;
     private readonly stallWrites: VramRange[] = [];
 
     constructor(memory: Memory, display: DummyPspDisplay, private workerInterrupts: GeWorkerInterrupts, stats: GpuStats) {
@@ -76,13 +77,26 @@ class WorkerGpu extends PspGpu {
         if (this.stallList !== list.id || !mailbox.beginDrawingStall(this.stallSequence, list.stall4 << 2)) {
             return this.finishRenderTargetWrites();
         }
+        this.drawingStallList = list;
+        let pending = false;
         try {
-            return this.finishRenderTargetWrites();
+            pending = this.finishRenderTargetWrites();
+            return pending;
         } finally {
-            // Close before returning to the list runner, even on a draw error.
-            list.updateStall(mailbox.endDrawingStall(this.stallWrites));
-            if (!this.renderPending) this.flushStallWrites();
+            if (!pending) {
+                this.closeDrawingStall();
+                if (!this.renderPending) this.flushStallWrites();
+            }
         }
+    }
+
+    get drawingStallOpen() { return this.drawingStallList !== undefined; }
+
+    closeDrawingStall() {
+        const list = this.drawingStallList;
+        if (!list) return;
+        this.drawingStallList = undefined;
+        list.updateStall(this.workerInterrupts.mailbox.endDrawingStall(this.stallWrites));
     }
 
     // Let the active draw finish using its targets before applying CPU
@@ -125,6 +139,8 @@ export class GeListProcessor {
                 .catch(error => this.reportError(error)).finally(async () => {
                     // Finish the CPU read before the next list can reuse the destination.
                     if (this.pendingRead) await this.pendingRead;
+                    // Consume forward updates before the GE can fetch commands again.
+                    this.gpu.closeDrawingStall();
                     this.gpu.flushStallWrites();
                     this.memory.publishRasterizedVramWrites();
                     this.publishPendingVram();
@@ -156,12 +172,16 @@ export class GeListProcessor {
             clearTimeout(this.snapshot.timer);
             this.snapshot = undefined;
         }
+        this.gpu.closeDrawingStall();
+        this.gpu.flushStallWrites();
         this.gpu.unregister();
         this.mailbox.clearInterrupt();
     }
 
     async handle(request: GeListRequest) {
         try {
+            // A port request ends the CPU's shared updates for the current list.
+            this.gpu.closeDrawingStall();
             this.gpu.flushStallWrites();
             switch (request.kind) {
                 case 'command':
@@ -255,11 +275,13 @@ export class GeListProcessor {
                 this.mailbox.offerStall(sequence + 1);
                 this.mailbox.publish(sequence, status);
                 this.gpu.advanceWithStallOffer(id, sequence + 1);
+                if (this.gpu.drawingStallOpen) return;
                 address = this.mailbox.takeStall(!this.gpu.renderPending);
                 if (address < 0) return;
                 sequence++;
             }
         } catch (error) {
+            this.gpu.closeDrawingStall();
             // An error while decoding may have raced a second CPU request.
             if (this.mailbox.takeStall() >= 0) sequence++;
             this.mailbox.publish(sequence, 0, true);

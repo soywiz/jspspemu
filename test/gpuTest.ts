@@ -1374,7 +1374,8 @@ describe('gpu', () => {
         }
     });
 
-    it('accepts newer stall addresses while a texture barrier holds the GE, but not during FINISH', async () => {
+    for (const ordered of [false, true]) it(ordered ? 'drains shared stalls before an ordered GE request' :
+        'accepts shared stalls until the texture barrier resolves', async () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const cpu = GeListMailbox.create(), ge = new GeListMailbox(cpu.buffer);
         const start = Memory.MAIN_OFFSET + 0x100;
@@ -1410,13 +1411,26 @@ describe('gpu', () => {
             Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => 0}, () => stall(2, start + 4));
             assert.equal(updates.join(), 'true,true,false,false,true');
             assert.equal(cpu.wait(3), 0);
-            assert.ok(!cpu.tryAdvanceStall(start + 20));
-            assert.ok(!memory.hasCpuVramWrites(base, 8));
+            // The draw callback has returned, but its promise still holds command fetch.
+            assert.ok(cpu.tryAdvanceStall(start + 20, [{start: base + 12, end: base + 16}]));
+            assert.ok(!memory.hasCpuVramWrites(base, 16));
+            if (ordered) {
+                // A backward update must take effect after the last shared write.
+                await stall(4, start + 16);
+                assert.equal(cpu.wait(4), 0);
+                assert.equal(worker.gpu.currentList?.stall4, (start + 16) >>> 2);
+                assert.ok(!cpu.tryAdvanceStall(start + 20));
+                assert.ok(memory.cpuVramWritesCover(base + 12, 4));
+            }
             await Promise.resolve();
             await Promise.resolve();
             assert.ok(memory.cpuVramWritesCover(base, 2));
             assert.ok(!memory.hasCpuVramWrites(base + 2, 2));
             assert.ok(memory.cpuVramWritesCover(base + 4, 4));
+            assert.ok(!memory.hasCpuVramWrites(base + 8, 4));
+            assert.ok(memory.cpuVramWritesCover(base + 12, 4));
+            assert.ok(!cpu.tryAdvanceStall(start + 24));
+            assert.equal(worker.gpu.currentList?.stall4, (start + (ordered ? 16 : 20)) >>> 2);
             assert.equal(worker.gpu.state.data[GpuOpCodes.TEXTUREMAPENABLE] & 1, 1);
             draw();
             stall(6, start + 24);
