@@ -92,6 +92,7 @@ export class NetManager {
 	private relayPaused = false;
 	private ws: WebSocket|null = null;
 	private readonly scanSockets = new Set<WebSocket>();
+	private cancelAdhocScan?: () => void;
 	private reconnectTimer?: number;
 	private cancelDiscovery?: () => void;
 	private cancelDiscoveryWatch?: () => void;
@@ -101,7 +102,7 @@ export class NetManager {
 
 	get hasActiveRelay() {
 		return transports.has(this) || !!this.ws || !!this.lan || this.reconnectTimer !== undefined || this.scanSockets.size > 0 ||
-			this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
+			this.cancelAdhocScan !== undefined || this.cancelDiscovery !== undefined || this.cancelDiscoveryWatch !== undefined;
 	}
 
 	setPacketDropCheck(check: () => boolean) { packetDropChecks.set(this, check); }
@@ -173,9 +174,8 @@ export class NetManager {
 
 	private get discoveryProduct() {
 		const room = this.gameSharingRoom;
-		// The transfer group may use a system product code. Once the guest
-		// connects to another group, use the product it registered for play.
-		if (room && (this.adhocGroup === undefined || this.adhocGroup === room.network.group)) return room.product;
+		if (room && (this.adhocGroup === undefined || (this.creating ? this.adhocGroup === room.network.group :
+			this.adhocNetwork && sameAdhocNetwork(this.adhocNetwork, room.network)))) return room.product;
 		return this.adhocProduct;
 	}
 
@@ -187,19 +187,43 @@ export class NetManager {
 	}
 
 	scanAdhocNetworks(receive: (networks: AdhocNetwork[]) => void) {
-		const room = this.gameSharingRoom?.network;
-		const found = (networks: AdhocNetwork[]) => receive(room ? networks.filter(network =>
-			!network.mode && network.group === room.group && network.channel === room.channel &&
-			network.bssid.every((byte, index) => byte === room.bssid[index])) : networks);
-		const transport = this.transport();
+		this.cancelAdhocScan?.();
+		if (!this.wlanAvailable) return;
+		const room = this.gameSharingRoom;
+		const product = this.discoveryProduct;
+		let primaryRooms: AdhocNetwork[] = [], gameRooms: AdhocNetwork[] = [];
+		const report = () => receive([...primaryRooms, ...gameRooms.filter(game =>
+			!primaryRooms.some(primary => sameAdhocNetwork(primary, game)))]);
+		const primary = this.scanAdhocProduct(product, false, networks => {
+			primaryRooms = room && product === room.product ? networks.filter(network =>
+				sameAdhocNetwork(network, room.network) || (product === this.adhocProduct && network.group !== room.network.group)) : networks;
+			report();
+		});
+		// The downloaded program may scan for a new lobby under its own product ID.
+		const gameplay = room && this.adhocProduct && product !== this.adhocProduct ?
+			this.scanAdhocProduct(this.adhocProduct, true, networks => { gameRooms = networks; report(); }) : undefined;
+		if (!primary && !gameplay) return;
+		const cancel = () => {
+			if (this.cancelAdhocScan !== cancel) return;
+			this.cancelAdhocScan = undefined;
+			primary?.();
+			gameplay?.();
+		};
+		return this.cancelAdhocScan = cancel;
+	}
+
+	private scanAdhocProduct(product: string, auxiliary: boolean, receive: (networks: AdhocNetwork[]) => void) {
+		const transport = auxiliary ? NetManager.adhocFactory?.({product, mac: this.mac, nickname: this.adhocNickname,
+			network() {}, peers() {}, packet() {}}) : this.transport();
 		if (transport) {
-			const cancel = transport.scan(found);
+			const cancel = transport.scan(receive);
 			return () => {
 				cancel();
-				if (!this.cancelDiscoveryWatch && this.adhocGroup === undefined && transports.get(this) === transport) this.closeTransport();
+				if (auxiliary) transport.close();
+				else if (!this.cancelDiscoveryWatch && this.adhocGroup === undefined && transports.get(this) === transport) this.closeTransport();
 			};
 		}
-		const socket = this.openRelay(new URLSearchParams({scan: '1', product: this.discoveryProduct}));
+		const socket = this.openRelay(new URLSearchParams({scan: '1', product}));
 		if (!socket) return;
 		this.scanSockets.add(socket);
 		socket.onclose = () => this.scanSockets.delete(socket);
@@ -207,7 +231,7 @@ export class NetManager {
 			const message = JSON.parse(data);
 			if (message.from !== 'ff:ff:ff:ff:ff:ff' || message.type !== 'scan' || !Array.isArray(message.payload)) return;
 			const networks: unknown[] = message.payload;
-			found(networks.map(readAdhocNetwork).filter(network => network !== undefined));
+			receive(networks.map(readAdhocNetwork).filter(network => network !== undefined));
 		};
 		return () => {
 			this.scanSockets.delete(socket);
@@ -263,8 +287,8 @@ export class NetManager {
 		}
 		this.creating = !network;
 		this.adhocGroup = group;
-		if (this.discoveryProduct !== previousProduct) this.closeTransport();
 		this.adhocNetwork = network ?? {group, channel: this.adhocChannel, bssid: randomLocalMac()};
+		if (this.discoveryProduct !== previousProduct) this.closeTransport();
 		this.joinByName = joinByName;
 		this.relayPaused = false;
 		this.connectOnce();
@@ -354,6 +378,7 @@ export class NetManager {
 
 	pauseAdhocTransport() {
 		this.relayPaused = true;
+		this.cancelAdhocScan?.();
 		this.closeTransport();
 		if (this.reconnectTimer !== undefined) window.clearTimeout(this.reconnectTimer);
 		this.reconnectTimer = undefined;
@@ -383,6 +408,11 @@ export class NetManager {
 		//console.info('NetManager: send:', { type: type, port: port, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toStringAll() });
 		this.ws.send(JSON.stringify({ type, port, sourcePort, to: mac2string(toMac), payload: Stream.fromUint8Array(data).toBase64() }));
 	}
+}
+
+function sameAdhocNetwork(a: AdhocNetwork, b: AdhocNetwork) {
+	return a.group === b.group && a.channel === b.channel && (a.mode ?? 0) === (b.mode ?? 0) &&
+		a.bssid.length === b.bssid.length && a.bssid.every((byte, index) => byte === b.bssid[index]);
 }
 
 function randomLocalMac() {

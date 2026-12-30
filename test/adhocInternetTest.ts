@@ -1,6 +1,6 @@
 import {assert, describe, it} from './@microtest';
 import {serveAdhoc, workerAdhoc} from '../src/emu/adhoc_port';
-import {NetManager, type AdhocEndpoint} from '../src/hle/manager/net';
+import {NetManager, type AdhocEndpoint, type AdhocNetwork} from '../src/hle/manager/net';
 import {frame, parseFrame} from '../src/html5/adhoc_channel';
 import {Directory, readListing} from '../src/html5/adhoc_directory';
 
@@ -137,6 +137,44 @@ describe('Internet ad hoc', () => {
             stop();
             assert.equal(calls.join('/'), 'cancel/closed/0102/TEST/guest/0,255,17/42,255,17/closed');
             assert.equal(ram.byteLength, 16);
+        } finally {
+            port2.close();
+            stop();
+        }
+    });
+
+    it('keeps scan subscriptions for two products open on one worker port', async () => {
+        const {port1, port2} = new MessageChannel();
+        const active = new Map<string, (entries: AdhocNetwork[]) => void>();
+        const stop = serveAdhoc(port1, endpoint => ({
+            scan(receive) {
+                active.set(endpoint.product, receive);
+                return () => { active.delete(endpoint.product); };
+            },
+            watch() { return () => {}; },
+            join() {}, send() {}, close() {},
+        }));
+        const connect = workerAdhoc(port2);
+        const endpoint = (product: string): AdhocEndpoint => ({product, mac, nickname: 'guest', network() {}, peers() {}, packet() {}});
+        const sharing = connect(endpoint('transfer'));
+        const game = connect(endpoint('game'));
+        const wait = async (condition: () => boolean) => {
+            const deadline = performance.now() + 1000;
+            while (!condition() && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
+            assert.ok(condition());
+        };
+        try {
+            let sharedGroup = '', gameGroup = '';
+            sharing.scan(rooms => { sharedGroup = rooms[0].group; });
+            game.scan(rooms => { gameGroup = rooms[0].group; });
+            await wait(() => active.size === 2);
+            active.get('transfer')!([{group: 'GameShar', bssid: mac, channel: 1}]);
+            active.get('game')!([{group: 'PUYO20TH', bssid: destination, channel: 1}]);
+            await wait(() => sharedGroup === 'GameShar' && gameGroup === 'PUYO20TH');
+            sharing.close();
+            await wait(() => active.size === 1 && active.has('game'));
+            game.close();
+            await wait(() => active.size === 0);
         } finally {
             port2.close();
             stop();

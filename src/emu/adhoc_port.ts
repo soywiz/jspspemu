@@ -40,57 +40,74 @@ function acknowledge(port: MessagePort, session: number, packet: NetPacket) {
 
 // The page owns the WebRTC resources, including cleanup if the CPU is terminated.
 export function serveAdhoc(port: MessagePort, factory: Factory) {
-    let active = 0;
-    let transport: AdhocTransport | undefined;
-    let stopScan: (() => void) | undefined, stopWatch: (() => void) | undefined;
-    let queue: ReturnType<typeof packetQueue>;
-    function close() {
-        active = 0;
-        stopScan?.();
-        stopWatch?.();
-        stopScan = stopWatch = undefined;
-        transport?.close();
-        transport = undefined;
+    type Session = {
+        transport?: AdhocTransport;
+        queue: ReturnType<typeof packetQueue>;
+        stopScan?: () => void;
+        stopWatch?: () => void;
+    };
+    const sessions = new Map<number, Session>();
+    function close(session: number) {
+        const radio = sessions.get(session);
+        sessions.delete(session);
+        radio?.stopScan?.();
+        radio?.stopWatch?.();
+        radio?.transport?.close();
     }
     port.onmessage = ({data: {session, message}}: MessageEvent<Envelope<Command>>) => {
         const reply = (message: Reply) => {
-            if (active === session) port.postMessage({session, message});
+            if (sessions.has(session)) port.postMessage({session, message});
         };
         if (message.kind === 'open') {
-            close();
-            active = session;
-            queue = packetQueue(port, session, () => {
+            if (sessions.has(session)) return;
+            const queue = packetQueue(port, session, () => {
                 reply({kind: 'peers', peers: []});
-                close();
+                close(session);
             });
-            transport = factory({
+            const radio: Session = {queue};
+            sessions.set(session, radio);
+            radio.transport = factory({
                 product: message.product, nickname: message.nickname, mac: message.mac,
                 network: network => reply({kind: 'network', network}),
                 peers: peers => reply({kind: 'peers', peers}),
-                packet: packet => { if (active === session) queue.send({kind: 'packet', packet}); },
+                packet: packet => { if (sessions.has(session)) queue.send({kind: 'packet', packet}); },
             });
             return;
         }
-        if (active !== session || !transport) return;
+        const radio = sessions.get(session);
+        const transport = radio?.transport;
+        if (!radio || !transport) return;
         switch (message.kind) {
-            case 'scan': stopScan = transport.scan(networks => reply({kind: 'scan', id: message.id, networks})); break;
-            case 'stopScan': stopScan?.(); stopScan = undefined; break;
-            case 'watch': stopWatch = transport.watch(message.group, host => reply({kind: 'watch', id: message.id, host})); break;
-            case 'stopWatch': stopWatch?.(); stopWatch = undefined; break;
+            case 'scan':
+                radio.stopScan?.();
+                radio.stopScan = transport.scan(networks => reply({kind: 'scan', id: message.id, networks}));
+                break;
+            case 'stopScan': radio.stopScan?.(); radio.stopScan = undefined; break;
+            case 'watch':
+                radio.stopWatch?.();
+                radio.stopWatch = transport.watch(message.group, host => reply({kind: 'watch', id: message.id, host}));
+                break;
+            case 'stopWatch': radio.stopWatch?.(); radio.stopWatch = undefined; break;
             case 'join': transport.join(message.network, message.create, message.byName); break;
             case 'send':
                 transport.send(message.packet, message.destination);
                 acknowledge(port, session, message.packet);
                 break;
-            case 'ack': queue.acknowledge(message.size); break;
-            case 'close': close(); break;
+            case 'ack': radio.queue.acknowledge(message.size); break;
+            case 'close': close(session); break;
         }
     };
-    return () => { port.onmessage = null; port.close(); close(); };
+    return () => {
+        port.onmessage = null;
+        port.close();
+        for (const session of sessions.keys()) close(session);
+    };
 }
 
 export function workerAdhoc(port: MessagePort): Factory {
     let generation = 0;
+    const sessions = new Map<number, (message: Envelope<Reply>['message']) => void>();
+    port.onmessage = ({data}: MessageEvent<Envelope<Reply>>) => sessions.get(data.session)?.(data.message);
     return endpoint => {
         const session = ++generation;
         let scan: Parameters<AdhocTransport['scan']>[0] | undefined;
@@ -98,18 +115,14 @@ export function workerAdhoc(port: MessagePort): Factory {
         let joined = false, scanId = 0, watchId = 0;
         const post = (message: Command) => port.postMessage({session, message});
         function close() {
-            if (generation !== session) return;
-            generation++;
-            port.onmessage = null;
+            if (!sessions.delete(session)) return;
             post({kind: 'close'});
         }
         const queue = packetQueue(port, session, () => {
             close();
             endpoint.peers([]);
         });
-        port.onmessage = ({data}: MessageEvent<Envelope<Reply>>) => {
-            if (data.session !== session || generation !== session) return;
-            const message = data.message;
+        sessions.set(session, message => {
             switch (message.kind) {
                 case 'scan': if (message.id === scanId) scan?.(message.networks); break;
                 case 'watch': if (message.id === watchId) watch?.(message.host); break;
@@ -121,7 +134,7 @@ export function workerAdhoc(port: MessagePort): Factory {
                     break;
                 case 'ack': queue.acknowledge(message.size); break;
             }
-        };
+        });
         post({kind: 'open', product: endpoint.product, mac: endpoint.mac, nickname: endpoint.nickname});
         return {
             scan(receive) {
@@ -141,7 +154,7 @@ export function workerAdhoc(port: MessagePort): Factory {
                 post({kind: 'join', network, create, byName});
             },
             send(packet, destination) {
-                if (generation === session) queue.send({kind: 'send', packet, destination: destination.slice()});
+                if (sessions.has(session)) queue.send({kind: 'send', packet, destination: destination.slice()});
             },
             close,
         };

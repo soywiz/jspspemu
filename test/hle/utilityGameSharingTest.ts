@@ -336,18 +336,16 @@ describe('PSP Game Sharing utility', () => {
         network.gameSharingRoom = sharedRoom;
         const product = Uint8Array.from([0, 0, 0, 0, ...new TextEncoder().encode('ULES00469')]);
         const differentHost = {...sharedRoom.network, bssid: Uint8Array.of(2, 9, 8, 7, 6, 5)};
-        let endpointProduct = '';
-        const connections: {room: AdhocNetwork; create: boolean; byName: boolean}[] = [];
+        const connections: {product: string; room: AdhocNetwork; create: boolean; byName: boolean}[] = [];
         NetManager.adhocFactory = endpoint => {
-            endpointProduct = endpoint.product;
             return {
                 scan(receive) {
-                    receive([differentHost, sharedRoom.network, {...sharedRoom.network, mode: 1}]);
+                    receive(endpoint.product === sharedRoom.product ? [differentHost, sharedRoom.network, {...sharedRoom.network, mode: 1}] : []);
                     return () => {};
                 },
                 watch() { return () => {}; },
                 join(room, create, byName) {
-                    connections.push({room, create, byName});
+                    connections.push({product: endpoint.product, room, create, byName});
                 },
                 send() {},
                 close() {},
@@ -359,8 +357,8 @@ describe('PSP Game Sharing utility', () => {
                 assert.equal(rooms.length, 1);
                 assert.equal(rooms[0], sharedRoom.network);
             });
-            assert.equal(endpointProduct, sharedRoom.product);
             network.joinAdhocGroup('GameShar', undefined, true);
+            assert.equal(connections[0]?.product, sharedRoom.product);
             assert.equal(connections[0]?.room, sharedRoom.network);
             assert.equal(connections[0]?.create, false);
             assert.equal(connections[0]?.byName, false);
@@ -371,15 +369,50 @@ describe('PSP Game Sharing utility', () => {
             network.leaveAdhocGroup();
 
             const stopShareScan = network.scanAdhocNetworks(() => {});
-            assert.equal(endpointProduct, sharedRoom.product);
             network.joinAdhocGroup('hbomSH', undefined, true);
-            assert.equal(endpointProduct, '00000000554c45533030343639');
             stopShareScan?.();
+            assert.equal(connections[2]?.product, '00000000554c45533030343639');
             assert.equal(connections[2]?.room.group, 'hbomSH');
             assert.equal(connections[2]?.create, true);
             assert.equal(connections[2]?.byName, true);
         } finally {
             network.leaveAdhocGroup();
+            NetManager.adhocFactory = oldFactory;
+        }
+    });
+
+    it('discovers and joins a gameplay lobby that opened after Game Sharing', async () => {
+        const oldFactory = NetManager.adhocFactory;
+        NetManager.adhocFactory = testAdhoc();
+        const host = new NetManager();
+        const guest = new NetManager();
+        const product = Uint8Array.from([0, 0, 0, 0, ...new TextEncoder().encode('NPJH50492')]);
+        const transferProduct = Uint8Array.from(sharedRoom.product.match(/../g)!, byte => parseInt(byte, 16));
+        const advertisements = new NetManager();
+        advertisements.configureAdhoc(transferProduct, 'Unrelated host', 1);
+        advertisements.joinAdhocGroup('GameShar', undefined, false);
+        guest.gameSharingRoom = sharedRoom;
+        guest.configureAdhoc(product, 'Guest', 1);
+        let visible: AdhocNetwork[] = [];
+        const stopScan = guest.scanAdhocNetworks(rooms => { visible = rooms; });
+        try {
+            host.configureAdhoc(product, 'Sharing host', 1);
+            host.joinAdhocGroup('PUYO20TH', undefined, false);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.equal(visible.map(room => room.group).join(), 'PUYO20TH');
+            stopScan?.();
+            assert.equal(guest.hasActiveRelay, false);
+            // sceNetAdhocctlJoin reconstructs this record from guest RAM.
+            const room = visible[0];
+            guest.joinAdhocGroup(room.group, {...room, bssid: room.bssid.slice()}, false);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.equal(host.adhocPeers[0]?.nickname, 'Guest');
+            assert.equal(guest.adhocPeers[0]?.nickname, 'Sharing host');
+        } finally {
+            stopScan?.();
+            guest.leaveAdhocGroup();
+            host.leaveAdhocGroup();
+            advertisements.leaveAdhocGroup();
             NetManager.adhocFactory = oldFactory;
         }
     });
