@@ -150,6 +150,8 @@ interface HttpMessageResult {
     proxyConnectRejected?: boolean;
 }
 
+export type PublicResourceResponse = {status: number; bytes?: Uint8Array} | {error: number};
+
 interface HttpAuthentication {
     authorization: () => string;
     active: () => boolean;
@@ -390,13 +392,22 @@ export class sceHttp {
     }
 
     getPublicResource(url: URL, userAgent: string, limit: number, timeout: number, thread: Thread) {
-        if (url.protocol !== 'http:' || url.username.length || url.password.length) return Errors.ERROR_HTTP_INVALID_URL;
+        const request = this.getPublicResourceResponse(url, userAgent, limit, timeout, thread);
+        if (typeof request === 'number') return request;
+        const {response, cancel, owner} = request;
+        const body = response.then(result => 'bytes' in result ? result.bytes : undefined);
+        return {body, cancel, owner};
+    }
+
+    getPublicResourceResponse(url: URL, userAgent: string, limit: number, timeout: number, thread: Thread) {
+        const secure = url.protocol === 'https:';
+        if ((!secure && url.protocol !== 'http:') || url.username.length || url.password.length) return Errors.ERROR_HTTP_INVALID_URL;
         if (!canWait(thread)) return Errors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         const inet = this.context.netManager?.inet;
         if (!inet) return Errors.ERROR_HTTP_NETWORK;
 
         const request: HttpRequest = {
-            kind: HttpKind.Request, connectionId: -1, url: url.href, version: 1, method: 0,
+            kind: HttpKind.Request, connectionId: -1, url: url.href, version: 1, method: 0, secure,
             contentLength: Integer64.fromNumber(0), headers: new Map([['user-agent', [userAgent]], ['accept', ['*/*']]]),
         };
         const operation: HttpOperation = {};
@@ -409,28 +420,33 @@ export class sceHttp {
         const cancelTimer = thread.manager.clock.schedule(timeout, cancel);
         const receive = () => this.receive(request, inet, thread, operation);
         let drained = false;
-        const body = this.sendMessage({request, inet, thread, operation}, {
+        // System requests use the default trust store and have no guest cookies or client identity.
+        const response = this.sendMessage({request, inet, thread, operation}, {
             url, method: 0, keepAlive: false, includePrivateHeaders: false,
-        }).then(async ({response, input}) => {
-            if (response.status !== 200 || (response.contentLength ?? 0) > limit) return;
+        }, undefined, undefined, secure ? {} : undefined).then(async ({response, input}): Promise<PublicResourceResponse> => {
+            if (response.status !== 200) return {status: response.status};
+            if ((response.contentLength ?? 0) > limit) return {error: Errors.ERROR_HTTP_BAD_RESPONSE};
             const bytes = new Uint8Array(limit);
             let length = 0;
             while (response.mode !== 'complete') {
                 const chunk = await readHttpBody(response, input, limit - length + 1, receive);
-                if (chunk.length > limit - length) return;
+                if (chunk.length > limit - length) return {error: Errors.ERROR_HTTP_BAD_RESPONSE};
                 bytes.set(chunk, length);
                 length += chunk.length;
             }
-            if (operation.error !== undefined) return;
+            if (operation.error !== undefined) return {error: operation.error};
             drained = true;
-            return bytes.subarray(0, length);
-        }).catch(() => undefined).finally(() => {
+            return {status: response.status, bytes: bytes.subarray(0, length)};
+        }).catch((error: unknown): PublicResourceResponse => ({
+            error: operation.error ?? (typeof error === 'number' ? error :
+                error instanceof HttpTlsError ? Errors.ERROR_HTTP_SSL : Errors.ERROR_HTTP_NETWORK),
+        })).finally(() => {
             cancelTimer();
             this.closeSocket(request, !drained);
             operations.delete(request);
             active.delete(request);
         });
-        return {body, cancel, owner: inet};
+        return {response, cancel, owner: inet};
     }
 
     @nativeFunction(0x9B1F1F36, 150)

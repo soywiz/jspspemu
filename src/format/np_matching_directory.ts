@@ -1,3 +1,5 @@
+import {pspXmlTokens, readXmlAttributes} from './psp_xml';
+
 interface AgentEntry {
     id: number;
     host: string;
@@ -15,24 +17,12 @@ function readServerStatus(value: string) {
     }
 }
 
-function readAttributes(source: string) {
-    const attributes = new Map<string, string>();
-    const attribute = /\s+([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/gy;
-    source = source.trimEnd();
-    while (attribute.lastIndex < source.length) {
-        const match = attribute.exec(source);
-        if (!match || attributes.has(match[1])) return;
-        attributes.set(match[1], match[2] ?? match[3]);
-    }
-    return attributes;
-}
-
 function directoryNumber(value: string | undefined) {
     return value && /^\d{1,5}$/.test(value) && Number(value) <= 0xffff ? Number(value) : 0;
 }
 
 export function readMatchingDirectory(xml: string, title: string) {
-    const tags = /<!--[\s\S]*?-->|<\?xml\s[^?]*\?>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')+)>|([^<]+)/gy;
+    const tags = pspXmlTokens();
     const open: {name: string; agent?: AgentEntry}[] = [];
     const servers = new Map<number, MatchingServerStatus | undefined>();
     let seenRoot = false, foundTitle = false;
@@ -58,7 +48,7 @@ export function readMatchingDirectory(xml: string, title: string) {
             const empty = tag.endsWith('/');
             const element = empty ? tag.slice(0, -1) : tag;
             const name = /^[A-Za-z_][\w.:-]*(?=\s|$)/.exec(element)?.[0];
-            const attributes = name && readAttributes(element.slice(name.length));
+            const attributes = name && readXmlAttributes(element.slice(name.length));
             if (!name || !attributes) return;
             const entryTitle = attributes.get('titleid');
             if (entryTitle !== undefined) {

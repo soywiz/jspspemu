@@ -43,6 +43,7 @@ import './hle/kernelMemoryTest';
 import './hle/netLibcTest';
 import './hle/wlanProfilePersistenceTest';
 import './hle/httpTest';
+import './hle/gameUpdateTest';
 import './hle/httpCallbacksTest';
 import './hle/httpsTest';
 import './hle/npProfileTest';

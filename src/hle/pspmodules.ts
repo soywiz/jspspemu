@@ -26,6 +26,7 @@ import * as sceHeap from './module/sceHeap';
 import * as sceLed from './module/sceLed';
 import * as sceHprm from './module/sceHprm';
 import * as sceHttp from './module/sceHttp';
+import * as sceGameUpdate from './module/sceGameUpdate';
 import * as sceParseHttp from './module/sceParseHttp';
 import * as sceParseUri from './module/sceParseUri';
 import * as sceImpose from './module/sceImpose';
@@ -190,6 +191,7 @@ function registerModules(manager: ModuleManager) {
         0x40D2F9F0, 0xF0AA1FB9, 0x8C728076, 0xA6E8D4F0, 0x605DEA7A, 0x5FC5E53B, 0xA3A87975, 0xE9B776BE,
     ]);
 	manager.registerModule(sceHttp);
+	manager.registerModule(sceGameUpdate);
 	manager.registerModule(sceParseHttp);
 	manager.registerModule(sceParseUri);
 	manager.registerModule(sceImpose);

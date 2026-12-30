@@ -83,7 +83,8 @@ describe('PSP HTTPS over virtual TCP', () => {
                     return {request, connection, proxied};
                 };
                 const certificateDetails = {identity: 0x04, expired: 0x08, future: 0x10, trust: 0x20};
-                type Outcome = keyof typeof certificateDetails | 'accepted' | 'truncate' | 'end' | 'proxy-denied' | 'no-client' | 'invalid-client';
+                type Outcome = keyof typeof certificateDetails | 'accepted' | 'truncate' | 'end' | 'proxy-denied' | 'no-client' |
+                    'invalid-client' | 'game-update-trust';
                 interface PeerOptions {
                     requireClient?: boolean;
                     version?: 'TLSv1.2' | 'TLSv1.3';
@@ -216,6 +217,11 @@ describe('PSP HTTPS over virtual TCP', () => {
                             return;
                         }
                         assert.ok(clientHello);
+                        if (expected === 'game-update-trust') {
+                            assert.equal(result(), 0x80560006);
+                            assert.equal(request, '');
+                            return;
+                        }
                         if (expected === 'no-client') {
                             assert.equal(result(), Errors.ERROR_HTTP_SSL);
                             assert.equal(request, '');
@@ -297,6 +303,28 @@ describe('PSP HTTPS over virtual TCP', () => {
                 assert.equal(http(0x2255551E, template, output), Errors.ERROR_HTTP_INVALID_ID);
                 assert.equal(http(0xE4D21302, 0, 0, 0, 0), Errors.ERROR_HTTP_ALREADY_INIT);
                 await exchange('127.0.0.1', 'accepted');
+
+                // The system updater should use TLS and reject this CA even though the game trusts it.
+                const systemHttp = context.http!;
+                const getPublicResource = systemHttp.getPublicResourceResponse;
+                systemHttp.getPublicResourceResponse = (target, userAgent, limit, timeout, thread) => {
+                    assert.equal(target.href, 'https://a0.ww.np.dl.playstation.net/tpl/np/UCES01421/UCES01421-ver.xml');
+                    return getPublicResource.call(systemHttp, new URL(`https://127.0.0.1:${port}${target.pathname}`),
+                        userAgent, limit, timeout, thread);
+                };
+                context.gameParameters = {
+                    product: 'UCES01421', appVersion: '1.00', parental: 0, savedataId: '',
+                    bootable: 1, opnssmpVersion: 0, firmwareVersion: '',
+                };
+                assert.equal(call('sceGameUpdate', 0xCBE69FB3, 0), 0);
+                memory.sw(output, 16);
+                memory.sw(output + 4, 0xA1B2C3D4);
+                call('sceGameUpdate', 0x596AD78C, output);
+                await serve({request: 0, connection: 0, proxied: false}, '127.0.0.1', 'game-update-trust');
+                assert.equal(memory.lwu(output + 4), 0xA1B2C3D4);
+                assert.equal(call('sceGameUpdate', 0xBB4B68DE), 0);
+                systemHttp.getPublicResourceResponse = getPublicResource;
+
                 await exchange('127.0.0.1', 'no-client', false, {requireClient: true, version: 'TLSv1.2'});
                 await exchange('127.0.0.1', 'truncate');
                 await exchange('127.0.0.2', 'identity');

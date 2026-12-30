@@ -1221,9 +1221,9 @@ describe('elf', () => {
 
     for (const [backend, library, nid, display] of [
         ['javascript', 'guesttest', 0x51e3902d, 'guesttest\n0x51E3902D'],
-        ['javascript', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
-        ['interpreter', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
-        ['wasm', 'sceGameUpdate', 0xcbe69fb3, 'sceGameUpdate\nsceGameUpdateInit\n0xCBE69FB3'],
+        ['javascript', 'sceGameUpdate', 0xcbe69fb3, ''],
+        ['interpreter', 'sceGameUpdate', 0xcbe69fb3, ''],
+        ['wasm', 'sceGameUpdate', 0xcbe69fb3, ''],
     ] as const) it(`relinks ${library} imports after load, unload and save-state restore on ${backend}`, async () => {
         const emulator = new Emulator();
         emulator.cpuConfig.backend = backend;
@@ -1267,10 +1267,23 @@ describe('elf', () => {
             assert.equal(fallback & 0x3f, 12);
             const invoke = () => thread.state.preserveRegisters(() => {
                 thread.state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+                thread.state.setGPR(4, 0);
                 thread.state.setPC(stub);
                 CpuExecutor.executeAtPC(thread.state);
                 return thread.state.V0 >>> 0;
             });
+            const checkFallback = () => {
+                if (display) {
+                    assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+                    assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
+                    assert.equal(messages.length, 1);
+                    assert.ok(messages[0].includes(display));
+                } else {
+                    assert.equal(invoke(), 0);
+                    assert.equal(invoke(), 0x80560002);
+                    assert.equal(messages.length, 0);
+                }
+            };
             assert.equal(messages.length, 0);
             await emulator.saveState(1);
 
@@ -1290,10 +1303,7 @@ describe('elf', () => {
             assert.equal(descriptor(module), 0);
             assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub + 4), fallback);
-            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-            assert.equal(messages.length, 1);
-            assert.ok(messages[0].includes(display));
+            checkFallback();
             assert.equal(load(exporter, true), module);
             assert.equal(memory.readUInt32(stub) >>> 26, 2);
             moduleManager.unregisterGuestModule(module);
@@ -1308,8 +1318,7 @@ describe('elf', () => {
             assert.equal(memory.lwu(importerDescriptor), 0);
             assert.equal(memory.readUInt32(stub), 0x03e00008);
             assert.equal(memory.readUInt32(stub + 4), fallback);
-            assert.equal(invoke(), SceKernelErrors.ERROR_KERNEL_LIBRARY_IS_NOT_LINKED);
-            assert.equal(messages.length, 1);
+            checkFallback();
             load(exporter + 0x1000, true);
             assert.equal((memory.readUInt32(stub) & 0x03ffffff) << 2, exporter + 0x10e0);
         } finally {

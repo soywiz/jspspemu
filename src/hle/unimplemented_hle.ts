@@ -97,12 +97,6 @@ export const unimplementedHle = [
         [0x282CA0D7, "sceDmacplusSc2MeLLI"],
         [0x3438DA0B, "sceDmacplusSc2MeLLI"],
     ]],
-    ["sceGameUpdate", [
-        [0x596AD78C, "sceGameUpdateRun"],
-        [0x5F5D98A6, "sceGameUpdateAbort"],
-        [0xBB4B68DE, "sceGameUpdateTerm"],
-        [0xCBE69FB3, "sceGameUpdateInit"],
-    ]],
     ["sceHeap", [
         [0x2A0C2009, "sceHeapGetMallinfo"],
     ]],
