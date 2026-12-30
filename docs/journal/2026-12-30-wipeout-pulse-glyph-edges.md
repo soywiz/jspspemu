@@ -16,6 +16,7 @@ PPSSPP's native software path evaluates a UV plane at the rectangle's covered pi
 - The new WebGPU regression rendered two palette sprites sharing an atlas, including one mirrored tile. Before the fix it passed at 1× and read the neighbouring red texels at the first corner at 2×. It now passes at 1×, 2× and 4×, including a third sprite with repeating UVs. All 86 WebGPU edge tests passed.
 - The web build, 1,643 unit tests, 14 server tests and four PSP autotests passed. The PSP cases covered rectangles, texture sampling, rotation and mipmaps. The server test needed a local listener outside the sandbox.
 - The bundled PSP sprite demo rendered through WebGPU at 4× in Chrome and WebKit. It used the installed WebKit executable because the revision requested by Playwright was absent.
+- Rechecked published `main` at `5a0ebeeb` in Chrome WebGPU with the same retail disc and the Spanish menu at 4×. Disabling only the sample bound reproduced the strokes with texture scaling off. Enabling the bound removed them with xBRZ on and off, and the draw trace recorded a reconstruction factor of zero for the projected glyph atlases in all three captures. The web build and all 86 WebGPU edge tests passed on this revision. Running the Deno tests outside the sandbox provided access to the local GPU adapter.
 
 ## Screenshots
 
