@@ -4,6 +4,19 @@ import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {NetManager, type AdhocEndpoint} from '../../src/hle/manager/net';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
+import {CpuBreakException} from '../../src/global/utils';
+import type {Thread, ThreadManager} from '../../src/hle/manager/thread';
+
+function drainControlEvents(manager: ThreadManager, eventThread?: Thread) {
+    const worker = eventThread ?? manager.threads.elements.find(thread => thread.name === 'SceNetAdhocctl');
+    assert.ok(worker, 'Ad Hoc Control has its own guest thread');
+    for (let step = 0; step < 32 && worker?.running; step++) {
+        try { worker.runStep(); }
+        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+    }
+    assert.ok(worker && !worker.running, 'Ad Hoc Control drains its ready callbacks');
+    return worker!;
+}
 
 describe('PSP ad hoc control driver imports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
@@ -12,7 +25,7 @@ describe('PSP ad hoc control driver imports', () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
-            const {callbackManager, threadManager} = emulator.context;
+            const {threadManager} = emulator.context;
             const resume = threadManager.pauseForSnapshot();
             try {
                 const clock = threadManager.clock;
@@ -22,12 +35,12 @@ describe('PSP ad hoc control driver imports', () => {
                 const library = 'sceNetAdhocctl';
                 const product = 0x08830000, group = product + 16, result = product + 32;
                 const handler = product + 0x100, timeStub = product + 0x180;
-                const getTime = modules.getByName('ThreadManForUser').getByNid(0x82BC5777);
-                const timeSyscall = state.syscallManager.register(getTime);
+                const kernel = modules.getByName('ThreadManForUser');
+                const syscall = (nid: number) => state.syscallManager.register(kernel.getByNid(nid));
+                const timeSyscall = syscall(0x82BC5777);
                 memory.memset(product, 0, 16);
                 memory.getPointerStream(group, 8)!.writeStringz('CALLBK');
-                memory.sw(result, 0);
-                memory.sw(result + 4, 0);
+                memory.memset(result, 0, 20);
                 const assembler = new MipsAssembler();
                 const resultOffset = result & 0xffff;
                 const loadResultBase = `lui $t1, ${result >>> 16}`;
@@ -37,24 +50,107 @@ describe('PSP ad hoc control driver imports', () => {
                     'sw $ra, 12($sp)',
                     loadResultBase,
                     `sw $a0, ${resultOffset}($t1)`,
+                    `sw $gp, ${resultOffset + 8}($t1)`,
                     `jal 0x${timeStub.toString(16)}`,
                     'nop',
                     loadResultBase,
                     `sw $v0, ${resultOffset + 4}($t1)`,
+                    `syscall ${syscall(0x293B45B8)}`,
+                    loadResultBase,
+                    `sw $v0, ${resultOffset + 12}($t1)`,
+                    `syscall ${syscall(0x94AA61EE)}`,
+                    loadResultBase,
+                    `sw $v0, ${resultOffset + 16}($t1)`,
                     'lw $ra, 12($sp)',
                     'jr $ra',
                     'addiu $sp, $sp, 16',
                 ]);
 
                 assert.equal(call(library, 0xE26F226E, 0x2000, 0x30, product), 0);
+                state.GP = product;
                 assert.equal(call(library, 0x20B317A0, handler, 0), 0);
+                state.GP = product + 64;
                 assert.equal(call(library, 0xEC0635C1, group), 0);
                 clock.advanceMicroseconds(1200000);
                 while (clock.runDue()) { }
-                callbackManager.executeLaterPendingWithinThread(thread);
+                const worker = drainControlEvents(threadManager);
                 assert.equal(memory.lwu(result), 1);
                 assert.ok(memory.lwu(result + 4) >= 1200000);
-                assert.equal(callbackManager.hasDeferredCallbacks, false);
+                assert.equal(memory.lwu(result + 8), product);
+                assert.equal(memory.lwu(result + 12), worker.id);
+                assert.equal(memory.lwu(result + 16), 0x30);
+                assert.ok(worker.id > 0);
+                assert.equal(worker.stackPartition.size, 0x2000);
+                assert.equal(state.GP, product + 64);
+                assert.equal(call(library, 0x9D689E13), 0);
+                assert.equal(threadManager.threadUids.get(worker.id), undefined);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
+        it(`restores a waiting Ad Hoc control handler and delivers the next handler in order on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {threadManager: manager} = emulator.context;
+            const resume = manager.pauseForSnapshot();
+            try {
+                emulator.context.symbolLookup = {getSymbolAt: () => null};
+                manager.clock.leaveIdle();
+                let caller = manager.create('Ad Hoc control test caller', 0, 0x20, 0x2000);
+                caller.id = manager.threadUids.allocate(caller);
+                let {memory, call, modules, state} = syscallFixture(interpreted, emulator.context, caller.state);
+                const control = 'sceNetAdhocctl', kernel = 'ThreadManForUser';
+                const product = 0x08830000, observed = product + 32, first = product + 0x100, second = first + 0x80;
+                memory.memset(product, 0, 64);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                const name = product + 16;
+                memory.getPointerStream(name, 16)!.writeStringz('AdHocWait');
+                const semaphore = call(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+                const syscall = (library: string, nid: number) => state.syscallManager.register(modules.getByName(library).getByNid(nid));
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, first, [
+                    'addiu $sp, $sp, -16', 'sw $s0, 0($sp)', 'addu $s0, $a2, $zero',
+                    'sw $a0, 0($s0)', `li $a0, ${semaphore}`, 'li $a1, 1', 'li $a2, 0',
+                    `syscall ${syscall(kernel, 0x4E3A1105)}`, 'sw $v0, 4($s0)',
+                    'li $t0, 1', 'sw $t0, 8($s0)', 'lw $s0, 0($sp)', 'jr $ra', 'addiu $sp, $sp, 16',
+                ]);
+                assembler.assembleToMemory(memory, second, [
+                    'addiu $sp, $sp, -16', 'sw $s0, 0($sp)', 'addu $s0, $a2, $zero',
+                    'lw $t0, 8($s0)', 'sw $t0, 12($s0)', 'sw $a0, 16($s0)',
+                    `syscall ${syscall(control, 0x9D689E13)}`, 'sw $v0, 20($s0)',
+                    'lw $s0, 0($sp)', 'jr $ra', 'addiu $sp, $sp, 16',
+                ]);
+                assert.equal(call(control, 0xE26F226E, 0x1800, 0x30, product), 0);
+                assert.equal(call(control, 0x20B317A0, first, observed), 0);
+                assert.equal(call(control, 0x20B317A0, second, observed), 1);
+                assert.equal(call(control, 0x34401D65), 0);
+                manager.clock.advanceMicroseconds(150000);
+                while (manager.clock.runDue()) { }
+                let worker = drainControlEvents(manager);
+                assert.ok(worker.waitingPromise);
+                assert.equal(memory.lwu(observed), 2);
+                assert.equal(memory.lwu(observed + 16), 0);
+                const workerId = worker.id;
+                await emulator.saveState();
+                const complete = () => {
+                    assert.equal(call(kernel, 0x3F53E640, semaphore, 1), 0);
+                    drainControlEvents(manager, worker);
+                    assert.equal(memory.getPointerU32Array(observed, 24).join(), '2,0,1,1,2,0');
+                    assert.equal(manager.threadUids.get(workerId), undefined);
+                    assert.equal(call(control, 0x75ECD386, observed), SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED);
+                };
+                complete();
+
+                await emulator.loadState();
+                caller = manager.threadUids.get(caller.id)!;
+                ({memory, call} = syscallFixture(interpreted, emulator.context, caller.state));
+                worker = manager.threadUids.get(workerId)!;
+                assert.ok(worker.waitingPromise);
+                assert.equal(memory.lwu(observed + 16), 0);
+                complete();
             } finally {
                 resume();
                 emulator.stop();
@@ -265,7 +361,7 @@ describe('PSP ad hoc control driver imports', () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
-            const {callbackManager, threadManager} = emulator.context;
+            const {threadManager} = emulator.context;
             const resumeScheduler = threadManager.pauseForSnapshot();
             try {
                 threadManager.clock.leaveIdle();
@@ -282,7 +378,7 @@ describe('PSP ad hoc control driver imports', () => {
                 const advance = (microseconds: number) => {
                     threadManager.clock.advanceMicroseconds(microseconds);
                     while (threadManager.clock.runDue()) { }
-                    callbackManager.executeLaterPendingWithinThread(thread);
+                    drainControlEvents(threadManager);
                 };
                 const getState = () => {
                     assert.equal(user(0x75ECD386, state), 0);

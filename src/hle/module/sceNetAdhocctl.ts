@@ -1,10 +1,12 @@
 import {EmulatorContext} from "../../emu/context";
 import {Stream} from "../../global/stream";
 import {AcceptCallbacks, mac2string} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {ADHOC_GAME_MODE_PORT, AdhocGameModeData} from "../manager/adhoc_gamemode";
 import {AdhocNetwork, AdhocPeer} from "../manager/net";
-import type {Thread} from '../manager/thread';
+import {OutOfMemoryError} from "../manager/memory";
+import {PspThreadAttributes, type Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {scePower} from './scePower';
@@ -36,7 +38,42 @@ const enum Event {
     WakeInterrupt = 7,
 }
 
+interface ControlHandler {
+    callback: number;
+    argument: number;
+    kernel?: boolean;
+    gp?: number;
+}
+
+interface ControlNotification {
+    handler: ControlHandler;
+    event: Event;
+    error: number;
+}
+
 export class sceNetAdhocctl {
+    private static readonly runEventThread = registerStateCallback('adhocctl.runEventThread', (
+        {control, thread}: {control: sceNetAdhocctl; thread: Thread},
+    ) => control.dispatchEvent(thread));
+
+    private static readonly finishEventHandler = registerStateCallback('adhocctl.finishEventHandler', (
+        {control, thread}: {control: sceNetAdhocctl; thread: Thread},
+    ) => {
+        if (control.eventThread === thread) thread.kernelEntry = sceNetAdhocctl.runEventThread({control, thread});
+        else thread.stop('Ad Hoc control closed');
+    });
+
+    private static readonly exitEventThread = registerStateCallback('adhocctl.exitEventThread', (
+        {control, thread}: {control: sceNetAdhocctl; thread: Thread},
+    ) => {
+        if (control.eventThread === thread) {
+            control.eventThread = undefined;
+            control.pendingNotifications = [];
+        }
+        thread.delete();
+        thread.manager.threadUids.remove(thread.id);
+    });
+
     private state = State.Disconnected;
     private product?: Uint8Array;
     private authInitialized = false;
@@ -49,7 +86,9 @@ export class sceNetAdhocctl {
     private gameModeMembers?: Uint8Array[];
     readonly gameModeData: AdhocGameModeData;
     private scannedNetworks: AdhocNetwork[] = [];
-    private readonly handlers = new Map<number, {callback: number; argument: number; kernel?: boolean}>();
+    private readonly handlers = new Map<number, ControlHandler>();
+    private eventThread?: Thread;
+    private pendingNotifications?: ControlNotification[];
 
     constructor(private context: EmulatorContext) {
         this.gameModeData = new AdhocGameModeData(context);
@@ -135,12 +174,28 @@ export class sceNetAdhocctl {
         if (!product || product.available < 16 || product.readUInt32() > 2) {
             return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         }
+        const manager = this.context.threadManager;
+        let worker: Thread;
+        try {
+            worker = manager.create('SceNetAdhocctl', 0, priority, Math.ceil(stackSize / 0x100) * 0x100,
+                PspThreadAttributes.User | PspThreadAttributes.LowFF);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+            throw error;
+        }
         product.position -= 4;
         this.product = product.readBytes(16).slice();
         this.authInitialized = true;
+        this.eventThread = worker;
+        this.pendingNotifications = [];
+        worker.id = manager.threadUids.allocate(worker);
+        worker.prepareStart(0, 0);
+        worker.kernelEntry = sceNetAdhocctl.runEventThread({control: this, thread: worker});
+        worker.onExit = sceNetAdhocctl.exitEventThread({control: this, thread: worker});
         const config = this.context.config;
         this.context.netManager.configureAdhoc(this.product.subarray(0, 13), config.nickname, config.adhocChannel);
-        this.context.threadManager.clock.advanceMicroseconds(9530);
+        manager.clock.advanceMicroseconds(9530);
+        worker.start();
         return 0;
     }
 
@@ -167,6 +222,10 @@ export class sceNetAdhocctl {
         this.scannedNetworks = [];
         this.product = undefined;
         this.handlers.clear();
+        this.pendingNotifications = undefined;
+        const worker = this.eventThread;
+        this.eventThread = undefined;
+        if (worker && (!worker.inCallback || worker.manager.current !== worker)) worker.stop('Ad Hoc control closed');
         this.state = State.Disconnected;
         this.context.netManager.leaveAdhocGroup();
     }
@@ -438,17 +497,17 @@ export class sceNetAdhocctl {
     }
 
     @nativeFunction(0x20B317A0, 150)
-    @I32 sceNetAdhocctlAddHandler(@U32 callback: number, @U32 argument: number) {
-        return this.addHandler(callback, argument, false);
+    @I32 sceNetAdhocctlAddHandler(@THREAD thread: Thread, @U32 callback: number, @U32 argument: number) {
+        return this.addHandler(callback, argument, false, thread.state.GP);
     }
 
-    addHandler(callback: number, argument: number, kernel: boolean) {
+    addHandler(callback: number, argument: number, kernel: boolean, gp: number) {
         if (!this.product) return SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
         if (!this.context.memory.isValidAddress(callback)) return SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT;
         if (this.handlers.size >= 4) return SceKernelErrors.ERROR_NET_ADHOCCTL_TOO_MANY_HANDLERS;
         let id = 0;
         while (this.handlers.has(id)) id++;
-        this.handlers.set(id, {callback, argument, kernel});
+        this.handlers.set(id, {callback, argument, kernel, gp});
         this.context.threadManager.clock.advanceMicroseconds(33);
         return id;
     }
@@ -642,9 +701,33 @@ export class sceNetAdhocctl {
     }
 
     private notify(event: Event, error = 0, kernelOnly = false) {
-        for (const {callback, argument, kernel} of this.handlers.values()) {
-            if (!kernelOnly || kernel) this.context.callbackManager.executeLater(callback, [event, error, argument]);
+        const queue = this.pendingNotifications;
+        if (!queue) {
+            // Save states from before the event worker have no thread to resume.
+            for (const {callback, argument, kernel} of this.handlers.values()) {
+                if (!kernelOnly || kernel) this.context.callbackManager.executeLater(callback, [event, error, argument]);
+            }
+            return;
         }
+        const worker = this.eventThread;
+        if (!worker) return;
+        for (const handler of this.handlers.values()) {
+            if (!kernelOnly || handler.kernel) queue.push({handler, event, error});
+        }
+        if (queue.length && !worker.inCallback) worker.resume();
+    }
+
+    private dispatchEvent(thread: Thread) {
+        const notification = this.pendingNotifications?.shift();
+        if (!notification) {
+            thread.suspend();
+            return;
+        }
+        const {event, error, handler} = notification;
+        thread.kernelEntry = undefined;
+        thread.beginCallback(handler.callback, [event, error, handler.argument],
+            sceNetAdhocctl.finishEventHandler({control: this, thread}));
+        thread.state.GP = handler.gp ?? 0;
     }
 }
 
@@ -656,8 +739,8 @@ export class sceNetAdhocctl_lib {
     }
 
     @nativeFunction(0xF8BABD85, 150)
-    @I32 sceNetAdhocctl_lib_AddHandler(@U32 callback: number, @U32 argument: number) {
-        return this.control.addHandler(callback, argument, true);
+    @I32 sceNetAdhocctl_lib_AddHandler(@THREAD thread: Thread, @U32 callback: number, @U32 argument: number) {
+        return this.control.addHandler(callback, argument, true, thread.state.GP);
     }
 
     @nativeFunction(0x1C679240, 150)
