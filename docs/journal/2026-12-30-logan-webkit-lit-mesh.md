@@ -17,7 +17,7 @@ Use the general WebKit pipeline for the first 40 draws of each exact lit, dither
 
 ## Verification
 
-| WebKit 4× replay | First pass FPS | Warm FPS | Warm P95 frame interval |
+| WebKit 4× replay | First pass FPS | Warm FPS | Warm P95 guest vblank interval |
 | --- | ---: | ---: | ---: |
 | Control before change | 26.38 | 32.35, 29.84 | 53.22–53.52 ms |
 | Async variants | 26.43 | 34.13, 32.93 | 51.32–52.30 ms |
@@ -26,7 +26,7 @@ Use the general WebKit pipeline for the first 40 draws of each exact lit, dither
 Both specialized families finished compiling and were active in the replay. The first-pass longest interval was 282 ms, within the controls’ 278–292 ms range. The 2× smoke run measured 40.46 and 43.86 warm FPS, with zero candidates scheduled. Across all replays the Wasm backend reported zero JavaScript regions and zero Wasm errors. The game stays in `5. slow`.
 
 - The scheduling regression failed without background specialization. It now covers the warm-up threshold, exact pipeline state, serial compilation, compiler failure and the scale guard.
-- The new GPU fixture compared the host color buffer pixel for pixel for both the mesh and the pulled strip after the compiled pipeline took over. Both passed in headless WebKit and in Deno. The full standalone scaled-edge suite passed 84 tests. The production build, 1,516 unit tests, 14 local server tests and four captured PSP fixtures for lighting, linear filtering, dithering and depth precision also passed.
+- The new GPU fixture compared the host color buffer pixel for pixel for both the mesh and the pulled strip after the compiled pipeline took over. Both passed in headless WebKit and in Deno. The full standalone scaled-edge suite passed 84 tests. The production build, 1,516 unit tests, 14 local server tests and four captured PSP fixtures for lighting, linear filtering, dithering and depth precision also passed. The first Wasm integration shard passed 243 tests with network cases skipped.
 - The two first-pass control screenshots were identical. The updated game capture matched 99.84% of pixels exactly, and 2,024 of the 2,078 differing pixels differed by at most one 8-bit RGB level. A scratch trial specializing only the fragment stage yielded more differing pixels in the same capture. The synthetic pixel comparison is exact for its fixture, with small numerical differences observed in the game capture.
 
 ## Execution metadata
