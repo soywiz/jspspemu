@@ -227,7 +227,6 @@ export const unimplementedHle = [
         [0xA1336091, "sceNpDrmSetLicenseeKey"],
     ]],
     ["sceNpMatching2", [
-        [0x4EE3A8EC, "sceNpMatching2GetServerInfo"],
         [0x55F7837F, "sceNpMatching2SendRoomChatMessage"],
         [0x81C13E6D, "sceNpMatching2SearchRoom"],
         [0xA3C298D1, "sceNpMatching2RegisterSignalingCallback"],

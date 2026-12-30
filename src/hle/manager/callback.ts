@@ -32,7 +32,7 @@ export class CallbackManager {
     });
     private readonly uids: KernelObjectCollection<Callback>;
     private readonly callbacksByThread = new Map<Thread, Set<Callback>>();
-    private readonly normalCallbacks: Array<{callback: number, args: number[], release?: () => void}> = [];
+    private readonly normalCallbacks: Array<{callback: number, args: number[], release?: () => void} | {run: (thread: Thread) => void}> = [];
     readonly onAdded = new Signal1<number>();
 
     constructor(private interop: Interop, registry: KernelObjects) {
@@ -123,11 +123,20 @@ export class CallbackManager {
         this.normalCallbacks.push({callback, args, release});
     }
 
+    deferAction(run: (thread: Thread) => void) {
+        this.normalCallbacks.push({run});
+    }
+
     get hasDeferredCallbacks() { return this.normalCallbacks.length !== 0; }
 
     executeLaterPendingWithinThread(thread: Thread) {
         while (this.normalCallbacks.length > 0) {
-            const {callback, args, release} = this.normalCallbacks.shift()!;
+            const pending = this.normalCallbacks.shift()!;
+            if ('run' in pending) {
+                pending.run(thread);
+                continue;
+            }
+            const {callback, args, release} = pending;
             try {
                 this.interop.execute(thread.state, callback, args);
             } finally {

@@ -1,10 +1,12 @@
 import type {EmulatorContext} from '../../emu/context';
-import {readMatchingDirectory} from '../../format/np_matching_directory';
+import type {CpuState} from '../../core/cpu/cpu_core';
+import {readMatchingDirectory, type MatchingServerStatus} from '../../format/np_matching_directory';
+import {registerStateCallback} from '../../global/state_callback';
 import {AcceptCallbacks, Compensate, WaitingThreadInfo} from '../../global/utils';
 import {SceKernelErrors} from '../SceKernelErrors';
 import {OutOfMemoryError, type MemoryPartition} from '../manager/memory';
 import type {Thread} from '../manager/thread';
-import {I32, nativeFunction, THREAD, U32} from '../utils';
+import {CPUSTATE, I32, nativeFunction, THREAD, U32} from '../utils';
 import {sceHttp} from './sceHttp';
 
 const poolHeaderSize = 0x20;
@@ -14,6 +16,10 @@ const directoryHost = 'static-resource.np.community.playstation.net';
 const directoryAgent = 'PS3Community-agent/1.0.0 libhttp/1.0.0';
 const directoryTimeout = 20_000_000;
 const directoryLimit = 64 * 1024;
+const serverInfoEvent = 1;
+const serverInfoSize = 4;
+const requestOptionsSize = 16;
+const requestDelay = 1000;
 const discoveries = new WeakMap<MemoryPartition, () => void>();
 
 const enum MatchingError {
@@ -30,10 +36,54 @@ const enum MatchingError {
     NoSuchTitle = 0x805508A6,
 }
 
+const enum RequestError {
+    NotInitialized = 0x80550C02,
+    OutOfMemory = 0x80550C03,
+    ContextNotFound = 0x80550C07,
+    ContextNotStarted = 0x80550C09,
+    ServerNotFound = 0x80550C0A,
+    ServerNotAvailable = 0x80550C0E,
+    RequestNotFound = 0x80550C17,
+    RequestAborted = 0x80550C18,
+    InvalidContextId = 0x80550CBE,
+    InvalidServerId = 0x80550CBF,
+    InvalidRequestParameter = 0x80550CCA,
+}
+
+interface MatchingDirectory {
+    title: string;
+    servers?: number[];
+    statuses?: Map<number, MatchingServerStatus | undefined>;
+}
+
+interface RequestOptions {
+    callback: number;
+    argument: number;
+    gp: number;
+}
+
+interface ServerInfoRequest {
+    contextId: number;
+    options: RequestOptions;
+    data: MemoryPartition;
+    aborted?: boolean;
+    cancelWake?: () => void;
+}
+
 export class sceNpMatching2 {
+    private static readonly queueServerInfo = registerStateCallback('npMatching2.queueServerInfo', (
+        {module, requestId}: {module: sceNpMatching2; requestId: number},
+    ) => module.queueServerInfo(requestId));
+    private static readonly deliverServerInfo = registerStateCallback('npMatching2.deliverServerInfo', (
+        {module, requestId}: {module: sceNpMatching2; requestId: number}, thread: Thread,
+    ) => module.deliverServerInfo(requestId, thread));
+
     private pool?: MemoryPartition;
     private contexts?: Map<number, MemoryPartition>;
-    private directories?: Map<number, {title: string; servers?: number[]}>;
+    private directories?: Map<number, MatchingDirectory>;
+    private defaultOptions?: Map<number, RequestOptions>;
+    private requests?: Map<number, ServerInfoRequest>;
+    private nextRequestId?: number;
     private peakUsage?: number;
 
     constructor(private readonly context: EmulatorContext) { }
@@ -55,10 +105,12 @@ export class sceNpMatching2 {
     @I32 sceNpMatching2Term() {
         if (!this.pool) return MatchingError.NotInitialized;
         for (const block of this.contexts?.values() ?? []) this.cancelDiscovery(block);
+        this.cancelRequests();
         this.pool.deallocate();
         this.pool = undefined;
         this.contexts = undefined;
         this.directories = undefined;
+        this.defaultOptions = undefined;
         this.peakUsage = undefined;
         return 0;
     }
@@ -78,7 +130,8 @@ export class sceNpMatching2 {
         while (this.contexts?.has(id)) id++;
         if (id > contextLimit) return MatchingError.ContextMax;
         const start = pool.low + poolHeaderSize + (id - 1) * contextSize;
-        if (start + contextSize > pool.high) return MatchingError.OutOfMemory;
+        const slot = pool.childPartitions.find(part => !part.allocated && part.contains(start));
+        if (!slot || start + contextSize > slot.high) return MatchingError.OutOfMemory;
 
         const block = pool.allocateSet(contextSize, start, 'NP Matching2 context');
         memory.memset(block.low, 0, block.size);
@@ -86,7 +139,7 @@ export class sceNpMatching2 {
         contexts.set(id, block);
         const title = memory.getPointerStream(communicationId, 9)!.readString(9);
         if (/^[A-Za-z0-9]{9}$/.test(title)) (this.directories ??= new Map()).set(id, {title});
-        this.peakUsage = Math.max(this.peakUsage ?? 0, contexts.size * contextSize);
+        this.updatePeakUsage(pool);
         memory.writeInt16(output, id);
         return 0;
     }
@@ -96,9 +149,11 @@ export class sceNpMatching2 {
         const block = this.getContext(id);
         if (typeof block === 'number') return block;
         this.cancelDiscovery(block);
+        this.cancelRequests(id);
         block.deallocate();
         this.contexts!.delete(id);
         this.directories?.delete(id);
+        this.defaultOptions?.delete(id);
         return 0;
     }
 
@@ -122,8 +177,11 @@ export class sceNpMatching2 {
             if (discoveries.get(block) !== request.cancel) return MatchingError.Aborted;
             discoveries.delete(block);
             if (!bytes) return MatchingError.NoSuchTitle;
-            directory.servers = readMatchingDirectory(new TextDecoder().decode(bytes), title);
-            return directory.servers ? 0 : MatchingError.NoSuchTitle;
+            const servers = readMatchingDirectory(new TextDecoder().decode(bytes), title);
+            if (!servers) return MatchingError.NoSuchTitle;
+            directory.servers = [...servers.keys()];
+            directory.statuses = servers;
+            return 0;
         });
         return new WaitingThreadInfo('sceNpMatching2ContextStart', request.owner, result, AcceptCallbacks.NO, Compensate.NO,
             () => this.cancelDiscovery(block));
@@ -136,7 +194,11 @@ export class sceNpMatching2 {
         const directory = this.directories?.get(id);
         if (!directory?.servers && !discoveries.has(block)) return MatchingError.ContextNotStarted;
         this.cancelDiscovery(block);
-        if (directory) directory.servers = undefined;
+        this.cancelRequests(id);
+        if (directory) {
+            directory.servers = undefined;
+            directory.statuses = undefined;
+        }
         return 0;
     }
 
@@ -152,6 +214,112 @@ export class sceNpMatching2 {
         const written = Math.min(count, servers.length);
         for (let index = 0; index < written; index++) memory.writeInt16(output + index * 2, servers[index]);
         return written;
+    }
+
+    @nativeFunction(0x631682CC, 150)
+    @I32 sceNpMatching2SetDefaultRequestOptParam(@I32 id: number, @U32 address: number, @CPUSTATE state: CpuState) {
+        const error = this.checkRequestContext(id);
+        if (error !== undefined) return error;
+        const options = this.readRequestOptions(address, state.GP);
+        if (!options) return RequestError.InvalidRequestParameter;
+        (this.defaultOptions ??= new Map()).set(id, options);
+        return 0;
+    }
+
+    @nativeFunction(0x4EE3A8EC, 150)
+    @I32 sceNpMatching2GetServerInfo(@I32 id: number, @U32 server: number, @U32 optionsAddress: number,
+        @U32 assigned: number, @CPUSTATE state: CpuState) {
+        const error = this.checkRequestContext(id);
+        if (error !== undefined) return error;
+        const directory = this.directories?.get(id);
+        if (!directory?.servers) return RequestError.ContextNotStarted;
+        const {memory, threadManager} = this.context;
+        if ((server & 1) || !memory.isValidRange(server, 2) ||
+            (assigned && ((assigned & 3) || !memory.isValidRange(assigned, 4)))) return RequestError.InvalidRequestParameter;
+        const serverId = memory.lhu(server);
+        if (!serverId) return RequestError.InvalidServerId;
+        const status = directory.statuses?.get(serverId);
+        if (status === undefined) {
+            return directory.servers.includes(serverId) ? RequestError.ServerNotAvailable : RequestError.ServerNotFound;
+        }
+        const options = optionsAddress ? this.readRequestOptions(optionsAddress, state.GP) : this.defaultOptions?.get(id);
+        if (!options) return RequestError.InvalidRequestParameter;
+
+        const requestId = this.nextRequestId ?? 1;
+        if (requestId > 0xffffffff) return RequestError.OutOfMemory;
+        const pool = this.pool!;
+        let data;
+        try {
+            data = pool.allocateHigh(serverInfoSize, 'NP Matching2 server info', 4);
+        } catch (error) {
+            if (error instanceof OutOfMemoryError) return RequestError.OutOfMemory;
+            throw error;
+        }
+        this.updatePeakUsage(pool);
+        this.nextRequestId = requestId + 1;
+        memory.writeInt32(data.low, serverId | status << 16);
+        if (assigned) memory.writeInt32(assigned, requestId);
+        const request: ServerInfoRequest = {contextId: id, options, data};
+        (this.requests ??= new Map()).set(requestId, request);
+        request.cancelWake = threadManager.clock.schedule(requestDelay, sceNpMatching2.queueServerInfo({module: this, requestId}));
+        return 0;
+    }
+
+    @nativeFunction(0xFADBA9DB, 150)
+    @I32 sceNpMatching2AbortRequest(@U32 requestId: number) {
+        if (!this.pool) return RequestError.NotInitialized;
+        const request = this.requests?.get(requestId);
+        if (!request) return RequestError.RequestNotFound;
+        request.aborted = true;
+        return 0;
+    }
+
+    private checkRequestContext(id: number) {
+        if (!this.pool) return RequestError.NotInitialized;
+        if (id < 1 || id > contextLimit) return RequestError.InvalidContextId;
+        if (!this.contexts?.has(id)) return RequestError.ContextNotFound;
+    }
+
+    private readRequestOptions(address: number, gp: number): RequestOptions | undefined {
+        const {memory} = this.context;
+        if ((address & 3) || !memory.isValidRange(address, requestOptionsSize)) return;
+        const callback = memory.lwu(address);
+        if ((callback & 3) || !memory.isValidRange(callback, 4)) return;
+        return {callback, argument: memory.lwu(address + 4), gp};
+    }
+
+    private queueServerInfo(requestId: number) {
+        const request = this.requests?.get(requestId);
+        if (!request) return;
+        request.cancelWake = undefined;
+        this.context.callbackManager.deferAction(sceNpMatching2.deliverServerInfo({module: this, requestId}));
+    }
+
+    private deliverServerInfo(requestId: number, thread: Thread) {
+        const request = this.requests?.get(requestId);
+        if (!request) return;
+        this.requests!.delete(requestId);
+        const {callback, argument, gp} = request.options;
+        const error = request.aborted ? RequestError.RequestAborted : 0;
+        try {
+            this.context.interop.execute(thread.state, callback,
+                [request.contextId, requestId, serverInfoEvent, error, error ? 0 : request.data.low, argument], gp);
+        } finally {
+            request.data.deallocate();
+        }
+    }
+
+    private cancelRequests(contextId?: number) {
+        for (const [id, request] of this.requests ?? []) {
+            if (contextId !== undefined && request.contextId !== contextId) continue;
+            this.requests!.delete(id);
+            request.cancelWake?.();
+            request.data.deallocate();
+        }
+    }
+
+    private updatePeakUsage(pool: MemoryPartition) {
+        this.peakUsage = Math.max(this.peakUsage ?? 0, pool.size - pool.getTotalFreeMemory());
     }
 
     private getContext(id: number) {

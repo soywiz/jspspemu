@@ -1,5 +1,6 @@
 import {once} from 'node:events';
 import {createServer} from 'node:http';
+import {MipsAssembler} from '../src/core/cpu/cpu_assembler';
 import {create as createMemory} from '../src/core/memory';
 import {Emulator} from '../src/emu/emulator';
 import {waitAsync} from '../src/global/async';
@@ -46,6 +47,7 @@ describe('PSP NP Matching2 directory discovery', () => {
                 for (const emulator of consoles) {
                     emulator.cpuConfig.backend = backend;
                     emulator.start();
+                    emulator.context.symbolLookup = {getSymbolAt: () => null};
                     resume.push(emulator.context.threadManager.pauseForSnapshot());
                 }
                 for (const emulator of consoles) {
@@ -103,17 +105,19 @@ describe('PSP NP Matching2 directory discovery', () => {
                 };
                 const xml = (name: string) => `<?xml version="1.0"?><directory titleid="${name}">`
                     + '<!-- <agent-fqdn id="999" port="80" status="1">example.test</agent-fqdn> -->'
-                    + '<agent-fqdn status="1" port="10075" id="41">one.psp.test</agent-fqdn>'
-                    + "<agent-fqdn id='7' port='10076' status='1'>two.psp.test</agent-fqdn></directory>";
+                    + '<agent-fqdn status="alive" port="10075" id="41">one.psp.test</agent-fqdn>'
+                    + "<agent-fqdn id='7' port='10076' status='maintenance'>two.psp.test</agent-fqdn></directory>";
                 const start = (id: number) => startGuest.call('sceNpMatching2', 0x190FF903, id);
                 const stop = (id: number) => matching(0x2B3892FC, id);
                 const list = (id: number, count: number) => matching(0xF47342FC, id, output, count);
                 assert.equal(start(1), 0x80550C03);
+                assert.equal(matching(0x4EE3A8EC, 1, 0, 0, 0), 0x80550C02);
                 assert.equal(matching(0x2E61F6E1, 0x2000, 0x20, 0, 0x2000), 0);
                 const first = create('NPWR00001'), second = create('NPWR00002');
                 assert.equal(start(7), 0x80550C06);
                 assert.equal(stop(first), 0x80550C08);
                 assert.equal(list(first, 3), 0x80550C08);
+                assert.equal(matching(0x4EE3A8EC, first, 0, 0, 0), 0x80550C09);
                 start(first);
                 const peer = await accept('NPWR00001_00');
                 assert.equal(matching(0x190FF903, first), 0x80550C07);
@@ -128,6 +132,64 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(list(first, 3), 2);
                 assert.equal(control.memory.lhu(output + 2), 7);
                 assert.equal(control.memory.lwu(output + 4), 0xA5A5A5A5);
+
+                const serverRequest = base + 0x140, options = serverRequest + 4, assigned = options + 16;
+                const handler = base + 0x180, record = base + 0x240, savedGp = base + 0x260;
+                const advanceCallbackClock = () => {
+                    const clock = client.context.threadManager.clock;
+                    clock.advanceMicroseconds(2_000);
+                    while (clock.runDue()) { }
+                };
+                const pumpCallbacks = () => {
+                    advanceCallbackClock();
+                    client.context.callbackManager.executeLaterPendingWithinThread(startGuest.thread);
+                };
+                new MipsAssembler().assembleToMemory(control.memory, handler, [
+                    `lui $t2, ${record >>> 16}`, `ori $t2, $t2, ${record & 0xFFFF}`,
+                    'sw $a0, 0($t2)', 'sw $a1, 4($t2)', 'sw $a2, 8($t2)', 'sw $a3, 12($t2)',
+                    'sw $t1, 16($t2)', 'sw $gp, 20($t2)', 'addu $t3, $zero, $zero',
+                    'beq $t0, $zero, done', 'nop', 'lw $t3, 0($t0)',
+                    'done:', 'jr $ra', 'sw $t3, 24($t2)',
+                ]);
+                control.memory.sw(options, handler);
+                control.memory.sw(options + 4, 0xABC123);
+                control.state.GP = savedGp;
+                startGuest.state.GP = savedGp + 4;
+                const requestInfo = (contextId: number, id: number, requestOptions = options) => {
+                    control.memory.sh(serverRequest, id);
+                    control.memory.sw(assigned + 4, 0xEEBBAADD);
+                    assert.equal(matching(0x4EE3A8EC, contextId, serverRequest, requestOptions, assigned), 0);
+                    assert.equal(control.memory.lwu(assigned + 4), 0xEEBBAADD);
+                    return control.memory.lwu(assigned);
+                };
+                const checkCallback = (contextId: number, id: number, error: number, payload: number) => {
+                    const words = Array.from({length: 7}, (_, index) => control.memory.lwu(record + 4 * index));
+                    assert.equal(words.join(','), [contextId, id, 1, error, 0xABC123, savedGp, payload].join(','));
+                    assert.equal(startGuest.state.GP, savedGp + 4);
+                    control.memory.sw(record, 0);
+                };
+                assert.equal(matching(0x631682CC, first, options), 0);
+                const available = requestInfo(first, 41, 0);
+                assert.ok(available > 0);
+                assert.equal(control.memory.lwu(record), 0);
+                control.memory.sw(options + 4, 0x10);
+                pumpCallbacks();
+                checkCallback(first, available, 0, 0x00010029);
+                control.memory.sw(options + 4, 0xABC123);
+                const maintenance = requestInfo(first, 7);
+                assert.notEqual(maintenance, available);
+                pumpCallbacks();
+                checkCallback(first, maintenance, 0, 0x00040007);
+                const aborted = requestInfo(first, 41);
+                assert.equal(matching(0xFADBA9DB, aborted), 0);
+                pumpCallbacks();
+                checkCallback(first, aborted, 0x80550C18, 0);
+                assert.equal(matching(0xFADBA9DB, aborted), 0x80550C17);
+                control.memory.sh(serverRequest, 0);
+                assert.equal(matching(0x4EE3A8EC, first, serverRequest, options, assigned), 0x80550CBF);
+                control.memory.sh(serverRequest, 62);
+                assert.equal(matching(0x4EE3A8EC, first, serverRequest, options, assigned), 0x80550C0A);
+                assert.equal(control.memory.lwu(assigned), aborted);
 
                 start(second);
                 respond(await accept('NPWR00002_00'), 404, xml('NPWR00002_00'));
@@ -148,14 +210,35 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(control.memory.lhu(output), 62);
                 assert.equal(list(first, 1), 1);
                 assert.equal(control.memory.lhu(output), 41);
+                const discarded = requestInfo(first, 41);
                 assert.equal(stop(first), 0);
+                assert.equal(matching(0xFADBA9DB, discarded), 0x80550C17);
+                const remaining = requestInfo(second, 62);
+                pumpCallbacks();
+                checkCallback(second, remaining, 0, 0x0001003E);
                 assert.equal(list(first, 3), 0x80550C08);
                 start(first);
                 const pending = await accept('NPWR00001_00');
                 assert.equal(matching(0x8BF37D8C), 0);
                 assert.equal(await settle(startGuest.thread), 0x80550C2F);
                 network(0x8D7284EA, pending);
-                assert.equal(names.join(','), Array(6).fill(hostname).join(','));
+
+                assert.equal(matching(0x2E61F6E1, 0x2000, 0x20, 0, 0x2000), 0);
+                const restored = create('NPWR00003');
+                start(restored);
+                respond(await accept('NPWR00003_00'), 200, xml('NPWR00003_00'));
+                assert.equal(await settle(startGuest.thread), 0);
+                assert.equal(names.join(','), Array(7).fill(hostname).join(','));
+                client.context.netManager.leaveInfrastructure();
+                const queued = requestInfo(restored, 7);
+                advanceCallbackClock();
+                assert.ok(client.context.callbackManager.hasDeferredCallbacks);
+                await client.saveState();
+                pumpCallbacks();
+                checkCallback(restored, queued, 0, 0x00040007);
+                await client.loadState();
+                pumpCallbacks();
+                checkCallback(restored, queued, 0, 0x00040007);
             } finally {
                 for (const release of resume) release();
                 for (const emulator of consoles) emulator.stop();

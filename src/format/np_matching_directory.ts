@@ -1,6 +1,18 @@
 interface AgentEntry {
     id: number;
     host: string;
+    status?: MatchingServerStatus;
+}
+
+export const enum MatchingServerStatus { Available = 1, Unavailable = 2, Busy = 3, Maintenance = 4 }
+
+function readServerStatus(value: string) {
+    switch (value) {
+        case '1': case 'alive': return MatchingServerStatus.Available;
+        case '2': case 'dead': return MatchingServerStatus.Unavailable;
+        case '3': case 'busy': return MatchingServerStatus.Busy;
+        case '4': case 'maintenance': return MatchingServerStatus.Maintenance;
+    }
 }
 
 function readAttributes(source: string) {
@@ -22,7 +34,7 @@ function directoryNumber(value: string | undefined) {
 export function readMatchingDirectory(xml: string, title: string) {
     const tags = /<!--[\s\S]*?-->|<\?xml\s[^?]*\?>|<((?:[^<>"']|"[^"<]*"|'[^'<]*')+)>|([^<]+)/gy;
     const open: {name: string; agent?: AgentEntry}[] = [];
-    const servers = new Set<number>();
+    const servers = new Map<number, MatchingServerStatus | undefined>();
     let seenRoot = false, foundTitle = false;
     while (tags.lastIndex < xml.length) {
         const token = tags.exec(xml);
@@ -38,7 +50,7 @@ export function readMatchingDirectory(xml: string, title: string) {
             if (parent.agent) {
                 const host = parent.agent.host.trim();
                 if (!host || host.length > 253 || !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(host)) return;
-                servers.add(parent.agent.id);
+                if (!servers.has(parent.agent.id)) servers.set(parent.agent.id, parent.agent.status);
             }
         } else if (tag !== undefined) {
             if (parent?.agent || (!parent && seenRoot)) return;
@@ -55,12 +67,13 @@ export function readMatchingDirectory(xml: string, title: string) {
             }
             if (name === 'agent-fqdn') {
                 const id = directoryNumber(attributes.get('id'));
-                if (!parent || empty || !id || !directoryNumber(attributes.get('port')) || !attributes.get('status')) return;
-                open.push({name, agent: {id, host: ''}});
+                const status = attributes.get('status');
+                if (!parent || empty || !id || !directoryNumber(attributes.get('port')) || !status) return;
+                open.push({name, agent: {id, host: '', status: readServerStatus(status)}});
             } else if (!empty) {
                 open.push({name});
             }
         }
     }
-    if (!open.length && foundTitle && servers.size) return [...servers];
+    if (!open.length && foundTitle && servers.size) return servers;
 }
