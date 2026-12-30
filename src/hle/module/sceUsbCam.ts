@@ -19,6 +19,11 @@ const microphoneDriver = 'USBMicDriver';
 const usbDriverSize = 0x44;
 const usbDriverStart = 0x38;
 const usbDriverStop = 0x3c;
+const usbDriverListEntrySize = 48;
+const usbDriverListMaxName = 31;
+const usbInterruptContextError = 0x80000030;
+
+const enum UsbDriverState { Started = 1, Stopped = 2 }
 
 interface UsbStateRequest { mask: number; mode: number; }
 
@@ -28,6 +33,7 @@ export class sceUsb {
     ) => usb.matchState(request));
     private drivers = new Set<string>();
     private guestDrivers?: Map<string, {address: number; gp: number}>;
+    private stoppedDrivers?: Set<string>;
     private product = 0;
     private chargeRequested = false;
     private waiters?: KernelWaitQueue<UsbStateRequest>;
@@ -45,6 +51,11 @@ export class sceUsb {
             (this.microphoneSessionActive && this.context.microphone?.connected);
     }
 
+    private get stoppedDriverList() {
+        return this.stoppedDrivers ??= new Set(
+            [...(this.guestDrivers?.keys() ?? [])].filter(name => !this.drivers.has(name)));
+    }
+
     @nativeFunction(0xB1644BE7, 150)
     @I32 sceUsbbdRegister(@U32 address: number, @CPUSTATE state: CpuState) {
         const {memory} = this.context;
@@ -57,6 +68,7 @@ export class sceUsb {
         const registered = this.guestDrivers ??= new Map();
         if (registered.has(name) || this.drivers.has(name)) return Errors.ERROR_USB_ALREADY_DONE;
         registered.set(name, {address, gp: state.GP});
+        this.stoppedDriverList.add(name);
         return 0;
     }
 
@@ -66,6 +78,7 @@ export class sceUsb {
         for (const [name, driver] of this.guestDrivers ?? []) {
             if ((driver.address & Memory.MASK) !== (address & Memory.MASK)) continue;
             if (this.drivers.has(name)) return Errors.ERROR_USB_ALREADY_DONE;
+            this.stoppedDriverList.delete(name);
             this.guestDrivers!.delete(name);
             return 0;
         }
@@ -90,6 +103,7 @@ export class sceUsb {
         const result = this.callDriver(driver, usbDriverStart, size, args, state);
         if (result < 0) return result;
         this.drivers.add(driver);
+        this.stoppedDriverList.delete(driver);
         this.updateState();
         return result;
     }
@@ -99,6 +113,7 @@ export class sceUsb {
         if (this.guestDrivers?.has(driver) && !this.drivers.has(driver)) return Errors.ERROR_USB_ALREADY_DONE;
         const result = this.callDriver(driver, usbDriverStop, size, args, state);
         if (result < 0) return result;
+        if (this.drivers.has(driver) && this.guestDrivers?.has(driver)) this.stoppedDriverList.add(driver);
         this.drivers.delete(driver);
         if (!this.drivers.size || driver === cameraDriver || driver === busDriver ||
                 (this.product === microphoneProduct && driver === microphoneDriver)) {
@@ -147,6 +162,44 @@ export class sceUsb {
     @I32 sceUsbGetDrvState(@STRING driver: string | null) {
         if (!driver) return Errors.ERROR_INVALID_POINTER;
         return this.isDriverStarted(driver) ? 1 : 2;
+    }
+
+    @nativeFunction(0x4E537366, 150)
+    @I32 sceUsbGetDrvList(@U32 flags: number, @U32 output: number, @I32 count: number, @CPUSTATE state: CpuState) {
+        if (count !== 0 && !output) return Errors.ERROR_INVALID_POINTER;
+        if ((flags & (UsbDriverState.Started | UsbDriverState.Stopped)) === 0) return Errors.ERROR_INVALID_FLAG;
+        if (state.insideInterrupt) return usbInterruptContextError;
+        const memory = this.context.memory;
+        if (count < 0 || (output >= 0x80000000 && !state.thread?.isKernelMode) ||
+            (count > 0 && ((output & 3) || !memory.isValidRange(output, count * usbDriverListEntrySize)))) {
+            return Errors.ERROR_INVALID_POINTER;
+        }
+        for (let index = 0; index < count; index++) {
+            if (memory.lwu(output + index * usbDriverListEntrySize) !== usbDriverListEntrySize) return Errors.ERROR_INVALID_VALUE;
+        }
+
+        let matches = 0;
+        const add = (name: string, driverState: UsbDriverState) => {
+            if (name === busDriver) return;
+            if (matches < count) {
+                const entry = output + matches * usbDriverListEntrySize;
+                memory.getPointerStream(entry + 4, usbDriverListMaxName + 1)!.writeStringz(name.slice(0, usbDriverListMaxName));
+                memory.sw(entry + 36, driverState);
+            }
+            matches++;
+        };
+        if (flags & UsbDriverState.Started) {
+            for (const name of this.drivers) add(name, UsbDriverState.Started);
+        }
+        if (flags & UsbDriverState.Stopped) {
+            for (const name of this.stoppedDriverList) add(name, UsbDriverState.Stopped);
+        }
+        for (let index = matches; index < count; index++) {
+            const entry = output + index * usbDriverListEntrySize;
+            memory.sb(entry + 4, 0);
+            memory.sw(entry + 36, 0);
+        }
+        return matches;
     }
 
     isDriverStarted(driver: string) { return this.drivers.has(driver); }

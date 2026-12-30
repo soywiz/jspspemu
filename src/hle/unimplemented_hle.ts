@@ -288,7 +288,6 @@ export const unimplementedHle = [
         [0xC36775AD, "sceSysreg_driver_C36775AD"],
     ]],
     ["sceUsb", [
-        [0x4E537366, "sceUsbGetDrvList"],
         [0x8BFC3DE8, "sceUsb_8BFC3DE8"],
     ]],
     ["sceUsbstorBoot", [

@@ -834,6 +834,99 @@ describe('USB camera', () => {
         });
     });
 
+    for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
+        it(`enumerates and restores USB driver records in firmware order on ${backend}`, async () => {
+            const emulator = new Emulator(create());
+            emulator.cpuConfig.backend = backend;
+            emulator.persistSaveStates = true;
+            emulator.start();
+            emulator.setPaused(true);
+            try {
+                const {context, memory} = emulator;
+                const {threadManager} = context;
+                const caller = threadManager.create('USB driver list', 0, 0x20, 0x2000);
+                const callerId = caller.id = threadManager.threadUids.allocate(caller);
+                const guest = () => syscallFixture(backend === 'interpreter', context, threadManager.threadUids.get(callerId)!.state).call;
+                let call = guest();
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator['preparePersistedState'](Uint8Array.of(0x55, 0x53, 0x42, 0x4c).buffer);
+                const output = 0x08930100, recordSize = 48, bus = output + 0x200;
+                const drivers = [bus + 0x40, bus + 0xc0, bus + 0x140];
+                const names = ['Alpha', 'Beta', 'abcdefghijklmnopqrstuvwxyz0123456789'];
+                const usb = (nid: number, ...args: number[]) => call('sceUsb', nid, ...args);
+                const list = (flags: number, count: number, address = output) => usb(0x4E537366, flags, address, count);
+                const register = (address: number) => call('sceUsbBus_driver', 0xB1644BE7, address);
+                const unregister = (address: number) => call('sceUsbBus_driver', 0xC1E2A540, address);
+                const prepare = () => {
+                    memory.memset(output, 0xa5, recordSize * 4);
+                    for (let i = 0; i < 4; i++) memory.sw(output + recordSize * i, recordSize);
+                };
+                const expectRecord = (index: number, name: string, state: number) => {
+                    const record = output + recordSize * index;
+                    assert.equal(memory.lwu(record), recordSize);
+                    assert.equal(memory.getPointerStream(record + 4, 32)!.readStringz(), name);
+                    assert.equal(memory.lwu(record + 36), state);
+                    assert.equal(memory.lwu(record + 40), 0xa5a5a5a5);
+                    assert.equal(memory.lwu(record + 44), 0xa5a5a5a5);
+                };
+                prepare();
+                assert.equal(list(4, 4), SceKernelErrors.ERROR_INVALID_FLAG);
+                assert.equal(list(3, 1, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                assert.equal(list(3, -1), SceKernelErrors.ERROR_INVALID_POINTER);
+                caller.state.insideInterrupt = true;
+                assert.equal(list(3, 1), 0x80000030);
+                caller.state.insideInterrupt = false;
+                memory.sw(output + recordSize, 44);
+                assert.equal(list(3, 4), SceKernelErrors.ERROR_INVALID_VALUE);
+                assert.equal(memory.lbu(output + 4), 0xa5);
+
+                memory.getPointerStream(bus)!.writeStringz('USBBusDriver');
+                assert.equal(usb(0xAE5DE6AF, bus, 0, 0), 0);
+                assert.equal(list(3, 0, 0), 0);
+                for (const [index, driver] of drivers.entries()) {
+                    const name = driver + 0x44;
+                    memory.memset(driver, 0, 0x80);
+                    memory.sw(driver, name);
+                    memory.getPointerStream(name, 0x3c)!.writeStringz(names[index]);
+                    assert.equal(register(driver), 0);
+                }
+                prepare();
+                assert.equal(list(3, 1), 3);
+                expectRecord(0, names[0], 2);
+                assert.equal(memory.lbu(output + recordSize + 4), 0xa5);
+                assert.equal(usb(0xAE5DE6AF, drivers[0] + 0x44, 0, 0), 0);
+                assert.equal(usb(0xAE5DE6AF, drivers[1] + 0x44, 0, 0), 0);
+                assert.equal(list(1, 0, 0), 2);
+                assert.equal(list(2, 0, 0), 1);
+                prepare();
+                assert.equal(call('sceUsb_driver', 0x4E537366, 7, output, 4), 3);
+                expectRecord(0, names[0], 1);
+                expectRecord(1, names[1], 1);
+                expectRecord(2, names[2].slice(0, 31), 2);
+                expectRecord(3, '', 0);
+                assert.equal(memory.lbu(output + 4 + names[0].length + 1), 0xa5);
+                assert.equal(usb(0xC2464FA0, drivers[0] + 0x44, 0, 0), 0);
+                prepare();
+                assert.equal(list(3, 4), 3);
+                expectRecord(0, names[1], 1);
+                expectRecord(1, names[2].slice(0, 31), 2);
+                expectRecord(2, names[0], 2);
+                await emulator.saveState(5);
+                assert.equal(unregister(drivers[0]), 0);
+                assert.equal(list(3, 0, 0), 2);
+                await emulator.loadState(5);
+                call = guest();
+                prepare();
+                assert.equal(list(3, 4), 3);
+                expectRecord(0, names[1], 1);
+                expectRecord(1, names[2].slice(0, 31), 2);
+                expectRecord(2, names[0], 2);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     it('registers guest USB drivers and invokes their start and stop handlers', () => withCamera((emulator, usb) => {
         const {call, memory, state} = syscallFixture(false, emulator.context);
         const driver = 0x08830000, name = driver + 0x50, start = driver + 0x80, stop = driver + 0x90;

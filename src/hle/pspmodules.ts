@@ -205,7 +205,7 @@ function registerModules(manager: ModuleManager) {
     manager.registerAlias('sceUsbBus_driver', 'sceUsb', [0xB1644BE7, 0xC1E2A540, 0xC21645A4]);
     manager.registerAlias('sceUsbCam_driver', 'sceUsbCam', [0x1E958148, 0x6784E6A8, 0xAA7D94BA]);
     manager.registerAlias('sceUsb_driver', 'sceUsb', [
-        0x112CC951, 0x1C360735, 0x586DB82C, 0x5BE0E002, 0x616F2B61, 0xAE5DE6AF, 0xC21645A4, 0xC2464FA0, 0xC572A9C8, 0xE20B23A6,
+        0x112CC951, 0x1C360735, 0x4E537366, 0x586DB82C, 0x5BE0E002, 0x616F2B61, 0xAE5DE6AF, 0xC21645A4, 0xC2464FA0, 0xC572A9C8, 0xE20B23A6,
     ]);
     manager.registerModule(sceUsbGps);
     manager.registerAlias('sceUsbGps_driver', 'sceUsbGps', [
