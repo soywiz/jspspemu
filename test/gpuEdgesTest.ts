@@ -2309,6 +2309,53 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps projected palette sprites inside their native sampling range at higher render scales', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data, address = Memory.MAIN_OFFSET + 0x100;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | NumericEnum.Float;
+        data[Op.TPSM] = PixelFormat.PALETTE_T8;
+        data[Op.CMODE] = PixelFormat.RGBA_8888 | (255 << 8);
+        data[Op.ALPHABLENDENABLE] = 1;
+        data[Op.ALPHA] = 0x32;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(32);
+        data[Op.VIEWPORTY1] = float24(-16);
+        data[Op.VIEWPORTY2] = float24(16);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        new Uint32Array(state.texture.clut.snapshot.buffer).set([0xff0000ff, 0xff00ff00]);
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+            memory.sb(address + y * 16 + x, x >= 2 && x < 10 && y >= 2 && y < 10 ? 1 : 0);
+        }
+        const format = new VertexInfo().setState(state);
+        for (const [left, u, endU] of [[4, 2, 10], [16, 10, 2], [28, 18, 26]]) {
+            const vertices = Float32Array.of(
+                u / 16, 2 / 16, left / 32 - 1, 1 - 4 / 16, 0,
+                endU / 16, 10 / 16, (left + 8) / 32 - 1, 1 - 12 / 16, 0);
+            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, format);
+        }
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        for (const scale of [1, 2, 4]) {
+            const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory, false);
+            try {
+                driver.textureScaling = 'off';
+                await driver.drawBatchesTransfer(transfer);
+                const color = await pixels(driver);
+                for (const left of [4, 16]) {
+                    for (let y = 4 * scale; y < 12 * scale; y++) for (let x = left * scale; x < (left + 8) * scale; x++) {
+                        assert.equal(color(x, y), 0x00ff00, `Scale ${scale} at ${x},${y} was ${color(x, y).toString(16)}`);
+                    }
+                }
+                assert.equal(color(32 * scale, 8 * scale), 0x00ff00);
+                if (scale > 1) assert.ok((color(28 * scale, 8 * scale) & 255) > 0);
+            } finally {
+                driver.dispose();
+            }
+        }
+    });
+
     it('reconstructs adjacent and mirrored palette tiles without sampling their atlas neighbours', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

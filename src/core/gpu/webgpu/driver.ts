@@ -1389,6 +1389,11 @@ export class WebGpuPspDrawDriver {
         if (batch.immediate) effects |= Effect.Immediate;
         if (plane) effects |= Effect.ColorPlane;
         if (texturePlanes) effects |= Effect.TexturePlane;
+        if (projectedSprite && directTexture && this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear &&
+            blending && texture.hasClut && texture.hasAlpha && !texture.mipmapMaxLevel &&
+            texture.filterMinification === 1 && texture.filterMagnification === 1) {
+            effects |= Effect.AtlasQuads;
+        }
         if (vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear &&
             !texture.mipmapMaxLevel && !batch.immediate && !vs.hasIndex && !morph &&

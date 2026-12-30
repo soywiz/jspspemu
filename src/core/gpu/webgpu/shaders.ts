@@ -377,7 +377,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
         out.secondary = v.rgb;
         out.depthFog.y = v.a;
     }
-    if (has(AtlasQuads)) { out.spriteUV = atlasBounds(id); }
+    if (has(AtlasQuads) && !has(Projected)) { out.spriteUV = atlasBounds(id); }
     if (has(SpritePlane)) {
         let start = p.geometry.z + id * 7u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
@@ -535,8 +535,23 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
                 let b = projectedCorner(first + p.geometry.y);
                 let span = b.xy - a.xy;
                 let rotate = span.x * span.y < 0.0;
+                let slope = (b.zw-a.zw) / select(span,span.yx,rotate);
                 out.spriteBasis = vec4f(a.xy,select(0.0,1.0,rotate),0);
-                out.spriteUV = vec4f(a.zw,(b.zw-a.zw) / select(span,span.yx,rotate));
+                out.spriteUV = vec4f(a.zw,slope);
+                if (has(AtlasQuads)) {
+                    // The subpixels outside the first and last PSP pixel centers
+                    // can pick up a neighbouring glyph. Keep the PSP sample
+                    // range and leave sprites whose UVs actually wrap alone.
+                    let lo = min(a.zw,b.zw);
+                    let hi = max(a.zw,b.zw);
+                    if (all(lo >= vec2f(0)) && all(hi <= vec2f(1)) && all(abs(span) >= vec2f(1))) {
+                        let inset = abs(slope) * 0.5;
+                        let firstCenter = lo + inset;
+                        let lastCenter = max(firstCenter,hi - inset);
+                        out.spritePlane = bitcast<vec4i>(vec4f(firstCenter,lastCenter));
+                        out.spriteBasis.w = 1.0;
+                    }
+                }
             }
             if (has(Environment)) {
                 let n = unit((p.world * vec4f(normal,0)).xyz);
@@ -889,6 +904,10 @@ struct Fragment {
         } else if (has(Projected) && p.formats.y != 0u) {
             let delta = pixel - v.spriteBasis.xy;
             uv = v.spriteUV.xy + select(delta,delta.yx,v.spriteBasis.z != 0.0) * v.spriteUV.zw;
+            if (has(AtlasQuads) && v.spriteBasis.w != 0.0) {
+                let limits = bitcast<vec4f>(v.spritePlane);
+                uv = clamp(uv,limits.xy,limits.zw);
+            }
         } else if (has(Triangle) || (has(Sprite) && has(Through))) {
             let plane = vec3f(uv * q, q);
             let corrected = plane + dpdx(plane) * offset.x + dpdy(plane) * offset.y;
@@ -910,7 +929,7 @@ struct Fragment {
                 gradient = max(slope.x,slope.y);
             }
         }
-        if (has(AtlasQuads) && v.spriteUV.z > 0.0) {
+        if (has(AtlasQuads) && !has(Projected) && v.spriteUV.z > 0.0) {
             let size = p.mipScales[0].xy;
             uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
         }
