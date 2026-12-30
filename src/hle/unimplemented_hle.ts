@@ -197,9 +197,7 @@ export const unimplementedHle = [
     ]],
     ["sceNet_lib", [
         [0x0A5A8751, "sceNet_lib_0A5A8751"],
-        [0x1858883D, "sceNetRand"],
         [0x1F94AFD9, "sceNet_lib_1F94AFD9"],
-        [0xD60225A3, "sceNet_lib_D60225A3"],
     ]],
     ["sceNpAuth", [
         [0x6900F084, "sceNpAuthGetEntitlementById"],

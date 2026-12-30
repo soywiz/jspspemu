@@ -776,6 +776,57 @@ describe('save states', () => {
         }
     });
 
+    it('restores an attached Ethernet record and the network random stream through a persistent save slot', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const {context, memory} = emulator;
+        const {threadManager} = context;
+        const caller = threadManager.create('Network save caller', CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
+        const callerId = caller.id = threadManager.threadUids.allocate(caller);
+        const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
+        const handle = 0x08931000, mac = handle + 0x40, name = mac + 8;
+        try {
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x49, 0x46, 0x4e, 0x44).buffer);
+            memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+            memory.getPointerStream(name)!.writeStringz('eth');
+            const call = syscallFixture(false, context, caller.state).call;
+            assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+            assert.equal(call(driver, 0x16042084, handle), 0);
+            call(driver, 0xAE81C0CB, handle, mac, name);
+            const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+            const workerId = worker.id;
+            const runWorker = () => {
+                const activeWorker = threadManager.threadUids.get(workerId)!;
+                for (let i = 0; i < 32 && activeWorker.running; i++) {
+                    try { activeWorker.runStep(); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                }
+                assert.ok(activeWorker.waitingPromise);
+            };
+            runWorker();
+            const record = memory.lwu(handle);
+            assert.equal(call(lib, 0xD60225A3, mac), record);
+            for (let i = 0; i < 519; i++) call(lib, 0x1858883D);
+            await emulator.saveState(3);
+            const next = [call(lib, 0x1858883D), call(lib, 0x1858883D), call(lib, 0x1858883D)];
+            call(driver, 0x54D1AEA1, handle);
+            runWorker();
+            assert.equal(call(lib, 0xD60225A3, mac), 0);
+
+            await emulator.loadState(3);
+            const restored = syscallFixture(false, context, threadManager.threadUids.get(callerId)!.state).call;
+            assert.equal(restored(lib, 0xD60225A3, mac), record);
+            assert.equal(next.join(), [restored(lib, 0x1858883D), restored('sceNet', 0x1858883D), restored(lib, 0x1858883D)].join());
+            assert.equal(restored('sceNet', 0x281928A9), 0);
+            assert.equal(restored(lib, 0xD60225A3, mac), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('restores a queued network receive callback through a persistent save slot', async () => {
         const emulator = new Emulator(createMemory());
         emulator.persistSaveStates = true;

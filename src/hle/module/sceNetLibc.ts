@@ -41,9 +41,6 @@ export class sceNet {
     @nativeFunction(0x93C4AF7E, 150)
     @U32 sceNetNtohl(@U32 value: number) { return swap32(value); }
 
-    @nativeFunction(0x1858883D, 150)
-    @I32 sceNetRand() { return (Math.random() * 0x100000000) | 0; }
-
     @nativeFunction(0x750F705D, 150)
     @I32 sceNetLook_ctype_table(@I32 value: number) {
         return asciiType(value);

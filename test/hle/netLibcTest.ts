@@ -2222,6 +2222,92 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`shares the seeded network random sequence across both libraries on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Network random fixture', 0x08800000, 0x20, 0x2000);
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const seed = (microseconds: number) => {
+                    Object.defineProperty(threadManager.clock, 'microseconds', {configurable: true, get: () => microseconds});
+                    try {
+                        assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                    } finally {
+                        Reflect.deleteProperty(threadManager.clock, 'microseconds');
+                    }
+                };
+                seed(0x12345678);
+                const values = Array.from({length: 522}, (_, index) =>
+                    call(index % 2 === 0 ? 'sceNet_lib' : 'sceNet', 0x1858883D));
+                assert.equal(values.slice(0, 2).join(), [0x0432E2C2, 0xDBCE2D4B].join());
+                assert.equal(values.slice(519).join(), [0xD59B581D, 0x09107725, 0x147A1C0F].join());
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                seed(0xFEDCBA98);
+                assert.equal(call('sceNet_lib', 0x1858883D), 0xA922E7A3);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
+        it(`looks up Ethernet records by MAC after the network worker acknowledges attachment on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Ethernet driver caller', 0x08800000, 0x20, 0x2000);
+                const observer = threadManager.create('Ad Hoc interface lookup', 0x08800000, 0x21, 0x2000);
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const {call: observe} = syscallFixture(backend === 'interpreter', context, observer.state);
+                const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
+                const first = 0x08930200, second = first + 0x40, mac = second + 0x41, name = mac + 7;
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                memory.getPointerStream(name)!.writeStringz('eth');
+                const lookup = (address = mac) => observe(lib, 0xD60225A3, address);
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                assert.equal(call(driver, 0x16042084, first), 0);
+                assert.equal(call(driver, 0x16042084, second), 0);
+                assert.equal(lookup(), 0);
+                const runWorker = () => {
+                    const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+                    for (let i = 0; i < 32 && worker.running; i++) {
+                        try { worker.runStep(); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.ok(worker.waitingPromise);
+                    assert.equal(caller.waitingPromise, null);
+                    assert.equal(caller.state.V0, 0);
+                };
+                call(driver, 0xAE81C0CB, first, mac, name);
+                assert.ok(caller.waitingPromise);
+                assert.equal(lookup(), 0);
+                runWorker();
+                assert.equal(lookup(), memory.lwu(first));
+                assert.equal(lookup(mac + 1), 0);
+                assert.equal(lookup(0), 0);
+                call(driver, 0xAE81C0CB, second, mac, name);
+                runWorker();
+                assert.equal(lookup(), memory.lwu(first));
+                call(driver, 0x54D1AEA1, first);
+                runWorker();
+                assert.equal(lookup(), memory.lwu(second));
+                assert.equal(call(driver, 0xC9344A59, second), 0);
+                assert.equal(lookup(), 0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`closes Ethernet interfaces before releasing the common network pool on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
@@ -2565,7 +2651,7 @@ describe('PSP network utility exports', () => {
             const {memory, modules, call} = syscallFixture(interpreted);
             const user = modules.getByName('sceNet');
             const alias = modules.getByName('sceNet_lib');
-            const nids = [0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
+            const nids = [0x1858883D, 0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
                 0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C, 0xEF097716];
             for (const nid of nids) {
                 assert.ok(user.getByNid(nid));

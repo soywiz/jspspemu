@@ -99,6 +99,8 @@ const transmitEventBit = 8;
 const netintrDeviceEvent = 8;
 const netintrRequestEvent = 16;
 const netintrReceiveRequest = 1 << 29;
+const networkRandomWords = 521;
+const networkRandomLag = 32;
 
 interface MessageFragment {
     address: number;
@@ -184,6 +186,8 @@ export class sceNet {
 	private pool?: MemoryPartition;
 	private poolArena?: MemoryPartition;
 	private peakPoolUsage = 0;
+	private randomState?: Uint32Array;
+	private randomIndex = networkRandomWords;
 	calloutOptions?: NetWorkerOptions;
 	netintrOptions?: NetWorkerOptions;
 	constructor(private context: EmulatorContext) { }
@@ -210,6 +214,41 @@ export class sceNet {
 
 	findPoolMemory(address: number, name: string) {
 		return this.poolArena?.childPartitions.find(block => block.allocated && block.low === address && block.name === name);
+	}
+
+	private seedRandom(seed: number) {
+		const words = this.randomState ??= new Uint32Array(networkRandomWords);
+		for (let index = 0; index < 17; index++) {
+			let word = 0;
+			for (let bit = 0; bit < 32; bit++) {
+				seed = (Math.imul(seed, 0x5d588b65) + 1) | 0;
+				word = (word >>> 1) | (seed & 0x80000000);
+			}
+			words[index] = word;
+		}
+		words[16] = (words[16] << 23) ^ (words[0] >>> 9) ^ words[15];
+		for (let index = 17; index < words.length; index++) {
+			words[index] = (words[index - 17] << 23) ^ (words[index - 16] >>> 9) ^ words[index - 1];
+		}
+		for (let i = 0; i < 3; i++) this.refreshRandom(words);
+		this.randomIndex = words.length;
+	}
+
+	private refreshRandom(words: Uint32Array) {
+		for (let i = 0; i < networkRandomLag; i++) words[i] ^= words[i + words.length - networkRandomLag];
+		for (let i = networkRandomLag; i < words.length; i++) words[i] ^= words[i - networkRandomLag];
+	}
+
+	@nativeFunction(0x1858883D, 150, {preferGuestExport: true})
+	@I32 sceNetRand() {
+		// Keep the existing standalone libc behavior until sceNet initializes the network generator.
+		const words = this.randomState;
+		if (!words) return (Math.random() * 0x100000000) | 0;
+		if (this.randomIndex === words.length) {
+			this.refreshRandom(words);
+			this.randomIndex = 0;
+		}
+		return words[this.randomIndex++] | 0;
 	}
 
 	@nativeFunction(0x39AF39A6, 150)
@@ -246,6 +285,7 @@ export class sceNet {
 			this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver)?.sceNetIfhandleResetMbufConfig();
 		}
 		this.poolSize = capacity;
+		this.seedRandom(Math.floor(thread.manager.clock.microseconds));
 		this.calloutOptions = {priority: calloutprio, stackSize: Math.max(calloutstack, 0x200)};
 		this.netintrOptions = {priority: netintrprio, stackSize: Math.max(netintrstack, 0x200)};
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
@@ -475,6 +515,17 @@ export class sceNet_lib {
 		return caller.rescheduleAfterWake(caller.manager.eventFlags.set(this.netintrEventFlag!, netintrRequestEvent, caller.priority));
 	}
 
+	getNetintrEventFlag() {
+		const options = this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.netintrOptions;
+		return options && this.startNetintr(options) ? this.netintrEventFlag : undefined;
+	}
+
+	@nativeFunction(0xD60225A3, 150, {preferGuestExport: true})
+	@U32 sceNetFindInterfaceByMac(@U32 address: number) {
+		const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
+		return driver?.findAttachedEthernetRecord(address) ?? 0;
+	}
+
 	private startNetintr(options: NetWorkerOptions) {
 		if (this.netintrWorker) return true;
 		try {
@@ -512,8 +563,14 @@ export class sceNet_lib {
 	private dispatchNetintr(thread: Thread) {
 		const {memory} = this.context;
 		const events = memory.lwu(thread.stackPartition.low);
+		const transitions = events & (attachEventBit | detachEventBit);
+		if (transitions) {
+			memory.sw(thread.stackPartition.low, events & ~transitions);
+			const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
+			driver?.acknowledgeNetintrTransitions(thread, transitions);
+		}
 		if (events & netintrDeviceEvent) {
-			memory.sw(thread.stackPartition.low, events & ~netintrDeviceEvent);
+			memory.sw(thread.stackPartition.low, events & ~(transitions | netintrDeviceEvent));
 			if (this.deviceEventCallback && this.context.moduleManager.getGuestModuleVersion('sceNetAdhoc_Library') === 0x0101) {
 				// The early Ad Hoc library receives an idle value when there is no device notice.
 				this.runNetintrCallback(thread, this.deviceEventCallback, [-1]);
@@ -1102,6 +1159,7 @@ export class sceNetIfhandle_driver {
     private receiveHead = 0;
     private receiveTail = 0;
     private ethernetHandles?: Map<number, number>;
+    private attachedEthernetRecords?: Set<number>;
     private ethernetTransitions?: Map<number, EthernetTransition>;
     private pendingAttach?: EthernetTransition;
     private pendingDetach?: EthernetTransition;
@@ -1314,6 +1372,7 @@ export class sceNetIfhandle_driver {
     private destroyEthernetHandle(thread: Thread, handle: number, record: number) {
         const {memory, threadManager} = this.context;
         this.ethernetHandles!.delete(handle);
+        this.attachedEthernetRecords?.delete(record);
         let wake = false;
         for (const notice of this.ethernetTransitions?.values() ?? []) {
             if (notice.handle === handle) wake = this.removeTransition(notice, thread.priority) || wake;
@@ -1336,6 +1395,16 @@ export class sceNetIfhandle_driver {
         for (const [handle, record] of this.ethernetHandles ?? []) {
             const storedName = memory.getPointerStream(record + ethernetNameOffset);
             if (compareBytes(storedName, name.slice(), Infinity, true) === 0) return handle;
+        }
+        return 0;
+    }
+
+    findAttachedEthernetRecord(address: number) {
+        const {memory} = this.context;
+        if (!memory.isValidRange(address, 6)) return 0;
+        const mac = memory.readBytes(address, 6);
+        for (const record of this.attachedEthernetRecords ?? []) {
+            if (memory.readBytes(record + ethernetMacOffset, 6).every((byte, index) => byte === mac[index])) return record;
         }
         return 0;
     }
@@ -1395,12 +1464,16 @@ export class sceNetIfhandle_driver {
 
     private beginTransition(thread: Thread, handle: number, record: number, bit: EthernetTransition['bit']) {
         const {semaphores, eventFlags} = this.context.threadManager;
+        const netintr = this.interfaceEventFlag === 0
+            ? this.context.moduleManager.getByName('sceNet_lib').getInstance(sceNet_lib)
+            : undefined;
+        const eventFlag = netintr?.getNetintrEventFlag() ?? this.interfaceEventFlag;
         const semaphore = semaphores.create(bit === attachEventBit ? 'SceNetAttachIfhandleEther' : 'SceNetDetachIfhandleEther', 1, 0, 1);
         const notice = {handle, record, semaphore, bit};
         (this.ethernetTransitions ??= new Map()).set(semaphore, notice);
         if (bit === attachEventBit) this.pendingAttach = notice;
         else this.pendingDetach = notice;
-        const signal = eventFlags.set(this.interfaceEventFlag, bit, thread.priority);
+        const signal = eventFlags.set(eventFlag, bit, thread.priority);
         if (typeof signal === 'number') {
             this.removeTransition(notice, thread.priority);
             return signal;
@@ -1425,9 +1498,19 @@ export class sceNetIfhandle_driver {
     private finishTransition(thread: Thread, notice: EthernetTransition, result: number) {
         const current = this.ethernetTransitions?.has(notice.semaphore);
         this.removeTransition(notice, thread.priority);
-        if (current && notice.bit === detachEventBit && result === 0) {
+        if (!current || result !== 0) return;
+        if (notice.bit === attachEventBit) {
+            (this.attachedEthernetRecords ??= new Set()).add(notice.record);
+        } else {
+            this.attachedEthernetRecords?.delete(notice.record);
             this.releasePackets(thread, this.takeTransmitPackets(notice.handle));
         }
+    }
+
+    acknowledgeNetintrTransitions(thread: Thread, events: number) {
+        const {semaphores} = thread.manager;
+        if ((events & attachEventBit) && this.pendingAttach) semaphores.signal(this.pendingAttach.semaphore, 1, thread.priority);
+        if ((events & detachEventBit) && this.pendingDetach) semaphores.signal(this.pendingDetach.semaphore, 1, thread.priority);
     }
 
     @nativeFunction(0xB8188F96, 150)
