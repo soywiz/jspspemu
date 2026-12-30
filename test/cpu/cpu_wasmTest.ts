@@ -61,6 +61,40 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('packs four adjacent integer and FPU loads into SIMD memory operations', async () => {
+        if (!supportsWasmSimd()) return;
+        const integerLoads = Array.from({length: 4}, (_, lane) => 0x8d680000 | (lane << 16) | (lane * 4));
+        const floatLoads = Array.from({length: 4}, (_, lane) => 0xc5800000 | (lane << 16) | ((lane * 4 - 16) & 0xffff));
+        const words = [...integerLoads, ...floatLoads, 0x03e00008, 0];
+        const {state, memory, clock} = setup(words);
+        const data = entry + 0x1000;
+        const integer = Int32Array.of(0x80000000, 0x10203040, 0x0080ff33, 0xa30201ff);
+        const float = Int32Array.of(0xff800000, 0x7f800123, 0x80000000, 0x00000001);
+        integer.forEach((value, lane) => memory.sw(data + lane * 4, value));
+        float.forEach((value, lane) => memory.sw(data + 32 + lane * 4, value));
+        // The last integer load replaces its own base register. The word
+        // loads still round the address down in the uncached alias.
+        state.setGPR(11, (data | 0x40000000) + 3);
+        state.setGPR(12, data + 48);
+
+        let simdBytes = 0, scalarBytes = 0;
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = async (settings, regions) => {
+            await new WasmRegionCompiler({...settings, simd: false}).compile(regions, ({bytes}) => scalarBytes += bytes.length);
+            return new WasmRegionCompiler(settings).compile(regions, ({bytes}) => simdBytes += bytes.length);
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(simdBytes > 0 && simdBytes < scalarBytes);
+        assert.equal(blocks.execute(state, words.length - 1), false);
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(integer.map((_, lane) => state.getGPR(8 + lane)).join(), integer.join());
+        assert.equal(state.fpr_i.slice(0, 4).join(), float.join());
+        assert.equal(state.PC, state.RA);
+        assert.equal(clock.microseconds, words.length / 222);
+    });
+
     it('updates scalar FPU exception bits in Wasm for normal results and exact zeros', async () => {
         const {state, memory} = setup([]);
         state.config.backend = 'wasm';

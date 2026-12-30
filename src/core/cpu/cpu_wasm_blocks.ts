@@ -844,6 +844,17 @@ class BlockEmitter {
         return {code, count};
     }
 
+    private hasConsecutiveWordLoads(instructions: DecodedInstruction[], start: number, end: number) {
+        if (start + 4 > end) return false;
+        const {instruction: first, type} = instructions[start];
+        for (let lane = 1; lane < 4; lane++) {
+            const next = instructions[start + lane];
+            if (next.type !== type || next.instruction.rt !== first.rt + lane ||
+                next.instruction.imm16 !== first.imm16 + lane * 4) return false;
+        }
+        return true;
+    }
+
     private wordAccessRun(instructions: DecodedInstruction[], start: number, budget: number) {
         const {rs, imm16} = instructions[start].instruction;
         if (!rs) return;
@@ -878,6 +889,13 @@ class BlockEmitter {
             const {instruction, type} = instructions[i];
             const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
             const offset = unsignedLeb(guestMemoryBase + instruction.imm16 - low);
+            if (this.simdEnabled && loads[type.name] && index && this.hasConsecutiveWordLoads(instructions, i, end)) {
+                // The run's bounds check covers all four words. Copy their
+                // raw bits directly into the consecutive guest registers.
+                code.push(...constant(0), ...get(2), ...simd(Simd.Load, 2, ...offset), ...simd(Simd.Store, 2, ...this.offsets[index]));
+                i += 3;
+                continue;
+            }
             if (loads[type.name]) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
             else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
         }
