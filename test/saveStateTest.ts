@@ -13,6 +13,7 @@ import {AcceptCallbacks, CpuBreakException, Microtask, PromiseFast, WaitingThrea
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
 import {sceImpose} from "../src/hle/module/sceImpose";
+import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {sceReg} from "../src/hle/module/sceReg";
 import {sceUmdUser} from "../src/hle/module/sceUmdUser";
 import {Uri} from "../src/hle/manager/file";
@@ -695,6 +696,165 @@ describe('save states', () => {
             } finally {
                 original.emulator.stop();
                 restored.emulator.stop();
+            }
+        });
+    }
+
+    for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
+        it(`restores blocking PDP and PTP socket calls through a persistent save slot with ${backend}`, async () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.persistSaveStates = true;
+            emulator.start();
+            emulator.setPaused(true);
+            const {context, memory} = emulator;
+            const {netManager, threadManager} = context;
+            const makeThread = (name: string) => {
+                const thread = threadManager.create(name, CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
+                return thread.id = threadManager.threadUids.allocate(thread);
+            };
+            const sender = makeThread('PDP sender');
+            const receiver = makeThread('PDP receiver');
+            const poller = makeThread('PDP poller');
+            const getThread = (id: number) => threadManager.threadUids.get(id)!;
+            const guest = (id: number) => {
+                const stub = syscallFixture(backend === 'interpreter', context, getThread(id).state);
+                return (nid: number, ...args: number[]) => stub.call('sceNetAdhoc', nid, ...args);
+            };
+            const mac = 0x08931000, from = mac + 8, port = from + 8, length = port + 4;
+            const input = length + 4, output = input + 8, descriptor = output + 8;
+            const payload = Uint8Array.of(42, 7, 123);
+            try {
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator['preparePersistedState'](Uint8Array.of(0x50, 0x44, 0x50).buffer);
+                netManager.adhocGroup = 'LOCAL';
+                memory.writeUint8Array(mac, netManager.mac);
+                memory.writeUint8Array(input, payload);
+                let call = guest(sender);
+                assert.equal(call(0xE1D621D7), 0);
+                const source = call(0x6F92741B, mac, 1234, 64, 0);
+                const target = call(0x6F92741B, mac, 5678, 64, 0);
+                assert.ok(source > 0 && target > 0 && source !== target);
+                memory.sw(length, payload.length);
+                memory.sw(descriptor, target);
+                memory.sw(descriptor + 4, 2);
+                guest(poller)(0x7A662D6B, descriptor, 1, 2000, 0);
+                guest(receiver)(0xDFE53E03, target, from, port, output, length, 0, 0);
+                assert.ok(getThread(poller).waitingPromise && getThread(receiver).waitingPromise);
+
+                await emulator.saveState(3);
+                assert.equal(call(0x7F27BB5E, target, 0), 0);
+                assert.equal(getThread(receiver).state.V0 >>> 0, SceKernelErrors.ERROR_NET_ADHOC_SOCKET_DELETED);
+                assert.equal(getThread(poller).state.V0 >>> 0, SceKernelErrors.ERROR_NET_ADHOC_INVALID_SOCKET_ID);
+                await emulator.loadState(3);
+                assert.ok(getThread(poller).waitingPromise && getThread(receiver).waitingPromise);
+                call = guest(sender);
+                assert.equal(call(0xABED3790, source, mac, 5678, input, payload.length, 0, 1), 0);
+                assert.equal(getThread(receiver).state.V0, 0);
+                assert.equal(getThread(poller).state.V0, 1);
+                assert.ok(!getThread(poller).waitingPromise && !getThread(receiver).waitingPromise);
+                assert.equal(memory.lwu(descriptor + 8), 2);
+                assert.equal(memory.lwu(length), payload.length);
+                assert.equal(memory.lhu(port), 1234);
+                assert.equal(memory.readBytes(from, 6).join(), netManager.mac.join());
+                assert.equal(memory.readBytes(output, payload.length).join(), payload.join());
+
+                await emulator.loadState(3);
+                const {clock} = threadManager;
+                emulator.setPaused(false);
+                clock.leaveIdle();
+                clock.advanceMicroseconds(2099);
+                while (clock.runDue()) {}
+                assert.ok(getThread(poller).waitingPromise);
+                clock.advanceMicroseconds(2);
+                while (clock.runDue()) {}
+                emulator.setPaused(true);
+                assert.equal(getThread(poller).state.V0 >>> 0, SceKernelErrors.ERROR_NET_ADHOC_TIMEOUT);
+                assert.ok(!getThread(poller).waitingPromise && getThread(receiver).waitingPromise);
+
+                call = guest(sender);
+                assert.equal(call(0x7F27BB5E, target, 0), 0);
+                const listener = call(0xE08BDAC1, mac, 5678, 2, 1000, 3, 1, 0);
+                assert.ok(listener > 0 && listener < 256);
+                guest(receiver)(0x9DF81198, listener, from, port, 0, 0);
+                assert.ok(getThread(receiver).waitingPromise);
+                await emulator.saveState(4);
+                await emulator.loadState(4);
+                assert.ok(getThread(receiver).waitingPromise);
+                call = guest(sender);
+                const client = call(0x877F6D66, mac, 1234, mac, 5678, 2, 1000, 3, 0);
+                assert.ok(client > 0 && client < 256);
+                const accepted = getThread(receiver).state.V0;
+                assert.ok(!getThread(receiver).waitingPromise && accepted > 0 && accepted < 256 && accepted !== client);
+                assert.equal(memory.lhu(port), 1234);
+
+                memory.sw(length, payload.length);
+                call(0x4DA4C788, client, input, length, 0, 0);
+                assert.ok(getThread(sender).waitingPromise);
+                assert.equal(memory.lwu(length), 2);
+                await emulator.saveState(5);
+
+                const receivePtp = () => {
+                    memory.sw(descriptor, payload.length);
+                    return guest(receiver)(0x8BEA2B3E, accepted, output, descriptor, 0, 0);
+                };
+                const drainPtp = () => {
+                    assert.equal(receivePtp(), 0);
+                    assert.equal(memory.lwu(descriptor), 2);
+                    assert.equal(memory.readBytes(output, 2).join(), payload.subarray(0, 2).join());
+                    assert.ok(!getThread(sender).waitingPromise);
+                    assert.equal(getThread(sender).state.V0, 0);
+                    assert.equal(memory.lwu(length), payload.length);
+                    assert.equal(receivePtp(), 0);
+                    assert.equal(memory.lwu(descriptor), 1);
+                    assert.equal(memory.lbu(output), payload[2]);
+                };
+                drainPtp();
+                await emulator.loadState(5);
+                assert.ok(getThread(sender).waitingPromise);
+                assert.equal(memory.lwu(length), 2);
+                drainPtp();
+
+                receivePtp();
+                assert.ok(getThread(receiver).waitingPromise);
+                await emulator.saveState(4);
+                await emulator.loadState(4);
+                assert.ok(getThread(receiver).waitingPromise);
+                memory.sw(length, 1);
+                assert.equal(guest(sender)(0x4DA4C788, client, input, length, 0, 1), 0);
+                assert.ok(!getThread(receiver).waitingPromise);
+                assert.equal(getThread(receiver).state.V0, 0);
+                assert.equal(memory.lwu(descriptor), 1);
+                assert.equal(memory.lbu(output), payload[0]);
+
+                const absentPeer = mac + 0x80;
+                const otherMac = netManager.mac.slice();
+                otherMac[5] ^= 0x01;
+                memory.writeUint8Array(absentPeer, otherMac);
+                call = guest(sender);
+                const connecting = call(0x877F6D66, mac, 2345, absentPeer, 5678, 2, 1000, 1, 0);
+                assert.ok(connecting > 0 && connecting < 256);
+                call(0xFC6FC07B, connecting, 0, 0);
+                assert.ok(getThread(sender).waitingPromise);
+                const advance = (micros: number) => {
+                    emulator.setPaused(false);
+                    clock.leaveIdle();
+                    clock.advanceMicroseconds(micros);
+                    while (clock.runDue()) {}
+                    emulator.setPaused(true);
+                };
+                advance(2400);
+                assert.ok(getThread(sender).waitingPromise);
+                await emulator.saveState(4);
+                await emulator.loadState(4);
+                assert.ok(getThread(sender).waitingPromise);
+                advance(1000);
+                assert.ok(getThread(sender).waitingPromise);
+                advance(1000);
+                assert.ok(!getThread(sender).waitingPromise);
+                assert.equal(getThread(sender).state.V0 >>> 0, SceKernelErrors.ERROR_NET_ADHOC_CONNECTION_REFUSED);
+            } finally {
+                emulator.stop();
             }
         });
     }
