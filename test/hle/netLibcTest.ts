@@ -49,6 +49,87 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`moves Ethernet packets through the driver and library queues on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network interface queue fixture', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const name = 0x08930100, stats = name + 0x20;
+                const handle = 0x08930200, interfaceRecord = handle + 0x40;
+                memory.getPointerStream(name)!.writeStringz('SceNetQueue');
+                const flag = call(kernel, 0x55C20A00, name, 0x200, 0);
+                const semaphore = call(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+                assert.ok(flag > 0 && flag < 0x80000000 && semaphore > 0 && semaphore < 0x80000000);
+                memory.sw(handle, interfaceRecord);
+                memory.sw(interfaceRecord + 0x100, semaphore);
+
+                assert.equal(call(driver, 0xFD8585E1, 100, 5000), 0);
+                assert.equal(call(lib, 0x30F69334, flag), 0);
+                const pool = call(lib, 0x0C391E9F, 0x1000);
+                assert.ok(pool > 0 && pool < 0x80000000);
+                const packet = (broadcast = false) => {
+                    const address = call(lib, 0x15CFE3C0, 96);
+                    assert.ok(address > 0);
+                    memory.memset(address, 0, 96);
+                    const data = address + 40;
+                    memory.sw(address + 8, data);
+                    memory.sw(address + 12, 14);
+                    memory.sh(address + 18, 2);
+                    memory.sw(address + 24, 14);
+                    memory.writeUint8Array(data, Uint8Array.of(...(broadcast ? [255, 255, 255, 255, 255, 255] : [2, 1, 2, 3, 4, 5]),
+                        2, 0, 0, 0, 0, 1, 8, 0));
+                    return address;
+                };
+                const first = packet(), second = packet(true), third = packet();
+                call(driver, 0xC28F6FF2, handle, first);
+                call(driver, 0xC28F6FF2, handle, second);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 4, 0x20, 0), 0);
+                assert.equal(memory.lwu(first + 20), interfaceRecord);
+                assert.equal(memory.lwu(first + 4), second);
+                assert.equal(memory.lhu(second + 18), 0x102);
+                assert.equal(call(driver, 0xE440A7D8), first);
+                assert.equal(memory.lwu(first + 4), 0);
+                assert.equal(call(lib, 0xE440A7D8), second);
+                assert.equal(call(lib, 0xE440A7D8), 0);
+
+                call(driver, 0x16246B99, handle, first);
+                call(driver, 0x16246B99, handle, second);
+                assert.equal(memory.lwu(handle + 24), second);
+                assert.equal(memory.lwu(handle + 28), first);
+                assert.equal(memory.lwu(handle + 32), 2);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), second);
+                assert.equal(memory.lwu(second + 4), 0);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), first);
+                assert.equal(memory.lwu(handle + 28), 0);
+                assert.equal(memory.lwu(handle + 32), 0);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 8, 0x20, 0), 0);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), 0);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 8, 0x20, 0), 0);
+
+                call(driver, 0xF94BAF52, handle, 0x1234, 0x89abcdef);
+                assert.equal(memory.lwu(interfaceRecord + 0x10c), 0x89abcdef);
+                assert.equal(call(kernel, 0x58B1F937, semaphore, 1), 0);
+                assert.equal(call(lib, 0x76BAD213, first), 0);
+                assert.equal(call(lib, 0x76BAD213, second), 0);
+
+                call(driver, 0xC28F6FF2, handle, third);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 4, 0x20, 0), 0);
+                call(driver, 0xB9096E48);
+                assert.equal(call(lib, 0xE440A7D8), 0);
+                assert.equal(call(lib, 0x4C2886CB, stats), 0);
+                assert.equal(memory.lwu(stats + 8), 0xfe0);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), 0);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 8, 0, 0), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_POLL_FAILED);
+                assert.equal(call(driver, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`opens, restores and closes the firmware network variable pool on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

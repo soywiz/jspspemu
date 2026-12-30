@@ -20,8 +20,16 @@ const messageDataOffset = 8;
 const messageLengthOffset = 12;
 const messageHeaderSize = 16;
 const messageTypeOffset = 18;
+const messageInterfaceOffset = 20;
 const messageTotalLengthOffset = 24;
 const messageHasPacketHeader = 2;
+const messageBroadcast = 0x100;
+const messageMulticast = 0x200;
+const transmitHeadOffset = 24;
+const transmitTailOffset = 28;
+const transmitCountOffset = 32;
+const receiveEventBit = 4;
+const transmitEventBit = 8;
 
 interface MessageFragment {
     address: number;
@@ -226,10 +234,17 @@ export class sceNetIfhandle_driver {
     // Undefined selects the HLE allocator. -1 records that the guest sceNet PRX closed its VPL.
     private interfacePoolId?: number;
     private interfacePoolPeak = 0;
+    private interfaceEventFlag = 0;
+    private receiveHead = 0;
+    private receiveTail = 0;
 
     constructor(private context: EmulatorContext) { }
 
     private get net() { return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!; }
+
+    private get dropControl() {
+        return this.context.moduleManager.getByName('sceNetIfhandle').getInstance(sceNetIfhandle)!;
+    }
 
     private get semaphores() {
         return this.context.moduleManager.getByName('ThreadManForUser').getInstance(ThreadManForUserSema)!;
@@ -279,6 +294,25 @@ export class sceNetIfhandle_driver {
     @I32 sceNetIfhandleWaitSema(@THREAD thread: Thread, @I32 id: number, @I32 count: number, @U32 timeout: number) {
         if (!thread.isKernelMode && timeout >= 0x80000000) return SceKernelErrors.ERROR_NET_INVALID_ARG;
         return this.semaphores.sceKernelWaitSema(thread, id, count, this.context.memory.getPointerStream(timeout));
+    }
+
+    @nativeFunction(0x30F69334, 150)
+    @I32 sceNetIfhandleInit(@I32 eventFlag: number) {
+        this.interfaceEventFlag = eventFlag;
+        this.receiveHead = this.receiveTail = 0;
+        this.dropControl.sceNetSetDropRate(0, 0);
+        return 0;
+    }
+
+    @nativeFunction(0xB9096E48, 150)
+    @VOID sceNetIfhandleTerm(@THREAD thread: Thread) {
+        this.interfaceEventFlag = 0;
+        const packets: number[] = [];
+        for (let packet = this.sceNetIfhandleIfDequeue(); packet; packet = this.sceNetIfhandleIfDequeue()) {
+            packets.push(packet);
+        }
+        const {preempt} = this.releasePackets(thread, packets);
+        if (preempt) thread.rescheduleAfterWake(true);
     }
 
     private allocationAt(address: number) {
@@ -429,43 +463,126 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xF56FAC82, 150)
     @I32 sceNetMFreem(@THREAD thread: Thread, @U32 message: number) {
+        const {result, preempt} = this.releasePackets(thread, [message]);
+        return preempt ? thread.rescheduleAfterWake(true, result) : result;
+    }
+
+    private releasePackets(thread: Thread, packets: readonly number[]) {
         const memory = this.context.memory;
         const id = this.selectedInterfacePoolId;
         const pool = id === undefined ? undefined : this.variablePools.getPool(id);
         let result = 0;
         let freedPoolBuffer = false;
-        while (message) {
-            const block = this.allocationAt(message);
-            const address = message & Memory.MASK;
-            const size = block?.size ?? pool?.allocationSize(address) ?? 0;
-            if (size < messageHeaderSize) {
-                result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-                break;
+        for (let message of packets) {
+            while (message) {
+                const block = this.allocationAt(message);
+                const address = message & Memory.MASK;
+                const size = block?.size ?? pool?.allocationSize(address) ?? 0;
+                if (size < messageHeaderSize) {
+                    result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                    break;
+                }
+                const next = memory.lwu(message);
+                if (block) this.releaseAllocation(block);
+                else if (pool?.free(address)) freedPoolBuffer = true;
+                else {
+                    result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                    break;
+                }
+                message = next;
             }
-            const next = memory.lwu(message);
-            if (block) this.releaseAllocation(block);
-            else if (pool?.free(address)) freedPoolBuffer = true;
-            else {
-                result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-                break;
-            }
-            message = next;
         }
-        return pool && freedPoolBuffer ? thread.rescheduleAfterWake(pool.handoff(thread.priority), result) : result;
+        return {result, preempt: pool && freedPoolBuffer ? pool.handoff(thread.priority) : false};
+    }
+
+    private signalInterface(thread: Thread | null, bit: number, returnValue = 0) {
+        const id = this.interfaceEventFlag;
+        if (!(id > 0)) return returnValue;
+        const wake = this.context.threadManager.eventFlags.set(id, bit, thread?.priority ?? -Infinity);
+        return wake === true && thread ? thread.rescheduleAfterWake(true, returnValue) : returnValue;
+    }
+
+    @nativeFunction(0xC28F6FF2, 150)
+    @VOID sceNetIfEnqueue(@THREAD thread: Thread, @U32 handle: number, @U32 packet: number) {
+        const {memory} = this.context;
+        if ((handle & 3) || !memory.isValidRange(handle, 4) ||
+            (packet & 3) || !memory.isValidRange(packet, messageInterfaceOffset + 4)) return;
+        if (this.dropControl.shouldDropPacket()) {
+            this.sceNetMFreem(thread, packet);
+            return;
+        }
+        const data = memory.lwu(packet + messageDataOffset);
+        if (!memory.isValidRange(data, 14)) return;
+        memory.sw(packet + messageInterfaceOffset, memory.lwu(handle));
+        if (memory.lbu(data) & 1) {
+            const broadcast = memory.readBytes(data, 6).every(byte => byte === 0xff);
+            const flag = broadcast ? messageBroadcast : messageMulticast;
+            memory.sh(packet + messageTypeOffset, memory.lhu(packet + messageTypeOffset) | flag);
+        }
+        const etherType = (memory.lbu(data + 12) << 8) | memory.lbu(data + 13);
+        if (etherType === 0x88c8) {
+            // This EtherType needs a registered firmware protocol handler.
+            this.sceNetMFreem(thread, packet);
+            return;
+        }
+        memory.sw(packet + 4, 0);
+        if (this.receiveTail) memory.sw(this.receiveTail + 4, packet);
+        else this.receiveHead = packet;
+        this.receiveTail = packet;
+        this.signalInterface(thread, receiveEventBit);
+    }
+
+    @nativeFunction(0xE440A7D8, 150)
+    @U32 sceNetIfhandleIfDequeue() {
+        const {memory} = this.context;
+        const packet = this.receiveHead;
+        if (!packet || (packet & 3) || !memory.isValidRange(packet, 8)) {
+            this.receiveHead = this.receiveTail = 0;
+            return 0;
+        }
+        this.receiveHead = memory.lwu(packet + 4);
+        if (!this.receiveHead) this.receiveTail = 0;
+        memory.sw(packet + 4, 0);
+        return packet;
+    }
+
+    @nativeFunction(0x16246B99, 150)
+    @VOID sceNetIfPrepend(@U32 handle: number, @U32 packet: number) {
+        const {memory} = this.context;
+        if ((handle & 3) || !memory.isValidRange(handle, 36) ||
+            (packet & 3) || !memory.isValidRange(packet, 8)) return;
+        memory.sw(packet + 4, memory.lwu(handle + transmitHeadOffset));
+        if (!memory.lwu(handle + transmitTailOffset)) memory.sw(handle + transmitTailOffset, packet);
+        memory.sw(handle + transmitHeadOffset, packet);
+        memory.sw(handle + transmitCountOffset, memory.lw(handle + transmitCountOffset) + 1);
+    }
+
+    @nativeFunction(0xF94BAF52, 150)
+    @VOID sceNetSendIfEvent(@THREAD thread: Thread, @U32 handle: number, @U32 _event: number, @U32 result: number) {
+        const {memory} = this.context;
+        if ((handle & 3) || !memory.isValidRange(handle, 4)) return;
+        const record = memory.lwu(handle);
+        if ((record & 3) || !memory.isValidRange(record, 0x110)) return;
+        memory.sw(record + 0x10c, result);
+        this.semaphores.sceKernelSignalSema(thread, memory.lw(record + 0x100), 1);
     }
 
     @nativeFunction(0xE2F4F1C9, 150)
-    @U32 sceNetIfDequeue(@U32 handle: number) {
+    @U32 sceNetIfDequeue(@THREAD thread: Thread, @U32 handle: number) {
         const {memory} = this.context;
-        const headAddress = handle + 24, tailAddress = handle + 28, countAddress = handle + 32;
+        const headAddress = handle + transmitHeadOffset, tailAddress = handle + transmitTailOffset;
+        const countAddress = handle + transmitCountOffset;
         if ((handle & 3) || !memory.isValidRange(handle, 36)) return 0;
         const head = memory.lwu(headAddress);
         const count = memory.lw(countAddress);
-        if (count <= 0 || !head || (head & 3) || !memory.isValidRange(head, 8)) return 0;
+        if (count <= 0 || !head || (head & 3) || !memory.isValidRange(head, 8)) {
+            return this.signalInterface(thread, transmitEventBit);
+        }
         const next = memory.lwu(head + 4);
         memory.sw(headAddress, next);
         if (!next) memory.sw(tailAddress, 0);
         memory.sw(countAddress, count - 1);
-        return head;
+        memory.sw(head + 4, 0);
+        return this.signalInterface(thread, transmitEventBit, head);
     }
 }
