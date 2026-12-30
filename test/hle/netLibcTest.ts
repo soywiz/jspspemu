@@ -11,6 +11,108 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`allocates, extends and releases inline network buffers on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network buffer fixture', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver';
+                const stats = 0x08930100;
+                const freeBytes = () => {
+                    assert.equal(call(lib, 0x4C2886CB, stats), 0);
+                    return memory.lwu(stats + 8);
+                };
+                assert.equal(call(lib, 0xA493AA5F, 0, 1), 0);
+                const id = call(lib, 0x0C391E9F, 0x500);
+                assert.ok(id > 0 && id < 0x80000000);
+                const capacity = freeBytes();
+                const dirty = () => {
+                    const address = call(lib, 0x15CFE3C0, 256);
+                    assert.ok(address > 0);
+                    memory.memset(address, 0xa7, 256);
+                    assert.equal(call(lib, 0x76BAD213, address), 0);
+                    return address;
+                };
+                const ordinary = dirty();
+                assert.equal(call(driver, 0xA493AA5F, 0, 0x1abcd), ordinary);
+                assert.equal(memory.lwu(ordinary), 0);
+                assert.equal(memory.lwu(ordinary + 4), 0);
+                assert.equal(memory.lwu(ordinary + 8), ordinary + 20);
+                assert.equal(memory.lwu(ordinary + 12), 0xa7a7a7a7);
+                assert.equal(memory.lhu(ordinary + 16), 0xabcd);
+                assert.equal(memory.lhu(ordinary + 18), 0);
+                assert.equal(memory.lbu(ordinary + 255), 0xa7);
+                const header = dirty();
+                assert.equal(call(lib, 0x4CF15C43, 0, 7), header);
+                assert.equal(memory.lwu(header + 8), header + 48);
+                assert.equal(memory.lhu(header + 18), 2);
+                assert.equal(memory.lwu(header + 28), 0);
+                const cleared = dirty();
+                assert.equal(call(driver, 0x59F0D619, 0, 8), cleared);
+                assert.equal(memory.lwu(cleared + 12), 0xa7a7a7a7);
+                assert.ok(memory.readBytes(cleared + 20, 236).every(byte => byte === 0));
+                const charge = 264;
+                assert.equal(freeBytes(), capacity - 3 * charge);
+
+                memory.sw(ordinary, header);
+                memory.sw(ordinary + 4, cleared);
+                assert.equal(call(driver, 0xF8825DC4, ordinary), header);
+                assert.equal(freeBytes(), capacity - 2 * charge);
+                memory.sw(header + 28, cleared);
+                memory.sw(header + 12, 3);
+                memory.sw(header + 24, 3);
+                memory.sw(header + 36, 0x12345678);
+                memory.writeUint8Array(header + 48, Uint8Array.of(7, 8, 9));
+                const prefix = call(lib, 0xC3325FDC, header, 5, 0);
+                assert.ok(prefix > 0 && prefix !== header);
+                assert.equal(memory.lwu(prefix), header);
+                assert.equal(memory.lwu(prefix + 8), prefix + 248);
+                assert.equal(memory.lwu(prefix + 12), 5);
+                assert.equal(memory.lwu(prefix + 24), 3);
+                assert.equal(memory.lwu(prefix + 28), cleared);
+                assert.equal(memory.lwu(prefix + 36), 0x12345678);
+                assert.equal(memory.lhu(header + 18), 0);
+                assert.equal(memory.lwu(header + 28), 0);
+                assert.equal(call(lib, 0xF8825DC4, prefix), header);
+                assert.equal(freeBytes(), capacity - charge);
+
+                const next = call(driver, 0x59F0D619, 0, 8);
+                memory.sw(next + 12, 2);
+                memory.writeUint8Array(next + 20, Uint8Array.of(10, 11));
+                memory.sw(header + 4, stats);
+                call(driver, 0x3E8DD3F8, header, next);
+                assert.equal(memory.lwu(header), 0);
+                assert.equal(memory.lwu(header + 4), stats);
+                assert.equal(memory.lwu(header + 12), 5);
+                assert.equal(memory.readBytes(header + 48, 5).join(), '7,8,9,10,11');
+                const last = call(driver, 0xA493AA5F, 0, 7);
+                memory.sw(last + 12, 1);
+                memory.sw(header + 8, header + 250);
+                call(lib, 0x3E8DD3F8, header, last);
+                assert.equal(memory.lwu(header), last, 'A merged end exactly at the inline buffer limit must remain a linked fragment');
+                const auxiliary = call(lib, 0xA493AA5F, 0, 7);
+                memory.sh(header + 18, 2);
+                memory.sw(header + 28, auxiliary);
+                assert.equal(call(lib, 0xF56FAC82, header), 0);
+                assert.equal(freeBytes(), capacity);
+
+                const full: number[] = [];
+                for (let buffer = call(lib, 0xA493AA5F, 0, 1); buffer; buffer = call(lib, 0xA493AA5F, 0, 1)) full.push(buffer);
+                assert.ok(full.length > 1);
+                const remaining = freeBytes();
+                assert.equal(call(lib, 0xC3325FDC, full.shift()!, 8, 0), 0);
+                assert.equal(freeBytes(), remaining + charge);
+                for (const buffer of full) assert.equal(call(lib, 0xF8825DC4, buffer), 0);
+                assert.equal(freeBytes(), capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`waits for interface semaphores shared with the kernel on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

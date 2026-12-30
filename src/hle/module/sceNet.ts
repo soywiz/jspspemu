@@ -21,10 +21,17 @@ const interfaceAllocation = 'sceNetMallocInternal';
 const messageDataOffset = 8;
 const messageLengthOffset = 12;
 const messageHeaderSize = 16;
+const messageKindOffset = 16;
 const messageTypeOffset = 18;
 const messageInterfaceOffset = 20;
 const messageTotalLengthOffset = 24;
+const messageAuxiliaryOffset = 28;
+const mbufSize = 256;
+const mbufInlineDataOffset = 20;
+const mbufPacketDataOffset = 48;
+const messageExternalStorage = 1;
 const messageHasPacketHeader = 2;
+const messageExternalFlags = messageExternalStorage | 8;
 const messageBroadcast = 0x100;
 const messageMulticast = 0x200;
 const messageRequiresTransmitFilter = 0x8000;
@@ -649,8 +656,9 @@ export class sceNetIfhandle_driver {
                 return;
             }
             visited.add(physical);
+            const next = memory.lwu(address);
             yield {address, data: memory.lwu(address + messageDataOffset), length};
-            address = memory.lwu(address);
+            address = next;
         }
     }
 
@@ -709,6 +717,141 @@ export class sceNetIfhandle_driver {
         if (id === undefined || !address || (!thread.isKernelMode && address >= 0x80000000)) return false;
         const pool = this.variablePools.getPool(id);
         return pool?.free(address & Memory.MASK) ? pool.handoff(thread.priority) : false;
+    }
+
+    private allocateMbuf(kind: number, header: boolean) {
+        if (this.selectedInterfacePoolId === undefined && !this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.hasMemoryPool) {
+            return 0;
+        }
+        const address = this.sceNetMallocInternal(mbufSize);
+        if (!address) return 0;
+        const {memory} = this.context;
+        memory.sw(address, 0);
+        memory.sw(address + 4, 0);
+        memory.sw(address + messageDataOffset, address + (header ? mbufPacketDataOffset : mbufInlineDataOffset));
+        memory.sh(address + messageKindOffset, kind);
+        memory.sh(address + messageTypeOffset, header ? messageHasPacketHeader : 0);
+        if (header) memory.sw(address + messageAuxiliaryOffset, 0);
+        return address;
+    }
+
+    @nativeFunction(0xA493AA5F, 150)
+    @U32 sceNetMGet(@I32 _allocationMode: number, @I32 kind: number) {
+        return this.allocateMbuf(kind, false);
+    }
+
+    @nativeFunction(0x59F0D619, 150)
+    @U32 sceNetMGetclr(@I32 _allocationMode: number, @I32 kind: number) {
+        const address = this.allocateMbuf(kind, false);
+        if (address) this.context.memory.memset(address + mbufInlineDataOffset, 0, mbufSize - mbufInlineDataOffset);
+        return address;
+    }
+
+    @nativeFunction(0x4CF15C43, 150)
+    @U32 sceNetMGethdr(@I32 _allocationMode: number, @I32 kind: number) {
+        return this.allocateMbuf(kind, true);
+    }
+
+    @nativeFunction(0xF8825DC4, 150)
+    @U32 sceNetMFree(@THREAD thread: Thread, @U32 message: number) {
+        const {next, preempt} = this.releaseMbuf(thread, message);
+        return preempt ? thread.rescheduleAfterWake(true, next) : next;
+    }
+
+    private releaseMbuf(thread: Thread, message: number) {
+        const {memory} = this.context;
+        if ((message & 3) || !memory.isValidRange(message, messageHeaderSize) || (!thread.isKernelMode && message >= 0x80000000)) {
+            return {next: 0, preempt: false, result: SceKernelErrors.ERROR_NET_INVALID_ARGUMENT};
+        }
+        const next = memory.lwu(message);
+        const id = this.selectedInterfacePoolId;
+        const pool = id === undefined ? undefined : this.variablePools.getPool(id);
+        const size = this.allocationAt(message)?.size ?? pool?.allocationSize(message & Memory.MASK) ?? 0;
+        let auxiliaryWake = false;
+        if (size >= messageAuxiliaryOffset + 4 && (memory.lhu(message + messageTypeOffset) & messageHasPacketHeader)) {
+            const auxiliary = memory.lwu(message + messageAuxiliaryOffset);
+            if (auxiliary && (auxiliary & Memory.MASK) !== (message & Memory.MASK)) {
+                auxiliaryWake = !!this.releasePackets(thread, [auxiliary]).preempt;
+                memory.sw(message + messageAuxiliaryOffset, 0);
+            }
+        }
+        const {result, preempt} = this.releasePackets(thread, [message], true);
+        return {next: result === 0 ? next : 0, preempt: preempt || auxiliaryWake, result};
+    }
+
+    private releaseMbufChain(thread: Thread, message: number) {
+        let preempt = false;
+        let result = 0;
+        while (message) {
+            const released = this.releaseMbuf(thread, message);
+            preempt = released.preempt || preempt;
+            result = released.result;
+            message = released.next;
+        }
+        return {preempt, result};
+    }
+
+    @nativeFunction(0xC3325FDC, 150)
+    @U32 sceNetMPrepend(@THREAD thread: Thread, @U32 message: number, @U32 length: number, @I32 _allocationMode: number) {
+        const {memory} = this.context;
+        if ((message & 3) || !memory.isValidRange(message, mbufInlineDataOffset) || (!thread.isKernelMode && message >= 0x80000000)) return 0;
+        const flags = memory.lhu(message + messageTypeOffset);
+        const hasHeader = (flags & messageHasPacketHeader) !== 0;
+        if (hasHeader && !memory.isValidRange(message, mbufPacketDataOffset)) return 0;
+        const prefix = this.allocateMbuf(memory.lhu(message + messageKindOffset), hasHeader);
+        if (!prefix) {
+            const {preempt} = this.releaseMbufChain(thread, message);
+            return preempt ? thread.rescheduleAfterWake(true) : 0;
+        }
+
+        if (hasHeader) {
+            memory.copy(message + messageInterfaceOffset, prefix + messageInterfaceOffset, mbufPacketDataOffset - messageInterfaceOffset);
+            memory.sh(prefix + messageTypeOffset, flags & ~messageExternalFlags);
+            memory.sh(message + messageTypeOffset, flags & ~messageHasPacketHeader);
+            memory.sw(message + messageAuxiliaryOffset, 0);
+        }
+        const headroom = mbufSize - mbufPacketDataOffset;
+        if (length < headroom) {
+            const data = memory.lwu(prefix + messageDataOffset);
+            memory.sw(prefix + messageDataOffset, data + ((headroom - length) & ~3));
+        }
+        memory.sw(prefix, message);
+        memory.sw(prefix + messageLengthOffset, length);
+        return prefix;
+    }
+
+    @nativeFunction(0x3E8DD3F8, 150)
+    @VOID sceNetMCat(@THREAD thread: Thread, @U32 message: number, @U32 suffix: number) {
+        const {memory} = this.context;
+        if (!message || !suffix || (!thread.isKernelMode && (message >= 0x80000000 || suffix >= 0x80000000))) return;
+        const seen = new Set<number>();
+        let tail: MessageFragment | undefined;
+        for (const fragment of this.messageFragments(message)) {
+            if (!fragment) return;
+            if ((fragment.address & Memory.MASK) === (suffix & Memory.MASK)) return;
+            seen.add(fragment.address & Memory.MASK);
+            tail = fragment;
+        }
+        if (!tail || !memory.isValidRange(tail.address, mbufInlineDataOffset)) return;
+
+        let preempt = false;
+        const external = memory.lhu(tail.address + messageTypeOffset) & messageExternalStorage;
+        for (const fragment of this.messageFragments(suffix)) {
+            if (!fragment || seen.has(fragment.address & Memory.MASK) || !memory.isValidRange(fragment.address, mbufInlineDataOffset)) break;
+            const end = tail.data + tail.length;
+            if (external || tail.data < tail.address + mbufInlineDataOffset || end + fragment.length >= tail.address + mbufSize ||
+                !memory.isValidRange(end, fragment.length) || !memory.isValidRange(fragment.data, fragment.length)) {
+                memory.sw(tail.address, fragment.address);
+                break;
+            }
+            memory.copy(fragment.data, end, fragment.length);
+            tail.length += fragment.length;
+            memory.sw(tail.address + messageLengthOffset, tail.length);
+            const released = this.releaseMbuf(thread, fragment.address);
+            preempt = released.preempt || preempt;
+            if (!released.next) break;
+        }
+        if (preempt) thread.rescheduleAfterWake(true);
     }
 
     @nativeFunction(0x9A6261EC, 150)
@@ -784,11 +927,11 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xF56FAC82, 150)
     @I32 sceNetMFreem(@THREAD thread: Thread, @U32 message: number) {
-        const {result, preempt} = this.releasePackets(thread, [message]);
+        const {result, preempt} = this.releaseMbufChain(thread, message);
         return preempt ? thread.rescheduleAfterWake(true, result) : result;
     }
 
-    private releasePackets(thread: Thread, packets: readonly number[]) {
+    private releasePackets(thread: Thread, packets: readonly number[], singleFragment = false) {
         const memory = this.context.memory;
         const id = this.selectedInterfacePoolId;
         const pool = id === undefined ? undefined : this.variablePools.getPool(id);
@@ -810,7 +953,7 @@ export class sceNetIfhandle_driver {
                     result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
                     break;
                 }
-                message = next;
+                message = singleFragment ? 0 : next;
             }
         }
         return {result, preempt: pool && freedPoolBuffer ? pool.handoff(thread.priority) : false};
