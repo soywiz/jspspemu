@@ -63,6 +63,12 @@ export interface SavedataPicker {
     selected: number;
     dateFormat: Config['dateFormat'];
     use12HourClock: boolean;
+    screenshotPreviews?: MessagePort;
+}
+
+export interface ScreenshotPreviewResponse {
+    index: number;
+    bytes?: ArrayBuffer;
 }
 
 export interface SystemMessageOptions {

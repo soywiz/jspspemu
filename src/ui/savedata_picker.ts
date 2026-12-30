@@ -1,4 +1,4 @@
-import type {SavedataPicker} from "../emu/context";
+import type {SavedataPicker, ScreenshotPreviewResponse} from "../emu/context";
 import {PspDateFormat} from "../hle/config";
 import {PspLanguages} from "../hle/structs";
 
@@ -53,6 +53,8 @@ export class SavedataView {
     private readonly detail = this.view.querySelector<HTMLElement>('.psp-save-detail')!;
     private readonly buttons: HTMLButtonElement[] = [];
     private readonly urls: string[] = [];
+    private readonly screenshotUrls = new Map<number, string>();
+    private readonly screenshotRequests = new Set<number>();
     private selected: number;
     private readonly strings: string[];
     private wheelDistance = 0;
@@ -63,6 +65,13 @@ export class SavedataView {
         const load = labels[language] ?? labels[PspLanguages.ENGLISH];
         const save = saveLabels[language] ?? saveLabels[PspLanguages.ENGLISH];
         this.strings = data.saving ? [...save.slice(0, 4), load[4]] : load;
+        if (data.screenshotPreviews) {
+            const screenshotLabels = language === PspLanguages.SPANISH
+                ? [data.saving ? 'Guardar captura' : 'Capturas', data.saving ? 'Nueva captura' : 'No hay capturas.']
+                : [data.saving ? 'Save screenshot' : 'Screenshots', data.saving ? 'New screenshot' : 'There are no screenshots.'];
+            this.strings = [...screenshotLabels, ...this.strings.slice(2)];
+            data.screenshotPreviews.onmessage = ({data}: MessageEvent<ScreenshotPreviewResponse>) => this.showScreenshotPreview(data);
+        }
         this.selected = data.selected;
         const {entries, phase} = data;
         this.setText('heading', this.strings[0]);
@@ -130,10 +139,11 @@ export class SavedataView {
             const y = offset * 45 + (offset < 0 ? -13 : offset > 0 ? 48 : 0);
             button.style.setProperty('--slot-y', y / 80 * 100 + '%');
         });
+        this.updateScreenshotPreviews();
         this.setText('count', phase === 'list' ? (index + 1) + ' / ' + entries.length : '');
         this.setText('title', current.empty ? this.strings[1] : current.broken ? this.strings[4] : current.title || current.name);
         this.setText('stats', current.empty ? '' : timestamp(current.modified, this.data) + '    ' + Math.floor(current.size / 1024) + ' KB');
-        this.setText('name', current.saveTitle || current.name);
+        this.setText('name', this.data.screenshotPreviews ? '' : current.saveTitle || current.name);
         this.setText('detail', current.detail);
         this.detail.scrollTop = 0;
         if (direction && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
@@ -144,6 +154,39 @@ export class SavedataView {
             ], {duration: 180, easing: 'cubic-bezier(.2,.8,.25,1)'});
         }
         this.focus();
+    }
+
+    private updateScreenshotPreviews() {
+        const port = this.data.screenshotPreviews;
+        if (!port) return;
+        for (const index of this.screenshotRequests) {
+            if (Math.abs(index - this.selected) <= 1) continue;
+            const url = this.screenshotUrls.get(index);
+            if (url) {
+                URL.revokeObjectURL(url);
+                this.screenshotUrls.delete(index);
+                this.buttons[index].replaceChildren();
+            }
+            this.screenshotRequests.delete(index);
+        }
+        for (let index = this.selected - 1; index <= this.selected + 1; index++) {
+            const entry = this.data.entries[index];
+            if (!entry || entry.empty || this.screenshotRequests.has(index)) continue;
+            this.screenshotRequests.add(index);
+            port.postMessage(index);
+        }
+    }
+
+    private showScreenshotPreview({index, bytes}: ScreenshotPreviewResponse) {
+        if (!bytes || !this.screenshotRequests.has(index) || this.screenshotUrls.has(index)) return;
+        const type = /\.png$/i.test(this.data.entries[index].name) ? 'image/png' : 'image/jpeg';
+        const url = URL.createObjectURL(new Blob([bytes], {type}));
+        const image = document.createElement('img');
+        image.alt = '';
+        image.src = url;
+        image.onerror = () => image.remove();
+        this.screenshotUrls.set(index, url);
+        this.buttons[index].append(image);
     }
 
     focus() { this.buttons[this.selected]?.focus({preventScroll: true}); }
@@ -160,8 +203,10 @@ export class SavedataView {
 
     close() {
         this.view.removeEventListener('wheel', this.onWheel);
+        this.data.screenshotPreviews?.close();
         this.view.hidden = true;
         this.icons.replaceChildren();
         for (const url of this.urls) URL.revokeObjectURL(url);
+        for (const url of this.screenshotUrls.values()) URL.revokeObjectURL(url);
     }
 }

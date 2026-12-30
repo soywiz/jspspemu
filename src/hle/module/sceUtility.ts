@@ -12,7 +12,8 @@ import {
 import {decryptSavedata, encryptSavedata, SavedataCryptMode, signSavedataSfo} from "../../core/kirk/savedata_crypto";
 import {PspCtrlButtons} from "../../core/controller";
 import {Memory} from "../../core/memory";
-import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult, type SystemProgressRow} from "../../emu/context";
+import {EmulatorContext, SavedataPicker, SavedataPreview, SystemMessageResult, type ScreenshotPreviewResponse,
+    type SystemProgressRow} from "../../emu/context";
 import {gameSharingMaxBytes, sendSharedGame, sharedGameExtension} from "../../emu/game_sharing";
 import {readGameInfo} from "../../format/game_info";
 import {Psf} from "../../format/psf";
@@ -36,7 +37,7 @@ import {ApctlAddressField, apctlAddressLength, sceNetApctl} from "./sceNetApctl"
 import {parseIPv4} from "./sceNetInet";
 import {sceReg} from "./sceReg";
 import {sceUsb} from "./sceUsbCam";
-import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
+import {listScreenshots, readScreenshot, readScreenshotPreview, screenshotTitleId, writeScreenshot} from "./utilityScreenshot";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
 const savedataMedia = [
@@ -736,11 +737,13 @@ export class sceUtility {
         const startupType = pointer.sliceFrom(0x30).readUInt32();
         const mode = screenshotStartupMode(startupType);
         const continuous = mode === ScreenshotStartMode.ContinuousAuto || mode === ScreenshotStartMode.ContinuousFinish;
-        const prompt = startupType === ScreenshotStartMode.Prompt;
-        if (!prompt && startupType !== ScreenshotStartMode.Automatic && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        const prompt = startupType === ScreenshotStartMode.Prompt || startupType === ScreenshotStartMode.PromptList;
+        const list = startupType === ScreenshotStartMode.PromptList || startupType === ScreenshotStartMode.List;
+        if (!prompt && !list && startupType !== ScreenshotStartMode.Automatic && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
         pointer.sliceFrom(0x34).writeUInt32(0);
         this.dialogType = DialogType.Screenshot;
-        this.screenshot = {pointer, continuous, prompt, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
+        this.screenshot = {pointer, continuous, prompt, list, status: DialogStepEnum.INIT,
+            transition: this.context.threadManager.clock.microseconds + 1};
         return 0;
     }
 
@@ -801,7 +804,6 @@ export class sceUtility {
         if (continueSeries) pointer.sliceFrom(0x34).writeUInt32(0);
         const active = () => this.screenshot === dialog && thread.manager.running;
         const finish = (result: number) => {
-            sceUtility.pendingScreenshots.delete(dialog);
             if (!active()) return 0;
             pointer.sliceFrom(0x1c).writeUInt32(result);
             pointer.sliceFrom(0x34).writeUInt32(1);
@@ -810,24 +812,68 @@ export class sceUtility {
             return 0;
         };
         if (!this.context.config.memoryStickInserted) return finish(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
-        const frame = readScreenshot(this.context.memory, pointer);
+        const browse = dialog.list && !dialog.prompt;
+        const frame = browse ? undefined : readScreenshot(this.context.memory, pointer);
         if (typeof frame === 'number') return finish(frame);
-        sceUtility.pendingScreenshots.add(dialog);
-        const write = () => writeScreenshot(this.context.fileManager, frame)
-            .then(finish, () => finish(SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE));
-        if (!dialog.prompt) return write();
-        const show = this.context.showSystemMessage;
-        if (!show) return finish(1); // SCE_UTILITY_DIALOG_RESULT_CANCEL
+        if ((dialog.prompt || browse) && !this.context.showSystemMessage) return finish(1);
         const {language, buttonSwap} = PspUtilityDialogCommon.struct.read(pointer.slice());
-        const message = language === PspLanguages.SPANISH ? '¿Guardar esta captura?' : 'Save this screenshot?';
-        return Promise.resolve(show(message, {language, swapButtons: buttonSwap === ButtonPreference.JAP, yesNo: true, defaultNo: true}))
-            .then(answer => {
-                if (answer === undefined || !active()) {
-                    sceUtility.pendingScreenshots.delete(dialog);
-                    return 0;
-                }
-                return answer === true ? write() : finish(1);
-            }, () => finish(1));
+        const swapButtons = buttonSwap === ButtonPreference.JAP;
+        const directory = frame?.directory ?? screenshotTitleId(pointer);
+        const run = async () => {
+            if (dialog.prompt) {
+                const message = language === PspLanguages.SPANISH ? '¿Guardar esta captura?' : 'Save this screenshot?';
+                const answer = await Promise.resolve(this.context.showSystemMessage!(message, {language, swapButtons,
+                    yesNo: true, defaultNo: true})).catch(() => null);
+                if (answer === undefined || !active()) return 0;
+                if (answer !== true) return finish(1); // SCE_UTILITY_DIALOG_RESULT_CANCEL
+            }
+            let selected: string | undefined;
+            if (dialog.list) {
+                const choice = await this.showScreenshotList(directory, language, swapButtons, active, frame?.imageFormat);
+                if (choice === undefined || !active()) return 0;
+                if (typeof choice === 'number') return finish(choice);
+                if (choice === null) return finish(1);
+                selected = choice;
+            }
+            return finish(frame ? await writeScreenshot(this.context.fileManager, frame, selected)
+                .catch(() => SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE) : 0);
+        };
+        sceUtility.pendingScreenshots.add(dialog);
+        return run().finally(() => sceUtility.pendingScreenshots.delete(dialog));
+    }
+
+    private async showScreenshotList(directory: string, language: PspLanguages, swapButtons: boolean,
+        active: () => boolean, imageFormat?: number) {
+        const {fileManager, config, showSystemMessage} = this.context;
+        if (!showSystemMessage) return null;
+        const files = await listScreenshots(fileManager, directory, imageFormat);
+        if (typeof files === 'number') return files;
+        if (!active()) return;
+        const entries: SavedataPreview[] = files.map(file => ({...file, title: '', saveTitle: '', detail: '', broken: false}));
+        if (imageFormat !== undefined) entries.unshift({empty: true, name: '', title: '', saveTitle: '', detail: '',
+            modified: 0, size: 0, broken: false});
+        const {port1, port2} = new MessageChannel();
+        port1.onmessage = async ({data: index}: MessageEvent<number>) => {
+            const file = entries[index];
+            if (!file || file.empty) return;
+            const bytes = await readScreenshotPreview(fileManager, directory, file.name).catch(() => undefined);
+            if (!active()) return;
+            const preview: ScreenshotPreviewResponse = {index, bytes};
+            port1.postMessage(preview);
+        };
+        try {
+            const answer = await showSystemMessage('', {language, swapButtons, savedata: {
+                phase: 'list', entries, selected: 0, saving: imageFormat !== undefined, screenshotPreviews: port2,
+                dateFormat: config.dateFormat, use12HourClock: config.use12HourClock,
+            }});
+            if (answer === undefined) return;
+            return typeof answer === 'string' && entries.some(entry => entry.name === answer) ? answer : null;
+        } catch {
+            return null;
+        } finally {
+            port1.close();
+            port2.close();
+        }
     }
 
     @nativeFunction(0xF9E0008C, 150)
@@ -2865,7 +2911,7 @@ interface InstalledTitleDialog {
 }
 
 const screenshotParameterSizes = [0x1b4, 0x3a0, 0x3a4];
-const enum ScreenshotStartMode { Prompt = 0, Automatic = 1, ContinuousFinish = 4, ContinuousAuto = 5 }
+const enum ScreenshotStartMode { Prompt = 0, Automatic = 1, PromptList = 2, List = 3, ContinuousFinish = 4, ContinuousAuto = 5 }
 const enum ScreenshotSeriesMode { Start = 100, Finish = 101, Capture = 102 }
 
 function screenshotStartupMode(startupType: number) {
@@ -2904,6 +2950,7 @@ interface ScreenshotDialog {
     pointer: Stream;
     continuous: boolean;
     prompt?: boolean;
+    list?: boolean;
     status: DialogStepEnum;
     transition: number;
     seriesResult?: number;

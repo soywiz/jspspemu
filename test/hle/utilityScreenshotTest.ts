@@ -88,6 +88,110 @@ describe('PSP screenshot utility', () => {
             }
         });
 
+        it(`browses and replaces the selected Memory Stick screenshot on the ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = mode;
+            emulator.start();
+            const {context} = emulator;
+            const {fileManager, threadManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('screenshot list', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, thread.state);
+                const utility = async (nid: number, ...args: number[]) => {
+                    call('sceUtility', nid, ...args);
+                    const wait = thread.waitingPromise;
+                    if (wait) await new Promise((resolve, reject) => wait.thenFast(resolve, reject));
+                    return thread.state.V0 >>> 0;
+                };
+                const card = new StorageVfs(`screenshot-list-${backend}`, ['PSP']);
+                fileManager.mount('ms0', card);
+                const address = 0x08830000, framebuffer = 0x04000000;
+                const params = memory.getPointerStream(address, 0x3a0)!;
+                params.writeUInt32(0x3a0);
+                params.sliceFrom(0x38).writeUInt32(1).writeUInt32(90).writeUInt32(framebuffer)
+                    .writeUInt32(2).writeUInt32(0).writeUInt32(0).writeUInt32(0).writeUInt32(2).writeUInt32(2);
+                params.sliceFrom(0x5c).writeStringz('TEST00001');
+                const root = 'PSP/SCREENSHOT/TEST00001';
+                const start = async (mode: number, name: string) => {
+                    params.sliceFrom(0x30).writeUInt32(mode);
+                    params.sliceFrom(0x68).writeStringz(name);
+                    assert.equal(await utility(0x0251B134, address), 0);
+                    threadManager.clock.advanceMicroseconds(5000);
+                    assert.equal(await utility(0xD81957B7), 2);
+                };
+                const finish = async (result: number) => {
+                    assert.equal(await utility(0xD81957B7), 3);
+                    assert.equal(memory.lwu(address + 0x1c), result);
+                    assert.equal(memory.lwu(address + 0x34), 1);
+                    assert.equal(await utility(0xF9E0008C), 0);
+                    threadManager.clock.advanceMicroseconds(5000);
+                    assert.equal(await utility(0xD81957B7), 0);
+                };
+                const capture = async (name: string, pixel: number) => {
+                    memory.sh(framebuffer, pixel);
+                    await start(1, name);
+                    assert.equal(await utility(0xAB083EA9, 1), 0);
+                    await finish(0);
+                };
+                await capture('one', 0x001f);
+                await capture('two', 0xf800);
+                const original = new Uint8Array(await card.readAllAsync(`${root}/one.png`));
+                const other = new Uint8Array(await card.readAllAsync(`${root}/two.png`));
+                await card.writeAllAsync(`${root}/notes.txt`, Uint8Array.of(1, 2).buffer);
+
+                context.showSystemMessage = async (_message, options) => {
+                    const picker = options?.savedata;
+                    assert.ok(picker);
+                    assert.equal(picker!.entries.map(entry => entry.name).join(), 'one.png,two.png');
+                    const previews = picker!.screenshotPreviews!;
+                    const preview = await new Promise<ArrayBuffer>(resolve => {
+                        previews.onmessage = ({data}) => resolve(data.bytes);
+                        previews.postMessage(0);
+                    });
+                    assert.equal(new Uint8Array(preview).join(), original.join());
+                    return 'one.png';
+                };
+                params.sliceFrom(0x40).writeUInt32(0); // Browsing has no source framebuffer.
+                await start(3, '');
+                assert.equal(await utility(0xAB083EA9, 1), 0);
+                await finish(0);
+                assert.equal(new Uint8Array(await card.readAllAsync(`${root}/one.png`)).join(), original.join());
+
+                params.sliceFrom(0x40).writeUInt32(framebuffer);
+                memory.sh(framebuffer, 0x07e0);
+                let approved = false;
+                context.showSystemMessage = (_message, options) => {
+                    if (options?.yesNo) {
+                        memory.sh(framebuffer, 0xffff);
+                        return approved;
+                    }
+                    const picker = options?.savedata;
+                    assert.ok(picker);
+                    assert.equal(picker!.entries.filter(entry => !entry.empty).map(entry => entry.name).join(), 'one.png,two.png');
+                    return 'one.png';
+                };
+                await start(2, 'new');
+                assert.equal(await utility(0xAB083EA9, 1), 0);
+                await finish(1);
+                assert.equal(new Uint8Array(await card.readAllAsync(`${root}/one.png`)).join(), original.join());
+
+                approved = true;
+                memory.sh(framebuffer, 0x07e0);
+                await start(2, 'new');
+                assert.equal(await utility(0xAB083EA9, 1), 0);
+                await finish(0);
+                const updated = await card.readAllAsync(`${root}/one.png`);
+                const rows = zlib_inflate(new Uint8Array(updated, 41, new DataView(updated).getUint32(33)), 18);
+                assert.equal(rows.subarray(1, 5).join(), '0,255,0,255');
+                assert.equal(new Uint8Array(await card.readAllAsync(`${root}/two.png`)).join(), other.join());
+                assert.equal(await card.readAllAsync(`${root}/new.png`).catch(() => undefined), undefined);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`writes PNG and JPEG from automatic and continuous PSP screenshot calls on the ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = mode;

@@ -225,9 +225,10 @@ class WorkerRuntime {
                 signal?.removeEventListener('abort', abort);
                 resolve(answer);
             });
+            const ports = [options.progress, options.savedata?.screenshotPreviews].filter((port): port is MessagePort => !!port);
             reply({kind: 'dialog', token, message, options: {language: this.emulator.config.language,
                 swapButtons: this.emulator.config.buttonPreference === ButtonPreference.JAP, ...options}},
-                options.progress ? [options.progress] : []);
+                ports);
         });
     }
 

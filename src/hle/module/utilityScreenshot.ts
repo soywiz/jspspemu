@@ -14,6 +14,10 @@ function validName(name: string) {
     return !!name && name !== '.' && name !== '..' && !/[\\/:]/.test(name);
 }
 
+export function screenshotTitleId(params: Stream) {
+    return params.sliceFrom(0x5c).readStringz(12);
+}
+
 export function readScreenshot(memory: Memory, params: Stream) {
     const request = params.sliceFrom(0x38);
     const imageFormat = request.readUInt32(), quality = request.readUInt32();
@@ -21,7 +25,8 @@ export function readScreenshot(memory: Memory, params: Stream) {
     const pixelFormat = request.readUInt32() as PixelFormat;
     const x = request.readUInt32(), y = request.readUInt32();
     const width = request.readUInt32(), height = request.readUInt32();
-    const directory = request.readString(12).split('\0', 1)[0];
+    const directory = screenshotTitleId(params);
+    request.position = 0x30;
     const name = request.readString(192).split('\0', 1)[0];
     const rule = request.readUInt32();
     if (imageFormat !== 1 && imageFormat !== 2) return Errors.ERROR_SCREENSHOT_INVALID_IMAGE_TYPE;
@@ -98,19 +103,60 @@ function storageError(error: unknown, fallback: Errors) {
     return fallback;
 }
 
-export async function writeScreenshot(files: FileManager, frame: Exclude<ReturnType<typeof readScreenshot>, number>) {
+export async function listScreenshots(files: FileManager, directory: string, imageFormat?: number) {
+    if (!validName(directory)) return Errors.ERROR_SCREENSHOT_INVALID_TITLE_ID;
+    try {
+        const listing = await files.openDirectoryAsync(`${screenshotRoot}/${directory}`);
+        const extension = imageFormat === 1 ? /\.png$/i : imageFormat === 2 ? /\.jpe?g$/i : /\.(?:png|jpe?g)$/i;
+        return listing.childs.flatMap(file => file.name && validName(file.name) && !file.isDirectory && extension.test(file.name)
+            ? [{name: file.name, size: file.size, modified: file.timeLastModification.getTime()}] : [])
+            .sort((a, b) => a.name.localeCompare(b.name));
+    } catch (error) {
+        if (error instanceof VfsError && error.code === Errors.ERROR_ERRNO_FILE_NOT_FOUND) return [];
+        return storageError(error, Errors.ERROR_SCREENSHOT_OPEN_SAVE_DIR);
+    }
+}
+
+export async function readScreenshotPreview(files: FileManager, directory: string, name: string) {
+    const file = await files.openAsync(`${screenshotRoot}/${directory}/${name}`, FileOpenFlags.Read, 0);
+    try {
+        // A 480 x 272 screenshot fits easily within this bound, even as uncompressed RGBA.
+        return file.entry.size <= 2 * 1024 * 1024 ? await file.entry.readAllAsync() : undefined;
+    } finally {
+        file.close();
+    }
+}
+
+async function writeImage(files: FileManager, path: string, flags: FileOpenFlags, bytes: ArrayBuffer) {
+    const file = await files.openAsync(path, flags, 0);
+    try {
+        const written = await file.entry.writeAllAsync(bytes);
+        return written === bytes.byteLength ? 0 : Errors.ERROR_SCREENSHOT_INCOMPLETE_WRITE;
+    } catch (error) {
+        return storageError(error, Errors.ERROR_SCREENSHOT_WRITE_IMAGE);
+    } finally {
+        file.close();
+    }
+}
+
+export async function writeScreenshot(files: FileManager, frame: Exclude<ReturnType<typeof readScreenshot>, number>, chosenName?: string) {
     const {imageFormat, quality, directory, name, autonumber, width, height, pixels} = frame;
     const suffix = imageFormat === 1 ? 'png' : 'jpeg';
     const bytes = imageFormat === 1 ? await encodePng(width, height, pixels) :
         await encodeJpeg(width, height, pixels, Math.min(quality || 80, 100));
     const folder = `${screenshotRoot}/${directory}`;
+    if (chosenName) {
+        if (!validName(chosenName)) return Errors.ERROR_SCREENSHOT_INVALID_FILE_NAME;
+        return writeImage(files, `${folder}/${chosenName}`, FileOpenFlags.Write, bytes)
+            .catch(error => storageError(error, Errors.ERROR_SCREENSHOT_OPEN_FILE));
+    }
     for (const path of ['ms0:/PSP', screenshotRoot, folder]) {
         try { await files.mkdirAsync(path); }
         catch (error) {
             if (!exists(error)) return storageError(error, path === folder ? Errors.ERROR_SCREENSHOT_MKDIR_SAVE_DIR : Errors.ERROR_SCREENSHOT_MKDIR_ROOT);
         }
     }
-    const flags = FileOpenFlags.Create | FileOpenFlags.Write | (autonumber ? FileOpenFlags.Excl : 0);
+    const flags = FileOpenFlags.Create | FileOpenFlags.Write | (autonumber || chosenName === '' ? FileOpenFlags.Excl : 0);
     const listing = autonumber ? await files.openDirectoryAsync(folder).catch(() => undefined) : undefined;
     if (autonumber && !listing) return Errors.ERROR_SCREENSHOT_OPEN_SAVE_DIR;
     const taken = new Set(listing?.childs.map(file => file.name?.toLowerCase()));
@@ -119,18 +165,10 @@ export async function writeScreenshot(files: FileManager, frame: Exclude<ReturnT
         const filename = `${name}${serial}.${suffix}`;
         if (taken.has(filename.toLowerCase())) continue;
         const path = `${folder}/${filename}`;
-        const file = await files.openAsync(path, flags, 0).catch((error: unknown) => {
+        const result = await writeImage(files, path, flags, bytes).catch((error: unknown) => {
             return autonumber && exists(error) ? undefined : storageError(error, Errors.ERROR_SCREENSHOT_OPEN_FILE);
         });
-        if (typeof file === 'number') return file;
-        if (!file) continue;
-        try {
-            const written = await file.entry.writeAllAsync(bytes);
-            return written === bytes.byteLength ? 0 : Errors.ERROR_SCREENSHOT_INCOMPLETE_WRITE;
-        } catch (error) {
-            return storageError(error, Errors.ERROR_SCREENSHOT_WRITE_IMAGE);
-        }
-        finally { file.close(); }
+        if (result !== undefined) return result;
     }
     return Errors.ERROR_SCREENSHOT_NUMBERED_SAVE_FAILED;
 }
