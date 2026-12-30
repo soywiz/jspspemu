@@ -328,6 +328,7 @@ export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmC
 
 export const wasmRegionsPerRequest = 24;
 const maxRegionModuleEntries = 256;
+const maxConcurrentResumeBatches = 24;
 
 interface PendingWasmRegion extends WasmCompileRegion {
     reservation: {owner: number};
@@ -3213,16 +3214,7 @@ export class WasmBlockCache {
         if (this.disabled || !worker || !settings) return;
         const ready: {regions: WasmCompileRegion[]; modules: CompiledWasmModule[]}[] = [];
         let activated = false;
-        const compile = async (regions: WasmCompileRegion[]) => {
-            try {
-                const modules = await worker(settings, regions, {optional: true, signal});
-                if (!isCurrent() || this.disabled) return;
-                if (activated) this.installResume(regions, modules, remember);
-                else ready.push({regions, modules});
-            } catch {
-                // Ordinary demand compilation can still compile these entries.
-            }
-        };
+        const requests: WasmCompileRegion[][] = [];
         for (const batch of batches) {
             const regions: WasmCompileRegion[] = [];
             for (const region of batch) {
@@ -3231,8 +3223,25 @@ export class WasmBlockCache {
                 const entries = region.entries.filter(pc => !this.owners.has(pc));
                 if (entries.length) regions.push({...region, entries});
             }
-            if (regions.length) void compile(regions);
+            if (regions.length) requests.push(regions);
         }
+        // Bound speculative messages so a large saved profile cannot fill the
+        // compiler worker's queue ahead of regions the guest actually reaches.
+        let next = 0;
+        const compile = async () => {
+            while (next < requests.length && isCurrent() && !this.disabled) {
+                const regions = requests[next++];
+                try {
+                    const modules = await worker(settings, regions, {optional: true, signal});
+                    if (!isCurrent() || this.disabled) return;
+                    if (activated) this.installResume(regions, modules, remember);
+                    else ready.push({regions, modules});
+                } catch {
+                    // Ordinary demand compilation can still compile these entries.
+                }
+            }
+        };
+        for (let lane = 0; lane < Math.min(requests.length, maxConcurrentResumeBatches); lane++) void compile();
         return () => {
             activated = true;
             if (isCurrent() && !this.disabled) {

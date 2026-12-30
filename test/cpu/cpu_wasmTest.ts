@@ -1115,6 +1115,47 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('limits queued Wasm resume batches while demand compilation continues', async () => {
+        const words = [0x2402002a, 0x03e00008, 0];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        const requests: {start: number; complete: () => void}[] = [];
+        let onNextBatch!: () => void;
+        const nextBatch = new Promise<void>(resolve => { onNextBatch = resolve; });
+        state.config.compileWasmRegions = (settings, regions, options) => {
+            if (!options?.optional) return new WasmRegionCompiler(settings).compile(regions);
+            return new Promise(resolve => {
+                requests.push({start: regions[0].start, complete: () => resolve([])});
+                if (requests.length === 25) onNextBatch();
+            });
+        };
+        const controller = new AbortController();
+        const batches = Array.from({length: 27}, (_, index) => {
+            const start = entry + 0x100 + index * 16;
+            return [{start, words: Int32Array.from(words), entries: [start]}];
+        });
+        state.icache.prepareWasmResume(batches, controller.signal)!();
+        assert.equal(requests.length, 24);
+
+        const blocks = state.icache.blocks!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+        assert.equal(requests.length, 24);
+
+        requests[0].complete();
+        await nextBatch;
+        assert.equal(requests.length, 25);
+        assert.equal(requests[24].start, batches[24][0].start);
+        controller.abort();
+        for (const request of requests) request.complete();
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(requests.length, 25);
+        assert.ok(blocks.usesCompilerWorker);
+    });
+
     it('shares cancellation with queued resume requests without cancelling demand compilation', async () => {
         const words = [0x2402002a, 0x03e00008, 0];
         const {state} = setup(words);
