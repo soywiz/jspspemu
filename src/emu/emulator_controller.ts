@@ -79,7 +79,10 @@ export class EmulatorController {
         (self as typeof self & { emulator: Emulator }).emulator = emulator;
         emulator.canvas = canvas;
         emulator.webgpu_canvas = webgpuCanvas;
-        emulator.onRuntimeStarted = () => emulator.display.setHostCanvasFrameCallback(() => this.canvasFrames++);
+        emulator.onRuntimeStarted = () => {
+            if (!emulator.controller.getContributors().includes(this.touch)) emulator.controller.addContributor(this.touch);
+            emulator.display.setHostCanvasFrameCallback(() => this.canvasFrames++);
+        };
         emulator.onStandby = () => {
             this.debugOverlay.setGameActive(false);
             this.onStandby?.();
@@ -151,7 +154,7 @@ export class EmulatorController {
         Microtask.execute();
     }
 
-    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror, sharedGame?: SharedGameLaunch) {
+    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
         this.stop();
         this.emulator.saveMirror = saves;
         this.canvasFrames = 0;
@@ -159,11 +162,10 @@ export class EmulatorController {
         this.emulator.cpuConfig.backend = backend;
         this.emulator.cpuConfig.compilation = new CpuCompilationStats();
         if (typeof source === 'string') {
-            await this.emulator.downloadAndExecuteAsync(source);
+            await this.emulator.downloadAndExecuteAsync(source, resumeState);
         } else {
-            await this.emulator.executeFileAsync(source, sharedGame);
+            await this.emulator.executeFileAsync(source, sharedGame, resumeState);
         }
-        this.emulator.controller.addContributor(this.touch);
         this.debugOverlay.setGameActive(true);
         return this.emulator.context.gameTitle;
     }
@@ -210,6 +212,7 @@ export class EmulatorController {
     refreshStateSlots() { return this.emulator.refreshStateSlots(); }
     get presentedFrames() { return this.driver.stats.presentedFrames + this.canvasFrames; }
     get generatedFrames() { return this.driver.stats.generatedFrames; }
+    captureRestartState() { return this.emulator.captureRestartState(); }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }
 }

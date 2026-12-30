@@ -112,6 +112,37 @@ export async function checkQuickStates() {
     }
 }
 
+// Run during gameplay on a fresh isolated player.
+export async function checkCpuBackendResume(guestFrame: () => Promise<number>) {
+    const backend = document.querySelector<HTMLSelectElement>('#cpu-backend')!;
+    const choice = document.querySelector<HTMLButtonElement>('#show-backend')!;
+    const game = document.getElementById('player-game')!;
+    const gameName = game.textContent;
+    const stateSlots = document.querySelector<HTMLSelectElement>('#save-state-slot')!;
+    const activeSlots = () => Array.from(stateSlots.options, option => option.text).join('\n');
+    const savedSlots = activeSlots(), selectedSlot = stateSlots.value;
+    const currentBackend = backend.value;
+    check(!!gameName && !backend.disabled, 'Start with a running game');
+    for (const next of ['wasm', 'interpreter', 'javascript', currentBackend]) {
+        if (next === backend.value || Array.from(backend.options).find(option => option.value === next)?.disabled) continue;
+        const frame = await guestFrame();
+        document.getElementById('home-button')!.click();
+        document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+        choice.click();
+        const index = Array.from(backend.options).findIndex(option => option.value === next);
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[index].click();
+        check(backend.disabled && choice.disabled, 'Lock the CPU selector while transferring the game');
+        check(!document.querySelector<HTMLDialogElement>('#confirm-action')!.open, 'Switch directly from Settings');
+        const deadline = performance.now() + 20000;
+        while (backend.disabled && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        check(!backend.disabled && backend.value === next && localStorage.getItem('jspspemu.cpuBackend') === next,
+            'Apply and remember the CPU backend after restoring the state');
+        check(document.getElementById('launcher')!.hidden && game.textContent === gameName, 'Return to the same game');
+        check(await guestFrame() >= frame, 'Restore the guest clock instead of replaying startup');
+        check(stateSlots.value === selectedSlot && activeSlots() === savedSlots, 'Keep the state slots unchanged');
+    }
+}
+
 // Run on a fresh isolated player after the demo catalog loads.
 export async function checkWorkerFailure() {
     const WorkerClass = window.Worker;

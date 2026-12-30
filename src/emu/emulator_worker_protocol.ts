@@ -11,10 +11,10 @@ import type {SystemMessageOptions, SystemMessageResult} from './context';
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
-        nickname?: string;
+        nickname?: string; resumeState?: ArrayBuffer;
         adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
-    {kind: 'refreshSlots'; id: number} |
+    {kind: 'captureRestartState' | 'refreshSlots'; id: number} |
     {kind: 'audioDone'; token: number} |
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |
@@ -36,7 +36,7 @@ export type EmulatorWorkerReply =
     {kind: 'microphoneSamplesReceived'} |
     {kind: 'gpsRequest'; token?: number} |
     {kind: 'stateSlots'; slots: number[]} |
-    {kind: 'result'; id: number; slots: number[]; title?: string; extendedRam?: boolean; error?: string} |
+    {kind: 'result'; id: number; slots: number[]; title?: string; extendedRam?: boolean; resumeState?: ArrayBuffer; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |
     {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean; guestMs: number} |
     {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |

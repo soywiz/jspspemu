@@ -251,7 +251,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.webgpuCanvas = webgpu;
     }
 
-    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch) {
+    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
         const ge = new Worker(playerAssetUrl('gpu_worker.js'));
@@ -309,7 +309,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 gameSharing = port2;
                 transfer.push(port2);
             }
-            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, sharedGame,
+            const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, sharedGame, resumeState,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, nickname: this.nickname, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
@@ -392,6 +392,14 @@ export class WorkerEmulatorController implements DebugRenderer {
     async refreshStateSlots() {
         const session = this.session;
         if (session?.saves) await this.request(session.cpu, session.cpuReplies, {kind: 'refreshSlots'}, []);
+    }
+
+    async captureRestartState() {
+        const session = this.session;
+        if (!session) throw new Error('Start a game before saving or loading a state.');
+        const {resumeState} = await this.request(session.cpu, session.cpuReplies, {kind: 'captureRestartState'}, []);
+        if (!resumeState) throw new Error('The emulator did not return a save state.');
+        return resumeState;
     }
 
     async saveState(slot = 1) { await this.changeState('save', slot); }

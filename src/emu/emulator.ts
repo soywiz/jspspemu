@@ -99,6 +99,7 @@ interface ExecutableBootOptions {
     fromBuffer?: boolean;
     replacing?: boolean;
     wrappedModuleAttributes?: number;
+    resumeState?: ArrayBuffer;
 }
 
 export class Emulator {
@@ -224,6 +225,7 @@ export class Emulator {
     private readonly savedStates = new Map<number, ArrayBuffer | {state: SaveState, time: number, vblankEnd: boolean, frame?: DisplayFrameState}>();
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
+    private launchStateGame?: string;
     private wasmResume?: AbortController;
     private powerSleep?: {
         startedAt: number; rtcStartedAt: number; waitingForVblankEnd: boolean;
@@ -323,17 +325,48 @@ export class Emulator {
         });
     }
 
+    captureRestartState() {
+        return this.runStateOperation(async () => {
+            const persistent = this.persistentState;
+            if (!persistent) throw new Error('Save states are unavailable for this launch.');
+            if (persistent.game !== this.launchStateGame) {
+                throw new Error('The active PSP executable has changed. Return to the game launcher before changing the CPU engine.');
+            }
+            const paused = this.pauseRequested;
+            // A paused guest may still need to finish a GE list or an I/O callback.
+            if (paused) this.setPaused(false);
+            let data!: ArrayBuffer;
+            try {
+                await this.atStateBoundary(vblankEnd => {
+                    const time = performance.now();
+                    this.memory.flushVramWrites();
+                    this.gpu.materializeBatchTextures();
+                    data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd,
+                        this.captureDisplayFrame?.(), this.moduleManager.initializedModules);
+                }, this.prepareDisplaySave);
+                return data;
+            } finally {
+                if (paused) this.setPaused(true);
+            }
+        });
+    }
+
     async loadState(slot = 1) {
         this.checkStateSlot(slot);
+        await this.restoreState(slot);
+    }
+
+    private async restoreState(slot?: number, resumeState?: ArrayBuffer) {
         await this.runStateOperation(async () => {
             const context = this.context;
-            const snapshot = this.savedStates.get(slot);
+            const snapshot = slot === undefined ? resumeState : this.savedStates.get(slot);
             const saved = snapshot instanceof ArrayBuffer ? undefined : snapshot;
             const persistent = this.persistentState;
             const storage = this.storageVfs;
-            if (!snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
+            if (slot !== undefined && !snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
+            if (resumeState && !persistent) throw new Error('Save states are unavailable for this launch.');
             this.wasmResume?.abort();
-            const resumeKey = persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions
+            const resumeKey = slot !== undefined && persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions
                 ? `${persistent.game}:${slot}` : undefined;
             const warmup = this.wasmResume = resumeKey ? new AbortController() : undefined;
             const cache = this.threadManager.instructionCache;
@@ -348,7 +381,7 @@ export class Emulator {
             let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
             let files: Awaited<ReturnType<typeof prepareStateResources>>['files'] | undefined, applied = false;
             try {
-                if (!snapshot && persistent) {
+                if (!snapshot && persistent && slot !== undefined) {
                     try { data = await storage.readAllAsync(persistent.available.get(slot)!); }
                     catch (error) {
                         if (error instanceof FileNotFoundError) persistent.available.delete(slot);
@@ -413,11 +446,11 @@ export class Emulator {
         if (!saveStateSlots.includes(slot)) throw new RangeError('Save state slot must be between 1 and 5.');
     }
 
-    private async runStateOperation(operation: () => Promise<void>) {
+    private async runStateOperation<T>(operation: () => Promise<T>) {
         if (this.stateOperationRunning) throw new Error('A state operation is already in progress.');
         if (this.isPowerSuspended) throw new Error('Resume the PSP before saving or loading a state.');
         this.stateOperationRunning = true;
-        try { await operation(); }
+        try { return await operation(); }
         finally {
             this.stateOperationRunning = false;
             this.updatePlayerPause();
@@ -1001,7 +1034,7 @@ export class Emulator {
         switch (fileFormat) {
             case 'ciso': {
                 const asyncStream2 = await Cso.fromStreamAsync(asyncStream)
-                return await this._loadAndExecuteAsync(asyncStream2, pathToFile);
+                return await this._loadAndExecuteAsync(asyncStream2, pathToFile, {resumeState: boot.resumeState});
             }
             case 'pbp': {
                 const executableArrayBuffer = await asyncStream.readChunkAsync(0, asyncStream.size)
@@ -1026,7 +1059,7 @@ export class Emulator {
                 console.log(`elf: ${availableElf}`);
                 const node = await zipFs.openAsync(availableElf, FileOpenFlags.Read, parseInt('0777', 8))
                 const data = await node.readAllAsync()
-                return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(data), 'ms0:/PSP/GAME/virtual/EBOOT.ELF');
+                return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(data), 'ms0:/PSP/GAME/virtual/EBOOT.ELF', {resumeState: boot.resumeState});
             }
             case 'chd':
             case 'iso': {
@@ -1041,7 +1074,7 @@ export class Emulator {
                     mountableVfs.mountVfs('/PSP/GAME/virtual', new ProxyVfs([isoFs, this.storageVfs]));
 
                     const bootBinData = await isoFs.readAllAsync('EBOOT.PBP')
-                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), 'ms0:/PSP/GAME/virtual/EBOOT.PBP')
+                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), 'ms0:/PSP/GAME/virtual/EBOOT.PBP', {resumeState: boot.resumeState})
                 } else {
                     const paramSfoData = await isoFs.readAllAsync('PSP_GAME/PARAM.SFO')
                     this.processParamsPsf(Stream.fromArrayBuffer(paramSfoData));
@@ -1062,12 +1095,12 @@ export class Emulator {
 
                     // Some discs store a zero-filled placeholder in BOOT.BIN.
                     const bootPath = 'PSP_GAME/SYSDIR/BOOT.BIN';
-                    const boot = iso.childrenByPath[bootPath];
-                    const header = boot && !boot.isDirectory && boot.size >= 4
-                        ? Stream.fromArrayBuffer(await boot.readChunkAsync(0, 4)) : undefined;
+                    const bootFile = iso.childrenByPath[bootPath];
+                    const header = bootFile && !bootFile.isDirectory && bootFile.size >= 4
+                        ? Stream.fromArrayBuffer(await bootFile.readChunkAsync(0, 4)) : undefined;
                     const path = header && detectPspExecutableFormat(header) ? bootPath : 'PSP_GAME/SYSDIR/EBOOT.BIN';
                     const bootBinData = await isoFs.readAllAsync(path)
-                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), `disc0:/${path}`);
+                    return await this._loadAndExecuteAsync(MemoryAsyncStream.fromArrayBuffer(bootBinData), `disc0:/${path}`, {resumeState: boot.resumeState});
                 }
             }
             case 'elf': {
@@ -1133,7 +1166,10 @@ export class Emulator {
                 // While IndexedDB was pending the scheduler could observe zero
                 // runnable threads. Only enable automatic exit at thread start.
                 this.threadManager.exitWhenThreadsFinish = !!replacing;
-                thread.start();
+                if (!replacing) this.launchStateGame = this.persistentState?.game;
+                // The restored scheduler already contains the running guest threads.
+                if (boot.resumeState) await this.restoreState(undefined, boot.resumeState);
+                else thread.start();
                 if (replacing) this.onStateSlotsChanged?.();
                 return;
             }
@@ -1197,7 +1233,7 @@ export class Emulator {
     }
 
 	async loadAndExecuteAsync(asyncStream: AsyncStream, url: string, readDirectory?: UriDirectoryReader,
-	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP', sharedGame?: SharedGameLaunch) {
+	    guestPath = 'ms0:/PSP/GAME/virtual/EBOOT.PBP', sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
 		if (typeof document != 'undefined') DomHelp.fromId('game_menu').hide();
 		url = String(url);
 
@@ -1219,7 +1255,7 @@ export class Emulator {
             this.ms0Vfs.mountVfs('/PSP/GAME/virtual', new UriVfs(parentUrl, true, readDirectory));
             const host = sharedGame?.host;
             const guestArguments = host && new TextEncoder().encode(`${guestPath}\0${mac2string(host.mac)}\0${host.name}\0`);
-            return await this._loadAndExecuteAsync(asyncStream, guestPath, {guestArguments, fromBuffer: sharedGame !== undefined});
+            return await this._loadAndExecuteAsync(asyncStream, guestPath, {guestArguments, fromBuffer: sharedGame !== undefined, resumeState});
         } catch (e) {
 			console.error(e);
 			if (e instanceof Error && e.stack) console.error(e.stack);
@@ -1227,9 +1263,9 @@ export class Emulator {
 		}
 	}
 
-	async downloadAndExecuteAsync(url: string) {
+	async downloadAndExecuteAsync(url: string, resumeState?: ArrayBuffer) {
 	    const stream = await UrlAsyncStream.fromUrlAsync(url)
-        await this.loadAndExecuteAsync(stream, url);
+        await this.loadAndExecuteAsync(stream, url, undefined, undefined, undefined, resumeState);
 	}
 
     async downloadAndExecuteAndWaitAsync(url: string, afterStartCallback: () => void) {
@@ -1237,7 +1273,7 @@ export class Emulator {
         return await this.loadExecuteAndWaitAsync(stream, url, afterStartCallback);
     }
 
-	async executeFileAsync(file: File, sharedGame?: SharedGameLaunch) {
-        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.', undefined, undefined, sharedGame);
+	async executeFileAsync(file: File, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
+        await this.loadAndExecuteAsync(new BufferedAsyncStream(new FileAsyncStream(file)), '.', undefined, undefined, sharedGame, resumeState);
 	}
 }

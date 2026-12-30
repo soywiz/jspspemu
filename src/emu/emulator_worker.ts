@@ -60,6 +60,7 @@ class SharedInputContributor extends PspControllerContributor {
 class WorkerRuntime {
     readonly emulator: Emulator;
     private readonly mailbox: GeListMailbox;
+    private readonly gePort: MessagePort;
     private readonly input: SharedInputContributor;
     private ge?: GeListClient;
     private remote = false;
@@ -73,7 +74,8 @@ class WorkerRuntime {
     private readonly dialogs = new Map<number, (answer: SystemMessageResult) => void>();
     private failure?: Error;
 
-    constructor(private launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
+    constructor(launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
+        this.gePort = launch.ge;
         this.input = new SharedInputContributor(new WorkerInput(launch.input));
         const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
         this.mailbox = new GeListMailbox(launch.mailbox, workerVramPages(memory));
@@ -155,7 +157,7 @@ class WorkerRuntime {
         this.displayMatched = undefined;
         if (!controller.getContributors().includes(this.input)) controller.addContributor(this.input);
         if (this.ge) this.preparing = this.ge.reset(gpu);
-        else this.ge = new GeListClient(this.launch.ge, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
+        else this.ge = new GeListClient(this.gePort, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
         display.setHostVblankCallback(() => this.present());
         display.setHostCanvasFrameCallback(() => this.mailbox.addCanvasFrame());
         this.preparing.then(() => {
@@ -237,7 +239,7 @@ class WorkerRuntime {
 
     async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>, stream: AsyncStream, url: string) {
         try {
-            await this.emulator.loadAndExecuteAsync(stream, url, undefined, undefined, request.sharedGame);
+            await this.emulator.loadAndExecuteAsync(stream, url, undefined, undefined, request.sharedGame, request.resumeState);
             if (this.failure) throw this.failure;
             this.result(request.id, undefined, this.emulator.context.gameTitle);
         } catch (error) {
@@ -272,6 +274,10 @@ class WorkerRuntime {
                 this.emulator.cpuConfig.emulateDataCache = request.enabled;
                 this.emulator.memory.setDataCacheEnabled(request.enabled);
                 break;
+            case 'captureRestartState':
+                void this.emulator.captureRestartState().then(data => this.result(request.id, undefined, undefined, data),
+                    error => this.result(request.id, error));
+                break;
             case 'refreshSlots':
                 void this.emulator.refreshStateSlots().then(() => this.result(request.id), error => this.result(request.id, error));
                 break;
@@ -284,8 +290,8 @@ class WorkerRuntime {
         }
     }
 
-    private result(id: number, error?: unknown, title?: string) {
-        reply({kind: 'result', id, error: error == null ? undefined : describeError(error), title,
-            slots: saveStateSlots.filter(slot => this.emulator.hasStateInSlot(slot))});
+    private result(id: number, error?: unknown, title?: string, resumeState?: ArrayBuffer) {
+        reply({kind: 'result', id, error: error == null ? undefined : describeError(error), title, resumeState,
+            slots: saveStateSlots.filter(slot => this.emulator.hasStateInSlot(slot))}, resumeState ? [resumeState] : []);
     }
 }

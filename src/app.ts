@@ -478,6 +478,7 @@ function updateTouchControls() {
 }
 function updateStateControls() {
     closeGame.disabled = changingState;
+    backend.disabled = element<HTMLButtonElement>('show-backend').disabled = loading || changingState;
     receiveGame.hidden = !NetManager.gameSharingFactory;
     receiveGame.disabled = loading || changingState;
     const busy = !playing || loading || changingState;
@@ -572,7 +573,7 @@ function webUrl(value: string) {
     return url;
 }
 
-async function load(source: string | File, sharedReception?: AbortSignal, sharedGame?: SharedGameLaunch) {
+async function load(source: string | File, sharedReception?: AbortSignal, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
     if (loading || changingState) return;
     if (gameSharingReceiver?.signal !== sharedReception) gameSharingReceiver?.abort();
 
@@ -600,7 +601,7 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
         emulator.setLanguage(pspLanguage());
         emulator.setNickname(consoleName);
         emulator.showDeveloperTools(developerPanel.open);
-        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame);
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame, resumeState);
         if (sequence !== launchSequence) return;
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
@@ -993,18 +994,50 @@ demoSearch.addEventListener('keydown', event => {
 void loadSampleCatalog();
 let activeBackend = backend.value;
 backend.addEventListener('change', async () => {
-    if (backend.value === activeBackend) return;
-    if (playing && !await confirmAction(t('Reiniciar juego'), t('Cambiar el motor reiniciará el juego actual.'))) {
+    const next = backend.value;
+    if (next === activeBackend) return;
+    if (loading || changingState) {
         backend.value = activeBackend;
         return;
     }
-    activeBackend = backend.value;
-    localStorage.setItem('jspspemu.cpuBackend', backend.value);
-    syncSettings();
-    if (currentLaunch) {
+    if (playing && currentLaunch && controller) {
+        const source = currentLaunch;
+        const sharedGame = currentSharedGame;
+        const launch = launchSequence;
+        changingState = true;
+        updateStateControls();
         developerPanel.close();
-        void load(currentLaunch, undefined, currentSharedGame);
+        notice(t('Guardando…'));
+        let resumeState: ArrayBuffer;
+        try {
+            resumeState = await controller.captureRestartState();
+        } catch (error) {
+            if (launch === launchSequence) {
+                backend.value = activeBackend;
+                syncSettings();
+                notice(error instanceof Error ? error.message : String(error), true);
+                focusPlayer();
+            }
+            return;
+        } finally {
+            if (launch === launchSequence) {
+                changingState = false;
+                updateStateControls();
+            }
+        }
+        if (launch !== launchSequence) return;
+        if (!await load(source, undefined, sharedGame, resumeState)) {
+            if (launchSequence !== launch + 1) return;
+            const problem = description.textContent;
+            backend.value = activeBackend;
+            syncSettings();
+            if (await load(source, undefined, sharedGame, resumeState) && problem) notice(problem, true);
+            return;
+        }
     }
+    activeBackend = next;
+    localStorage.setItem('jspspemu.cpuBackend', next);
+    syncSettings();
 });
 
 
