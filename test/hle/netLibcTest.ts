@@ -1,4 +1,7 @@
 import {Config} from '../../src/hle/config';
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
+import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
@@ -225,6 +228,113 @@ describe('PSP network utility exports', () => {
                 assert.equal(call(lib, 0x4C2886CB, output), 0);
                 assert.equal(memory.lwu(output + 8), 0x1fe0);
                 assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`dispatches Ethernet controls through their registered guest callbacks on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                let caller = context.threadManager.create('Network control caller', 0, 0x20, 0x2000);
+                let signaler = context.threadManager.create('Network control reply', 0, 0x30, 0x2000);
+                caller.id = context.threadManager.threadUids.allocate(caller);
+                signaler.id = context.threadManager.threadUids.allocate(signaler);
+                context.symbolLookup = {getSymbolAt: () => null};
+                const interpreted = backend === 'interpreter';
+                let {memory, call} = syscallFixture(interpreted, context, caller.state);
+                let signal = syscallFixture(interpreted, context, signaler.state).call;
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x40, observed = handle + 0x80;
+                const up = handle + 0x100, down = up + 0x40, start = down + 0x40, ioctl = start + 0x40;
+                const waitStub = ioctl + 0x80, argument = waitStub + 0x20;
+                const assembler = new MipsAssembler();
+                const observe = ['lui r8, ' + (observed >>> 16), 'ori r8, r8, ' + (observed & 0xffff)];
+                memory.getPointerStream(name)!.writeStringz('SceNetControl');
+                const uid = signal(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+                assert.ok(uid > 0 && uid < 0x80000000);
+                const waitExport = context.moduleManager.getByName(kernel).getByNid(0x4E3A1105);
+                const syscall = caller.state.syscallManager.register(waitExport);
+                assembler.assembleToMemory(memory, waitStub, ['jr r31', 'syscall ' + syscall]);
+                assembler.assembleToMemory(memory, up, [...observe, 'sw r4, 0(r8)', 'jr r31', 'li r2, 67']);
+                assembler.assembleToMemory(memory, down, [...observe, 'sw r4, 4(r8)', 'jr r31', 'li r2, 71']);
+                assembler.assembleToMemory(memory, start, [...observe, 'sw r4, 8(r8)', 'lw r9, 24(r4)', 'sw r9, 12(r8)',
+                    'lw r9, 32(r4)', 'sw r9, 16(r8)', 'jr r31', 'li r2, 73']);
+                assembler.assembleToMemory(memory, ioctl, [
+                    ...observe, 'sw r4, 20(r8)', 'sw r5, 24(r8)', 'sw r6, 28(r8)',
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)',
+                    'li r4, ' + uid, 'li r5, 1', 'li r6, 0', 'jal ' + waitStub, 'nop',
+                    ...observe, 'sw r2, 32(r8)', 'lw r31, 12(r29)', 'addiu r29, r29, 16', 'jr r31', 'li r2, -37',
+                ]);
+                assert.ok(call(lib, 0x0C391E9F, 0x2000) < 0x80000000);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                const record = memory.lwu(handle);
+                memory.sw(handle + 8, up);
+                memory.sw(handle + 12, down);
+                memory.sw(handle + 16, start);
+                memory.sw(handle + 20, ioctl);
+                const runCallback = () => {
+                    for (let step = 0; step < 20 && caller.state.PC !== CpuSpecialAddresses.EXIT_INTERRUPT && !caller.waitingPromise; step++) {
+                        CpuExecutor.executeAtPCAsync(caller.state);
+                    }
+                    return caller.state.V0 >>> 0;
+                };
+                const run = (library: string, nid: number, ...args: number[]) => {
+                    call(library, nid, ...args);
+                    return runCallback();
+                };
+
+                run(lib, 0x8FCB05A1, handle);
+                assert.equal(memory.lwu(observed), 0);
+                assert.equal(run(lib, 0x8FCB05A1, record), 67);
+                assert.equal(run(driver, 0xEAD3A759, record), 71);
+                assert.equal(memory.lwu(observed), handle);
+                assert.equal(memory.lwu(observed + 4), handle);
+
+                const first = call(lib, 0x15CFE3C0, 96), second = call(driver, 0x15CFE3C0, 96);
+                assert.ok(first > 0 && second > 0);
+                memory.memset(first, 0, 96);
+                memory.memset(second, 0, 96);
+                assert.equal(run(lib, 0xB1F5BB87, record, first), 73);
+                assert.equal(run(driver, 0xB1F5BB87, record, second), 73);
+                assert.equal(memory.lwu(observed + 8), handle);
+                assert.equal(memory.lwu(observed + 12), first);
+                assert.equal(memory.lwu(observed + 16), 2);
+                assert.equal(memory.lwu(handle + 28), second);
+                assert.equal(memory.lwu(first + 4), second);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), first);
+                assert.equal(call(driver, 0xE2F4F1C9, handle), second);
+                call(lib, 0x76BAD213, first);
+                call(lib, 0x76BAD213, second);
+
+                run(lib, 0x0296C7D6, record, 0x37, 0);
+                run(driver, 0x0296C7D6, record, 0x37, argument | 0x80000000);
+                assert.equal(memory.lwu(observed + 20), 0);
+                run(lib, 0x0296C7D6, record, 0x37, argument);
+                assert.ok(caller.waitingPromise);
+                assert.equal(memory.lwu(observed + 20), handle);
+                assert.equal(memory.lwu(observed + 24), 0x37);
+                assert.equal(memory.lwu(observed + 28), argument);
+
+                memory.sw(observed + 32, 0x11223344);
+                await emulator.saveState();
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                assert.equal(runCallback(), -37 >>> 0);
+                assert.equal(memory.lwu(observed + 32), 0);
+                await emulator.loadState();
+                caller = context.threadManager.threadUids.get(caller.id)!;
+                signaler = context.threadManager.threadUids.get(signaler.id)!;
+                ({memory, call} = syscallFixture(interpreted, context, caller.state));
+                signal = syscallFixture(interpreted, context, signaler.state).call;
+                assert.ok(caller.waitingPromise);
+                assert.equal(memory.lwu(observed + 32), 0x11223344);
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                assert.equal(runCallback(), -37 >>> 0);
+                assert.equal(memory.lwu(observed + 32), 0);
+                assert.equal(call(driver, 0xC9344A59, handle), 0);
             } finally {
                 emulator.stop();
             }

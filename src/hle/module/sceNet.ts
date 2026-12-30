@@ -29,6 +29,10 @@ const messageMulticast = 0x200;
 const transmitHeadOffset = 24;
 const transmitTailOffset = 28;
 const transmitCountOffset = 32;
+const ethernetUpCallbackOffset = 8;
+const ethernetDownCallbackOffset = 12;
+const ethernetStartCallbackOffset = 16;
+const ethernetIoctlCallbackOffset = 20;
 const ethernetHandleLimit = 8;
 const ethernetRecordSize = 0x140;
 const ethernetNameOffset = 20;
@@ -271,6 +275,12 @@ export class sceNetIfhandle_driver {
         driver.removeTransition(notice, thread.priority);
     });
 
+    private static readonly finishDeviceCallback = registerStateCallback('netIfhandle.finishDeviceCallback',
+        (thread: Thread, result: number, resultHigh: number) => {
+            thread.state.V0 = result;
+            thread.state.V1 = resultHigh;
+        });
+
     constructor(private context: EmulatorContext) { }
 
     private get net() { return this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!; }
@@ -470,6 +480,60 @@ export class sceNetIfhandle_driver {
     @nativeFunction(0x4FB43BCE, 150)
     @I32 sceNetIfhandleGetDetachEther(@THREAD thread: Thread, @U32 record: number, @U32 semaphore: number) {
         return this.readEthernetNotice(thread, record, semaphore, detachEventBit);
+    }
+
+    @nativeFunction(0x8FCB05A1, 150)
+    @VOID sceNetIfhandleIfUp(@THREAD thread: Thread, @U32 record: number) {
+        const handle = this.findEthernetHandle(thread, record);
+        if (handle) this.callDeviceCallback(thread, handle, ethernetUpCallbackOffset);
+    }
+
+    @nativeFunction(0xEAD3A759, 150)
+    @VOID sceNetIfhandleIfDown(@THREAD thread: Thread, @U32 record: number) {
+        const handle = this.findEthernetHandle(thread, record);
+        if (handle) this.callDeviceCallback(thread, handle, ethernetDownCallbackOffset);
+    }
+
+    @nativeFunction(0x0296C7D6, 150)
+    @VOID sceNetIfhandleIfIoctl(@THREAD thread: Thread, @U32 record: number, @U32 command: number, @U32 argument: number) {
+        if (!this.context.memory.isValidAddress(argument) || (!thread.isKernelMode && argument >= 0x80000000)) return;
+        const handle = this.findEthernetHandle(thread, record);
+        if (handle) this.callDeviceCallback(thread, handle, ethernetIoctlCallbackOffset, [command, argument]);
+    }
+
+    @nativeFunction(0xB1F5BB87, 150)
+    @VOID sceNetIfhandleIfStart(@THREAD thread: Thread, @U32 record: number, @U32 packet: number) {
+        const handle = this.findEthernetHandle(thread, record);
+        const {memory} = this.context;
+        if (!handle || (packet & 3) || !memory.isValidRange(packet, 8)) return;
+        const tail = memory.lwu(handle + transmitTailOffset);
+        if (tail && ((tail & 3) || !memory.isValidRange(tail, 8))) return;
+        memory.sw(packet + 4, 0);
+        if (tail) memory.sw(tail + 4, packet);
+        else memory.sw(handle + transmitHeadOffset, packet);
+        memory.sw(handle + transmitTailOffset, packet);
+        memory.sw(handle + transmitCountOffset, memory.lw(handle + transmitCountOffset) + 1);
+        this.callDeviceCallback(thread, handle, ethernetStartCallbackOffset);
+    }
+
+    private findEthernetHandle(thread: Thread, record: number) {
+        if (!record || (!thread.isKernelMode && record >= 0x80000000)) return undefined;
+        const {memory} = this.context;
+        for (const [handle, registered] of this.ethernetHandles ?? []) {
+            if (registered === record && memory.isValidRange(handle, 36) && memory.lwu(handle) === record) return handle;
+        }
+        return undefined;
+    }
+
+    private callDeviceCallback(thread: Thread, handle: number, offset: number, args: number[] = []) {
+        const address = this.context.memory.lwu(handle + offset);
+        this.invokeGuestCallback(thread, address, [handle, ...args], sceNetIfhandle_driver.finishDeviceCallback(thread));
+    }
+
+    private invokeGuestCallback(thread: Thread, address: number, args: number[], finish: (result: number, high: number) => void) {
+        if (thread.state.insideInterrupt || (address & 3) || !this.context.memory.isValidRange(address, 4)) return;
+        // The driver routine runs in the caller's thread and may wait for an interface completion.
+        return thread.state.continueAfterSyscall(() => thread.beginCallback(address, args, finish));
     }
 
     private readEthernetNotice(thread: Thread, record: number, semaphore: number, bit: EthernetTransition['bit']) {
