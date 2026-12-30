@@ -285,7 +285,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
             if (saves === uploads && session.account === saves.owner) failed(error);
         });
         const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
-            if (saves !== uploads || warning === unavailable || session.account !== saves.owner) return fallback;
+            if (saves !== uploads || session.account !== saves.owner) return fallback;
             try {
                 const result = await operation();
                 return saves === uploads && session.account === saves.owner ? result : fallback;
@@ -296,7 +296,8 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         };
         return {
             list: (folder, recursive) => attempt(() => list(folder, recursive), undefined),
-            read: key => attempt(() => saves.remote.read(key), undefined),
+            // Directory listings can still use their cached tree when Dropbox is unreachable.
+            read: key => warning === unavailable ? Promise.resolve(undefined) : attempt(() => saves.remote.read(key), undefined),
             uploadOwner: async () => saves === uploads && session.account === saves.owner ? saves.owner : undefined,
             queued: () => {
                 if (saves !== uploads) return;

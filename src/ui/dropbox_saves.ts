@@ -38,7 +38,7 @@ function info(entry: Metadata): SaveInfo {
 
 type DirectoryEntry = SaveInfo & {rev?: string};
 type DirectoryChange = {name: string; entry?: DirectoryEntry};
-type DirectoryState = {cursor: string; entries: DirectoryEntry[]; checkedAt?: number; confirmations?: DirectoryChange[]};
+type DirectoryState = {cursor: string; entries: DirectoryEntry[]; checkedAt?: number; failedAt?: number; confirmations?: DirectoryChange[]};
 export type DropboxDirectoryStore = {
     load(): Promise<DirectoryState | undefined>;
     save(state: DirectoryState): Promise<void>;
@@ -100,6 +100,7 @@ class DirectoryTree {
 export class DropboxSaves implements SaveMirror {
     private snapshot?: {
         checkedAt?: number;
+        failedAt?: number;
         cursor: string;
         tree: DirectoryTree;
         view: DirectoryTree;
@@ -168,13 +169,28 @@ export class DropboxSaves implements SaveMirror {
 
     async refreshDirectory() {
         if (this.directoryIsFresh()) return;
-        return this.refreshing ??= this.enqueue(() => this.fetchDirectory()).finally(() => { this.refreshing = undefined; });
+        return this.refreshing ??= this.enqueue(async () => {
+            await this.restoreDirectory();
+            if (this.directoryIsFresh()) return;
+            const snapshot = this.snapshot;
+            if (this.isRecent(snapshot?.failedAt)) throw new Error('Dropbox directory refresh is waiting to retry.');
+            try { await this.fetchDirectory(); }
+            catch (error) {
+                // Preserve the last successful check and cursor when throttling retries.
+                if (snapshot) {
+                    snapshot.failedAt = this.now();
+                    await this.saveDirectory();
+                }
+                throw error;
+            }
+        }).finally(() => { this.refreshing = undefined; });
     }
 
-    private directoryIsFresh() {
-        const checkedAt = this.snapshot?.checkedAt;
-        if (checkedAt === undefined) return false;
-        const age = this.now() - checkedAt;
+    private directoryIsFresh() { return this.isRecent(this.snapshot?.checkedAt); }
+
+    private isRecent(timestamp?: number) {
+        if (timestamp === undefined) return false;
+        const age = this.now() - timestamp;
         return age >= 0 && age < listingLifetime;
     }
 
@@ -188,18 +204,16 @@ export class DropboxSaves implements SaveMirror {
         const confirmations = saved.confirmations ?? [];
         const view = confirmations.length ? tree.copy() : tree;
         for (const change of confirmations) view.apply(change);
-        this.snapshot = {checkedAt: saved.checkedAt, cursor: saved.cursor, tree, view, confirmations, recheckWrites: new Set()};
+        this.snapshot = {checkedAt: saved.checkedAt, failedAt: saved.failedAt, cursor: saved.cursor, tree, view, confirmations, recheckWrites: new Set()};
     }
 
     private async saveDirectory() {
         if (!this.directoryStore || !this.snapshot) return;
-        const {checkedAt, cursor, tree, confirmations} = this.snapshot;
-        await this.directoryStore.save({checkedAt, cursor, entries: tree.list('', true, true)!, confirmations}).catch(() => {});
+        const {checkedAt, failedAt, cursor, tree, confirmations} = this.snapshot;
+        await this.directoryStore.save({checkedAt, failedAt, cursor, entries: tree.list('', true, true)!, confirmations}).catch(() => {});
     }
 
     private async fetchDirectory() {
-        await this.restoreDirectory();
-        if (this.directoryIsFresh()) return;
         let tree = this.snapshot?.tree ?? new DirectoryTree();
         const cursor = this.snapshot?.cursor;
         let result;

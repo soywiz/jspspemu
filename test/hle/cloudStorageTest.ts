@@ -658,6 +658,47 @@ describe('Dropbox saves', () => {
         assert.equal(calls.length, 0);
     });
 
+    it('serves the cached tree and throttles a failed delta across game and page reopens', async () => {
+        const cloud = dropbox();
+        const other = cloud.open();
+        await other.write(file, record(file, 1));
+        let cached: Awaited<ReturnType<DropboxDirectoryStore['load']>>;
+        const store: DropboxDirectoryStore = {
+            async load() { return structuredClone(cached); },
+            async save(state) { cached = structuredClone(state); },
+        };
+        let now = 0, unavailable = false;
+        const calls: string[] = [];
+        const open = () => new DropboxSaves((method, args, bytes) => {
+            calls.push(method);
+            if (unavailable && method === 'list_folder/continue') return Promise.resolve(new Response(null, {status: 503}));
+            return cloud.transfer(method, args, bytes);
+        }, store, () => now);
+        const remote = open();
+        assert.equal((await remote.mountedListing()(dir))![0].size, 1);
+        assert.equal(calls.splice(0).join(), 'list_folder');
+        await other.write(file, record(file, 2, 3));
+
+        now = 60_000;
+        unavailable = true;
+        let error: unknown;
+        const list = remote.mountedListing(cause => { error = cause; });
+        assert.equal((await list(dir))![0].size, 1);
+        assert.ok(error instanceof Error);
+        assert.equal(calls.splice(0).join(), 'list_folder/continue');
+
+        now = 119_999;
+        unavailable = false;
+        assert.equal((await remote.mountedListing()(dir))![0].size, 1);
+        const reopened = open();
+        assert.equal((await reopened.mountedListing()(dir))![0].size, 1);
+        assert.equal(calls.length, 0);
+
+        now = 120_000;
+        assert.equal((await reopened.mountedListing()(dir))![0].size, 2);
+        assert.equal(calls.splice(0).join(), 'list_folder/continue');
+    });
+
     it('reopens the cursor cache, applies paginated moves and deletions, and rebuilds on reset', async () => {
         const folder = (path_display: string) => ({'.tag': 'folder', path_display});
         const savedFile = (path_display: string) => ({'.tag': 'file', path_display, size: 12, client_modified: '2026-01-01T00:00:00Z'});
