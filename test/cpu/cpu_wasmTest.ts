@@ -95,6 +95,58 @@ describe('shared worker CPU blocks', () => {
         assert.equal(clock.microseconds, words.length / 222);
     });
 
+    it('packs adjacent integer and FPU stores in either direction while preserving bus order', async () => {
+        if (!supportsWasmSimd()) return;
+        const integer = Int32Array.of(0x80000000, 0x10203040, 0x0080ff33, 0xa30201ff);
+        const float = Int32Array.of(0xff800000, 0x7f800123, 0x80000000, 0x00000001);
+        const device = 0x10000000;
+        for (const lanes of [[0, 1, 2, 3], [3, 2, 1, 0]]) {
+            const integerStores = lanes.map(lane => 0xac880000 | (lane << 16) | (lane * 4));
+            const floatStores = lanes.map(lane => 0xe4800010 | (lane << 16) | (lane * 4));
+            const zeroStores = lanes.map(lane => 0xac800020 | (lane << 16) | (lane * 4));
+            const words = [...integerStores, ...floatStores, ...zeroStores, 0x03e00008, 0];
+            const {state, memory, clock} = setup(words);
+            const data = entry + 0x1000;
+            integer.forEach((value, lane) => state.setGPR(8 + lane, value));
+            float.forEach((value, lane) => state.fpr_i[lane] = value);
+            state.setGPR(2, 0x1234);
+            state.setGPR(3, 0xabcd);
+            const expected = [...integer, ...float, 0, 0, 0x1234, 0xabcd];
+
+            let simdBytes = 0, scalarBytes = 0;
+            state.config.backend = 'wasm';
+            state.config.compileWasmRegions = async (settings, regions) => {
+                await new WasmRegionCompiler({...settings, simd: false}).compile(regions, ({bytes}) => scalarBytes += bytes.length);
+                return new WasmRegionCompiler(settings).compile(regions, ({bytes}) => simdBytes += bytes.length);
+            };
+            const blocks = state.icache.prepareWasmBlocks()!;
+            state.icache.prepareWasmRegion(entry, blocks);
+            await blocks.flush();
+            assert.ok(simdBytes > 0 && simdBytes < scalarBytes);
+            assert.equal(blocks.execute(state, words.length - 1), false);
+
+            for (const address of [data | 0x40000000, Memory.SCRATCHPAD_OFFSET + 16]) {
+                state.setPC(entry);
+                state.setGPR(4, address + 3);
+                assert.ok(blocks.execute(state, words.length));
+                assert.equal(expected.map((_, lane) => memory.lw(address + lane * 4) | 0).join(), expected.join());
+                assert.equal(state.PC, state.RA);
+            }
+            const writes: [number, number][] = [];
+            memory.wordMmio = {readWord: () => undefined, writeWord: (address, value) => {
+                writes.push([address, value | 0]);
+                return true;
+            }};
+            state.setPC(entry);
+            state.setGPR(4, device);
+            assert.ok(blocks.execute(state, words.length));
+            const guestOrder = [0, 4, 8].flatMap(base => lanes.map(lane => base + lane));
+            assert.equal(writes.join(), guestOrder.map(lane => [device + lane * 4, expected[lane]]).join());
+            assert.equal(clock.microseconds, words.length * 3 / 222);
+            assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
     it('keeps scalar RAM calculations in Wasm locals and publishes the register bits on exit', async () => {
         const load = (ft: number, rs: number, offset: number) => 0xc4000000 | rs << 21 | ft << 16 | offset;
         const store = (ft: number, rs: number, offset: number) => 0xe4000000 | rs << 21 | ft << 16 | offset;

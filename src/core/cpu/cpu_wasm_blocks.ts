@@ -929,15 +929,17 @@ class BlockEmitter {
         return {code, count};
     }
 
-    private hasConsecutiveWordLoads(instructions: DecodedInstruction[], start: number, end: number) {
-        if (start + 4 > end) return false;
+    private consecutiveWordVectorStart(instructions: DecodedInstruction[], start: number, end: number, descending: boolean) {
+        if (start + 4 > end) return;
         const {instruction: first, type} = instructions[start];
+        const last = instructions[start + 3].instruction;
+        const step = descending && last.rt < first.rt ? -1 : 1;
         for (let lane = 1; lane < 4; lane++) {
             const next = instructions[start + lane];
-            if (next.type !== type || next.instruction.rt !== first.rt + lane ||
-                next.instruction.imm16 !== first.imm16 + lane * 4) return false;
+            if (next.type !== type || next.instruction.rt !== first.rt + lane * step ||
+                next.instruction.imm16 !== first.imm16 + lane * step * 4) return;
         }
-        return true;
+        return step < 0 ? last : first;
     }
 
     private wordAccessRun(instructions: DecodedInstruction[], start: number, budget: number) {
@@ -972,16 +974,22 @@ class BlockEmitter {
         ];
         for (let i = start; i < end; i++) {
             const {instruction, type} = instructions[i];
-            const index = instruction.rt + (type.name.endsWith('c1') ? 32 : 0);
-            const offset = unsignedLeb(guestMemoryBase + instruction.imm16 - low);
-            if (this.simdEnabled && loads[type.name] && index && this.hasConsecutiveWordLoads(instructions, i, end)) {
-                // The run's bounds check covers all four words. Copy their
-                // raw bits directly into the consecutive guest registers.
-                code.push(...constant(0), ...get(2), ...simd(Simd.Load, 2, ...offset), ...simd(Simd.Store, 2, ...this.offsets[index]));
+            const registerBase = type.name.endsWith('c1') ? 32 : 0;
+            const load = loads[type.name];
+            const vector = this.simdEnabled ? this.consecutiveWordVectorStart(instructions, i, end, !load) : undefined;
+            if (vector && (vector.rt || registerBase)) {
+                // The guard covers all four words in coherent memory. The
+                // low address maps to the low register in either guest order.
+                const registers = this.offsets[registerBase + vector.rt];
+                const offset = unsignedLeb(guestMemoryBase + vector.imm16 - low);
+                if (load) code.push(...constant(0), ...get(2), ...simd(Simd.Load, 2, ...offset), ...simd(Simd.Store, 2, ...registers));
+                else code.push(...get(2), ...constant(0), ...simd(Simd.Load, 2, ...registers), ...simd(Simd.Store, 2, ...offset));
                 i += 3;
                 continue;
             }
-            if (loads[type.name]) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
+            const index = registerBase + instruction.rt;
+            const offset = unsignedLeb(guestMemoryBase + instruction.imm16 - low);
+            if (load) code.push(...this.write(index, [...get(2), Op.Load, 2, ...offset]));
             else code.push(...get(2), ...this.read(index), Op.Store, 2, ...offset);
         }
 
