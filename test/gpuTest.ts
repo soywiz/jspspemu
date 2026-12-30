@@ -6174,6 +6174,43 @@ describe('gpu', () => {
         resident.release();
     });
 
+    it('keeps the surviving wrapped RGB565 filter row resident after an overlapping draw', () => {
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x154000, width = 256, pitch = width * 2;
+        const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
+        const frame: Framebuffer = Object.assign(Object.create(Framebuffer.prototype), {
+            memory, colorWrites: new Map(), residentTextures: new WeakMap(), capacity: 272, restoreRGBA: {},
+        });
+        const format = PixelFormat.RGBA_5650;
+        let reads = 0;
+        const store = (start: number, stride: number, rows: number, rgba: number) => {
+            const pixels = new Uint32Array(drawWidth * rows).fill(rgba);
+            const snapshot = new FramebufferSnapshot(() => { reads++; return pixels; }, undefined, {} as GPUBuffer);
+            frame['storeColor']({address: start, width: stride, stride, rows, bytes: 2, format, size: stride * rows * 2,
+                truncated: false}, snapshot, 0, rows);
+            snapshot.release();
+        };
+        store(address, width, 272, 0xff0000ff);
+        store(address + 136 * pitch, width, 27, 0xff00ff00);
+        const state = new GpuState();
+        state.data[GpuOpCodes.TEXADDR0] = address & 0xffffff;
+        state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+        state.data[GpuOpCodes.TSIZE0] = 0x0808;
+        state.data[GpuOpCodes.TPSM] = format;
+        const original = frame.captureTexture(state.texture, 28)!;
+        assert.ok(original);
+        assert.equal(reads, 0);
+        store(address + 255 * pitch, width / 2, 1, 0xffff0000);
+        const split = frame.captureTexture(state.texture, 28)!;
+        assert.ok(split);
+        assert.equal(reads, 0);
+        const before = new Uint16Array(original.read().buffer).subarray(255 * width);
+        const after = new Uint16Array(split.read().buffer).subarray(255 * width);
+        assert.ok(before.every(pixel => pixel === 0x001f));
+        assert.ok(after.every((pixel, x) => pixel === (x < width / 2 ? 0xf800 : 0x001f)));
+        original.release();
+        split.release();
+    });
+
     it('keeps wrapped through slices and their mirrored last filter row on the GPU', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS, pitch = drawWidth * 4;
         const memory = new TestMemory(base + Memory.EDRAM_SIZE);

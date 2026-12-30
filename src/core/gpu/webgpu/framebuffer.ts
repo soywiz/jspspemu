@@ -1504,13 +1504,19 @@ export class Framebuffer {
             const count = this.memory.vramContiguousBytes(start, (width - x) * bytes) / bytes;
             const physical = this.memory.mapVramAddress(start);
             for (const {target, snapshot, pending, firstRow, endRow} of this.colorWrites.values()) {
-                if (target.format !== format || !this.memory.hasPendingVramWrite(pending.start, pending)) continue;
+                if (target.format !== format) continue;
                 const delta = (physical - target.address) / bytes;
                 const y = Math.floor(delta / target.stride), column = delta - y * target.stride;
                 if (y < firstRow || y >= endRow || column >= target.width) continue;
                 // A contiguous filter tap can span several narrow target rows.
-                // Recheck the owner and physical address at each row boundary.
-                const run = Math.min(count, target.width - column);
+                // Recheck the owner at each row boundary or overlapping write.
+                let run = Math.min(count, target.width - column);
+                if (!this.memory.hasPendingVramWrite(pending.start, pending)) {
+                    const [owned] = this.memory.pendingVramRanges(pending, physical, physical + run * bytes);
+                    if (owned?.start !== physical) continue;
+                    run = Math.floor((owned.end - physical) / bytes);
+                    if (!run) continue;
+                }
                 parts.push({snapshot, offset: y * drawWidth + column, first: row, end: row + 1, x, width: run});
                 x += run;
                 continue runs;
