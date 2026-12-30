@@ -145,10 +145,14 @@ export class sceNetAdhocctl {
 
     @nativeFunction(0x9D689E13, 150)
     @I32 sceNetAdhocctlTerm() {
-        this.clearSession();
-        this.authInitialized = false;
+        this.terminate();
         this.context.threadManager.clock.advanceMicroseconds(152);
         return 0;
+    }
+
+    terminate() {
+        this.clearSession();
+        this.authInitialized = false;
     }
 
     private clearSession() {

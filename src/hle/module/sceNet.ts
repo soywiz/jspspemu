@@ -6,6 +6,8 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {sceNetAdhoc} from './sceNetAdhoc';
+import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 
 export class sceNet {
 	private poolSize = 0;
@@ -29,6 +31,12 @@ export class sceNet {
 
 	@nativeFunction(0x281928A9, 150)
 	@I32 sceNetTerm(@THREAD thread: Thread) {
+		const modules = this.context.moduleManager;
+		const initialized = modules.initializedModules;
+		// Games can shut down the parent library without explicitly terminating its ad hoc children.
+		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
+		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
+		this.context.adhocControl?.terminate();
 		this.poolSize = 0;
 		thread.manager.clock.advanceMicroseconds(240);
 		return 0;

@@ -120,6 +120,12 @@ export class sceNetAdhoc {
 
     @nativeFunction(0xA62C6F57, 150)
     @I32 sceNetAdhocTerm() {
+        this.terminate();
+        this.context.threadManager.clock.advanceMicroseconds(9);
+        return 0;
+    }
+
+    terminate() {
         this.remotePackets?.cancel();
         this.remotePeers?.cancel();
         this.remotePackets = this.remotePeers = undefined;
@@ -134,8 +140,6 @@ export class sceNetAdhoc {
         this.wirelessTx.clear();
         this.partition?.deallocate();
         this.partition = undefined;
-        this.context.threadManager.clock.advanceMicroseconds(9);
-        return 0;
     }
 
     @nativeFunction(0x7A662D6B, 150)

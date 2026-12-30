@@ -33,13 +33,17 @@ export class sceNetAdhocMatching {
 	/** Terminate the Adhoc matching library */
 	@nativeFunction(0x7945ECDA, 150)
     @I32 sceNetAdhocMatchingTerm() {
+		this.terminate();
+		this.context.threadManager.clock.advanceMicroseconds(36);
+		return 0;
+	}
+
+	terminate() {
 		for (const matching of this.matchings.values()) matching.stop();
 		this.matchings.clear();
 		this.poolSize = undefined;
 		this.nextId = 1;
 		this.nextPort = 0x1000;
-		this.context.threadManager.clock.advanceMicroseconds(36);
-		return 0;
 	}
 
 	@nativeFunction(0x40F8F435, 150)
