@@ -9,8 +9,11 @@ export async function checkMicrophone() {
     const waveform = source.createOscillator();
     const destination = source.createMediaStreamDestination();
     waveform.connect(destination);
-    waveform.start();
+    // A connected microphone can send silent blocks before the first sound.
+    waveform.start(source.currentTime + 0.4);
     const inputs: MicrophoneInput[] = [];
+    const hasSignal = () => inputs.some(input => input.token === 42 && 'samples' in input &&
+        input.samples.some(sample => sample !== 0));
     let request: MediaStreamConstraints | undefined;
     const microphone = new Html5Microphone(input => inputs.push(input), () => {}, () => {});
 
@@ -28,10 +31,10 @@ export async function checkMicrophone() {
             audio.autoGainControl !== false || audio.noiseSuppression !== false || audio.echoCancellation !== false) {
             throw new Error('Expected mono capture with browser audio processing disabled');
         }
-        for (let attempt = 0; attempt < 50 && !inputs.some(input => 'samples' in input); attempt++) {
+        for (let attempt = 0; attempt < 100 && !hasSignal(); attempt++) {
             await new Promise(resolve => setTimeout(resolve, 20));
         }
-        if (!inputs.some(input => input.token === 42 && 'samples' in input && input.samples.some(sample => sample !== 0))) {
+        if (!hasSignal()) {
             throw new Error('Expected samples from the synthetic microphone');
         }
         microphone.configure();
