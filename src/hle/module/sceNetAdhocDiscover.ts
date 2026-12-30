@@ -1,13 +1,20 @@
+import type {CpuState} from "../../core/cpu/cpu_core";
 import type {EmulatorContext} from "../../emu/context";
 import type {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
 import type {ModuleManager} from "../manager/module";
-import {I32, nativeFunction, PTR} from "../utils";
+import {CPUSTATE, I32, nativeFunction, PTR} from "../utils";
 
 const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done }
 const enum Result { PeerFound, Cancelled, NoPeer }
 const enum DiscoverError { AlreadyStarted = 0x80411301, InvalidParameter = 0x80411302, CannotSuspend = 0x80411303 }
 const BEACON_INTERVAL_US = 102400;
+const INIT_STACK_SIZE = 0xFE0;
+const DISCOVERY_STACK_SIZE = 0xFF0;
+
+function hasStackSpace(state: CpuState, required: number) {
+    return !!state.thread && state.thread.getStackPointerDistance(state.SP) >= required;
+}
 
 interface Discovery {
     group: string;
@@ -41,7 +48,8 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0x941B3877, 150)
-    @I32 sceNetAdhocDiscoverInitStart(@PTR parameter: Stream | null) {
+    @I32 sceNetAdhocDiscoverInitStart(@PTR parameter: Stream | null, @CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, INIT_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         if (this.discovery) return DiscoverError.AlreadyStarted;
         if (!parameter || parameter.available < 20) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
         const input = parameter.slice();
@@ -56,13 +64,15 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0x944DDBC6, 150)
-    @I32 sceNetAdhocDiscoverGetStatus() {
+    @I32 sceNetAdhocDiscoverGetStatus(@CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         if (!this.discovery) return 0;
         return this.discovery.phase === Phase.Done ? 2 : 1;
     }
 
     @nativeFunction(0xF7D13214, 150)
-    @I32 sceNetAdhocDiscoverStop() {
+    @I32 sceNetAdhocDiscoverStop(@CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         if (this.discovery && this.discovery.phase !== Phase.Done) {
             this.suspendAllowed = false;
             this.discovery.stop = Result.Cancelled;
@@ -71,7 +81,8 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0xA2246614, 150)
-    @I32 sceNetAdhocDiscoverTerm() {
+    @I32 sceNetAdhocDiscoverTerm(@CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         if (this.discovery && this.discovery.phase !== Phase.Done) return DiscoverError.AlreadyStarted;
         this.discovery = undefined;
         return 0;
@@ -93,7 +104,8 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0xA423A21B, 150)
-    @I32 sceNetAdhocDiscoverRequestSuspend() {
+    @I32 sceNetAdhocDiscoverRequestSuspend(@CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         if (this.discovery || !this.suspendAllowed) return DiscoverError.CannotSuspend;
         const result = this.ctl.requestSuspend();
         if (result === 0) this.suspendAllowed = false;
@@ -101,7 +113,8 @@ export class sceNetAdhocDiscover {
     }
 
     @nativeFunction(0x52DE1B97, 150)
-    @I32 sceNetAdhocDiscoverUpdate() {
+    @I32 sceNetAdhocDiscoverUpdate(@CPUSTATE state: CpuState) {
+        if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         const operation = this.discovery;
         if (!operation || operation.phase === Phase.Done) return 0;
         const ctl = this.ctl;

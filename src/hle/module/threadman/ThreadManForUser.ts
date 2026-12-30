@@ -271,7 +271,7 @@ export class ThreadManForUser {
 
 	@nativeFunction(0xD13BDE95, 150)
 	@I32 sceKernelCheckThreadStack(@THREAD thread: Thread, @CPUSTATE state: CpuState) {
-		return Math.abs(state.SP - thread.stackPartition.low);
+		return thread.getStackPointerDistance(state.SP);
 	}
 
 	@nativeFunction(0xF475845D, 150)

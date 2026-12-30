@@ -314,6 +314,52 @@ describe('PSP ad hoc control driver imports', () => {
             }
         });
 
+        it(`checks the caller's remaining stack before accessing discovery on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Ad hoc discovery stack', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(interpreted, context, thread.state);
+                const invoke = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const params = 0x08830000, product = params + 32;
+                memory.sw(params, 0);
+                memory.getPointerStream(params + 4, 8)!.writeStringz('CARDS');
+                memory.sw(params + 12, 10);
+                memory.sw(params + 16, -1);
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1800, 0x20, product), 0);
+
+                const base = thread.stackPartition.low;
+                const init = 0x941B3877, status = 0x944DDBC6, update = 0x52DE1B97;
+                const stop = 0xF7D13214, term = 0xA2246614, suspend = 0xA423A21B;
+                const error = SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
+                const outsideThread = syscallFixture(interpreted, context, state.clone());
+                assert.equal(outsideThread.call('sceNetAdhocDiscover', status), error);
+                state.SP = base + 0xfd0;
+                assert.equal(invoke(init, 0), error);
+                assert.equal(invoke(init, params), error);
+                state.SP = base + 0xfe0;
+                assert.equal(invoke(init, params), 0);
+                for (const nid of [status, update, stop, term, suspend]) assert.equal(invoke(nid), error);
+                assert.equal(memory.lwu(params + 16), 0xffffffff);
+                state.SP = base + 0xff0;
+                assert.equal(invoke(status), 1);
+                assert.equal(invoke(term), 0x80411301);
+                assert.equal(invoke(suspend), 0x80411303);
+                assert.equal(invoke(stop), 0);
+                assert.equal(invoke(update), 0);
+                assert.equal(invoke(status), 2);
+                assert.equal(memory.lwu(params + 16), 1);
+                assert.equal(invoke(term), 0);
+                assert.equal(invoke(status), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`observes a peer for one beacon before reporting discovery success on the ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

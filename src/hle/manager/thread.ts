@@ -514,6 +514,10 @@ export class Thread {
         return this.isKernelMode || this.stackPartition.parent === this.manager.memoryManager.kernelPartition;
     }
 
+    getStackPointerDistance(stackPointer: number) {
+        return Math.abs(stackPointer - this.stackPartition.low);
+    }
+
     getStackFreeSize() {
         const {low, high} = this.stackPartition;
         const start = low + 0x10;
