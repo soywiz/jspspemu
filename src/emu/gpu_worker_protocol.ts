@@ -42,7 +42,7 @@ export interface GpuWorkerReply {
     stats?: GpuWorkerStats;
 }
 
-type AsyncAtomics = typeof Atomics & {
+export type AsyncAtomics = typeof Atomics & {
     waitAsync?: (values: Int32Array, index: number, expected: number, timeout: number) => {value: string | Promise<string>};
 };
 

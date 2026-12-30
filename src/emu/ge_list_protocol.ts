@@ -3,6 +3,7 @@ import type {IdleGeState} from '../core/gpu/gpu_core';
 import {GpuState, type SyncType} from '../core/gpu/gpu_state';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import {type DisplayRows, Memory, type VramRange} from '../core/memory';
+import type {AsyncAtomics} from './gpu_worker_protocol';
 
 export interface GeCallback {
     id: number;
@@ -78,7 +79,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Wake, Count,
 }
 export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -104,6 +105,22 @@ export class GeListMailbox {
 
     constructor(readonly buffer: SharedArrayBuffer,
                 readonly pendingVram = new Int32Array(buffer, dataOffset + GpuState.contextSize, pageCount)) {}
+
+    wakeRenderer() {
+        Atomics.add(this.words, ReplyWord.Wake, 1);
+        Atomics.notify(this.words, ReplyWord.Wake);
+    }
+
+    async listenForRendererWakeups() {
+        const atomics = Atomics as AsyncAtomics;
+        if (!atomics.waitAsync) return;
+        // A shared wake lets an idle WebKit worker service its ordered port promptly.
+        let generation = Atomics.load(this.words, ReplyWord.Wake);
+        while (true) {
+            await atomics.waitAsync(this.words, ReplyWord.Wake, generation, Infinity).value;
+            generation = Atomics.load(this.words, ReplyWord.Wake);
+        }
+    }
 
     // The page is the only writer. Odd generations are hidden. Counting both
     // edges also catches a complete suspension while the CPU is in Atomics.wait.

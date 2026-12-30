@@ -49,6 +49,8 @@ async function receive(request: GpuWorkerRequest) {
                 Microtask.useMessageChannel = true;
                 const {memory: ram} = createSharedMemory(request.ram, request.mainRamSize);
                 const mailbox = new GeListMailbox(request.mailbox, workerVramPages(ram));
+                const webKit = isWebKit();
+                if (webKit) void mailbox.listenForRendererWakeups();
                 const port = request.port;
                 const reply = (message: GeRendererReply) => port.postMessage(message);
                 driver = await WebGpuPspDrawDriver.create(request.canvas, stats, ram, false, true);
@@ -59,7 +61,7 @@ async function receive(request: GpuWorkerRequest) {
                 const createLists = () => {
                     const lists: GeListProcessor = new GeListProcessor(ram, stats, mailbox, reply,
                         (buffer, batches) => driver.drawBatchesTransfer(
-                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present, isWebKit());
+                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present, webKit);
                     lists.gpu.drawBuffer.setRenderer(driver);
                     lists.gpu.drawBuffer.reuseContextPages();
                     return lists;

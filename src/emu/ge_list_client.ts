@@ -14,9 +14,11 @@ import {gePageSize, type GeCommand, type GeListMailbox, type GeListRequest, type
 
 type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessage' | 'close'>;
 const packedVramRangeThreshold = 32;
+const rendererIdleMs = 500;
 
 export class GeListClient implements GeInterface {
-    private readonly asyncDrawPeek = isWebKit();
+    private readonly webKit = isWebKit();
+    private lastSent?: number;
     private sequence = 0;
     private canOverwriteVram = false;
     private readableStart = 0;
@@ -113,6 +115,11 @@ export class GeListClient implements GeInterface {
 
     private send(request: GeRendererRequest, transfer: Transferable[] = []) {
         if (this.failure) throw this.failure;
+        if (this.webKit) {
+            const now = performance.now();
+            if (this.lastSent !== undefined && now - this.lastSent >= rendererIdleMs) this.mailbox.wakeRenderer();
+            this.lastSent = now;
+        }
         this.stallList = undefined;
         this.canOverwriteVram = false;
         this.readableEnd = 0;
@@ -300,7 +307,7 @@ export class GeListClient implements GeInterface {
         // pipelines or waiting for their first submission. Pause host dispatch
         // for the reply so a status query can outlast the blocking mailbox wait.
         if (mode === SyncType.Peek) {
-            if (canYield && this.asyncDrawPeek) return this.wait({kind: 'drawSync', mode}, true);
+            if (canYield && this.webKit) return this.wait({kind: 'drawSync', mode}, true);
             return this.command({kind: 'drawPeek'});
         }
         if (mode !== SyncType.WaitForCompletion) return SceKernelErrors.ERROR_INVALID_MODE;

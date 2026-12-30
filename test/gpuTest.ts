@@ -1797,6 +1797,34 @@ describe('gpu', () => {
         }
     });
 
+    it('wakes an idle WebKit GE through shared memory without reposting commands', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const frame = display.getFrameBuffer(false);
+        for (const [userAgent, expected] of [['AppleWebKit/605.1.15 Safari/605.1.15', 2], ['Chrome/142.0', 0]] as const) {
+            const mailbox = GeListMailbox.create();
+            const requests: GeListRequest[] = [];
+            const port = {onmessage: null, onmessageerror: null, postMessage(request: GeListRequest) {
+                requests.push(request);
+            }, close() {}};
+            const client = Object_definePropertyTemporarilly(globalThis, 'navigator', {configurable: true, value: {userAgent}},
+                () => new GeListClient(port, mailbox, gpu, memory, error => { throw error; }));
+            let now = 0, wakeups = 0;
+            try {
+                Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => now}, () => {
+                    Object_definePropertyTemporarilly(Atomics, 'notify', {value: () => ++wakeups}, () => {
+                        for (now of [0, 16, 2000, 2016, 4000]) client.vblank(frame);
+                    });
+                });
+                assert.equal(wakeups, expected);
+                assert.equal(requests.map(request => request.kind).join(), 'vblank,vblank,vblank,vblank,vblank');
+            } finally {
+                client.close();
+            }
+        }
+    });
+
     it('awaits scheduled draw peeks over the WebKit port and keeps inline peeks synchronous', async () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();
