@@ -86,7 +86,7 @@ export class NetManager {
 	readonly onPacket = new Signal1<NetPacket>();
 	readonly onAdhocPeersChanged = new Signal1<AdhocPeer[]>();
 	private adhocProduct = '';
-	private adhocNickname = '';
+	adhocNickname = '';
 	private adhocChannel = 1;
 	private joinByName = false;
 	private relayPaused = false;

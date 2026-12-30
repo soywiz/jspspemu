@@ -65,6 +65,7 @@ export class WorkerEmulatorController implements DebugRenderer {
 
     private readonly audio = new Html5Audio2();
     private language = Config.detectLanguage();
+    private nickname?: string;
     private readonly cpuConfig = new CpuConfig();
     private readonly input = new SceCtrlData();
     private readonly gamepad = new Html5Gamepad();
@@ -310,7 +311,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             }
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, sharedGame,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
-                language: this.language, canvas, ram,
+                language: this.language, nickname: this.nickname, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
             this.overlay.setGameActive(true);
             if (result.title) document.title = `${result.title} - JSPspEmu`;
@@ -374,6 +375,10 @@ export class WorkerEmulatorController implements DebugRenderer {
     setLanguage(language: PspLanguages) {
         this.language = language;
         this.sendCpu({kind: 'language', language});
+    }
+    setNickname(nickname: string) {
+        this.nickname = nickname;
+        this.sendCpu({kind: 'nickname', nickname});
     }
 
     setMenuOpen(open: boolean) {

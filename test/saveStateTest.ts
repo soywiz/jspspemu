@@ -1247,6 +1247,27 @@ describe('save states', () => {
         }
     });
 
+    it('keeps the current console nickname when restoring a state', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.start();
+        try {
+            const {netManager} = emulator.context;
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            emulator.setNickname('Old name');
+            await emulator.saveState();
+            emulator.setNickname('New name');
+            await emulator.loadState();
+
+            const {call, memory} = syscallFixture(false, emulator.context);
+            const address = 0x08830000;
+            assert.equal(call('sceUtility', 0x34B78343, 1, address, 128), 0);
+            assert.equal(memory.getPointerStream(address, 128)!.readStringz(), 'New name');
+            assert.equal(netManager.adhocNickname, 'New name');
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('keeps the active RAM mode when restoring states with different cache contents', async () => {
         const emulator = new Emulator(createMemory());
         emulator.start();

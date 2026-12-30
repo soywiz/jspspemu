@@ -644,8 +644,10 @@ dialog:not(.psp-system-dialog, .developer-panel) .button:focus:not(:disabled) {
 dialog:not(.psp-system-dialog, .developer-panel) form { margin-top: 1em; justify-content: center; align-items: center; }
 dialog .actions { display: flex; justify-content: center; gap: .75em; }
 dialog .actions button { flex: 1; max-width: 15em; }
+#console-name { display: block; width: min(100%, 22em); margin: 0 auto .75em; }
+#show-console-name small { overflow-wrap: anywhere; }
 #confirm-action .button { max-width: 10em; }
-dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.actions) button::before {
+dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.actions) > button::before {
     content: ''; width: .87em; height: .87em; border: 2px solid; border-radius: 50%;
 }
 #choice-buttons, #cloud-actions { width: min(100%, 28em); margin-inline: auto; }

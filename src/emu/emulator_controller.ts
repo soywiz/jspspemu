@@ -189,6 +189,7 @@ export class EmulatorController {
     }
 
     setLanguage(language: PspLanguages) { this.emulator.config.language = language; }
+    setNickname(nickname: string) { this.emulator.setNickname(nickname); }
     setFastForward(enabled: boolean) { this.emulator.setFastForward(enabled); }
     setPaused(paused: boolean) {
         this.emulator.setPaused(paused);

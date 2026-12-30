@@ -13,6 +13,7 @@ import { globalReferenced } from './emu/global';
 
 import { setupLanguage, pspLanguage, t } from './ui/locale';
 import { setupMenu } from './ui/console_menu';
+import { consoleNameKey, consoleNameLimit, loadConsoleName, normalizeConsoleName } from './ui/console_name';
 import { paintWaves } from './ui/waves';
 import { GameLibrary } from './ui/game_library';
 import { setupGamePreview } from './ui/game_preview';
@@ -97,6 +98,7 @@ const shareStatus = element('share-status');
 for (const slot of saveStateSlots) stateSlot.add(new Option(`Slot ${slot}`, String(slot)));
 
 const touchPreference = localStorage.getItem('jspspemu.touch');
+let consoleName = loadConsoleName(localStorage);
 const coarsePointer = matchMedia('(pointer: coarse)').matches;
 const renderScaleKey = 'jspspemu.renderScale';
 const renderScale = () => playerRenderScale(localStorage.getItem(renderScaleKey), coarsePointer);
@@ -595,6 +597,7 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
         const url = typeof source === 'string' ? webUrl(source) : undefined;
         const emulator = await initializeController();
         emulator.setLanguage(pspLanguage());
+        emulator.setNickname(consoleName);
         emulator.showDeveloperTools(developerPanel.open);
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame);
         if (sequence !== launchSequence) return;
@@ -804,7 +807,7 @@ async function acceptSharedGame(listing: SharedGameListing) {
     const reception = gameSharingReceiver = new AbortController();
     receiveGame.setAttribute('aria-pressed', 'true');
     try {
-        const received = await receiveSharedGame(factory, listing, 'JSPspEmu', reception.signal, async (name, data, launch) => {
+        const received = await receiveSharedGame(factory, listing, consoleName, reception.signal, async (name, data, launch) => {
             gameSharingCancel.disabled = true;
             gameSharingStatus.textContent = t('Cargando juego…');
             const filename = name.replace(/[^\w-]/g, '_') + '.' + sharedGameExtension(data);
@@ -1056,6 +1059,39 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
     };
 }
 bindChoice('show-language', 'Idioma de la PSP', 'language');
+const consoleNameDialog = dialog('console-name-dialog');
+const consoleNameInput = element<HTMLInputElement>('console-name');
+consoleNameInput.maxLength = consoleNameLimit;
+element('console-name-value').textContent = consoleName;
+element('show-console-name').onclick = () => {
+    consoleNameInput.setCustomValidity('');
+    consoleNameInput.value = consoleName;
+    consoleNameDialog.showModal();
+    consoleNameInput.select();
+};
+consoleNameInput.oninput = () => consoleNameInput.setCustomValidity('');
+element<HTMLFormElement>('console-name-form').onsubmit = event => {
+    if ((event.submitter as HTMLButtonElement | null)?.value === 'cancel') return;
+    const name = normalizeConsoleName(consoleNameInput.value);
+    if (!name) {
+        event.preventDefault();
+        consoleNameInput.setCustomValidity(t('Escribe un nombre válido.'));
+        consoleNameInput.reportValidity();
+        return;
+    }
+    localStorage.setItem(consoleNameKey, name);
+    applyConsoleName(name);
+};
+function applyConsoleName(name: string) {
+    consoleName = name;
+    element('console-name-value').textContent = name;
+    controller?.setNickname(name);
+}
+window.addEventListener('storage', event => {
+    if (event.storageArea !== localStorage || event.key !== consoleNameKey || !event.newValue) return;
+    const name = normalizeConsoleName(event.newValue);
+    if (name) applyConsoleName(name);
+});
 bindChoice('show-scale', 'Escala de renderizado', 'render-scale', renderScaleKey);
 bindChoice('show-upscaler', 'Upscaler', 'presentation-upscaler');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');

@@ -31,6 +31,8 @@ const messages: Record<string, Labels> = {
     "Suavizado de bordes": ["アンチエイリアス", "Edge smoothing", "Anticrénelage", "Suavizado de bordes", "Kantenglättung", "Antialiasing", "Randverzachting", "Suavização de bordas", "Сглаживание", "가장자리 다듬기", "邊緣平滑", "边缘平滑"],
     "Idioma de la PSP": ["PSPの言語", "PSP language", "Langue de la PSP", "Idioma de la PSP", "PSP-Sprache", "Lingua PSP", "PSP-taal", "Idioma da PSP", "Язык PSP", "PSP 언어", "PSP 語言", "PSP 语言"],
     "Idioma del navegador": ["ブラウザーの言語", "Browser language", "Langue du navigateur", "Idioma del navegador", "Browsersprache", "Lingua del browser", "Browsertaal", "Idioma do navegador", "Язык браузера", "브라우저 언어", "瀏覽器語言", "浏览器语言"],
+    "Nombre de la consola": ["本体のニックネーム", "Console nickname", "Pseudo de la console", "Nombre de la consola", "Konsolenname", "Nome della console", "Consolenaam", "Nome da consola", "Имя консоли", "본체 이름", "主機名稱", "主机名称"],
+    "Escribe un nombre válido.": ["有効な名前を入力してください。", "Enter a valid nickname.", "Saisissez un pseudo valide.", "Escribe un nombre válido.", "Gib einen gültigen Namen ein.", "Inserisci un nome valido.", "Voer een geldige naam in.", "Introduz um nome válido.", "Введите допустимое имя.", "올바른 이름을 입력하세요.", "請輸入有效名稱。", "请输入有效名称。"],
     "Juegos": ["ゲーム", "Games", "Jeux", "Juegos", "Spiele", "Giochi", "Games", "Jogos", "Игры", "게임", "遊戲", "游戏"],
     "Demos": ["体験版", "Demos", "Démos", "Demos", "Demos", "Demo", "Demo’s", "Demos", "Демо", "체험판", "試玩版", "试玩版"],
     "Configuración": ["設定", "Settings", "Réglages", "Configuración", "Einstellungen", "Impostazioni", "Instellingen", "Definições", "Настройки", "설정", "設定", "设置"],

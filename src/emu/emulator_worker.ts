@@ -84,6 +84,7 @@ class WorkerRuntime {
         // Preserve the host references in saves created by the main-thread player.
         emulator.webgpu_canvas = new OffscreenCanvas(0, 0);
         emulator.config.language = launch.language;
+        if (launch.nickname !== undefined) emulator.setNickname(launch.nickname);
         emulator.cpuConfig.backend = launch.backend;
         if (launch.backend === 'wasm') {
             const base = self.location.href;
@@ -262,6 +263,7 @@ class WorkerRuntime {
                 break;
             case 'gpsInput': this.emulator.gps.receive(request.input); break;
             case 'language': this.emulator.config.language = request.language; break;
+            case 'nickname': this.emulator.setNickname(request.nickname); break;
             case 'fastForward': this.emulator.setFastForward(request.enabled); break;
             case 'pause': this.emulator.setPaused(request.paused); break;
             case 'powerSwitch': this.emulator.pressPowerSwitch(); break;

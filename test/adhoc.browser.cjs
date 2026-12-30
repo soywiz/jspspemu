@@ -82,8 +82,28 @@ async function run() {
         await settings.goto(origin);
         await settings.click('[aria-controls="settings"]');
         const settingsEntries = settings.locator('#settings > button.entry:visible');
-        assert.deepEqual(await settingsEntries.evaluateAll(entries => entries.slice(0, 2).map(entry => entry.id)),
-            ['show-cloud', 'receive-game']);
+        assert.deepEqual(await settingsEntries.evaluateAll(entries => entries.slice(0, 3).map(entry => entry.id)),
+            ['show-cloud', 'receive-game', 'show-console-name']);
+        const defaultName = await settings.locator('#console-name-value').textContent();
+        assert.match(defaultName, /^Player\d{6}$/);
+        await settings.reload();
+        assert.equal(await settings.locator('#console-name-value').textContent(), defaultName);
+        await settings.click('[aria-controls="settings"]');
+        await settings.click('#show-console-name');
+        const name = settings.locator('#console-name');
+        assert.equal(await name.inputValue(), defaultName);
+        await name.fill('   ');
+        await name.press('Enter');
+        assert.equal(await name.evaluate(input => input.validity.customError), true);
+        await settings.click('#console-name-form button[value="cancel"]');
+        assert.equal(await settings.locator('#console-name-value').textContent(), defaultName);
+        await settings.click('#show-console-name');
+        await name.fill('  Ada  ');
+        await name.press('Enter');
+        await settings.locator('#console-name-dialog').waitFor({state: 'hidden'});
+        await settings.reload();
+        assert.equal(await settings.locator('#console-name-value').textContent(), 'Ada');
+        await settings.click('[aria-controls="settings"]');
         await settingsEntries.nth(1).click();
         await settings.locator('#game-sharing-dialog[open] #game-sharing-search').waitFor();
         assert.equal(await settings.locator('#game-sharing-dialog input').count(), 0);

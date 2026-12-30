@@ -169,6 +169,11 @@ export class Emulator {
 	get interpreted() { return this.cpuConfig.interpreted }
     set interpreted(value: boolean) { this.cpuConfig.interpreted = value }
 
+    setNickname(nickname: string) {
+        this.config.nickname = nickname;
+        if (this.netManager) this.netManager.adhocNickname = nickname;
+    }
+
     setFastForward(enabled: boolean) {
         const {threadManager, gpu} = this;
         threadManager.clock.setFastForward(enabled, () => {
@@ -362,9 +367,11 @@ export class Emulator {
                     this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     const launchDirectory = this.fileManager.cwd.path;
+                    const nickname = this.config.nickname;
                     context.http?.disconnectTls();
                     sceUtility.cancelGameSharing(context);
                     checkpoint.restore();
+                    this.setNickname(nickname);
                     context.http?.disconnectTls();
                     // Older states recorded the virtual homebrew path even for UMD boots.
                     if (launchDirectory === discGameDirectory && this.fileManager.cwd.path === virtualGameDirectory) {

@@ -24,7 +24,8 @@ export function setupMenu(home: () => void, back: () => void) {
     // A native dialog reports backdrop hits on the dialog itself, as it
     // does for padding. Wait for click so the tap cannot reach the page below.
     for (const modal of document.querySelectorAll<HTMLDialogElement>('dialog:not(#psp-system-dialog)')) {
-        const backButton = modal.querySelector<HTMLButtonElement>('form[method=dialog] button:not([type=button])');
+        const backButton = modal.querySelector<HTMLButtonElement>('form[method=dialog] button[formnovalidate]') ??
+            modal.querySelector<HTMLButtonElement>('form[method=dialog] button:not([type=button])');
         if (!backButton) continue;
         const outside = (event: MouseEvent) => {
             const rect = modal.getBoundingClientRect();

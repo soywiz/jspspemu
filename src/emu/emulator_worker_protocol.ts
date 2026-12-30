@@ -11,6 +11,7 @@ import type {SystemMessageOptions, SystemMessageResult} from './context';
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
+        nickname?: string;
         adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'refreshSlots'; id: number} |
@@ -25,6 +26,7 @@ export type EmulatorWorkerRequest =
     {kind: 'pause'; paused: boolean} |
     {kind: 'powerSwitch'} |
     {kind: 'language'; language: PspLanguages} |
+    {kind: 'nickname'; nickname: string} |
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 
 export type EmulatorWorkerReply =
