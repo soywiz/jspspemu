@@ -8,8 +8,8 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {field, section} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
-import {captureSavedWasmResumeProfile, captureWasmResumeProfile, clearWasmResumeProfile, readWasmResumeProfile,
-    replaceWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
+import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
+    readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
 import {PspDisplay} from '../../src/core/display';
@@ -739,6 +739,67 @@ describe('shared worker CPU blocks', () => {
             assert.equal(extended[4][0].words[3], 5);
             assert.equal((await record([first, extra, rewritten]))!.length, 5);
         } finally {
+            await clearWasmResumeProfile(key);
+        }
+    });
+
+    it('preserves later Wasm resume batches and prefetches them in bounded groups', async () => {
+        const {state, memory} = setup([]);
+        state.config.backend = 'wasm';
+        const requests: number[] = [];
+        state.config.compileWasmRegions = async (_settings, regions, options) => {
+            if (options?.optional) requests.push(regions[0].start);
+            return [];
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const key = 'followup-resume-batches';
+        const first = entry, next = first + 0x400;
+        const region = (start: number) => ({start, words: Int32Array.of(0x2402002a), entries: [start]});
+        const vblank = (frame: number) => {
+            display.vblankCount = frame;
+            display.vblank.dispatch(frame);
+        };
+        const capture = new AbortController(), replay = new AbortController();
+        try {
+            captureWasmFollowup(key, state.icache, display, capture.signal);
+            vblank(31);
+            assert.equal(blocks.onDemandRegions, undefined);
+            vblank(32);
+            for (let index = 0; index < 128; index++) {
+                const pc = first + index * 8;
+                assert.ok(blocks.onDemandRegions!([region(pc), region(pc + 4)]));
+            }
+            assert.equal(blocks.onDemandRegions!([region(next)]), false);
+            vblank(96);
+            for (let index = 0; index < 8; index++) {
+                assert.ok(blocks.onDemandRegions!(Array.from({length: 24}, (_, lane) => region(next + (index * 24 + lane) * 4))));
+            }
+            vblank(240);
+            assert.equal(blocks.onDemandRegions, undefined);
+            assert.equal((await readWasmFollowupProfile(key, 32))?.length, 128);
+            assert.equal((await readWasmFollowupProfile(key, 96))?.length, 8);
+
+            captureWasmFollowup(key, state.icache, display, replay.signal);
+            await readWasmFollowupProfile(key, 96);
+            vblank(247);
+            assert.equal(requests.length, 0);
+            vblank(248);
+            assert.equal(requests.length, 8);
+            for (let frame = 249; frame <= 311; frame++) vblank(frame);
+            assert.equal(requests.length, 128);
+            vblank(312);
+            assert.equal(requests.slice(128).join(), Array.from({length: 8}, (_, index) => next + index * 96).join());
+            replay.abort();
+            assert.equal(display.vblank.length, 0);
+            assert.equal(blocks.onDemandRegions, undefined);
+
+            await replaceWasmResumeProfile(key);
+            assert.equal(await readWasmFollowupProfile(key, 32), undefined);
+            assert.equal(await readWasmFollowupProfile(key, 96), undefined);
+        } finally {
+            capture.abort();
+            replay.abort();
             await clearWasmResumeProfile(key);
         }
     });

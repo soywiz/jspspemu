@@ -7,6 +7,12 @@ import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 const maxProfiles = 8;
 const maxBatches = 256;
 const maxWords = 256 * 1024;
+const maxFollowupBatches = 128;
+const maxFollowupWords = 64 * 1024;
+const followupBoundaries = [32, 96, 160, 240];
+const followupLead = 24;
+const followupBatchesPerVblank = 8;
+const minFollowupRegions = 192;
 const profileOrderKey = 'recent';
 let database: Promise<MyStorage> | undefined;
 
@@ -17,8 +23,8 @@ function open() {
     });
 }
 
-function validate(batches: unknown): WasmCompileRegion[][] | undefined {
-    if (!Array.isArray(batches) || batches.length > maxBatches) return;
+function validate(batches: unknown, batchLimit = maxBatches, wordLimit = maxWords): WasmCompileRegion[][] | undefined {
+    if (!Array.isArray(batches) || batches.length > batchLimit) return;
     let words = 0;
     for (const batch of batches) {
         if (!Array.isArray(batch) || !batch.length || batch.length > wasmRegionsPerRequest) return;
@@ -33,7 +39,7 @@ function validate(batches: unknown): WasmCompileRegion[][] | undefined {
                 previous = pc;
             }
             words += region.words.length;
-            if (words > maxWords) return;
+            if (words > wordLimit) return;
         }
     }
     return batches;
@@ -44,7 +50,7 @@ export async function readWasmResumeProfile(key: string) {
     catch { return undefined; }
 }
 
-function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegion[][]) {
+function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegion[][], batchLimit: number, wordLimit: number) {
     let words = 0;
     const byStart = new Map<number, WasmCompileRegion[]>();
     const retain = (batch: WasmCompileRegion[]) => {
@@ -58,9 +64,9 @@ function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegi
     const profile = previous.slice();
     for (const batch of previous) retain(batch);
     for (const batch of batches) {
-        if (profile.length >= maxBatches) break;
+        if (profile.length >= batchLimit) break;
         const size = batch.reduce((sum, region) => sum + region.words.length, 0);
-        if (words + size > maxWords) continue;
+        if (words + size > wordLimit) continue;
         const covered = batch.every(region => byStart.get(region.start)?.some(old =>
             old.words.length === region.words.length &&
             old.words.every((word, index) => word === region.words[index]) &&
@@ -73,14 +79,27 @@ function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegi
     return profile;
 }
 
-async function write(key: string, batches: WasmCompileRegion[][], signal?: AbortSignal) {
+function followupKey(key: string, start: number) { return `${key}/followup/${start}`; }
+
+function profileKeys(key: string) {
+    return [key, ...followupBoundaries.slice(0, -1).map(start => followupKey(key, start))];
+}
+
+export async function readWasmFollowupProfile(key: string, start: number) {
+    try { return validate(await (await open()).getAsync(followupKey(key, start)), maxFollowupBatches, maxFollowupWords); }
+    catch { return undefined; }
+}
+
+async function write(key: string, batches: WasmCompileRegion[][], signal?: AbortSignal, start?: number) {
     try {
         const storage = await open();
         if (signal?.aborted) return;
-        await storage.updateAsync<WasmCompileRegion[][] | undefined>(key, value => {
+        const batchLimit = start === undefined ? maxBatches : maxFollowupBatches;
+        const wordLimit = start === undefined ? maxWords : maxFollowupWords;
+        await storage.updateAsync<WasmCompileRegion[][] | undefined>(start === undefined ? key : followupKey(key, start), value => {
             if (signal?.aborted) return value;
-            const previous = validate(value);
-            return previous ? extendProfile(previous, batches) : batches;
+            const previous = validate(value, batchLimit, wordLimit);
+            return previous ? extendProfile(previous, batches, batchLimit, wordLimit) : batches;
         });
         if (signal?.aborted) return;
         let removed: string[] = [];
@@ -90,14 +109,14 @@ async function write(key: string, batches: WasmCompileRegion[][], signal?: Abort
             removed = recent.splice(maxProfiles);
             return recent;
         });
-        if (removed.length) await storage.replaceAsync([], removed);
+        if (removed.length) await storage.replaceAsync([], removed.flatMap(profileKeys));
     } catch {
         // The performance cache is optional even when the save uses storage.
     }
 }
 
 export async function clearWasmResumeProfile(key: string) {
-    try { await (await open()).deleteAsync(key); }
+    try { await (await open()).replaceAsync([], profileKeys(key)); }
     catch { }
 }
 
@@ -175,4 +194,57 @@ export function captureWasmResumeProfile(key: string, cache: InstructionCache, d
     });
     blocks.onDemandRegions = capture;
     signal.addEventListener('abort', stop, {once: true});
+}
+
+export function captureWasmFollowup(key: string, cache: InstructionCache, display: PspDisplay,
+                                    signal: AbortSignal) {
+    const blocks = cache.blocks;
+    if (!blocks?.usesCompilerWorker || signal.aborted) return;
+    const restoredAt = display.vblankCount;
+    // Bound each interval separately so early code does not fill the entire profile.
+    for (let index = 0; index < followupBoundaries.length - 1; index++) {
+        const start = followupBoundaries[index], end = followupBoundaries[index + 1];
+        const batches: WasmCompileRegion[][] = [];
+        let words = 0, count = 0;
+        let prefetch: WasmCompileRegion[][] | undefined;
+        let nextBatch = 0;
+        const stop = () => {
+            prefetch = undefined;
+            if (blocks.onDemandRegions === capture) blocks.onDemandRegions = undefined;
+            vblank.cancel();
+            signal.removeEventListener('abort', stop);
+        };
+        const capture = (batch: WasmCompileRegion[]) => {
+            if (batches.length === maxFollowupBatches) return false;
+            const size = batch.reduce((sum, region) => sum + region.words.length, 0);
+            if (words + size > maxFollowupWords) return false;
+            words += size;
+            count += batch.length;
+            batches.push(batch);
+            return true;
+        };
+        const vblank = display.vblank.add(frame => {
+            const age = frame - restoredAt;
+            if (cache.blocks !== blocks) return stop();
+            if (age >= end) {
+                stop();
+                // A few misses during a warm replay do not merit another profile write.
+                if (count >= minFollowupRegions) void write(key, batches, signal, start);
+                return;
+            }
+            if (prefetch && age >= start - followupLead) {
+                const next = prefetch.slice(nextBatch, nextBatch + followupBatchesPerVblank);
+                nextBatch += next.length;
+                if (nextBatch === prefetch.length) prefetch = undefined;
+                cache.prepareWasmResume(next, signal)?.();
+            }
+            if (age >= start && blocks.onDemandRegions === undefined) blocks.onDemandRegions = capture;
+        });
+        signal.addEventListener('abort', stop, {once: true});
+        void readWasmFollowupProfile(key, start).then(batches => {
+            if (!signal.aborted && batches?.length && cache.blocks === blocks && display.vblankCount - restoredAt < end) {
+                prefetch = batches;
+            }
+        });
+    }
 }

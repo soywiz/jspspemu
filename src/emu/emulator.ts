@@ -84,7 +84,7 @@ import {decodeState, encodeState, legacyStateBackends, prepareStateResources, St
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureSavedWasmResumeProfile, captureWasmResumeProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
@@ -429,7 +429,10 @@ export class Emulator {
                     this.threadManager.revalidateCodeAfterRestore();
                     memoryRestored = true;
                     activateWarmup?.();
-                    if (resumeKey && warmup) captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal);
+                    if (resumeKey && warmup) {
+                        captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal);
+                        captureWasmFollowup(resumeKey, cache, this.display, warmup.signal);
+                    }
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);
                     for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
