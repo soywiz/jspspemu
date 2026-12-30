@@ -191,13 +191,17 @@ function panelBounds(input: Uint8Array, format: VertexInfo, indices: Uint32Array
     return {x, y};
 }
 
-function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uint32Array, texture: TextureState) {
-    if (indices.length !== 4 || texture.mipmapMaxLevel || format.texture === NumericEnum.Byte) return;
+export function scaledQuadSampling(input: Uint8Array, format: VertexInfo, indices: Uint32Array,
+                                   texture: TextureState, primitive: PrimitiveType) {
+    const fan = primitive === PrimitiveType.TriangleFan;
+    if (indices.length !== 4 || (!fan && primitive !== PrimitiveType.TriangleStrip) ||
+        texture.mipmapMaxLevel || format.texture === NumericEnum.Byte) return;
     const {textureWidth: width, rowStride, address, sampledWidth, sampledHeight} = texture.mipmap;
     const atlas = texture.hasClut && texture.wrapU === WrapMode.Clamp && texture.wrapV === WrapMode.Clamp;
     const slice = width < rowStride && Memory.isVramAddress(address) && texture.wrapU === WrapMode.Repeat &&
         !texture.swizzled && !texture.hasClut;
-    if (!atlas && !slice) return;
+    if (!atlas && (fan || !slice)) return;
+    if (fan && indices.some(index => (index + 1) * format.size > input.byteLength)) return;
     const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
     const corner = (index: number) => {
         const base = indices[index] * format.size;
@@ -207,18 +211,25 @@ function scaledStripSampling(input: Uint8Array, format: VertexInfo, indices: Uin
         const v = readVertexComponent(view, base + format.textureOffset + format.textureSize, format.texture, true);
         return {x, y, u, v};
     };
-    const a = corner(0), b = corner(1), c = corner(2), d = corner(3);
+    const a = corner(0);
+    let b = corner(1), c = corner(2), d = corner(3);
+    // A fan walks the perimeter. Use the same corner order as a strip.
+    if (fan) {
+        if (a.x === b.x) [b, c, d] = [d, b, c];
+        else [c, d] = [d, c];
+    }
     if (a.x !== c.x || b.x !== d.x || a.y !== b.y || c.y !== d.y || a.u !== c.u || b.u !== d.u ||
         !Number.isInteger(a.x) || !Number.isInteger(b.x) || Math.min(a.u, b.u) < 0) return;
     const span = Math.abs(b.x - a.x), extent = Math.abs(b.u - a.u);
     if (atlas) {
         // A 1:1 tile samples exactly at texel centers on PSP, even when
         // mirrored. Extra host samples must not blend unrelated atlas cells.
-        if (a.v !== b.v || c.v !== d.v || !Number.isInteger(a.y) || !Number.isInteger(c.y) ||
+        const height = Math.abs(c.y - a.y);
+        if (!span || !height || a.v !== b.v || c.v !== d.v || !Number.isInteger(a.y) || !Number.isInteger(c.y) ||
             !Number.isInteger(a.u) || !Number.isInteger(a.v) || span !== extent ||
-            Math.abs(c.y - a.y) !== Math.abs(c.v - a.v) || Math.max(a.u, b.u) > sampledWidth ||
+            height !== Math.abs(c.v - a.v) || Math.max(a.u, b.u) > sampledWidth ||
             Math.min(a.v, c.v) < 0 || Math.max(a.v, c.v) > sampledHeight ||
-            (span === sampledWidth && Math.abs(c.y - a.y) === sampledHeight)) return;
+            (span === sampledWidth && height === sampledHeight)) return;
         return {pixelMapped: true, x: Math.min(a.u, b.u), y: Math.min(a.v, c.v),
             endX: Math.max(a.u, b.u), endY: Math.max(a.v, c.v)};
     }
@@ -1342,13 +1353,17 @@ export class WebGpuPspDrawDriver {
             vs.position !== NumericEnum.Byte && spriteMip.rowStride > 0;
         const params = this.commands.params;
         const texture = state.texture;
-        const sampling = texturePlanes && vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip &&
+        const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
+        const magnify = this.textureScaling !== 'off' && textured && this.enableBilinear && this.visibleWidth > 480 &&
+            !this.preciseBlending && !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address);
+        const fanXbrz = drawPrimitive === PrimitiveType.TriangleFan && magnify && this.textureScaling === 'xbrz' &&
+            alphaBlend && blending && !state.stencil.enabled && !state.colorTest.enabled;
+        const sampling = texturePlanes && vs.transform2D && (drawPrimitive === PrimitiveType.TriangleStrip || fanXbrz) &&
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear
-            ? scaledStripSampling(input, vs, clipped?.indices ?? drawIndices, texture) : undefined;
+            ? scaledQuadSampling(input, vs, clipped?.indices ?? drawIndices, texture, drawPrimitive) : undefined;
         const pixelMappedGrid = vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear && !batch.immediate && !vs.hasWeight && !morph &&
             pixelMappedPaletteGrid(input, vs, clipped?.indices ?? drawIndices, texture);
-        const resident = textured ? getResidentTexture(batch) as ResidentFramebufferTexture | undefined : undefined;
         const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
         const elements = pullStrip ? merged?.joined ?? drawIndices :
@@ -1404,8 +1419,7 @@ export class WebGpuPspDrawDriver {
                 }
             }
         }
-        if (this.textureScaling !== 'off' && textured && this.enableBilinear && this.visibleWidth > 480 && !this.preciseBlending &&
-            !resident && !texture.mipmapMaxLevel && !Memory.isVramAddress(spriteMip.address)) {
+        if (magnify) {
             if (sampling?.pixelMapped) {
                 params.int('textureBounds', sampling.x, sampling.y, sampling.endX, sampling.endY);
                 effects |= Effect.Magnify;

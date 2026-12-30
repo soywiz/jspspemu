@@ -23,7 +23,7 @@ import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebuf
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
 import {geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
-import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
+import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, scaledQuadSampling, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
@@ -3287,6 +3287,42 @@ describe('gpu', () => {
         driver.setMatrices(projection, view, world);
         assert.equal(driver.transformMatrix[12], 14);
         assert.equal(comparisons, 0);
+    });
+
+    it('bounds xBRZ sampling to the palette tile of a through-mode fan', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        data[GpuOpCodes.TEXBUFWIDTH0] = 64;
+        data[GpuOpCodes.TSIZE0] = 0x0606;
+        data[GpuOpCodes.TPSM] = PixelFormat.PALETTE_T8;
+        data[GpuOpCodes.TWRAP] = 0x0101;
+        const format = new VertexInfo().setState(state);
+        const vertices = new Int16Array([
+            18, 12, 100, 40, 0,
+            18, 28, 100, 56, 0,
+            26, 28, 108, 56, 0,
+            26, 12, 108, 40, 0,
+        ]);
+        const bytes = new Uint8Array(vertices.buffer);
+        const sample = (indices: number[], primitive = PrimitiveType.TriangleFan) =>
+            scaledQuadSampling(bytes, format, Uint32Array.from(indices), state.texture, primitive);
+        const expected = JSON.stringify({pixelMapped: true, x: 18, y: 12, endX: 26, endY: 28});
+        assert.equal(JSON.stringify(sample([0, 1, 2, 3])), expected);
+        assert.equal(JSON.stringify(sample([0, 3, 2, 1])), expected);
+        assert.equal(JSON.stringify(sample([0, 3, 1, 2], PrimitiveType.TriangleStrip)), expected);
+        assert.equal(sample([0, 1, 3, 2]), undefined);
+        assert.equal(sample([0, 1, 2, 4]), undefined);
+        assert.equal(sample([0, 1, 1, 0]), undefined);
+
+        vertices[0] = vertices[5] = 26;
+        vertices[10] = vertices[15] = 18;
+        assert.equal(JSON.stringify(sample([0, 1, 2, 3])), expected);
+        vertices[11] = 27;
+        assert.equal(sample([0, 1, 2, 3]), undefined);
+        vertices[11] = 28;
+        data[GpuOpCodes.TWRAP] = 0;
+        assert.equal(sample([0, 1, 2, 3]), undefined);
     });
 
     it('sets up texture planes without sorting triangle vertices', () => {
