@@ -11,6 +11,130 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`releases shared external network storage in the guest thread on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                let caller = context.threadManager.create('Network buffer release', 0, 0x20, 0x2000);
+                let signaler = context.threadManager.create('Network buffer release signaler', 0, 0x30, 0x2000);
+                caller.id = context.threadManager.threadUids.allocate(caller);
+                signaler.id = context.threadManager.threadUids.allocate(signaler);
+                context.symbolLookup = {getSymbolAt: () => null};
+                const interpreted = backend === 'interpreter';
+                let {memory, call} = syscallFixture(interpreted, context, caller.state);
+                let signal = syscallFixture(interpreted, context, signaler.state).call;
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const stats = 0x08930100, name = stats + 0x20, log = name + 0x20, callback = log + 0x40, wait = callback + 0x80;
+                const freeBytes = () => {
+                    assert.equal(signal(lib, 0x4C2886CB, stats), 0);
+                    return memory.lwu(stats + 8);
+                };
+                memory.getPointerStream(name)!.writeStringz('ReleaseBuffer');
+                const uid = signal(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+                assert.ok(uid > 0 && uid < 0x80000000);
+                const syscall = caller.state.syscallManager.register(context.moduleManager.getByName(kernel).getByNid(0x4E3A1105));
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, wait, ['jr r31', 'syscall ' + syscall]);
+                assembler.assembleToMemory(memory, callback, [
+                    'lw r8, 0(r5)', 'addiu r8, r8, 1', 'sw r8, 0(r5)', 'sw r4, 4(r5)', 'sw r6, 8(r5)',
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)',
+                    'li r4, ' + uid, 'li r5, 1', 'li r6, 0', 'jal ' + wait, 'nop',
+                    'lw r31, 12(r29)', 'addiu r29, r29, 16', 'jr r31', 'li r2, 123',
+                ]);
+                const runCallback = () => {
+                    for (let step = 0; step < 20 && caller.state.PC !== CpuSpecialAddresses.EXIT_INTERRUPT && !caller.waitingPromise; step++) {
+                        CpuExecutor.executeAtPCAsync(caller.state);
+                    }
+                    return caller.state.V0 >>> 0;
+                };
+                assert.ok(call(lib, 0x0C391E9F, 0x1800) < 0x80000000);
+                const capacity = freeBytes();
+                const first = call(lib, 0x4CF15C43, 0, 1), last = call(driver, 0xA493AA5F, 0, 1);
+                const auxiliary = call(lib, 0x4CF15C43, 0, 1), nested = call(lib, 0xA493AA5F, 0, 1);
+                const successor = call(lib, 0xA493AA5F, 0, 1), data = call(lib, 0x15CFE3C0, 64);
+                assert.ok([first, last, auxiliary, nested, successor, data].every(address => address > 0));
+                const markExternal = (message: number, storage: number, flags: number) => {
+                    memory.sh(message + 18, flags | memory.lhu(message + 18));
+                    memory.sw(message + 8, storage);
+                    memory.sw(message + 12, 4);
+                    memory.sw(message + 48, storage);
+                    memory.sw(message + 52, callback);
+                    memory.sw(message + 56, 64);
+                    memory.sw(message + 60, log);
+                    memory.sw(message + 68, message);
+                    memory.sw(message + 72, message);
+                };
+                markExternal(first, data, 1);
+                markExternal(last, data, 1);
+                for (const offset of [68, 72]) {
+                    memory.sw(first + offset, last);
+                    memory.sw(last + offset, first);
+                }
+                memory.sw(first + 28, auxiliary);
+                memory.sw(auxiliary + 28, nested);
+                memory.sw(first, successor);
+                memory.sw(last, successor);
+                assert.equal(call(driver, 0xF8825DC4, first), successor);
+                assert.equal(memory.lwu(last + 68), last);
+                assert.equal(memory.lwu(last + 72), last);
+                assert.equal(memory.lwu(log), 0);
+                assert.equal(freeBytes(), capacity - 2 * 264 - 72);
+
+                call(lib, 0xF8825DC4, last);
+                runCallback();
+                assert.ok(caller.waitingPromise);
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(memory.lwu(log + 4), data);
+                assert.equal(memory.lwu(log + 8), 64);
+                assert.equal(freeBytes(), capacity - 2 * 264 - 72);
+                await emulator.saveState();
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                assert.equal(runCallback(), successor);
+                assert.equal(freeBytes(), capacity - 264 - 72);
+                await emulator.loadState();
+                caller = context.threadManager.threadUids.get(caller.id)!;
+                signaler = context.threadManager.threadUids.get(signaler.id)!;
+                ({memory, call} = syscallFixture(interpreted, context, caller.state));
+                signal = syscallFixture(interpreted, context, signaler.state).call;
+                assert.ok(caller.waitingPromise);
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                assert.equal(runCallback(), successor);
+                ({memory, call} = syscallFixture(interpreted, context, caller.state));
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(call(lib, 0x76BAD213, data), 0);
+                const restoredSyscall = caller.state.syscallManager.register(context.moduleManager.getByName(kernel).getByNid(0x4E3A1105));
+                assembler.assembleToMemory(memory, wait, ['jr r31', 'syscall ' + restoredSyscall]);
+
+                const suffix = call(lib, 0xA493AA5F, 0, 1), payload = call(lib, 0x15CFE3C0, 64);
+                const afterSuffix = call(lib, 0x4CF15C43, 0, 1);
+                markExternal(suffix, payload, 1);
+                markExternal(afterSuffix, call(lib, 0x15CFE3C0, 64), 9);
+                memory.sw(suffix, afterSuffix);
+                memory.sw(successor + 12, 0);
+                memory.sw(payload, 0x12345678);
+                memory.sw(memory.lwu(afterSuffix + 8), 0x89abcdef);
+                call(driver, 0x3E8DD3F8, successor, suffix);
+                assert.equal(memory.lwu(successor + 12), 4);
+                assert.equal(caller.state.PC, callback);
+                runCallback();
+                assert.ok(caller.waitingPromise, 'The concatenation callback must wait inside the caller');
+                assert.equal(signal(kernel, 0x3F53E640, uid, 1), 0);
+                runCallback();
+                assert.equal(memory.lwu(log), 2);
+                assert.equal(memory.lwu(successor + 12), 8);
+                assert.equal(memory.lwu(successor + 20), 0x12345678);
+                assert.equal(memory.lwu(successor + 24), 0x89abcdef);
+                assert.equal(call(lib, 0x76BAD213, payload), 0);
+                assert.equal(call(lib, 0xF56FAC82, successor), 0);
+                assert.equal(freeBytes(), capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`allocates, extends and releases inline network buffers on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

@@ -31,7 +31,14 @@ const mbufInlineDataOffset = 20;
 const mbufPacketDataOffset = 48;
 const messageExternalStorage = 1;
 const messageHasPacketHeader = 2;
-const messageExternalFlags = messageExternalStorage | 8;
+const messageExternalPool = 8;
+const messageExternalFlags = messageExternalStorage | messageExternalPool;
+const mbufExternalDataOffset = 48;
+const mbufExternalReleaseOffset = 52;
+const mbufExternalSizeOffset = 56;
+const mbufExternalArgumentOffset = 60;
+const mbufExternalNextOffset = 68;
+const mbufExternalPreviousOffset = 72;
 const messageBroadcast = 0x100;
 const messageMulticast = 0x200;
 const messageRequiresTransmitFilter = 0x8000;
@@ -64,6 +71,26 @@ interface MessageFragment {
     address: number;
     data: number;
     length: number;
+}
+
+interface MbufReleaseFrame {
+    message: number;
+    chain: boolean;
+    auxiliaryPending: boolean;
+}
+
+interface MbufRelease {
+    frames: MbufReleaseFrame[];
+    next: number;
+    result: number;
+    preempt: boolean;
+    finish: (release: MbufRelease) => void;
+}
+
+interface MbufConcat {
+    tail: MessageFragment;
+    seen: Set<number>;
+    preempt: boolean;
 }
 
 interface EthernetTransition {
@@ -302,7 +329,7 @@ export class sceNetIfhandle_driver {
         {driver, thread, packet, consumed}: {driver: sceNetIfhandle_driver; thread: Thread; packet: number; consumed: boolean},
         result: number,
     ) => {
-        if (result < 0) driver.sceNetMFreem(thread, packet);
+        if (result < 0) driver.releaseMbufs(thread, packet, true, 'result', true);
         else if (!consumed) driver.queueReceivePacket(thread, packet);
     });
 
@@ -317,6 +344,28 @@ export class sceNetIfhandle_driver {
         const freed = driver.releasePackets(thread, [packet]).preempt;
         const next = driver.dequeueTransmitPacket(thread, handle, true, wake || freed);
         if (next !== undefined) thread.state.V0 = next;
+    });
+
+    private static readonly finishExternalRelease = registerStateCallback('netIfhandle.finishExternalRelease', (
+        {driver, thread, release}: {driver: sceNetIfhandle_driver; thread: Thread; release: MbufRelease},
+    ) => {
+        driver.finishReleasedMbuf(thread, release, true);
+        if (driver.runMbufRelease(thread, release, true)) release.finish(release);
+    });
+
+    private static readonly finishMbufReturn = registerStateCallback('netIfhandle.finishMbufReturn', (
+        {thread, returnField}: {thread: Thread; returnField: 'next' | 'result' | null}, release: MbufRelease,
+    ) => {
+        const value = returnField === null ? 0 : release[returnField];
+        thread.state.V0 = value;
+        if (release.preempt) thread.rescheduleAfterWake(true, value);
+    });
+
+    private static readonly resumeMbufConcat = registerStateCallback('netIfhandle.resumeMbufConcat', (
+        {driver, thread, concat}: {driver: sceNetIfhandle_driver; thread: Thread; concat: MbufConcat}, release: MbufRelease,
+    ) => {
+        concat.preempt = release.preempt || concat.preempt;
+        driver.appendMbufs(thread, concat, release.next, true);
     });
 
     constructor(private context: EmulatorContext) { }
@@ -754,41 +803,88 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xF8825DC4, 150)
     @U32 sceNetMFree(@THREAD thread: Thread, @U32 message: number) {
-        const {next, preempt} = this.releaseMbuf(thread, message);
-        return preempt ? thread.rescheduleAfterWake(true, next) : next;
+        return this.releaseMbufs(thread, message, false, 'next');
     }
 
-    private releaseMbuf(thread: Thread, message: number) {
+    private newMbufRelease(message: number, chain: boolean, finish: MbufRelease['finish']): MbufRelease {
+        return {frames: message ? [{message, chain, auxiliaryPending: false}] : [], next: 0, result: 0, preempt: false, finish};
+    }
+
+    private releaseMbufs(thread: Thread, message: number, chain: boolean, returnField: 'next' | 'result' | null, resuming = false) {
+        const release = this.newMbufRelease(message, chain, sceNetIfhandle_driver.finishMbufReturn({thread, returnField}));
+        if (!this.runMbufRelease(thread, release, resuming)) return;
+        const value = returnField === null ? 0 : release[returnField];
+        return release.preempt ? thread.rescheduleAfterWake(true, value) : value;
+    }
+
+    private runMbufRelease(thread: Thread, release: MbufRelease, resuming: boolean): boolean {
         const {memory} = this.context;
-        if ((message & 3) || !memory.isValidRange(message, messageHeaderSize) || (!thread.isKernelMode && message >= 0x80000000)) {
-            return {next: 0, preempt: false, result: SceKernelErrors.ERROR_NET_INVALID_ARGUMENT};
-        }
-        const next = memory.lwu(message);
         const id = this.selectedInterfacePoolId;
         const pool = id === undefined ? undefined : this.variablePools.getPool(id);
-        const size = this.allocationAt(message)?.size ?? pool?.allocationSize(message & Memory.MASK) ?? 0;
-        let auxiliaryWake = false;
-        if (size >= messageAuxiliaryOffset + 4 && (memory.lhu(message + messageTypeOffset) & messageHasPacketHeader)) {
-            const auxiliary = memory.lwu(message + messageAuxiliaryOffset);
-            if (auxiliary && (auxiliary & Memory.MASK) !== (message & Memory.MASK)) {
-                auxiliaryWake = !!this.releasePackets(thread, [auxiliary]).preempt;
-                memory.sw(message + messageAuxiliaryOffset, 0);
+        while (release.frames.length) {
+            const frame = release.frames[release.frames.length - 1];
+            const {message} = frame;
+            const size = this.allocationAt(message)?.size ?? pool?.allocationSize(message & Memory.MASK) ?? 0;
+            if (size < messageHeaderSize || (message & 3) || (!thread.isKernelMode && message >= 0x80000000)) {
+                if (release.frames.length === 1) release.result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                release.frames.pop();
+                continue;
             }
+            const flags = size >= mbufInlineDataOffset ? memory.lhu(message + messageTypeOffset) : 0;
+            if (frame.auxiliaryPending) memory.sw(message + messageAuxiliaryOffset, 0);
+            else if ((flags & messageHasPacketHeader) && size >= messageAuxiliaryOffset + 4) {
+                const auxiliary = memory.lwu(message + messageAuxiliaryOffset);
+                if (auxiliary && !release.frames.some(frame => (frame.message & Memory.MASK) === (auxiliary & Memory.MASK))) {
+                    frame.auxiliaryPending = true;
+                    release.frames.push({message: auxiliary, chain: true, auxiliaryPending: false});
+                    continue;
+                }
+            }
+            const external = (flags & messageExternalStorage) !== 0 && size >= mbufExternalPreviousOffset + 4;
+            if (external) {
+                // The circular links connect headers sharing the same external storage.
+                const next = memory.lwu(message + mbufExternalNextOffset);
+                if ((next & Memory.MASK) === (message & Memory.MASK)) {
+                    const data = memory.lwu(message + mbufExternalDataOffset);
+                    const callback = memory.lwu(message + mbufExternalReleaseOffset);
+                    if (!(flags & messageExternalPool) && callback) {
+                        if (this.canInvokeGuestCallback(thread, callback)) {
+                            const args = [data, memory.lwu(message + mbufExternalArgumentOffset), memory.lwu(message + mbufExternalSizeOffset)];
+                            const finish = sceNetIfhandle_driver.finishExternalRelease({driver: this, thread, release});
+                            if (!resuming) this.invokeGuestCallback(thread, callback, args, finish);
+                            else thread.beginCallback(callback, args, finish);
+                            return false;
+                        }
+                    } else release.preempt = this.freeInterfaceAllocation(thread, data) || release.preempt;
+                } else {
+                    const previous = memory.lwu(message + mbufExternalPreviousOffset);
+                    if (memory.isValidRange(next, mbufExternalPreviousOffset + 4) && memory.isValidRange(previous, mbufExternalNextOffset + 4)) {
+                        memory.sw(next + mbufExternalPreviousOffset, previous);
+                        memory.sw(previous + mbufExternalNextOffset, next);
+                    }
+                }
+            }
+            this.finishReleasedMbuf(thread, release, external);
         }
-        const {result, preempt} = this.releasePackets(thread, [message], true);
-        return {next: result === 0 ? next : 0, preempt: preempt || auxiliaryWake, result};
+        return true;
     }
 
-    private releaseMbufChain(thread: Thread, message: number) {
-        let preempt = false;
-        let result = 0;
-        while (message) {
-            const released = this.releaseMbuf(thread, message);
-            preempt = released.preempt || preempt;
-            result = released.result;
-            message = released.next;
+    private finishReleasedMbuf(thread: Thread, release: MbufRelease, external: boolean) {
+        const {memory} = this.context;
+        const frame = release.frames[release.frames.length - 1];
+        const {message} = frame;
+        if (external) {
+            // A guest release callback can still inspect the owning header until it returns.
+            memory.sh(message + messageTypeOffset, memory.lhu(message + messageTypeOffset) & ~messageExternalFlags);
+            memory.sw(message + mbufExternalArgumentOffset, 0);
         }
-        return {preempt, result};
+        const next = memory.lwu(message);
+        release.preempt = this.freeInterfaceAllocation(thread, message) || release.preempt;
+        if (release.frames.length === 1) release.next = next;
+        if (frame.chain && next && !release.frames.some(parent => (parent.message & Memory.MASK) === (next & Memory.MASK))) {
+            frame.message = next;
+            frame.auxiliaryPending = false;
+        } else release.frames.pop();
     }
 
     @nativeFunction(0xC3325FDC, 150)
@@ -799,10 +895,7 @@ export class sceNetIfhandle_driver {
         const hasHeader = (flags & messageHasPacketHeader) !== 0;
         if (hasHeader && !memory.isValidRange(message, mbufPacketDataOffset)) return 0;
         const prefix = this.allocateMbuf(memory.lhu(message + messageKindOffset), hasHeader);
-        if (!prefix) {
-            const {preempt} = this.releaseMbufChain(thread, message);
-            return preempt ? thread.rescheduleAfterWake(true) : 0;
-        }
+        if (!prefix) return this.releaseMbufs(thread, message, true, null);
 
         if (hasHeader) {
             memory.copy(message + messageInterfaceOffset, prefix + messageInterfaceOffset, mbufPacketDataOffset - messageInterfaceOffset);
@@ -834,7 +927,12 @@ export class sceNetIfhandle_driver {
         }
         if (!tail || !memory.isValidRange(tail.address, mbufInlineDataOffset)) return;
 
-        let preempt = false;
+        this.appendMbufs(thread, {tail, seen, preempt: false}, suffix, false);
+    }
+
+    private appendMbufs(thread: Thread, concat: MbufConcat, suffix: number, resuming: boolean) {
+        const {memory} = this.context;
+        const {tail, seen} = concat;
         const external = memory.lhu(tail.address + messageTypeOffset) & messageExternalStorage;
         for (const fragment of this.messageFragments(suffix)) {
             if (!fragment || seen.has(fragment.address & Memory.MASK) || !memory.isValidRange(fragment.address, mbufInlineDataOffset)) break;
@@ -847,11 +945,13 @@ export class sceNetIfhandle_driver {
             memory.copy(fragment.data, end, fragment.length);
             tail.length += fragment.length;
             memory.sw(tail.address + messageLengthOffset, tail.length);
-            const released = this.releaseMbuf(thread, fragment.address);
-            preempt = released.preempt || preempt;
-            if (!released.next) break;
+            seen.add(fragment.address & Memory.MASK);
+            const release = this.newMbufRelease(fragment.address, false, sceNetIfhandle_driver.resumeMbufConcat({driver: this, thread, concat}));
+            if (!this.runMbufRelease(thread, release, resuming)) return;
+            concat.preempt = release.preempt || concat.preempt;
+            if (!release.next) break;
         }
-        if (preempt) thread.rescheduleAfterWake(true);
+        if (concat.preempt) thread.rescheduleAfterWake(true);
     }
 
     @nativeFunction(0x9A6261EC, 150)
@@ -927,11 +1027,10 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xF56FAC82, 150)
     @I32 sceNetMFreem(@THREAD thread: Thread, @U32 message: number) {
-        const {result, preempt} = this.releaseMbufChain(thread, message);
-        return preempt ? thread.rescheduleAfterWake(true, result) : result;
+        return this.releaseMbufs(thread, message, true, 'result');
     }
 
-    private releasePackets(thread: Thread, packets: readonly number[], singleFragment = false) {
+    private releasePackets(thread: Thread, packets: readonly number[]) {
         const memory = this.context.memory;
         const id = this.selectedInterfacePoolId;
         const pool = id === undefined ? undefined : this.variablePools.getPool(id);
@@ -953,7 +1052,7 @@ export class sceNetIfhandle_driver {
                     result = SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
                     break;
                 }
-                message = singleFragment ? 0 : next;
+                message = next;
             }
         }
         return {result, preempt: pool && freedPoolBuffer ? pool.handoff(thread.priority) : false};
