@@ -2,6 +2,7 @@ import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {I32, nativeFunction, PTR, STRING} from "../utils";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {internalFonts} from "../font_registry";
 import {sceUtility} from "./sceUtility";
 
 const registryNotFound = 0x80082715;
@@ -33,6 +34,27 @@ interface CategoryHandle {
     keys: (string | undefined)[];
 }
 
+const fontPath = 'flash0:/font';
+// Registry sizes and resolutions are stored as 26.6 fixed-point values.
+const fontProperties: RegistryCategory = Object.fromEntries(internalFonts.map((font, index) => [`INFO${index}`, {
+    h_size: font.size * 64,
+    v_size: font.size * 64,
+    h_resolution: 128 * 64,
+    v_resolution: 128 * 64,
+    extra_attributes: 0,
+    weight: 0,
+    family_code: font.family,
+    style: font.style,
+    sub_style: 0,
+    language_code: font.language,
+    region_code: 0,
+    country_code: font.country,
+    file_name: font.file,
+    font_name: font.name,
+    expire_date: 0,
+    shadow_option: 0,
+}]));
+
 const systemRegistry: RegistryCategory = {
     REGISTRY: {},
     CONFIG: {
@@ -48,9 +70,9 @@ const systemRegistry: RegistryCategory = {
     },
     DATA: {
         FONT: {
-            path_name: "flash0:/font",
-            num_fonts: 18,
-            PROPERTY: {},
+            path_name: fontPath,
+            num_fonts: internalFonts.length,
+            PROPERTY: fontProperties,
         },
     },
     SYSPROFILE: {
@@ -66,6 +88,7 @@ export class sceReg {
     private nextRegistryHandle = 1;
     private nextCategoryHandle = 1;
     private system?: RegistryHandle;
+    private checkedFontRegistry?: boolean;
     private profiles?: Map<string, RegistryCategory>;
     private registries?: Map<number, RegistryHandle>;
     private removingProfiles?: Set<string>;
@@ -86,7 +109,10 @@ export class sceReg {
             const profiles = new Map<string, RegistryCategory>();
             for (const [name, root] of entries) if (sceReg.isCategory(root)) profiles.set(name, structuredClone(root));
             const system = profiles.get('system');
-            if (system) this.system = {name: 'system', root: system, writable: false};
+            if (system) {
+                this.system = {name: 'system', root: system, writable: false};
+                this.checkedFontRegistry = false;
+            }
             profiles.delete('system');
             this.profiles = profiles;
         }).catch(() => {
@@ -98,7 +124,18 @@ export class sceReg {
     }
 
     private get systemProfile() {
-        return this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
+        const system = this.system ??= {name: "system", root: structuredClone(systemRegistry), writable: false};
+        if (!this.checkedFontRegistry) {
+            // Older system registries stored the standard path and count with an empty PROPERTY directory.
+            const font = sceReg.findCategory(system.root, ['DATA', 'FONT']);
+            const properties = font?.PROPERTY;
+            if (font?.path_name === fontPath && font.num_fonts === internalFonts.length &&
+                sceReg.isCategory(properties) && !Object.keys(properties).length) {
+                Object.assign(properties, structuredClone(fontProperties));
+            }
+            this.checkedFontRegistry = true;
+        }
+        return system;
     }
 
     withPersistedRegistry<T>(action: () => T | Promise<T>): T | Promise<T> {

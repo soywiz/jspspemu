@@ -4,6 +4,7 @@ import {EmulatorContext} from "../../emu/context";
 import {F32, I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 import {Thread} from "../manager/thread";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {internalFonts} from "../font_registry";
 import {FileOpenFlags} from "../vfs/vfs";
 import {PgfFont, PgfGlyph, PgfReadOperation, readPgfMetadata} from "../../format/pgf";
 import {MemoryPartition, OutOfMemoryError} from '../manager/memory';
@@ -28,7 +29,6 @@ const fontInfoSize = 264;
 const fontSlotSize = 0x4C;
 const fontCharInfoSize = 60;
 
-const latinStyles = [1, 2, 5, 6];
 const internalFontSizes = [1581700, 69108, 65124, 72948, 67700, 72828, 68220, 77032, 71144,
 	41000, 40164, 42692, 41488, 43136, 41772, 45184, 43044, 394192];
 const internalFontCacheSizes = [145844, 16680, 16920, 16872, 17112, 16648, 16928, 16792, 17160,
@@ -39,23 +39,6 @@ const internalFontCacheBlocks = new Map([
 	['jpn0.pgf', [2040, 2040, 2040, 848, 1020, 0, 0, 114632, 23224]],
 	['ltn0.pgf', [2040, 1760, 648, 1144, 648, 0, 0, 9872, 568]],
 ]);
-const internalFonts = [
-	{file: 'jpn0.pgf', name: 'FTT-NewRodin Pro DB', size: 10.125, family: 1, style: 103, language: 1, country: 1},
-	...Array.from({length: 16}, (_, index) => {
-		const serif = (index & 1) !== 0;
-		return {
-			file: `ltn${index}.pgf`,
-			name: serif ? 'FTT-Matisse Pro Latin' : 'FTT-NewRodin Pro Latin',
-			size: index < 8 ? 10.125 : 7,
-			family: serif ? 2 : 1,
-			style: latinStyles[(index >>> 1) & 3],
-			language: 2,
-			country: 1,
-		};
-	}),
-	{file: 'kr0.pgf', name: 'AsiaNHH(512Johab)', size: 10.125, family: 1, style: 1, language: 3, country: 3},
-];
-
 type FontStyle = typeof internalFonts[number];
 
 interface FontLibrary {
