@@ -274,6 +274,18 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
     const clearDepth = !!(clearing && (clearFlags & Clear.Depth));
     const depth = !clearing && depthTest.enabled;
     const useStencil = !clearing && stencil.enabled;
+    const stencilFace: GPUStencilFaceState | undefined = clearStencil ? {passOp: 'replace'} :
+        !useStencil ? undefined : bits === 1 ? stencil5551(stencil) : {
+            compare: compare[stencil.func & 7], failOp: operations[stencil.fail],
+            depthFailOp: operations[stencil.zfail], passOp: operations[stencil.zpass],
+        };
+    const stencilCompare = stencilFace?.compare ?? 'always';
+    const compareReadsStencil = stencilCompare !== 'always' && stencilCompare !== 'never';
+    // Both constant comparisons ignore the reference and the read mask.
+    // Fold unreachable writes before deciding whether the pipeline needs stencil.
+    const writesStencil = !!stencilFace && ((stencilCompare !== 'always' && (stencilFace.failOp ?? 'keep') !== 'keep') ||
+        (stencilCompare !== 'never' && ((stencilFace.depthFailOp ?? 'keep') !== 'keep' || (stencilFace.passOp ?? 'keep') !== 'keep')));
+    const stencilWriteMask = bits && writesStencil ? ~expandStencilBits(state.data[Op.PMSKA] & 255, bits) & 255 : 0;
     return {
         topology: primitive === PrimitiveType.Points ? 'point-list' : primitive <= PrimitiveType.LineStrip ? 'line-list' : 'triangle-list',
         shader: effects === litDitheredStrip ? 'litDitheredStrip' :
@@ -287,12 +299,9 @@ export function pipelineState(state: GpuState, primitive: PrimitiveType, blend?:
             useStencil && readsDestinationAlpha(blend) ? 15 : rgbWriteMask(state.data[Op.PMSKC] & 0xffffff) ?? 7,
         depthWriteEnabled: clearDepth || (depth && depthTest.mask === 0),
         depthCompare: depth ? compare[depthTest.func & 7] : 'always',
-        stencil: clearStencil ? {passOp: 'replace'} : !useStencil ? undefined : bits === 1 ? stencil5551(stencil) : {
-            compare: compare[stencil.func & 7], failOp: operations[stencil.fail],
-            depthFailOp: operations[stencil.zfail], passOp: operations[stencil.zpass],
-        },
-        stencilReadMask: useStencil && bits !== 1 ? stencil.funcMask : 255,
-        stencilWriteMask: bits && (useStencil || clearStencil) ? ~expandStencilBits(state.data[Op.PMSKA] & 255, bits) & 255 : 0,
+        stencil: stencilWriteMask ? stencilFace : stencilCompare === 'always' ? undefined : {compare: stencilCompare},
+        stencilReadMask: useStencil && compareReadsStencil && bits !== 1 ? stencil.funcMask : 255,
+        stencilWriteMask,
     };
 }
 

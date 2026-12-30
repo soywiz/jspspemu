@@ -8806,6 +8806,45 @@ describe('gpu', () => {
         assert.equal(pipeline().stencil?.failOp, 'decrement-clamp');
     });
 
+    it('reuses the base pipeline when the stencil comparison and writes have no effect', () => {
+        const state = new GpuState();
+        const data = state.data;
+        data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        const pipeline = () => pipelineState(state, PrimitiveType.Triangles);
+        const base = pipeline();
+        const expectBaseStencil = () => {
+            const result = pipeline();
+            assert.equal(result.stencil, base.stencil);
+            assert.equal(result.stencilReadMask, base.stencilReadMask);
+            assert.equal(result.stencilWriteMask, base.stencilWriteMask);
+        };
+        data[GpuOpCodes.STENCILTESTENABLE] = 1;
+        data[GpuOpCodes.STST] = 0x3c0001; // Always, with a guest read mask.
+        data[GpuOpCodes.SOP] = 0x000001; // Zero on stencil fail only.
+        expectBaseStencil();
+
+        data[GpuOpCodes.SOP] = 0x010000; // Zero on pass is observable.
+        assert.equal(pipeline().stencil?.passOp, 'zero');
+        assert.equal(pipeline().stencilReadMask, 255);
+        assert.equal(pipeline().stencilWriteMask, 255);
+
+        data[GpuOpCodes.PMSKA] = 255;
+        expectBaseStencil();
+
+        data[GpuOpCodes.STST] = 0x3c4002; // The masked equality test still rejects pixels.
+        assert.equal(pipeline().stencil?.compare, 'equal');
+        assert.equal(pipeline().stencil?.passOp, undefined);
+        assert.equal(pipeline().stencilReadMask, 0x3c);
+        assert.equal(pipeline().stencilWriteMask, 0);
+
+        data[GpuOpCodes.PMSKA] = 0;
+        data[GpuOpCodes.STST] = 0x3c0000; // Never, with a pass operation that cannot run.
+        assert.equal(pipeline().stencil?.compare, 'never');
+        assert.equal(pipeline().stencil?.passOp, undefined);
+        assert.equal(pipeline().stencilReadMask, 255);
+        assert.equal(pipeline().stencilWriteMask, 0);
+    });
+
     it('compares both possible 5551 stencil values against the masked PSP reference', () => {
         const state = new GpuState(), data = state.data;
         data[GpuOpCodes.PSM] = PixelFormat.RGBA_5551;
