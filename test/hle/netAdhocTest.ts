@@ -1,4 +1,5 @@
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
+import {create as createMemory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
 import {CpuBreakException} from '../../src/global/utils';
 import {KernelObjectType} from '../../src/hle/manager/kernelobjects';
@@ -9,6 +10,151 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP Ad Hoc sockets', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`keeps three consoles in the same Matching roster on ${backend}`, () => {
+            const originalFactory = NetManager.adhocFactory;
+            const endpoints = new Map<number, AdhocEndpoint>();
+            const pending: (() => void)[] = [];
+            const consoles: Emulator[] = [];
+            const resumes: (() => void)[] = [];
+            const port = 3659;
+            let dropNextRoster = false;
+            NetManager.adhocFactory = endpoint => {
+                endpoints.set(endpoint.mac[5], endpoint);
+                return {
+                    scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
+                    send(packet, destination) {
+                        for (const peer of endpoints.values()) {
+                            if (peer !== endpoint && (destination.every(byte => byte === 0) || peer.mac[5] === destination[5])) {
+                                if (dropNextRoster && packet.type === 'InternalRoster' && peer.mac[5] === 2) {
+                                    dropNextRoster = false;
+                                    continue;
+                                }
+                                pending.push(() => peer.packet(packet));
+                            }
+                        }
+                    },
+                };
+            };
+            try {
+                const flushPackets = () => {
+                    for (let index = 0; index < pending.length; index++) pending[index]();
+                    pending.length = 0;
+                };
+                const boot = (slot: number, mode: number) => {
+                    const emulator = new Emulator(createMemory());
+                    consoles.push(emulator);
+                    emulator.cpuConfig.backend = backend;
+                    emulator.start();
+                    const {context} = emulator;
+                    const {netManager, threadManager} = context;
+                    resumes.push(threadManager.pauseForSnapshot());
+                    const mac = Uint8Array.of(2, 0, 0, 0, 0, slot);
+                    netManager.mac = mac;
+                    netManager.joinAdhocGroup('ROOM3', undefined, false);
+                    const thread = threadManager.create('Matching roster', 0, 0x20, 0x2000);
+                    const {memory, state, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                    state.SP -= 0x20;
+                    memory.sw(state.SP, 0);
+                    const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                    assert.equal(matching(0x2A2A1E07, 0x8000), 0);
+                    const id = matching(0xCA5EDA6F, mode, 3, port, 128, 100000, 500000, 5, 200000);
+                    assert.ok(id > 0 && id <= 15);
+                    const start = () => assert.equal(matching(0x93EF3843, id, 0x30, 0x2000, 0x30, 0x2000, 0, 0), 0);
+                    const output = 0x08830000, destination = output + 64, payload = output + 72;
+                    const members = () => {
+                        memory.sw(output, 48);
+                        assert.equal(matching(0xC58BCD9E, id, output, output + 4), 0);
+                        return Array.from({length: memory.lwu(output) / 12}, (_, index) => memory.lbu(output + 13 + index * 12)).join();
+                    };
+                    const target = (nid: number, peer: Uint8Array, ...args: number[]) => {
+                        memory.writeUint8Array(destination, peer);
+                        return matching(nid, id, destination, ...args);
+                    };
+                    const free = () => {
+                        assert.equal(matching(0x9C5CFB7D, output), 0);
+                        return memory.lwu(output + 8);
+                    };
+                    memory.sb(payload, 123);
+                    return {mac, start, members, target, free, payload, clock: threadManager.clock};
+                };
+                const host = boot(1, 1), first = boot(2, 2), second = boot(3, 2);
+                const tick = (microseconds: number) => {
+                    for (const side of [host, first, second]) {
+                        side.clock.advanceMicroseconds(microseconds);
+                        while (side.clock.runDue()) {}
+                    }
+                    flushPackets();
+                };
+                const connect = (client: typeof first) => {
+                    assert.equal(client.target(0x5E3D4B79, host.mac, 0, 0), 0);
+                    flushPackets();
+                    assert.equal(host.target(0x5E3D4B79, client.mac, 0, 0), 0);
+                    flushPackets();
+                };
+
+                first.start();
+                host.start();
+                flushPackets();
+                connect(first);
+                assert.equal(host.members(), '1,2');
+                second.start();
+                tick(101000);
+                connect(second);
+                const freeBefore = [host.free(), first.free(), second.free()];
+                assert.equal(host.members(), '1,3,2');
+                assert.equal(first.members(), '2,1');
+                assert.equal(second.members(), '3,1');
+                dropNextRoster = true;
+                tick(501000);
+                assert.equal(first.members(), '1,2');
+                assert.equal(second.members(), '1,3,2');
+                tick(501000);
+                for (const side of [host, first, second]) assert.equal(side.members(), '1,3,2');
+                assert.equal([host.free(), first.free(), second.free()].join(), freeBefore.map(bytes => bytes - 8).join());
+
+                const peerRoster = Uint8Array.of(...first.mac, ...second.mac);
+                endpoints.get(3)!.packet({type: 'InternalRoster', port, mac: first.mac, payload: peerRoster});
+                assert.equal(second.members(), '1,3,2');
+                assert.equal(first.target(0xF79472D7, first.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET);
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
+                tick(5000);
+                tick(5000);
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
+
+                assert.equal(host.target(0xEA3C6108, second.mac), 0);
+                flushPackets();
+                tick(501000);
+                assert.equal(host.members(), '1,2');
+                assert.equal(first.members(), '1,2');
+                assert.equal(second.members(), '3');
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET);
+                connect(second);
+                tick(501000);
+                for (const side of [host, first, second]) assert.equal(side.members(), '1,3,2');
+                assert.equal(first.target(0xEA3C6108, host.mac), 0);
+                flushPackets();
+                tick(501000);
+                assert.equal(host.members(), '1,3');
+                assert.equal(second.members(), '1,3');
+                assert.equal(first.members(), '2');
+
+                assert.equal(host.target(0xEA3C6108, second.mac), 0);
+                flushPackets();
+                for (const client of [first, second]) assert.equal(client.target(0x5E3D4B79, host.mac, 0, 0), 0);
+                flushPackets();
+                for (const client of [first, second]) {
+                    assert.equal(host.target(0x5E3D4B79, client.mac, 0, 0), 0);
+                    flushPackets();
+                }
+                tick(501000);
+                for (const side of [host, first, second]) assert.equal(side.members(), '1,3,2');
+            } finally {
+                consoles.forEach(emulator => emulator.stop());
+                resumes.forEach(resume => resume());
+                NetManager.adhocFactory = originalFactory;
+            }
+        });
+
         it(`accounts for queued PDP receive data on ${backend}`, () => {
             const originalFactory = NetManager.adhocFactory;
             const peers = new Set<AdhocEndpoint>();
