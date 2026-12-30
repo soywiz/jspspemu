@@ -1399,6 +1399,59 @@ describe('shared worker CPU blocks', () => {
         assert.equal(fired, true);
     });
 
+    it('executes a branch in the delay slot of an unconditional jump in Wasm', async () => {
+        const outerTarget = entry + 0x400, innerTarget = entry + 0x500;
+        const ordinaryJump = 0x08000000 | (outerTarget >>> 2);
+        const registerJump = 0x01000008; // jr t0
+        const linkRegisterJump = 0x01004009; // jalr t0, t0
+        const cases = [
+            [ordinaryJump | 0x04000000, 0x0c000000 | (innerTarget >>> 2)], // jal then jal
+            [linkRegisterJump, linkRegisterJump],
+            [registerJump, 0x07f00000], // bltzal ra, target
+            [ordinaryJump, 0x50800000], // beql a0, zero, target
+            [registerJump, 0x45000000], // bc1f target
+            [ordinaryJump, 0x49010000], // bvt 0, target
+        ];
+        for (const precision of ['fast', 'accurate'] as const) {
+            const {state, memory, clock} = setup([]);
+            state.config.backend = 'wasm';
+            state.config.vfpuPrecision = precision;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            assert.equal(blocks.usesMemoryBus, precision === 'accurate');
+            for (const [index, [outer, inner]] of cases.entries()) {
+                const pc = entry + index * 16;
+                memory.sw(pc, outer);
+                memory.sw(pc + 4, index < 2 ? inner : inner | ((innerTarget - (pc + 8)) / 4));
+                state.icache.prepareWasmRegion(pc, blocks);
+            }
+            await blocks.flush();
+            for (let index = 0; index < cases.length; index++) for (const flag of [0, 1]) {
+                const pc = entry + index * 16;
+                const reset = () => {
+                    state.setPC(pc);
+                    state.RA = flag ? -4 : entry + 0x800;
+                    state.setGPR(4, flag);
+                    state.setGPR(8, outerTarget | 3);
+                    state.fcr31 = flag << 23;
+                    state.vfprc[VFPU_CTRL.CC] = flag;
+                };
+                const result = () => [state.PC, state.nPC, state.RA, state.getGPR(8), state.inBranchDelaySlot].join();
+                reset();
+                interpretCpuInstruction(state);
+                interpretCpuInstruction(state);
+                assert.equal(state.inBranchDelaySlot, false);
+                const expected = result();
+                reset();
+                const start = clock.microseconds;
+                assert.equal(blocks.execute(state, 1), false);
+                assert.ok(blocks.execute(state, 2));
+                assert.equal(result(), expected);
+                assert.equal(Math.round((clock.microseconds - start) * 222), 2);
+            }
+            assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
     it('links integer and scalar blocks, charging branches with their slots and respecting the clock budget', async () => {
         const {state, memory, clock} = setup([
             0x24010003, // li r1, 3

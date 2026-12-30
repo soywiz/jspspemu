@@ -2263,8 +2263,40 @@ class BlockEmitter {
         return [...this.read(di.instruction.rs), ...this.read(right), comparison];
     }
 
+    private branchCondition(di: DecodedInstruction) {
+        const name = di.type.name;
+        const base = di.type.isLikely ? name.slice(0, -1) : name;
+        if (base === 'bvt' || base === 'bvf') {
+            const condition = [...this.read(vectorCondition), ...constant(1 << di.instruction.IMM3), Op.And];
+            if (base === 'bvf') condition.push(Op.Eqz);
+            return condition;
+        }
+        if (base === 'bc1f') return [...this.read(cc), Op.Eqz];
+        if (base === 'bc1t') return this.read(cc);
+        return this.integerBranchTest(di, di.type.isCall ? base.slice(0, -2) : base);
+    }
+
+    private jumpAddress(di: DecodedInstruction) {
+        return di.type.isRegister ? [...this.read(di.instruction.rs), ...constant(-4), Op.And] :
+            constant(di.targetAddress);
+    }
+
+    private jumpWithBranchInSlot(outer: DecodedInstruction, inner: DecodedInstruction, body: number[]) {
+        const condition = inner.type.isBranch ? this.branchCondition(inner) : undefined;
+        if (!condition && (inner.type.isBranch || !inner.type.isJump)) return;
+
+        // The outer jump always supplies the inner link address, even when
+        // the inner branch is not taken. Read both register targets before
+        // the corresponding link writes in case the registers are the same.
+        if (condition || inner.type.isCall) body.push(...this.jumpAddress(outer), ...put(2));
+        if (outer.type.isCall) body.push(...this.write(outer.type.isRegister ? outer.instruction.rd : 31, constant(outer.PC + 8)));
+        if (condition) body.push(...constant(inner.targetAddress), ...get(2), ...condition, Op.Select, ...put(3));
+        else if (inner.type.isRegister) body.push(...this.jumpAddress(inner), ...put(3));
+        if (inner.type.isCall) body.push(...this.write(inner.type.isRegister ? inner.instruction.rd : 31, get(2)));
+        return condition || inner.type.isRegister ? [] : [inner.targetAddress];
+    }
+
     private branch(di: DecodedInstruction, delay: number[], body: number[], compare?: DecodedInstruction) {
-        const {rs, rd} = di.instruction;
         const name = di.type.name;
         const fall = di.PC + 8;
         if (name === 'j' || name === 'jal') {
@@ -2273,27 +2305,19 @@ class BlockEmitter {
             return [di.targetAddress];
         }
         if (name === 'jr' || name === 'jalr') {
-            body.push(...this.read(rs), ...constant(-4), Op.And, ...put(3));
-            if (name === 'jalr') body.push(...this.write(rd, constant(fall)));
+            body.push(...this.jumpAddress(di), ...put(3));
+            if (name === 'jalr') body.push(...this.write(di.instruction.rd, constant(fall)));
             body.push(...delay);
             return [];
         }
-        const base = di.type.isLikely ? name.slice(0, -1) : name;
-        const link = base === 'bltzal' || base === 'bgezal';
-        const integerTest = this.integerBranchTest(di, link ? base.slice(0, -2) : base);
-        if (name === 'bvt' || name === 'bvtl' || name === 'bvf' || name === 'bvfl') {
-            body.push(...this.read(vectorCondition), ...constant(1 << di.instruction.IMM3), Op.And);
-            if (name === 'bvf' || name === 'bvfl') body.push(Op.Eqz);
-        } else if (integerTest) body.push(...integerTest);
-        else if (name === 'bc1f' || name === 'bc1fl') body.push(...this.read(cc), Op.Eqz);
-        else if (name === 'bc1t' || name === 'bc1tl') body.push(...this.read(cc));
-        else return;
-        body.push(...put(3));
+        const condition = this.branchCondition(di);
+        if (!condition) return;
+        body.push(...condition, ...put(3));
         // An immediately preceding comparison publishes its new bit after
         // the branch samples the old bit and before the delay slot reads it.
         if (compare) body.push(...this.scalarComparison(compare));
         // Test the old rs (possibly ra), then link even on fallthrough.
-        if (link) body.push(...this.write(31, constant(fall)));
+        if (di.type.isCall) body.push(...this.write(31, constant(fall)));
         if (di.type.isLikely) body.push(...get(3), Op.If, voidType, ...delay, Op.End);
         else body.push(...delay);
         return [di.targetAddress, fall];
@@ -2354,6 +2378,14 @@ class BlockEmitter {
             if (di.type.hasDelayedBranch || compareBeforeBranch) {
                 const branch = compareBeforeBranch ? next : di;
                 const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
+                if (di.type.isJump && !di.type.isBranch && slot?.type.hasDelayedBranch) {
+                    target = this.jumpWithBranchInSlot(di, slot, body);
+                    if (target) {
+                        observe?.(offset, di.PC, 2);
+                        count += 2;
+                        break;
+                    }
+                }
                 const syscall = this.compileSyscalls && !!slot?.type.isSyscall;
                 const breakInDelaySlot = slot?.type.name === 'break';
                 const hasBreakpoint = slot?.type.isBreak;
