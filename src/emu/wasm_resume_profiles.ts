@@ -73,13 +73,16 @@ function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegi
     return profile;
 }
 
-async function write(key: string, batches: WasmCompileRegion[][]) {
+async function write(key: string, batches: WasmCompileRegion[][], signal?: AbortSignal) {
     try {
         const storage = await open();
-        await storage.updateAsync<WasmCompileRegion[][]>(key, value => {
+        if (signal?.aborted) return;
+        await storage.updateAsync<WasmCompileRegion[][] | undefined>(key, value => {
+            if (signal?.aborted) return value;
             const previous = validate(value);
             return previous ? extendProfile(previous, batches) : batches;
         });
+        if (signal?.aborted) return;
         let removed: string[] = [];
         await storage.updateAsync<string[]>(profileOrderKey, previous => {
             const recent = [key, ...(Array.isArray(previous) ? previous : []).filter(item =>
@@ -98,6 +101,47 @@ export async function clearWasmResumeProfile(key: string) {
     catch { }
 }
 
+export async function replaceWasmResumeProfile(key: string, capture?: Promise<WasmCompileRegion[][]>, signal?: AbortSignal) {
+    await clearWasmResumeProfile(key);
+    const batches = await capture;
+    if (batches?.length && !signal?.aborted) await write(key, batches, signal);
+}
+
+export function captureSavedWasmResumeProfile(cache: InstructionCache, display: PspDisplay, signal: AbortSignal) {
+    const blocks = cache.blocks;
+    if (!blocks?.usesCompilerWorker || signal.aborted) return;
+    const regions = new Set<number>();
+    blocks.resumeRegionCapture = regions;
+    const boundary = display.vblankCount + 12;
+    return new Promise<WasmCompileRegion[][]>(resolve => {
+        const finish = () => {
+            if (blocks.resumeRegionCapture === regions) blocks.resumeRegionCapture = undefined;
+            vblank.cancel();
+            signal.removeEventListener('abort', finish);
+            if (signal.aborted) return resolve([]);
+            const batches: WasmCompileRegion[][] = [];
+            let batch: WasmCompileRegion[] = [], words = 0;
+            for (const start of regions) {
+                const region = cache.getWasmResumeRegion(start, blocks);
+                if (!region) continue;
+                words += region.words.length;
+                if (words > maxWords) break;
+                batch.push(region);
+                if (batch.length < wasmRegionsPerRequest) continue;
+                batches.push(batch);
+                batch = [];
+                if (batches.length === maxBatches) break;
+            }
+            if (batch.length) batches.push(batch);
+            resolve(batches);
+        };
+        const vblank = display.vblank.add(frame => {
+            if (frame >= boundary) finish();
+        });
+        signal.addEventListener('abort', finish, {once: true});
+    });
+}
+
 export function captureWasmResumeProfile(key: string, cache: InstructionCache, display: PspDisplay,
                                          signal: AbortSignal) {
     const blocks = cache.blocks;
@@ -113,7 +157,7 @@ export function captureWasmResumeProfile(key: string, cache: InstructionCache, d
     const finish = () => {
         stop();
         // A warm replay has few unexplored regions. Keep its useful profile.
-        if (!signal.aborted && count >= 64) void write(key, batches);
+        if (!signal.aborted && count >= 64) void write(key, batches, signal);
     };
     const capture = (batch: WasmCompileRegion[]) => {
         const size = batch.reduce((sum, region) => sum + region.words.length, 0);

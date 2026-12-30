@@ -3005,6 +3005,15 @@ export class WasmBlockCache {
     }
 
     onDemandRegions?: (regions: WasmCompileRegion[]) => boolean;
+    resumeRegionCapture?: Set<number>;
+
+    installedRegionEntries(start: number, end: number) {
+        const entries: number[] = [];
+        for (let pc = start; pc < end; pc += 4) {
+            if (this.owners.get(pc) === start) entries.push(pc);
+        }
+        return entries;
+    }
 
     prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
                   remember: (region: WasmCompileRegion) => void, signal: AbortSignal) {
@@ -3327,6 +3336,10 @@ export class WasmBlockCache {
         }
         const elapsed = this.remainingClockBudget - r[remaining];
         if (!elapsed) return false;
+        if (this.resumeRegionCapture) {
+            const owner = this.owners.get(pc);
+            if (typeof owner === 'number') this.resumeRegionCapture.add(owner);
+        }
         state.LO = r[lo];
         state.HI = r[hi];
         state.fcr31_cc = !!r[cc];

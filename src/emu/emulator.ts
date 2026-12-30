@@ -84,7 +84,7 @@ import {decodeState, encodeState, legacyStateBackends, prepareStateResources, St
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureWasmResumeProfile, clearWasmResumeProfile, readWasmResumeProfile} from "./wasm_resume_profiles";
+import {captureSavedWasmResumeProfile, captureWasmResumeProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
@@ -266,6 +266,8 @@ export class Emulator {
             const storage = this.storageVfs;
             let data: ArrayBuffer | undefined;
             let captured = false;
+            let warmup: AbortController | undefined;
+            let profile: ReturnType<typeof captureSavedWasmResumeProfile>;
             try {
                 await this.atStateBoundary(vblankEnd => {
                     const time = performance.now();
@@ -288,18 +290,27 @@ export class Emulator {
                         }
                         captured = true;
                     }
+                    const cache = this.threadManager.instructionCache;
+                    if (data && this.cpuConfig.backend === 'wasm' && typeof indexedDB !== 'undefined' && cache.blocks?.usesCompilerWorker) {
+                        this.wasmResume?.abort();
+                        warmup = this.wasmResume = new AbortController();
+                        profile = captureSavedWasmResumeProfile(cache, this.display, warmup.signal);
+                    }
                 }, this.prepareDisplaySave);
                 if (persistent && data) {
                     const path = persistent.directory + this.stateFile(persistent.game, slot);
                     await storage.replaceFilesAsync([{path, data}]);
-                    this.wasmResume?.abort();
-                    if (typeof indexedDB !== 'undefined') void clearWasmResumeProfile(`${persistent.game}:${slot}`);
+                    if (!warmup && this.persistentState === persistent) this.wasmResume?.abort();
+                    if (typeof indexedDB !== 'undefined') {
+                        void replaceWasmResumeProfile(`${persistent.game}:${slot}`, profile, warmup?.signal);
+                    }
                     persistent.available.set(slot, path);
                     if (this.persistentState === persistent) this.savedStates.delete(slot);
                 } else if (this.canvas) {
                     throw new Error('Persistent storage is unavailable for this launch.');
                 }
             } catch (error) {
+                warmup?.abort();
                 if (!captured) throw error;
                 console.warn('Could not write save state to Memory Stick', error);
                 throw new Error('State saved for this session only. It could not be written to the Memory Stick.');
