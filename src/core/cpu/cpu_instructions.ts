@@ -224,7 +224,7 @@ export class Instructions {
 		// Jump (And Link) (Register).
 		ID("j", VM("000010:imm26"), "%j", ADDR_TYPE_26, INSTR_TYPE_JUMP);
 		ID("jr", VM("000000:rs:00000:00000:00000:001000"), "%J", ADDR_TYPE_REG, INSTR_TYPE_JUMP);
-		ID("jalr", VM("000000:rs:00000:rd:00000:001001"), "%J, %d", ADDR_TYPE_REG, INSTR_TYPE_JAL);
+		ID("jalr", VM("000000:rs:00000:rd:00000:001001"), "%d, %J", ADDR_TYPE_REG, INSTR_TYPE_JAL);
 		ID("jal", VM("000011:imm26"), "%j", ADDR_TYPE_26, INSTR_TYPE_JAL);
 
 		// Branch on C1 False/True (Likely).
@@ -250,8 +250,8 @@ export class Instructions {
 
 		// Load Linked word.
 		// Store Conditional word.
-		ID("ll", VM("110000:rs:rt:imm16"), "%t, %O", ADDR_TYPE_NONE, 0);
-		ID("sc", VM("111000:rs:rt:imm16"), "%t, %O", ADDR_TYPE_NONE, 0);
+		ID("ll", VM("110000:rs:rt:imm16"), "%t, %i(%s)", ADDR_TYPE_NONE, 0);
+		ID("sc", VM("111000:rs:rt:imm16"), "%t, %i(%s)", ADDR_TYPE_NONE, 0);
 
 		// Load Word to Cop1 floating point.
 		// Store Word from Cop1 floating point.
@@ -306,7 +306,7 @@ export class Instructions {
 		// Syscall
 		ID("syscall", VM("000000:imm20:001100"), "%C", ADDR_TYPE_NONE, INSTR_TYPE_SYSCALL);
 
-		ID("cache", VM("101111:rs:-----:imm16"), "%k, %o", ADDR_TYPE_NONE, 0);
+		ID("cache", VM("101111:rs:-----:imm16"), "%k, %i(%s)", ADDR_TYPE_NONE, 0);
 
 		//ID("icache_index_invalidate", VM("101111:rs:00100:imm16"), "%k, %o", ADDR_TYPE_NONE, 0);
 		//ID("icache_index_unlock", VM("101111:rs:00110:imm16"), "%k, %o", ADDR_TYPE_NONE, 0);
@@ -413,17 +413,17 @@ export class Instructions {
 		ID("vcrsp.t", VM("111100:101:vt:1:vs:0:vd"), "%zt, %yt, %xt", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Vfpu Integer to(2) Color
-		ID("vi2c", VM("110100:00:001:11:101:two:vs:one:vd"), "%zs, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vi2uc", VM("110100:00:001:11:100:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vi2c", VM("110100:00:001:11:101:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vi2uc", VM("110100:00:001:11:100:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// The opcode selects the matrix side. The size bits select the number of input components.
 		ID("vtfm2", VM("111100:001:vt:two:vs:one:vd", 0x0080), "%zp, %ym, %xp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vtfm3", VM("111100:010:vt:two:vs:one:vd", 0x8000), "%zt, %yn, %xt", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vtfm4", VM("111100:011:vt:two:vs:one:vd", 0x8080), "%zq, %yo, %xq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vtfm3", VM("111100:010:vt:two:vs:one:vd", 0x8000), "%zt, %ym, %xt", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vtfm4", VM("111100:011:vt:two:vs:one:vd", 0x8080), "%zq, %ym, %xq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		ID("vsrt3", VM("110100:00:010:01000:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vfad", VM("110100:00:010:00110:two:vs:one:vd"), "%zp, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vfad", VM("110100:00:010:00110:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Vfpu MINimum/MAXium/ADD/SUB/DIV/MUL
 		ID("vmin", VM("011011:010:vt:two:vs:one:vd"), "%zp, %yp, %xp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
@@ -441,7 +441,7 @@ export class Instructions {
 
 		ID("vmmov", VM("111100:111:00:00000:two:vs:one:vd"), "%zm, %ym", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vmzero", VM("111100:111:00:00110:two:0000000:one:vd"), "%zm", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vmone", VM("111100:111:00:00111:two:0000000:one:vd"), "%zp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vmone", VM("111100:111:00:00111:two:0000000:one:vd"), "%zm", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		ID("vnop", VM("111111:1111111111:00000:00000000000"), "", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vsync", VM("111111:1111111111:00000:01100100000"), "", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
@@ -463,7 +463,7 @@ export class Instructions {
 		ID("vcmovf", VM("110100:10:101:-1:imm3:two:vs:one:vd"), "%zp, %yp, %v3", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vcmovt", VM("110100:10:101:-0:imm3:two:vs:one:vd"), "%zp, %yp, %v3", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vavg", VM("110100:00:010:00111:two:vs:one:vd"), "%zp, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vavg", VM("110100:00:010:00111:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vf2id", VM("110100:10:011:imm5:two:vs:one:vd"), "%zp, %yp, %v5", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vf2in", VM("110100:10:000:imm5:two:vs:one:vd"), "%zp, %yp, %v5", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vf2iu", VM("110100:10:010:imm5:two:vs:one:vd"), "%zp, %yp, %v5", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
@@ -473,9 +473,9 @@ export class Instructions {
 		ID("vscmp", VM("011011:101:vt:two:vs:one:vd"), "%zp, %yp, %xp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vmscl", VM("111100:100:vt:two:vs:one:vd"), "%zm, %ym, %xs", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vt4444.q", VM("110100:00:010:11001:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vt5551.q", VM("110100:00:010:11010:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vt5650.q", VM("110100:00:010:11011:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vt4444.q", VM("110100:00:010:11001:two:vs:one:vd"), "%zh, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vt5551.q", VM("110100:00:010:11010:two:vs:one:vd"), "%zh, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vt5650.q", VM("110100:00:010:11011:two:vs:one:vd"), "%zh, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		ID("vmfvc", VM("110100:00:010:10000:1:imm7:0:vd"), "%zs, %2s", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vmtvc", VM("110100:00:010:10001:0:vs:1:imm7"), "%2d, %ys", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
@@ -493,33 +493,33 @@ export class Instructions {
 		ID("vbfy1", VM("110100:00:010:00010:two:vs:one:vd"), "%zp, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vbfy2", VM("110100:00:010:00011:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vf2h", VM("110100:00:001:10:010:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vh2f", VM("110100:00:001:10:011:two:vs:one:vd"), "%zq, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vf2h", VM("110100:00:001:10:010:two:vs:one:vd"), "%zh, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vh2f", VM("110100:00:001:10:011:two:vs:one:vd"), "%zd, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vi2s", VM("110100:00:001:11:111:two:vs:one:vd"), "%zs, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vi2us", VM("110100:00:001:11:110:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vi2s", VM("110100:00:001:11:111:two:vs:one:vd"), "%zh, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vi2us", VM("110100:00:001:11:110:two:vs:one:vd"), "%zh, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		ID("vlgb", VM("110100:00:001:10:111:two:vs:one:vd"), "%zs, %ys", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vqmul", VM("111100:101:vt:1:vs:1:vd"), "%zq, %yq, %xq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vs2i", VM("110100:00:001:11:011:two:vs:one:vd"), "%zq, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vs2i", VM("110100:00:001:11:011:two:vs:one:vd"), "%zd, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Working on it.
 
 		//"110100:00:001:11:000:1000000010000001"
-		ID("vc2i", VM("110100:00:001:11:001:two:vs:one:vd"), "%zs, %ys, %xs", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vuc2i", VM("110100:00:001:11:000:two:vs:one:vd"), "%zq, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vc2i", VM("110100:00:001:11:001:two:vs:one:vd"), "%zq, %ys", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vuc2i", VM("110100:00:001:11:000:two:vs:one:vd"), "%zq, %ys", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 
 		ID("vsbn", VM("011000:010:vt:two:vs:one:vd"), "%zs, %ys, %xs", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		ID("vsbz", VM("110100:00:001:10110:two:vs:one:vd"), "%zs, %ys", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vsocp", VM("110100:00:010:00101:two:vs:one:vd"), "%zq, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vsocp", VM("110100:00:010:00101:two:vs:one:vd"), "%zd, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vsrt1", VM("110100:00:010:00000:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vsrt2", VM("110100:00:010:00001:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		ID("vsrt4", VM("110100:00:010:01001:two:vs:one:vd"), "%zq, %yq", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
-		ID("vus2i", VM("110100:00:001:11010:two:vs:one:vd"), "%zq, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vus2i", VM("110100:00:001:11010:two:vs:one:vd"), "%zd, %yp", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
-		ID("vwbn", VM("110100:11:imm8:two:vs:one:vd"), "%zs, %xs, %I", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
+		ID("vwbn", VM("110100:11:imm8:two:vs:one:vd"), "%zp, %yp, %v8", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 		//ID("vwb.q",       VM("111110------------------------1-"), "%Xq, %Y", ADDR_TYPE_NONE, INSTR_TYPE_PSP);
 
 		// Branch Vfpu (True/False) (Likely)

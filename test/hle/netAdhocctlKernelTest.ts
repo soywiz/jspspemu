@@ -1,3 +1,4 @@
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {Emulator} from '../../src/emu/emulator';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {NetManager, type AdhocEndpoint} from '../../src/hle/manager/net';
@@ -27,16 +28,23 @@ describe('PSP ad hoc control driver imports', () => {
                 memory.getPointerStream(group, 8)!.writeStringz('CALLBK');
                 memory.sw(result, 0);
                 memory.sw(result + 4, 0);
-                memory.sw(timeStub, 0x03e00008); // jr $ra
-                memory.sw(timeStub + 4, (timeSyscall << 6) | 0x0c);
-                const code = [
-                    0x27bdfff0, 0xafbf000c,            // Save the handler's return address.
-                    0x3c090883, 0xad240020,            // result[0] = event.
-                    0x0c000000 | (timeStub >>> 2), 0,  // Call the guest time import.
-                    0x3c090883, 0xad220024,            // result[1] = time.
-                    0x8fbf000c, 0x03e00008, 0x27bd0010,
-                ];
-                memory.getPointerU32Array(handler, code.length * 4).set(code);
+                const assembler = new MipsAssembler();
+                const resultOffset = result & 0xffff;
+                const loadResultBase = `lui $t1, ${result >>> 16}`;
+                assembler.assembleToMemory(memory, timeStub, ['jr $ra', `syscall ${timeSyscall}`]);
+                assembler.assembleToMemory(memory, handler, [
+                    'addiu $sp, $sp, -16',
+                    'sw $ra, 12($sp)',
+                    loadResultBase,
+                    `sw $a0, ${resultOffset}($t1)`,
+                    `jal 0x${timeStub.toString(16)}`,
+                    'nop',
+                    loadResultBase,
+                    `sw $v0, ${resultOffset + 4}($t1)`,
+                    'lw $ra, 12($sp)',
+                    'jr $ra',
+                    'addiu $sp, $sp, 16',
+                ]);
 
                 assert.equal(call(library, 0xE26F226E, 0x2000, 0x30, product), 0);
                 assert.equal(call(library, 0x20B317A0, handler, 0), 0);

@@ -1,7 +1,9 @@
 ﻿
 import {assert, before, after, it, describe} from "./@microtest";
 import {addressToHex, addressToHex2, CpuBreakException, StringDictionary} from "../src/global/utils";
-import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
+import {MipsAssembler, MipsDisassembler} from "../src/core/cpu/cpu_assembler";
+import {Instruction} from "../src/core/cpu/cpu_instruction";
+import {Instructions} from "../src/core/cpu/cpu_instructions";
 import {TestMemory} from "../src/core/memory";
 import {CpuConfig, CpuState, SyscallManager} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
@@ -9,6 +11,72 @@ import {CpuExecutor} from "../src/core/cpu/cpu_executor";
 export function ref() { } // Workaround to allow typescript to include this module
 
 const assembler = new MipsAssembler();
+const disassembler = new MipsDisassembler();
+
+describe('MIPS assembly and disassembly', () => {
+    it('assembles register aliases, immediate targets, forward labels and delay slots', async () => {
+        const memory = new TestMemory(128);
+        assembler.assembleToMemory(memory, 0, [
+            'addiu $sp, $sp, -16', 'sw $ra, 12($sp)', 'lui $t1, 0x883',
+            'jal 0x00000030', 'nop', 'beq $zero, $zero, restore', 'nop',
+            'restore:', 'lw $ra, 12($sp)', 'jr $ra', 'addiu $sp, $sp, 16',
+        ]);
+        assert.equal(Array.from({length: 10}, (_, index) => memory.lwu(index * 4)).join(),
+            [0x27bdfff0, 0xafbf000c, 0x3c090883, 0x0c00000c, 0, 0x10000001, 0,
+                0x8fbf000c, 0x03e00008, 0x27bd0010].join());
+        const error = await assert.catchExceptionAsync(async () => assembler.assemble(0, 'jal missing'));
+        assert.ok(String(error).includes('missing'));
+    });
+
+    it('prints the real operand fields for scalar instructions', () => {
+        const cases = [
+            [0x08830000, 0x3c090883, 'lui $9, 0x883'],
+            [0x08830000, 0x3529beef, 'ori $9, $9, 0xbeef'],
+            [0x08830000, 0x112afffe, 'beq $9, $10, 0x0882fffc'],
+            [0x8ffffffc, 0x0c000001, 'jal 0x90000004'],
+            [0x08830000, 0x0320f809, 'jalr $31, $25'],
+            [0x08830000, 0xc3a8fffc, 'll $8, -4($29)'],
+            [0x08830000, 0x7d284180, 'ext $8, $9, 6, 9'],
+            [0x08830000, 0x46031040, 'add.s $f1, $f2, $f3'],
+            [0x08830000, 0x00000a8c, 'syscall 42'],
+        ] as const;
+        for (const [pc, word, expected] of cases) {
+            const text = disassembler.disassemble(new Instruction(pc, word));
+            assert.equal(text, expected);
+            assert.equal(assembler.assemble(pc, text)[0].IDATA >>> 0, word);
+        }
+        assert.equal(assembler.assemble(0x08830000, 'jalr $t9')[0].IDATA, 0x0320f809);
+    });
+
+    it('renders VFPU register sizes, condition fields and prefixes', () => {
+        const cases = [
+            [0x604484a0, 'vadd.q R000, C100, C102'],
+            [0xd2a68380, 'vcmovt.q C000, C030, 6'],
+            [0x48620083, 'mfvc $2, CC'],
+            [0xdf83bc00, 'vfim.s S030, -1'],
+            [0xdc01cae4, 'vpfxs [-x, |y|, 2, 1/6]'],
+            [0xde0003c1, 'vpfxd [[0:1]M, M, , [-1:1]]'],
+        ] as const;
+        for (const [word, expected] of cases) {
+            assert.equal(disassembler.disassemble(new Instruction(0x08830000, word)), expected);
+        }
+    });
+
+    it('renders every operand placeholder in the Allegrex opcode table', () => {
+        for (const {name, vm} of Instructions.instance.instructions) {
+            let visited = false;
+            for (const bits of [0, 0x00ffffff]) {
+                const word = vm.value | (bits & ~vm.mask);
+                // More specific encodings inside this word belong to the instruction the decoder selects.
+                if (Instructions.instance.decodeForExecution(word).name !== name) continue;
+                visited = true;
+                const text = disassembler.disassemble(new Instruction(0x08830000, word));
+                assert.ok(!text.includes('UNHANDLED'), text);
+            }
+            assert.ok(visited, `No disassembly checked for ${name}`);
+        }
+    });
+});
 
 class TestSyscallManager extends SyscallManager {
     constructor() { super(null as any); }
