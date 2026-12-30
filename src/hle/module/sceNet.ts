@@ -11,6 +11,8 @@ import {FBYTES, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
+import {sceNetApctl} from './sceNetApctl';
+import {sceNetApDialogDummy} from './sceNetApDialogDummy';
 import {ThreadManForUser as ThreadManForUserSema} from './threadman/ThreadManForUser_sema';
 import {ThreadManForUser as ThreadManForUserVpl} from './threadman/ThreadManForUser_vpl';
 
@@ -187,6 +189,12 @@ export class sceNet {
 			modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate(thread);
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();
+		const network = this.context.netManager;
+		const inetWake = network.inet?.terminate();
+		modules.getInitializedInstance('sceNetApDialogDummy', sceNetApDialogDummy)?.sceNetApDialogDummyTerm();
+		const apctl = modules.getInitializedInstance('sceNetApctl', sceNetApctl);
+		if (apctl) apctl.terminate();
+		else network.leaveInfrastructure();
 		const driver = modules.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
 		const interfaceWake = driver?.terminateCommonNetwork(thread);
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
@@ -198,7 +206,7 @@ export class sceNet {
 		this.poolSize = 0;
 		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
-		return thread.rescheduleAfterWake(interfaceWake === true || waiting === true);
+		return thread.rescheduleAfterWake(interfaceWake === true || waiting === true || inetWake === true);
 	}
 
 	@nativeFunction(0x50647530, 150)

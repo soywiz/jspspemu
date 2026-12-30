@@ -92,6 +92,12 @@ export class sceNetApctl {
 
     @nativeFunction(0xB3EDD0EC, 150)
     @I32 sceNetApctlTerm() {
+        this.terminate();
+        this.context.threadManager.clock.advanceMicroseconds(146);
+        return 0;
+    }
+
+    terminate() {
         this.cancelOperation?.();
         this.cancelOperation = undefined;
         this.scanningBySsid = this.scanQueued = false;
@@ -108,8 +114,6 @@ export class sceNetApctl {
         this.context.netManager.leaveInfrastructure();
         this.state = State.Disconnected;
         this.initialized = false;
-        this.context.threadManager.clock.advanceMicroseconds(146);
-        return 0;
     }
 
     @nativeFunction(0x5DEAC81B, 150)

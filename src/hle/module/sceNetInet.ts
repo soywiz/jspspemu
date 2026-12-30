@@ -267,21 +267,36 @@ export class sceNetInet {
 
     @nativeFunction(0xA9ED66B9, 150)
     @I32 sceNetInetTerm() {
+        this.terminate();
+        this.context.threadManager.clock.advanceMicroseconds(142);
+        return 0;
+    }
+
+    terminate() {
         this.initialized = false;
         this.errno = new WeakMap();
+        const sockets = Array.from(this.sockets.values());
+        this.sockets.clear();
+        for (const socket of sockets) {
+            this.closeSocket(socket, true);
+            for (const pending of socket.listener?.pending ?? []) this.closeSocket(pending, true);
+        }
         for (const session of this.lanSessions.values()) {
             this.sendLanTcp(session, PtpMessage.Close, 2);
             this.releaseLanTcp(session, true);
         }
-        this.sockets.clear();
         if (this.socketBitmap?.allocated) this.socketBitmap.deallocate();
         this.socketBitmap = undefined;
         this.wirelessTx.clear();
         this.nextSocket = 1;
         this.nextPort = 49152;
-        this.context.threadManager.clock.advanceMicroseconds(142);
+        const waiting = this.waiters.entries.length > 0;
         this.wakeWaiters();
-        return 0;
+        // Poll and select with no descriptors are still waiting after every socket closes.
+        for (const waiter of this.waiters.entries.slice()) {
+            waiter.finish(this.fail(waiter.thread, EINTR));
+        }
+        return waiting;
     }
 
     private hasNetworkStackSpace(thread: Thread) {

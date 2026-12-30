@@ -1713,6 +1713,67 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`closes infrastructure sockets and APCTL when releasing the common network pool on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context, memory} = emulator;
+            const {threadManager, netManager, memoryManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            const caller = threadManager.create('Network teardown', 0, 0x20, 0x3000);
+            const reader = threadManager.create('Blocking UDP receive', 0, 0x30, 0x3000);
+            const poller = threadManager.create('Blocking empty poll', 0, 0x30, 0x3000);
+            const guest = (thread: typeof caller) => syscallFixture(backend === 'interpreter', context, thread.state).call;
+            const call = guest(caller);
+            const net = 'sceNet', inet = 'sceNetInet', apctl = 'sceNetApctl';
+            const output = 0x08930200, stats = output + 0x20;
+            const freeBefore = memoryManager.userPartition.getTotalFreeMemory();
+            const kernelFreeBefore = memoryManager.kernelPartition.getTotalFreeMemory();
+            try {
+                for (let cycle = 0; cycle < 2; cycle++) {
+                    assert.equal(call(net, 0x39AF39A6, 0x2000, 0x20, 0x1000, 0x20, 0x1000), 0);
+                    assert.equal(call(inet, 0x17943399), 0);
+                    assert.equal(call(net, 0xCC393E48, stats), 0);
+                    assert.equal(memory.lwu(stats + 8), 0x1FC0);
+                    assert.equal(call(apctl, 0xE2F91F9B, 0x2000, 0x30), 0);
+                    assert.equal(call('sceNetApDialogDummy', 0xBB73FF67), 0);
+                    assert.equal(call(apctl, 0xE9B2E5E6), 0);
+                    threadManager.clock.leaveIdle();
+                    threadManager.clock.advanceMicroseconds(1001);
+                    while (threadManager.clock.runDue()) {}
+                    assert.equal(call(apctl, 0x5DEAC81B, output), 0);
+                    assert.equal(memory.lwu(output), 1);
+                    const socket = call(inet, 0x8B7B220F, 2, 2, 0);
+                    assert.equal(socket, 1);
+                    memory.memset(output, 0xa5, 16);
+                    const read = guest(reader), poll = guest(poller);
+                    read(inet, 0xC91142E4, socket, output, 16, 0, 0, 0);
+                    poll(inet, 0xFAABB1DD, 0, 0, -1);
+                    assert.ok(reader.waitingPromise && poller.waitingPromise);
+
+                    assert.equal(call(net, 0x281928A9), 0);
+                    assert.ok(!reader.waitingPromise && !poller.waitingPromise);
+                    assert.equal(reader.state.V0, -1);
+                    assert.equal(read(inet, 0xFBABE411), 9);
+                    assert.equal(poller.state.V0, -1);
+                    assert.equal(poll(inet, 0xFBABE411), 4);
+                    assert.ok(memory.readBytes(output, 16).every(byte => byte === 0xa5));
+                    assert.equal(call(inet, 0x8B7B220F, 2, 2, 0), 0xffffffff);
+                    assert.equal(call(apctl, 0x5DEAC81B, output), SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED);
+                    assert.equal(memoryManager.userPartition.getTotalFreeMemory(), freeBefore);
+                    assert.equal(memoryManager.kernelPartition.getTotalFreeMemory(), kernelFreeBefore);
+                    assert.ok(!netManager.hasActiveRelay);
+                    threadManager.clock.leaveIdle();
+                    threadManager.clock.advanceMicroseconds(4000000);
+                    while (threadManager.clock.runDue()) {}
+                    assert.equal(call(apctl, 0x5DEAC81B, output), SceKernelErrors.ERROR_NET_APCTL_NOT_INITIALIZED);
+                }
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`closes Ethernet interfaces before releasing the common network pool on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
