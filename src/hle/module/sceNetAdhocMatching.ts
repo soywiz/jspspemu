@@ -17,6 +17,8 @@ const MATCHING_PEER_SIZE = 92;
 const HELLO_HEADER_SIZE = 12;
 const PING_PACKET_SIZE = 10;
 const MATCHING_OPTION_HEADER_SIZE = 4;
+const MATCHING_DATA_SEQUENCE_SIZE = 4;
+const MATCHING_OPCODE_SIZE = 1;
 
 interface MatchingPacket {
 	poolId: number;
@@ -736,13 +738,13 @@ export class Matching {
 		if (!this.isConnected(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
 		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
 		const id = this.nextDataId >>> 0;
-		const payload = new Uint8Array(data.length + 4);
+		const payload = new Uint8Array(data.length + MATCHING_DATA_SEQUENCE_SIZE);
 		new DataView(payload.buffer).setUint32(0, id, true);
-		payload.set(data, 4);
+		payload.set(data, MATCHING_DATA_SEQUENCE_SIZE);
 		let buffer: Uint8Array | MatchingPacket = payload;
 		if (this.poolAllocations) {
 			// Reserve the wire opcode along with the payload until the transmitter hands it off.
-			const packet = this.matchingLibrary.allocateMatchingPacket(1, payload);
+			const packet = this.matchingLibrary.allocateMatchingPacket(MATCHING_OPCODE_SIZE, payload);
 			if (!packet) return Errors.ERROR_NET_MATCHING_NO_SPACE;
 			buffer = packet;
 		}
@@ -951,13 +953,15 @@ export class Matching {
 				if (this.mode !== Mode.Client) this.sendMessage(Event.Complete, frommac, null);
 				return;
 			case Event.Data:
-				if (!this.isConnected(address) || data.length < 4) return;
-				const ack = data.slice(0, 4);
+				if (!this.isConnected(address) || data.length <= MATCHING_DATA_SEQUENCE_SIZE ||
+					data.length + MATCHING_OPCODE_SIZE > this.bufSize) return;
+				if (!this.queueCallback(event, frommac, data.subarray(MATCHING_DATA_SEQUENCE_SIZE), MATCHING_OPTION_HEADER_SIZE)) return;
+				const ack = data.slice(0, MATCHING_DATA_SEQUENCE_SIZE);
 				this.queueTransmission({event: Event.DataConfirm, mac: frommac, length: ack.length, buffer: ack});
-				data = data.subarray(4);
-				break;
+				return;
 			case Event.DataConfirm:
-				if (data.length !== 4 || this.sending.get(address)?.id !== new DataView(data.buffer, data.byteOffset, 4).getUint32(0, true)) return;
+				if (data.length !== MATCHING_DATA_SEQUENCE_SIZE ||
+					this.sending.get(address)?.id !== new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true)) return;
 				this.finishData(address);
 				data = new Uint8Array(0);
 				break;

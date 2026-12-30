@@ -736,18 +736,22 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
-        it(`holds matching packets through Accept, Complete and departure callbacks on ${backend}`, () => {
+        it(`holds received matching packets until their guest callbacks return on ${backend}`, () => {
             const originalFactory = NetManager.adhocFactory;
             const peer = Uint8Array.of(2, 1, 2, 3, 4, 5);
             const port = 3658;
             let endpoint!: AdhocEndpoint;
             let accepts = 0;
+            let dataAcknowledgments = 0;
             const deliver = (type: string, payload = new Uint8Array(0)) => endpoint.packet({type, port, mac: peer, payload});
             NetManager.adhocFactory = local => {
                 endpoint = local;
                 return {
                     scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
-                    send(packet) { if (packet.type === 'Accept') accepts++; },
+                    send(packet) {
+                        if (packet.type === 'Accept') accepts++;
+                        if (packet.type === 'DataConfirm') dataAcknowledgments++;
+                    },
                 };
             };
             const emulator = new Emulator();
@@ -853,10 +857,44 @@ describe('PSP Ad Hoc sockets', () => {
                 drain();
                 assert.equal(memory.lwu(results + 8), 7);
                 stat(360, 56);
+
+                const advanceRadio = () => {
+                    threadManager.clock.advanceMicroseconds(5000);
+                    while (threadManager.clock.runDue()) { }
+                };
+                // The input buffer fits 59 payload bytes plus the five-byte packet header.
+                deliver('Data', new Uint8Array(4 + 60));
+                drain();
+                advanceRadio();
+                assert.equal(memory.lwu(results), 2);
+                assert.equal(dataAcknowledgments, 0);
+                const data = Uint8Array.of(3, 0, 0, 0, 71);
+                assert.equal(call('ThreadManForUser', 0xAF36D708, pool, 48, held), 0);
+                const dataBlocker = memory.lwu(held);
+                deliver('Data', data);
+                drain();
+                advanceRadio();
+                assert.equal(memory.lwu(results), 2);
+                assert.equal(dataAcknowledgments, 0);
+                assert.equal(call('ThreadManForUser', 0xB736E9FF, pool, dataBlocker), 0);
+
+                deliver('Data', data);
+                data[4] = 0xff;
+                stat(360, 40);
+                step();
+                assert.ok(worker().inCallback);
+                stat(360, 40);
+                drain();
+                assert.equal(memory.lwu(results + 12), 11);
+                assert.equal(memory.lwu(results + 32), 71);
+                stat(360, 56);
+                advanceRadio();
+                assert.equal(dataAcknowledgments, 1);
+
                 deliver('Left');
                 stat(360, 40);
                 drain();
-                assert.equal(memory.lwu(results + 12), 3);
+                assert.equal(memory.lwu(results + 16), 3);
                 stat(360, 56);
                 assert.equal(matching(0x32B156B3, id), 0);
                 stat(360, 208);
@@ -865,7 +903,7 @@ describe('PSP Ad Hoc sockets', () => {
                 id = start(360);
                 deliver('Hello', Uint8Array.of(1));
                 drain();
-                assert.equal(memory.lwu(results), 3);
+                assert.equal(memory.lwu(results), 4);
                 stat(360, 0);
                 assert.equal(matching(0x32B156B3, id), 0);
                 stat(360, 136);
