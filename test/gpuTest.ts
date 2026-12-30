@@ -2776,6 +2776,13 @@ describe('gpu', () => {
         failMapping = true;
         commands.submit();
         assert.equal(calls.join(';'), 'destroy;write geometry;write uniforms;filter,draw');
+
+        calls.length = 0;
+        commands['uploadedBytes'] = priorBytes;
+        failMapping = false;
+        Object.defineProperty(commands, 'webKit', {value: true});
+        commands.submit();
+        assert.equal(calls.join(';'), 'write geometry;write uniforms;filter,draw');
     });
 
     it('reuses staging buffers only after remapping and releases failed or pending mappings', async () => {

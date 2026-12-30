@@ -353,8 +353,9 @@ function pipelineKey(state: PipelineState) {
 export class Commands {
     readonly params = new DrawParameters();
     readonly canBufferTexturePlanes: boolean;
+    private readonly webKit = isWebKit();
     // WebKit can serialize GPU work behind compilation of each effect variant.
-    readonly dynamicEffects = isWebKit();
+    readonly dynamicEffects = this.webKit;
     private readonly module: GPUShaderModule;
     private readonly layout: GPUPipelineLayout;
     private readonly inputs: GPUBindGroupLayout;
@@ -769,7 +770,8 @@ export class Commands {
 
     private mapUpload(geometryBytes: number) {
         const size = geometryBytes + this.uniformOffset;
-        if (size < mappedUploadThreshold || size > this.device.limits.maxBufferSize) return;
+        // On WebKit, getMappedRange can block behind earlier GPU pipeline work.
+        if (this.webKit || size < mappedUploadThreshold || size > this.device.limits.maxBufferSize) return;
         let staging: GPUBuffer | undefined;
         try {
             staging = this.acquireUpload(size);
