@@ -40,6 +40,14 @@ interface MatchingSelection {
 	cancelRetry?: () => void;
 }
 
+interface MatchingTransmission {
+	event: Event.Data | Event.DataConfirm;
+	mac: Uint8Array;
+	length: number;
+	buffer: Uint8Array | MatchingPacket;
+	cancel?: () => void;
+}
+
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
 	}
@@ -428,6 +436,19 @@ export class Matching {
 		matching.transmitSelection(selection, Infinity);
 	});
 
+	private static readonly transmit = registerStateCallback('matching.transmit',
+		({matching, transmission}: {matching: Matching; transmission: MatchingTransmission}) => {
+			if (!matching.transmissions?.delete(transmission)) return;
+			const {event, mac, length, buffer} = transmission;
+			try {
+				if (!matching.running || !matching.isConnected(mac2string(mac))) return;
+				const data = buffer instanceof Uint8Array ? buffer : matching.context.memory.readBytes(buffer.payload, length).slice();
+				matching.sendMessage(event, mac, data);
+			} finally {
+				if (!(buffer instanceof Uint8Array)) matching.matchingLibrary.freeMatchingPackets(Infinity, [buffer]);
+			}
+		});
+
 	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number,
 		public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number,
 		public msgDelay: number, public callback: number, readonly receiveAllocation?: MemoryPartition,
@@ -444,6 +465,7 @@ export class Matching {
 	private peerAllocations?: number[];
 	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
 	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
+	private transmissions?: Set<MatchingTransmission>;
 	private nextDataId = 0;
 	private transmitUntil = 0;
 	private cancelHello?: () => void;
@@ -599,6 +621,12 @@ export class Matching {
 		this.members.clear();
 		for (const send of this.sending.values()) send.cancel();
 		this.sending.clear();
+		const transmissionPackets: number[] = [];
+		for (const transmission of this.transmissions ?? []) {
+			transmission.cancel?.();
+			if (!(transmission.buffer instanceof Uint8Array)) transmissionPackets.push(transmission.buffer.address);
+		}
+		this.transmissions?.clear();
 		this.transmitUntil = 0;
 
 		if (this.onMessageCancelable) {
@@ -612,7 +640,7 @@ export class Matching {
 		if (thread && (!thread.inCallback || this.context.threadManager.current !== thread)) this.stopEventThread(thread);
 		const allocations = [
 			this.pingAllocation, this.helloAllocation, selectionOptions?.address,
-			...(this.peerAllocations ?? []), ...queuedPackets.map(packet => packet.address),
+			...(this.peerAllocations ?? []), ...queuedPackets.map(packet => packet.address), ...transmissionPackets,
 		];
 		this.helloAllocation = undefined;
 		this.pingAllocation = undefined;
@@ -696,33 +724,39 @@ export class Matching {
 
 	// ACKs and matching data share the transmitter. A reply queued by the
 	// receive callback must wait for the acknowledgment to leave the radio.
-	private queueTransmission(bytes: number, send: () => void) {
+	private queueTransmission(transmission: MatchingTransmission) {
 		const clock = this.context.threadManager.clock;
-		this.transmitUntil = Math.max(clock.microseconds, this.transmitUntil) + 1350 + bytes * 0.9;
-		clock.schedule(this.transmitUntil - clock.microseconds, send);
+		this.transmitUntil = Math.max(clock.microseconds, this.transmitUntil) + 1350 + transmission.length * 0.9;
+		(this.transmissions ??= new Set()).add(transmission);
+		transmission.cancel = clock.schedule(this.transmitUntil - clock.microseconds, Matching.transmit({matching: this, transmission}));
 	}
 
 	sendData(mac: Uint8Array, data: Uint8Array) {
 		const address = mac2string(mac);
 		if (!this.isConnected(address)) return Errors.ERROR_NET_MATCHING_NOT_ESTABLISHED;
 		if (this.sending.has(address)) return Errors.ERROR_NET_MATCHING_DATA_BUSY;
+		const id = this.nextDataId >>> 0;
+		const payload = new Uint8Array(data.length + 4);
+		new DataView(payload.buffer).setUint32(0, id, true);
+		payload.set(data, 4);
+		let buffer: Uint8Array | MatchingPacket = payload;
+		if (this.poolAllocations) {
+			// Reserve the wire opcode along with the payload until the transmitter hands it off.
+			const packet = this.matchingLibrary.allocateMatchingPacket(1, payload);
+			if (!packet) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+			buffer = packet;
+		}
 		const destination = mac.slice();
 		const timeout = Math.min(0x7FFFFFFF, this.msgDelay * Math.max(1, this.initCount));
 		this.context.threadManager.clock.advanceMicroseconds(150 + data.byteLength * 0.015);
-		const id = this.nextDataId++ >>> 0;
+		this.nextDataId = (id + 1) >>> 0;
 		const cancel = this.context.threadManager.clock.schedule(timeout, () => {
 			this.sending.delete(address);
 			this.notify(Event.DataTimeout, destination, new Uint8Array(0));
 		});
 		this.sending.set(address, {id, cancel});
-		const payload = new Uint8Array(data.length + 4);
-		new DataView(payload.buffer).setUint32(0, id, true);
-		payload.set(data, 4);
-		this.queueTransmission(payload.byteLength, () => {
-			// AbortSendData stops waiting for the ACK, but the radio has
-			// already accepted this packet. A late ACK is matched by id.
-			if (this.running && this.isConnected(address)) this.sendMessage(Event.Data, destination, payload);
-		});
+		// AbortSendData stops waiting for the ACK, but the transmitter already accepted this packet.
+		this.queueTransmission({event: Event.Data, mac: destination, length: payload.length, buffer});
 		return 0;
 	}
 
@@ -919,10 +953,7 @@ export class Matching {
 			case Event.Data:
 				if (!this.isConnected(address) || data.length < 4) return;
 				const ack = data.slice(0, 4);
-				const receivingThread = this.eventThread;
-				this.queueTransmission(ack.byteLength, () => {
-					if (this.eventThread === receivingThread && this.isConnected(address)) this.sendMessage(Event.DataConfirm, frommac, ack);
-				});
+				this.queueTransmission({event: Event.DataConfirm, mac: frommac, length: ack.length, buffer: ack});
 				data = data.subarray(4);
 				break;
 			case Event.DataConfirm:

@@ -14,6 +14,7 @@ describe('PSP Ad Hoc sockets', () => {
             const originalFactory = NetManager.adhocFactory;
             const endpoints = new Map<number, AdhocEndpoint>();
             const pending: (() => void)[] = [];
+            const dataPackets: NetPacket[] = [];
             const consoles: Emulator[] = [];
             const resumes: (() => void)[] = [];
             const port = 3659;
@@ -23,6 +24,7 @@ describe('PSP Ad Hoc sockets', () => {
                 return {
                     scan: () => () => {}, watch: () => () => {}, join() {}, close() {},
                     send(packet, destination) {
+                        if (packet.type === 'Data') dataPackets.push(packet);
                         for (const peer of endpoints.values()) {
                             if (peer !== endpoint && (destination.every(byte => byte === 0) || peer.mac[5] === destination[5])) {
                                 if (dropNextRoster && packet.type === 'InternalRoster' && peer.mac[5] === 2) {
@@ -74,8 +76,20 @@ describe('PSP Ad Hoc sockets', () => {
                         assert.equal(matching(0x9C5CFB7D, output), 0);
                         return memory.lwu(output + 8);
                     };
+                    const [pool] = context.kernelObjects.ids(KernelObjectType.VariablePool);
+                    const exhaustPool = () => {
+                        const blocks: number[] = [];
+                        for (let size = free() - 8; size >= 8; size = Math.floor(size / 16) * 8) {
+                            while (call('ThreadManForUser', 0xAF36D708, pool, size, output) === 0) blocks.push(memory.lwu(output));
+                        }
+                        assert.equal(free(), 0);
+                        return () => {
+                            for (const address of blocks) assert.equal(call('ThreadManForUser', 0xB736E9FF, pool, address), 0);
+                        };
+                    };
                     memory.sb(payload, 123);
-                    return {mac, start, members, target, free, payload, clock: threadManager.clock};
+                    return {mac, start, members, target, free, exhaustPool, memory, payload,
+                        stop: () => matching(0x32B156B3, id), clock: threadManager.clock};
                 };
                 const host = boot(1, 1), first = boot(2, 2), second = boot(3, 2);
                 const tick = (microseconds: number) => {
@@ -92,6 +106,7 @@ describe('PSP Ad Hoc sockets', () => {
                     flushPackets();
                 };
 
+                const firstBeforeStart = first.free();
                 first.start();
                 host.start();
                 flushPackets();
@@ -116,8 +131,20 @@ describe('PSP Ad Hoc sockets', () => {
                 endpoints.get(3)!.packet({type: 'InternalRoster', port, mac: first.mac, payload: peerRoster});
                 assert.equal(second.members(), '1,3,2');
                 assert.equal(first.target(0xF79472D7, first.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_UNKNOWN_TARGET);
+                const beforeSend = first.free();
+                const release = first.exhaustPool();
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                assert.equal(dataPackets.length, 0);
+                release();
                 assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
+                const charge = beforeSend - first.free();
+                assert.ok(charge === 16 || charge === 24); // A near-fit VPL block can include one spare word pair.
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), Errors.ERROR_NET_MATCHING_DATA_BUSY);
+                first.memory.sb(first.payload, 234);
                 tick(5000);
+                assert.equal(first.free(), beforeSend);
+                assert.equal(dataPackets.length, 1);
+                assert.equal(dataPackets[0].payload[4], 123);
                 tick(5000);
                 assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
 
@@ -148,6 +175,12 @@ describe('PSP Ad Hoc sockets', () => {
                 }
                 tick(501000);
                 for (const side of [host, first, second]) assert.equal(side.members(), '1,3,2');
+                assert.equal(first.target(0xF79472D7, second.mac, 1, first.payload), 0);
+                const transmitted = dataPackets.length;
+                assert.equal(first.stop(), 0);
+                assert.equal(first.free(), firstBeforeStart);
+                tick(5000);
+                assert.equal(dataPackets.length, transmitted);
             } finally {
                 consoles.forEach(emulator => emulator.stop());
                 resumes.forEach(resume => resume());
