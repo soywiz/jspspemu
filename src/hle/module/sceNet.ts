@@ -1168,6 +1168,141 @@ export class sceNetIfhandle_driver {
         return data;
     }
 
+    @nativeFunction(0x1560F143, 150)
+    @VOID sceNetMCopyback(@THREAD thread: Thread, @U32 message: number, @I32 offset: number, @I32 length: number, @U32 source: number) {
+        const {memory} = this.context;
+        if (!message || (message & 3) || !memory.isValidRange(message, mbufInlineDataOffset) ||
+            offset < 0 || length < 0 || (length && !memory.isValidRange(source, length)) ||
+            (!thread.isKernelMode && message >= 0x80000000)) return;
+        const visited = new Set<number>();
+        let current = message;
+        let writtenEnd = 0;
+        let remaining = length;
+        while (current && !(current & 3) && memory.isValidRange(current, mbufInlineDataOffset)) {
+            const physical = current & Memory.MASK;
+            const fragmentLength = memory.lw(current + messageLengthOffset);
+            if (fragmentLength < 0 || visited.has(physical)) break;
+            visited.add(physical);
+            const gap = offset > fragmentLength;
+            if (gap) {
+                writtenEnd += fragmentLength;
+                offset -= fragmentLength;
+            } else {
+                if (!remaining) break;
+                const count = Math.min(remaining, fragmentLength - offset);
+                const destination = memory.lwu(current + messageDataOffset) + offset;
+                if (count && !memory.isValidRange(destination, count)) break;
+                memory.copy(source + length - remaining, destination, count);
+                writtenEnd += offset + count;
+                remaining -= count;
+                if (!remaining) break;
+                offset = 0;
+            }
+
+            let next = memory.lwu(current);
+            if (!next) {
+                const kind = memory.lhu(current + messageKindOffset);
+                next = gap ? this.sceNetMGetclr(0, kind) : this.allocateMbuf(kind, false);
+                if (!next) break;
+                memory.sw(next + messageLengthOffset, Math.min(mbufSize - mbufInlineDataOffset, offset + remaining));
+                memory.sw(current, next);
+            }
+            current = next;
+        }
+        if (memory.isValidRange(message, messageTotalLengthOffset + 4) && (memory.lhu(message + messageTypeOffset) & messageHasPacketHeader) &&
+            writtenEnd > memory.lw(message + messageTotalLengthOffset)) {
+            memory.sw(message + messageTotalLengthOffset, writtenEnd);
+        }
+    }
+
+    @nativeFunction(0xE80F00A4, 150)
+    @U32 sceNetMPulldown(@THREAD thread: Thread, @U32 message: number, @I32 offset: number, @I32 length: number, @U32 outputOffset: number) {
+        const {memory} = this.context;
+        if (!message || (message & 3) || !memory.isValidRange(message, mbufInlineDataOffset) ||
+            (!thread.isKernelMode && message >= 0x80000000) ||
+            (outputOffset && ((outputOffset & 3) || !memory.isValidRange(outputOffset, 4)))) return 0;
+        if (offset < 0 || length < 0 || length > mbufClusterSize) return this.releaseMbufs(thread, message, true, null);
+        let start: MessageFragment | undefined;
+        for (const fragment of this.messageFragments(message)) {
+            if (!fragment) break;
+            if (offset < fragment.length) {
+                start = fragment;
+                break;
+            }
+            offset -= fragment.length;
+        }
+        if (!start || !memory.isValidRange(start.address, mbufInlineDataOffset)) return this.releaseMbufs(thread, message, true, null);
+        const {address, data} = start;
+        const suffix = start.length - offset;
+        const next = memory.lwu(address);
+        if (suffix >= length && (offset === 0 || outputOffset)) {
+            if (outputOffset) memory.sw(outputOffset, offset);
+            return address;
+        }
+        if (suffix > length) {
+            const split = this.copyMbufChain(thread, address, offset, suffix, false);
+            if (!split) return this.releaseMbufs(thread, message, true, null);
+            memory.sw(address + messageLengthOffset, offset);
+            memory.sw(split, next);
+            memory.sw(address, split);
+            return split;
+        }
+
+        const needed = length - suffix;
+        const following = this.readMessageData(next, 0, needed);
+        const from = data + offset;
+        if (!following || !memory.isValidRange(from, suffix)) return this.releaseMbufs(thread, message, true, null);
+        const external = (memory.lhu(address + messageTypeOffset) & messageExternalStorage) !== 0;
+        const externalValid = external && memory.isValidRange(address, mbufExternalPreviousOffset + 4);
+        const readOnly = external && (!externalValid || memory.lwu(address + mbufExternalReleaseOffset) !== 0 ||
+            memory.lwu(address + mbufExternalNextOffset) !== address);
+        const end = externalValid ? memory.lwu(address + mbufExternalDataOffset) + memory.lwu(address + mbufExternalArgumentOffset) : address + mbufSize;
+        if ((!offset || outputOffset) && !readOnly) {
+            const trailing = data + start.length;
+            if (end - trailing >= needed && memory.isValidRange(trailing, needed)) {
+                memory.writeUint8Array(trailing, following);
+                memory.sw(address + messageLengthOffset, start.length + needed);
+                this.sceNetMAdj(next, needed);
+                if (outputOffset) memory.sw(outputOffset, offset);
+                return address;
+            }
+            if (memory.isValidRange(next, mbufInlineDataOffset)) {
+                const nextFlags = memory.lhu(next + messageTypeOffset);
+                const nextData = memory.lwu(next + messageDataOffset);
+                const dataStart = next + (nextFlags & messageHasPacketHeader ? mbufPacketDataOffset : mbufInlineDataOffset);
+                const shifted = nextData - suffix;
+                if (!(nextFlags & messageExternalStorage) && shifted >= dataStart && memory.isValidRange(shifted, suffix)) {
+                    memory.copy(from, shifted, suffix);
+                    memory.sw(next + messageDataOffset, shifted);
+                    memory.sw(next + messageLengthOffset, memory.lw(next + messageLengthOffset) + suffix);
+                    memory.sw(address + messageLengthOffset, offset);
+                    if (outputOffset) memory.sw(outputOffset, 0);
+                    return next;
+                }
+            }
+        }
+
+        const insert = this.allocateMbuf(memory.lhu(message + messageKindOffset), false);
+        if (!insert) return this.releaseMbufs(thread, message, true, null);
+        const destination = length > mbufSize - mbufPacketDataOffset ? this.allocateMbufCluster(insert) : memory.lwu(insert + messageDataOffset);
+        if (!destination) {
+            // Release the original chain first, as the firmware does if it cannot extend the new header.
+            const release = this.newMbufRelease(message, true, sceNetIfhandle_driver.finishMbufReturn({thread, returnField: null}));
+            release.frames.unshift({message: insert, chain: false, auxiliaryPending: false});
+            if (!this.runMbufRelease(thread, release, false)) return;
+            return release.preempt ? thread.rescheduleAfterWake(true) : 0;
+        }
+        memory.copy(from, destination, suffix);
+        memory.writeUint8Array(destination + suffix, following);
+        memory.sw(insert + messageLengthOffset, length);
+        memory.sw(address + messageLengthOffset, offset);
+        this.sceNetMAdj(next, needed);
+        memory.sw(insert, next);
+        memory.sw(address, insert);
+        if (outputOffset) memory.sw(outputOffset, 0);
+        return insert;
+    }
+
     @nativeFunction(0x9A6261EC, 150)
     @I32 sceNetMCopydata(@U32 message: number, @I32 offset: number, @I32 length: number, @U32 output: number) {
         if (offset < 0 || length < 0) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
