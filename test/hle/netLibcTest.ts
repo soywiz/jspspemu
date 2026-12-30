@@ -8,15 +8,94 @@ import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {CpuBreakException} from '../../src/global/utils';
+import {KernelObjectType} from '../../src/hle/manager/kernelobjects';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`replaces, cancels and delivers PSP network callouts on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, kernelObjects} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Network callout fixture', 0, 0x20, 0x3000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const record = 0x08930100, results = record + 64, handler = record + 128;
+                const alarmStatus = handler + 128, lib = 'sceNet_lib';
+                const runTimers = (elapsed: number) => {
+                    threadManager.clock.advanceMicroseconds(elapsed);
+                    while (threadManager.clock.runDue()) { }
+                };
+                const drain = () => {
+                    const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetCallout')!;
+                    assert.equal(worker.priority, 0x28);
+                    for (let i = 0; i < 12 && worker.running; i++) {
+                        try { worker.runStep(); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.ok(!worker.running);
+                };
+                new MipsAssembler().assembleToMemory(memory, handler, [
+                    `lui r8,${results >>> 16}`, `ori r8,r8,${results & 0xFFFF}`,
+                    'lw r9,0(r8)', 'addiu r9,r9,1', 'sw r9,0(r8)', 'sw r4,4(r8)', 'jr r31', 'nop',
+                ]);
+                memory.memset(record, 0x5a, 40);
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+                assert.equal(call(lib, 0x25CC373A, record), 0);
+                assert.equal(memory.getPointerU32Array(record, 36)?.some(word => word !== 0), false);
+                assert.equal(memory.lwu(record + 36), 0x5a5a5a5a);
+                const reset = (ticks: number, argument: number) => call(lib, 0x7C86FBA4, record, ticks, handler, argument);
+                const stop = () => call(lib, 0xA93A93E9, record);
+
+                assert.equal(reset(0, 10), 0);
+                assert.equal(memory.lwu(record + 24), 10000);
+                assert.equal(memory.lwu(record + 28), 3);
+                const oldAlarm = memory.lwu(record + 32);
+                memory.sw(alarmStatus, 20);
+                assert.equal(call('ThreadManForUser', 0xDAA3F564, oldAlarm, alarmStatus), 0);
+                runTimers(5000);
+                drain();
+                assert.equal(memory.lwu(results), 0);
+                assert.equal(reset(3, 20), 0);
+                assert.equal(call('ThreadManForUser', 0xDAA3F564, oldAlarm, alarmStatus), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_ALARM);
+                assert.equal(reset(0x68db9, 99), 0);
+                assert.equal(memory.lwu(record + 20), 20);
+                runTimers(31000);
+                drain();
+                assert.equal(memory.lwu(results), 1);
+                assert.equal(memory.lwu(results + 4), 20);
+                assert.equal(memory.lwu(record + 16), 0);
+                assert.equal(memory.lwu(record + 28), 1);
+                assert.equal(stop(), 0);
+                assert.equal(memory.lwu(record + 28), 0);
+
+                assert.equal(reset(1, 30), 0);
+                runTimers(11000);
+                assert.equal(stop(), 0);
+                drain();
+                assert.equal(memory.lwu(results), 1);
+                assert.equal(reset(5, 40), 0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                runTimers(51000);
+                assert.equal(kernelObjects.ids(KernelObjectType.Alarm).length, 0);
+                assert.equal(memory.lwu(results), 1);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`releases external network buffers synchronously during a guest interrupt on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
+            // This fixture injects VBlank while the scheduler is paused.
+            emulator.display.unregister();
             const {context} = emulator;
             const {threadManager, interruptManager} = context;
             const resumeScheduler = threadManager.pauseForSnapshot();

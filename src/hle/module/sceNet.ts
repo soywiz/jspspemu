@@ -18,6 +18,15 @@ import {ThreadManForUser as ThreadManForUserVpl} from './threadman/ThreadManForU
 
 const poolHeaderSize = 0x20;
 const poolBlockAlignment = 8;
+const calloutSize = 36;
+const calloutCallback = 0x10;
+const calloutArgument = 0x14;
+const calloutDelay = 0x18;
+const calloutFlags = 0x1c;
+const calloutAlarm = 0x20;
+const calloutActive = 1;
+const calloutPending = 2;
+const calloutTickMicroseconds = 10000;
 const interfaceAllocation = 'sceNetMallocInternal';
 // An mbuf chains payload fragments at +0 and separately links queued packets at +4.
 const messageDataOffset = 8;
@@ -110,11 +119,20 @@ interface EthernetTransition {
     bit: typeof attachEventBit | typeof detachEventBit;
 }
 
+interface NetCallout {
+	address: number;
+	callback: number;
+	argument: number;
+	gp: number;
+	alarm?: number;
+}
+
 export class sceNet {
 	private poolSize = 0;
 	private pool?: MemoryPartition;
 	private poolArena?: MemoryPartition;
 	private peakPoolUsage = 0;
+	calloutOptions?: {priority: number; stackSize: number};
 	constructor(private context: EmulatorContext) { }
 
 	get hasMemoryPool() { return this.pool !== undefined; }
@@ -175,6 +193,7 @@ export class sceNet {
 			this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver)?.sceNetIfhandleResetMbufConfig();
 		}
 		this.poolSize = capacity;
+		this.calloutOptions = {priority: calloutprio, stackSize: Math.max(calloutstack, 0x200)};
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
 		return 0;
 	}
@@ -197,6 +216,8 @@ export class sceNet {
 		else network.leaveInfrastructure();
 		const driver = modules.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
 		const interfaceWake = driver?.terminateCommonNetwork(thread);
+		modules.getInitializedInstance('sceNet_lib', sceNet_lib)?.stopCallouts(thread);
+		this.calloutOptions = undefined;
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
 			if (block.allocated) block.deallocate();
 		}
@@ -270,6 +291,126 @@ export class sceNet {
 		if (!stat || stat.available < 12) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
 		stat.writeUInt32(this.poolSize).writeUInt32(this.peakPoolUsage ?? 0).writeUInt32(this.poolFreeSize);
 		return 0;
+	}
+}
+
+export class sceNet_lib {
+	private calloutWorker?: Thread;
+	private callouts?: Map<number, NetCallout>;
+	private readyCallouts?: NetCallout[];
+
+	private static readonly activateCallout = registerStateCallback('scenet.activateCallout',
+		({net, callout}: {net: sceNet_lib; callout: NetCallout}) => {
+			if (net.callouts?.get(callout.address) !== callout) return;
+			callout.alarm = undefined;
+			(net.readyCallouts ??= []).push(callout);
+			const worker = net.calloutWorker;
+			if (worker && !worker.inCallback) worker.resume();
+		});
+	private static readonly runCallout = registerStateCallback('scenet.runCallout',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.runCallout(thread));
+	private static readonly finishCallout = registerStateCallback('scenet.finishCallout',
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => {
+			if (net.calloutWorker === thread) thread.kernelEntry = sceNet_lib.runCallout({net, thread});
+			else net.deleteCalloutWorker(thread);
+		});
+
+	constructor(private context: EmulatorContext) { }
+
+	@nativeFunction(0x25CC373A, 150, {preferGuestExport: true})
+	@I32 sceNetCalloutInit(@U32 address: number) {
+		const {memory} = this.context;
+		if ((address & 3) || !memory.isValidRange(address, calloutSize)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		this.cancelCallout(address & Memory.MASK);
+		memory.memset(address, 0, calloutSize);
+		return 0;
+	}
+
+	@nativeFunction(0x7C86FBA4, 150, {preferGuestExport: true})
+	@I32 sceNetCalloutReset(@U32 address: number, @U32 ticks: number, @U32 callback: number, @U32 argument: number, @THREAD caller: Thread) {
+		if (ticks > Math.floor(0xffffffff / calloutTickMicroseconds)) return 0;
+		const {memory, threadManager} = this.context;
+		if ((address & 3) || !memory.isValidRange(address, calloutSize) || !memory.isValidRange(callback, 4)) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		}
+		const options = this.context.moduleManager.getByName('sceNet').getInstance(sceNet)!.calloutOptions;
+		if (!options) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+		if (!this.calloutWorker) {
+			const {priority, stackSize} = options;
+			try {
+				const thread = threadManager.create('SceNetCallout', 0, priority, stackSize);
+				thread.id = threadManager.threadUids.allocate(thread);
+				thread.prepareStart(0, 0);
+				thread.kernelEntry = sceNet_lib.runCallout({net: this, thread});
+				this.calloutWorker = thread;
+				thread.start();
+				thread.suspend();
+			} catch (error) {
+				if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_NET_NO_SPACE;
+				throw error;
+			}
+		}
+
+		const key = address & Memory.MASK;
+		this.cancelCallout(key);
+		const callout: NetCallout = {address: key, callback, argument, gp: caller.state.GP};
+		(this.callouts ??= new Map()).set(key, callout);
+		const delay = Math.max(1, ticks) * calloutTickMicroseconds;
+		callout.alarm = threadManager.alarms.createInternal(delay, address, sceNet_lib.activateCallout({net: this, callout}));
+		memory.writeInt32(address + calloutCallback, callback);
+		memory.writeInt32(address + calloutArgument, argument);
+		memory.writeInt32(address + calloutDelay, delay);
+		memory.writeInt32(address + calloutFlags, calloutActive | calloutPending);
+		memory.writeInt32(address + calloutAlarm, callout.alarm);
+		return 0;
+	}
+
+	@nativeFunction(0xA93A93E9, 150, {preferGuestExport: true})
+	@I32 sceNetCalloutStop(@U32 address: number) {
+		const {memory} = this.context;
+		if ((address & 3) || !memory.isValidRange(address, calloutSize)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if (this.cancelCallout(address & Memory.MASK)) memory.writeInt32(address + calloutCallback, 0);
+		memory.writeInt32(address + calloutFlags, memory.readUInt32(address + calloutFlags) & ~(calloutActive | calloutPending));
+		return 0;
+	}
+
+	private cancelCallout(address: number) {
+		const callout = this.callouts?.get(address);
+		if (!callout) return false;
+		this.callouts!.delete(address);
+		if (callout.alarm !== undefined) this.context.threadManager.alarms.cancel(callout.alarm);
+		else {
+			const index = this.readyCallouts?.indexOf(callout) ?? -1;
+			if (index >= 0) this.readyCallouts!.splice(index, 1);
+		}
+		return true;
+	}
+
+	private runCallout(thread: Thread) {
+		const callout = this.readyCallouts?.shift();
+		if (!callout) {
+			thread.suspend();
+			return;
+		}
+		this.callouts!.delete(callout.address);
+		const {memory} = this.context;
+		memory.writeInt32(callout.address + calloutFlags, memory.readUInt32(callout.address + calloutFlags) & ~calloutPending);
+		memory.writeInt32(callout.address + calloutCallback, 0);
+		thread.state.GP = callout.gp;
+		thread.kernelEntry = undefined;
+		thread.beginCallback(callout.callback, [callout.argument], sceNet_lib.finishCallout({net: this, thread}));
+	}
+
+	stopCallouts(caller: Thread) {
+		for (const address of this.callouts?.keys() ?? []) this.cancelCallout(address);
+		const worker = this.calloutWorker;
+		this.calloutWorker = undefined;
+		if (worker && (worker !== caller || !worker.inCallback)) this.deleteCalloutWorker(worker);
+	}
+
+	private deleteCalloutWorker(worker: Thread) {
+		worker.stop('Network callout worker stopped');
+		worker.delete();
 	}
 }
 
