@@ -2041,7 +2041,10 @@ describe('PSP network utility exports', () => {
             assert.equal(utility(check, 12), SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
             assert.equal(utility(get, 13, 0, result), 0);
             assert.equal(memory.getPointerStream(result)!.readStringz(), 'Offline PSP');
-            assert.equal(internal(0x9CE50172, 0), SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID);
+            assert.equal(internal(0x9CE50172, 0), 0);
+            assert.equal(config.wlanProfiles[0], undefined);
+            assert.equal(internal(0x072DEBF2, 0), 0);
+            assert.equal(utility(check, 0), 0);
 
             const user = modules.getByName('sceUtility');
             assert.ok(user.getByNid(0x67C2105B)?.unimplemented);
@@ -2054,7 +2057,7 @@ describe('PSP network utility exports', () => {
             const user = modules.getByName('sceNet');
             const alias = modules.getByName('sceNet_lib');
             const nids = [0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
-                0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C];
+                0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C, 0xEF097716];
             for (const nid of nids) {
                 assert.ok(user.getByNid(nid));
                 assert.ok(alias.getByNid(nid) === user.getByNid(nid));
@@ -2063,6 +2066,10 @@ describe('PSP network utility exports', () => {
             assert.ok(!alias.getByNid(0xCF705E46));
 
             const src = 0x08820000, dst = src + 0x100;
+            memory.writeUint8Array(src, Uint8Array.of(0x81, 0, 0xff));
+            memory.memset(dst, 0xa5, 4);
+            assert.equal(call('sceNet_lib', 0xEF097716, dst, src, 3), dst);
+            assert.equal(memory.readBytes(dst, 4).join(), '129,0,255,165');
             memory.getPointerStream(src)!.writeStringz('Hello');
             assert.equal(call('sceNet_lib', 0x80C9F02A, dst, src), dst);
             assert.equal(call('sceNet_lib', 0xD8722983, dst), 5);

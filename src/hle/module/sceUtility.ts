@@ -2552,7 +2552,12 @@ export class sceUtility_netparam_internal {
 	@nativeFunction(0x294F324E, 630)
 	@nativeFunction(0x6B1BC62C, 660)
 	@U32 sceUtilityCreateNetParam(@I32 id: number) {
-		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		if (id < 0 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		if (id === 0) {
+			const config = this.context.config;
+			return config.wlanProfile(0) === undefined
+				? applyWlanProfileEdit(config, {id, profile: {name: '', ssid: ''}}) : SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF;
+		}
 		return this.updateSavedProfile(profiles => profiles[id] === undefined
 			? {id, profile: {name: '', ssid: ''}, clearDraft: true} : SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF);
 	}
@@ -2569,7 +2574,12 @@ export class sceUtility_netparam_internal {
 	@nativeFunction(0x069F9E82, 630)
 	@nativeFunction(0x61D0686E, 660)
 	@U32 sceUtilityDeleteNetParam(@I32 id: number) {
-		if (id < 1 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		if (id < 0 || id > 24) return SceKernelErrors.ERROR_NETPARAM_BAD_CONFIG_ID;
+		if (id === 0) {
+			const config = this.context.config;
+			return config.wlanProfile(0) === undefined
+				? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : applyWlanProfileEdit(config, {id, profile: null});
+		}
 		return this.updateSavedProfile(profiles => profiles[id] === undefined
 			? SceKernelErrors.ERROR_NETPARAM_BAD_NETCONF : {id, profile: null});
 	}
@@ -2705,7 +2715,7 @@ export class sceUtility_netparam_internal {
 	}
 }
 
-enum NetParam {
+export const enum NetParam {
 	Name = 0,
 	Ssid = 1,
 	Security = 2,

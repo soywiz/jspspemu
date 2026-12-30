@@ -34,7 +34,7 @@ export interface WlanIpv4Settings {
 	secondaryDns?: number;
 }
 
-export const wlanAuthOptionMax = {security: 3, eapType: 1, wpaKeyType: 1} as const;
+export const wlanAuthOptionMax = {security: 4, eapType: 1, wpaKeyType: 1} as const;
 export const wlanAuthCredentialSize = {wepKey: 27, eapUsername: 128, eapPassword: 128, wpaKey: 65} as const;
 export type WlanAuthOption = keyof typeof wlanAuthOptionMax;
 export type WlanAuthCredential = keyof typeof wlanAuthCredentialSize;

@@ -83,6 +83,11 @@ export class sceNet {
         return this.sceNetMemmove(destination, source, size);
     }
 
+    @nativeFunction(0xEF097716, 150)
+    @U32 sceNetMemcpy(@U32 destination: number, @U32 source: number, @U32 size: number) {
+        return this.sceNetMemmove(destination, source, size);
+    }
+
     @nativeFunction(0xE0A81C7C, 150)
     @I32 sceNetMemcmp(@PTR a: Stream | null, @PTR b: Stream | null, @U32 size: number) {
         return compareBytes(a, b, size, false);

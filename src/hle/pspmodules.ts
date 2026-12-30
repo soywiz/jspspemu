@@ -54,6 +54,7 @@ import * as sceNetAdhocctl from './module/sceNetAdhocctl';
 import * as sceNetAdhocDiscover from './module/sceNetAdhocDiscover';
 import * as sceNetAdhocMatching from './module/sceNetAdhocMatching';
 import * as sceNetApctl from './module/sceNetApctl';
+import * as sceNetApDialogDummy from './module/sceNetApDialogDummy';
 import * as sceNetInet from './module/sceNetInet';
 import {sceNetUpnp} from './module/sceNetUpnp';
 import * as sceNetResolver from './module/sceNetResolver';
@@ -234,13 +235,14 @@ function registerModules(manager: ModuleManager) {
 	manager.registerModule(sceNetLibc);
 	manager.registerAlias('sceNet_lib', 'sceNet', [
 		0x2A73ADDC, 0x4753D878, 0x80C9F02A, 0x94DCA9F0, 0x9CFBC7E3,
-		0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C,
+		0xA0F16ABD, 0xB5CE388A, 0xBCBE14CF, 0xD8722983, 0xE0A81C7C, 0xEF097716,
 	]);
 	manager.registerModule(sceNetAdhoc);
 	manager.registerModule(sceNetAdhocctl);
 	manager.registerModule(sceNetAdhocDiscover);
 	manager.registerModule(sceNetAdhocMatching);
 	manager.registerModule(sceNetApctl);
+	manager.registerModule(sceNetApDialogDummy);
 	manager.registerAlias('sceNetApctl_internal_user', 'sceNetApctl');
 	manager.registerModule(sceNetInet);
 	manager.registerModule(sceNetResolver);

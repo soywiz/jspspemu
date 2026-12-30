@@ -9,6 +9,7 @@ import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
 
 const enum State { Disconnected, Scanning, Joining, GettingIp, GotIp }
 const enum Event { ConnectRequest, ScanRequest, ScanComplete, Established, GotIp, Disconnect, Error, ScanSsidComplete = 11 }
+export {State as ApctlState, Event as ApctlEvent};
 export const enum ApctlAddressField { Ip = 8, Netmask, Gateway, PrimaryDns, SecondaryDns }
 export const apctlAddressLength = 16;
 
@@ -16,6 +17,9 @@ const accessPointLimit = 19;
 const scanDuration = 1600000;
 const gameHandlerLimit = 2;
 const internalHandlerLimit = 32;
+
+type ApctlCallback = (previous: State, next: State, event: Event, error: number) => void;
+interface ApctlHandler { address: number; argument: number; local?: ApctlCallback; }
 
 export class sceNetApctl {
     private initialized = false;
@@ -26,8 +30,8 @@ export class sceNetApctl {
     private connectedProfileId?: number;
     private readonly knownAccessPoints = new Set<WlanAccessPoint>();
     private eventThread?: Thread;
-    private readonly pendingCallbacks: Array<{address: number, args: number[]}> = [];
-    private readonly handlers = new Map<number, {address: number, argument: number}>();
+    private readonly pendingCallbacks: Array<{address: number, args: [State, State, Event, number, number], local?: ApctlCallback}> = [];
+    private readonly handlers = new Map<number, ApctlHandler>();
     private scanningBySsid = false;
     private scanQueued = false;
     private scanResults: WlanAccessPoint[] = [];
@@ -38,6 +42,8 @@ export class sceNetApctl {
     get associationPending() {
         return this.state === State.Joining || this.state === State.GettingIp;
     }
+
+    get currentState() { return this.initialized ? this.state : Errors.ERROR_NET_APCTL_NOT_INITIALIZED; }
 
     get connectionResult() {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
@@ -235,17 +241,30 @@ export class sceNetApctl {
         return this.addHandler(address, argument, internalHandlerLimit);
     }
 
+    addLocalHandler(local: ApctlCallback) {
+        return this.addHandler(0, 0, internalHandlerLimit, local);
+    }
+
+    removeLocalHandler(id: number) {
+        const local = this.handlers.get(id)?.local;
+        if (!local) return;
+        this.handlers.delete(id);
+        for (let index = this.pendingCallbacks.length - 1; index >= 0; index--) {
+            if (this.pendingCallbacks[index].local === local) this.pendingCallbacks.splice(index, 1);
+        }
+    }
+
     @nativeFunction(0xA7BB73DF, 200)
     @I32 sceNetApctlAddInternal03Handler(@U32 address: number, @U32 argument: number) {
         return this.addInternalHandler(address, argument);
     }
 
-    private addHandler(address: number, argument: number, limit: number) {
+    private addHandler(address: number, argument: number, limit: number, local?: ApctlCallback) {
         if (!this.initialized) return Errors.ERROR_NET_APCTL_NOT_INITIALIZED;
-        if (this.handlers.size >= limit || !this.context.memory.isValidAddress(address)) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
+        if (this.handlers.size >= limit || (!local && !this.context.memory.isValidAddress(address))) return Errors.ERROR_NET_APCTL_TOO_MANY_HANDLERS;
         let id = 0;
         while (this.handlers.has(id)) id++;
-        this.handlers.set(id, {address, argument});
+        this.handlers.set(id, {address, argument, local});
         return id;
     }
 
@@ -421,8 +440,8 @@ export class sceNetApctl {
             this.connectedProfile = undefined;
             this.connectedProfileId = undefined;
         }
-        for (const {address, argument} of this.handlers.values()) {
-            this.pendingCallbacks.push({address, args: [previous, next, event, error, argument]});
+        for (const {address, argument, local} of this.handlers.values()) {
+            this.pendingCallbacks.push({address, args: [previous, next, event, error, argument], local});
         }
         const thread = this.eventThread;
         if (this.pendingCallbacks.length && thread && !thread.inCallback) thread.resume();
@@ -432,6 +451,11 @@ export class sceNetApctl {
         const callback = this.pendingCallbacks.shift();
         if (!callback) {
             thread.suspend();
+            return;
+        }
+        if (callback.local) {
+            const [previous, next, event, error] = callback.args;
+            callback.local(previous, next, event, error);
             return;
         }
         thread.kernelEntry = undefined;
