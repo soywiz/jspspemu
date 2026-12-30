@@ -20,6 +20,7 @@ interface ClipCacheEntry {
     primitive: PrimitiveType;
     trackNear: boolean;
     input: Uint8Array;
+    inputWords?: Uint32Array;
     copiedInput: boolean;
     indices: Uint32Array<ArrayBuffer>;
     bounds?: Float32Array;
@@ -32,13 +33,40 @@ function equalWords(a: Uint32Array, b: Uint32Array) {
     return true;
 }
 
+function equalClipInput(input: Uint8Array, cached: ClipCacheEntry, transferWords?: Uint32Array) {
+    if (input.length !== cached.input.length) return false;
+    if (!transferWords || !cached.copiedInput || input.buffer !== transferWords.buffer) {
+        return ArrayBufferUtils.equalBytes(input, cached.input);
+    }
+    const offset = input.byteOffset - transferWords.byteOffset;
+    const wordBytes = input.length & ~3;
+    if (offset < 0 || (offset & 3) || offset + wordBytes > transferWords.byteLength) {
+        return ArrayBufferUtils.equalBytes(input, cached.input);
+    }
+    const words = cached.inputWords;
+    if (!words) {
+        // Only retain a word view once the same independent snapshot has been seen twice.
+        if (!ArrayBufferUtils.equalBytes(input, cached.input)) return false;
+        cached.inputWords = new Uint32Array(cached.input.buffer, cached.input.byteOffset, wordBytes >>> 2);
+        return true;
+    }
+    const first = offset >>> 2;
+    for (let i = 0; i < words.length; i++) if (transferWords[first + i] !== words[i]) return false;
+    for (let i = wordBytes; i < input.length; i++) if (input[i] !== cached.input[i]) return false;
+    return true;
+}
+
 export class GeClipCache {
     private readonly histories = new Map<number, (ClipCacheEntry | undefined)[]>();
     private entries: (ClipCacheEntry | undefined)[] = [];
     private copyInput = false;
+    private transferWords?: Uint32Array;
 
-    begin(count: number, copyInput = false) {
+    begin(count: number, copyInput = false, vertices?: Uint8Array) {
         this.copyInput = copyInput;
+        // Share one word view across the draws borrowing this GE transfer.
+        this.transferWords = copyInput && vertices && !(vertices.byteOffset & 3) ?
+            new Uint32Array(vertices.buffer, vertices.byteOffset, vertices.byteLength >>> 2) : undefined;
         // A scene, its effects, and the HUD can arrive in separate transfers.
         // Allow small changes in batch count and bound the retained transfers.
         // Every hit still checks the full source data and clipping state.
@@ -54,13 +82,14 @@ export class GeClipCache {
     clear() {
         this.histories.clear();
         this.entries = [];
+        this.transferWords = undefined;
     }
     forget(slot: number) { this.entries[slot] = undefined; }
 
     clip(slot: number, state: GpuState, matrix: Float32Array, vertex: VertexInfo, input: Uint8Array,
          primitive: PrimitiveType, indices: Uint32Array<ArrayBuffer>, trackNear: boolean) {
         const previous = this.entries[slot];
-        const entry = previous?.vertexType === vertex.value && ArrayBufferUtils.equalBytes(input, previous.input) ? previous : undefined;
+        const entry = previous?.vertexType === vertex.value && equalClipInput(input, previous, this.transferWords) ? previous : undefined;
         if (entry && (!this.copyInput || entry.copiedInput) && entry.primitive === primitive && entry.trackNear === trackNear &&
             matrix.every((value, i) => Object.is(value, entry.transform[i])) &&
             clipRegisters.every((op, i) => state.data[op] === entry.registers[i]) &&
@@ -69,6 +98,7 @@ export class GeClipCache {
             // Hold the current frame's views even on a hit, so old draw buffers can be collected.
             if (entry.result?.indices === entry.indices) entry.result = {...entry.result, indices};
             entry.input = input;
+            entry.inputWords = undefined;
             entry.copiedInput = false;
             entry.indices = indices;
             return entry.result;
@@ -92,6 +122,7 @@ export class GeClipCache {
             previous.vertexType = vertex.value;
             previous.primitive = primitive;
             previous.trackNear = trackNear;
+            if (previous.input !== persistentInput) previous.inputWords = undefined;
             previous.input = persistentInput;
             previous.copiedInput = this.copyInput;
             previous.indices = persistentIndices;

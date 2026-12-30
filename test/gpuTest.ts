@@ -3673,6 +3673,49 @@ describe('gpu', () => {
         assert.equal(clip()?.indices.length, 0);
     });
 
+    it('compares clipped vertices within a borrowed GE transfer without per-draw word views', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state);
+        const geometry = new Uint8Array(96).subarray(8, 80);
+        const input = geometry.subarray(8, 45);
+        const vertices = new Float32Array(input.buffer, input.byteOffset, 9);
+        vertices.set([2, 0, 0, 2, 0.5, 0, 2.5, 0, 0]);
+        const indices = Uint32Array.of(0, 1, 2), matrix = mat4.create();
+        const cache = new GeClipCache();
+        const clip = (bytes = input) => {
+            cache.begin(1, true, geometry);
+            return cache.clip(0, state, matrix, format, bytes, PrimitiveType.Triangles, indices, false);
+        };
+        let fallbackChecks = 0;
+        const equal = ArrayBufferUtils.equalBytes;
+        Object_definePropertyTemporarilly(ArrayBufferUtils, 'equalBytes', {
+            configurable: true, value: (a: Uint8Array, b: Uint8Array) => {
+                fallbackChecks++;
+                return equal(a, b);
+            },
+        }, () => {
+            const first = clip();
+            assert.equal(first?.indices.length, 0);
+            assert.equal(clip(), first);
+            assert.equal(clip(), first);
+            assert.equal(fallbackChecks, 1);
+            input[36] = 81;
+            const afterTailChange = clip();
+            assert.notEqual(afterTailChange, first);
+            assert.equal(afterTailChange?.indices.length, 0);
+            assert.equal(clip(), afterTailChange);
+            vertices.set([0, 0, 0, 0, 0.5, 0, 0.5, 0, 0]);
+            assert.equal(clip(), undefined);
+            assert.equal(fallbackChecks, 2);
+
+            const unaligned = new Uint8Array(38).subarray(1);
+            unaligned.set(input);
+            assert.equal(clip(unaligned), undefined);
+            assert.equal(fallbackChecks, 3);
+        });
+    });
+
     it('reuses an independent copy of mesh data as the clipping transform changes', () => {
         const state = new GpuState();
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;

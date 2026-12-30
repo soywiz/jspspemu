@@ -1080,7 +1080,7 @@ export class WebGpuPspDrawDriver {
         if (!sync) this.frame.ensureColorRows(0, this.frame.height);
         this.commands.begin(this.frame, sync);
         const count = Math.floor(batches.length * this.drawRatio);
-        this.clipCache.begin(count, geometry !== undefined);
+        this.clipCache.begin(count, geometry !== undefined, geometry?.vertices);
         let submittedUploadBytes = 0;
         for (let i = 0; i < count; i++) {
             const batch = batches[i];
