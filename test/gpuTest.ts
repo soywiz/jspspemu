@@ -3516,14 +3516,17 @@ describe('gpu', () => {
         const frame = {ratio: 4, capacity: 272};
         const textureTriangleSetup = new GeTriangleSetup();
         const setTriangle = textureTriangleSetup.set;
+        const setupInputs = new Set<Parameters<GeTriangleSetup['set']>[0]>();
         let triangleSetups = 0;
         textureTriangleSetup.set = function (vertices) {
             triangleSetups++;
+            setupInputs.add(vertices);
             return setTriangle.call(this, vertices);
         };
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
             state, frame, getScaleRatio: () => frame.ratio, preciseBlending: false,
             texturePlaneIndices: new Uint32Array(3), texturePlaneNormal: new Float32Array(3), texturePlaneVertices: new Map(),
+            texturePlanePoints: [],
             textureTriangleSetup,
         }) as {
             preciseBlending: boolean;
@@ -3563,6 +3566,7 @@ describe('gpu', () => {
             assert.ok(exact.every(plane => plane.raster?.expansion));
             assert.equal(JSON.stringify(exact.map(plane => plane.components)), JSON.stringify(updated!.map(plane => plane.components)));
         }
+        assert.equal(setupInputs.size, 1);
     });
 
     it('matches the GE dot product when sharing position exponents across transform rows', () => {

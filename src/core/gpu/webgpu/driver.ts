@@ -65,6 +65,14 @@ function spriteReconstructionRegion(input: Uint8Array, format: VertexInfo, plane
     if ((endX - x) * (endY - y) * 4 < width * height * 3) return {x, y, endX, endY};
 }
 
+interface TexturePlanePoint {
+    x: number;
+    y: number;
+    s: number;
+    t: number;
+    q: number;
+}
+
 interface RasterizedPrimitiveBatch {
     pixels: Uint8Array;
     indices: Uint32Array;
@@ -934,7 +942,8 @@ export class WebGpuPspDrawDriver {
 
     private readonly texturePlaneIndices = new Uint32Array(3);
     private readonly texturePlaneNormal = new Float32Array(3);
-    private readonly texturePlaneVertices = new Map<number, {x: number; y: number; stq: number[]}>();
+    private readonly texturePlaneVertices = new Map<number, TexturePlanePoint>();
+    private readonly texturePlanePoints: TexturePlanePoint[] = [];
     private readonly textureTriangleSetup = new GeTriangleSetup();
     private readonly texturePlaneBuffer = new Int32Array(maxTexturePlaneTriangles * texturePlaneWords);
     private readonly texturePlaneScales = new Float32Array(this.texturePlaneBuffer.buffer);
@@ -963,47 +972,54 @@ export class WebGpuPspDrawDriver {
         const sharedVertices = connected && count > 1 ? this.texturePlaneVertices : undefined;
         sharedVertices?.clear();
         const setup = this.textureTriangleSetup;
+        const points = this.texturePlanePoints;
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
-            const points = [];
-            for (const index of triangleIndices) {
+            for (let corner = 0; corner < 3; corner++) {
+                const index = triangleIndices[corner];
                 const shared = sharedVertices?.get(index);
                 if (shared) {
-                    points.push(shared);
+                    points[corner] = shared;
                     continue;
                 }
                 const point = this.trianglePosition(view, vertex, index);
                 if (!point) return;
                 const base = index * vertex.size;
-                let coordinates: number[];
+                let s: number, t: number, q = 1;
                 if (projection) {
                     readVertexNormal(normal, view, base, vertex);
                     const [x, y, z] = normal;
                     const scale = (vertex.reversedNormal ? -1 : 1) / (Math.hypot(x, y, z) || 1);
-                    coordinates = [0, 1, 2].map(row => geMatrixDot(matrix, row, x * scale, y * scale, z * scale, 1));
+                    s = geMatrixDot(matrix, 0, x * scale, y * scale, z * scale, 1);
+                    t = geMatrixDot(matrix, 1, x * scale, y * scale, z * scale, 1);
+                    q = geMatrixDot(matrix, 2, x * scale, y * scale, z * scale, 1);
                 } else {
                     const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
                     const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
-                    coordinates = vertex.transform2D ? [u, v, 1] :
-                        [addViewportCenter(truncateFloat24(u * scaleU), offsetU) * ratio,
-                            addViewportCenter(truncateFloat24(v * scaleV), offsetV), 1];
+                    s = vertex.transform2D ? u : addViewportCenter(truncateFloat24(u * scaleU), offsetU) * ratio;
+                    t = vertex.transform2D ? v : addViewportCenter(truncateFloat24(v * scaleV), offsetV);
                 }
-                const stq = coordinates.map(value => truncateFloat24(truncateFloat24(value) * point.reciprocalW));
-                const sample = {x: point.x, y: point.y, stq};
+                const w = point.reciprocalW;
+                const sample = {x: point.x, y: point.y,
+                    s: truncateFloat24(truncateFloat24(s) * w),
+                    t: truncateFloat24(truncateFloat24(t) * w),
+                    q: truncateFloat24(truncateFloat24(q) * w)};
                 sharedVertices?.set(index, sample);
-                points.push(sample);
+                points[corner] = sample;
             }
             if (!setup.set(points)) return;
             const [a, b, c] = points;
-            const components = [];
-            for (let axis = 0; axis < 3; axis++) {
-                const plane = setup.texturePlane(a.stq[axis], b.stq[axis], c.stq[axis]);
-                if (!plane) return;
-                // Through-mode vertices carry texel coordinates. Normalize only after setting up the plane.
-                if (vertex.transform2D && axis < 2) plane.scale /= axis ? mip.textureHeight : rowWidth;
-                components.push(plane);
+            const sPlane = setup.texturePlane(a.s, b.s, c.s);
+            const tPlane = setup.texturePlane(a.t, b.t, c.t);
+            const qPlane = setup.texturePlane(a.q, b.q, c.q);
+            if (!sPlane || !tPlane || !qPlane) return;
+            // Through-mode vertices carry texel coordinates. Normalize after setting up the planes.
+            if (vertex.transform2D) {
+                sPlane.scale /= rowWidth;
+                tPlane.scale /= mip.textureHeight;
             }
+            const components = [sPlane, tPlane, qPlane];
             if (projection) {
                 planes.push({components});
                 continue;
