@@ -19,7 +19,7 @@ interface Waiter<T> {
 }
 
 interface WaitHooks {
-    finish?: (result: number) => void;
+    finish?: (result: number) => number | void;
     timeout?: () => void;
     timeoutResult?: number;
     resume?: () => number | undefined;
@@ -86,10 +86,10 @@ export class KernelWaitQueue<T> {
             const remaining = expired ? 0 : Math.max(0, Math.floor(deadline - thread.manager.clock.microseconds));
             timeoutPointer.slice().writeUInt32(remaining);
         }
-        hooks?.finish?.(result);
+        const completion = hooks?.finish?.(result) ?? result;
         // This is a PSP kernel wake, so the thread is ready before the syscall returns.
-        thread.completeWait(promise, result);
-        resolve(result);
+        thread.completeWait(promise, completion);
+        resolve(completion);
     }
 
     private pause(waiter: Waiter<T>) {

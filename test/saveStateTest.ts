@@ -700,6 +700,62 @@ describe('save states', () => {
         });
     }
 
+    it('restores a network channel timeout and an abort waiting for the network lock', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const {context} = emulator;
+        const {threadManager} = context;
+        const create = (name: string, priority: number) => {
+            const thread = threadManager.create(name, CpuSpecialAddresses.EXIT_THREAD, priority, 0x2000);
+            return thread.id = threadManager.threadUids.allocate(thread);
+        };
+        const owner = create('Network lock holder', 0x20);
+        const waiter = create('Waiting for network lock', 0x30);
+        const sleeper = create('Waiting on network channel', 0x40);
+        const thread = (id: number) => threadManager.threadUids.get(id)!;
+        const fixture = (id: number) => syscallFixture(false, context, thread(id).state);
+        const lib = 'sceNet_lib', key = 0x08931000;
+        try {
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x53, 0x50, 0x4c).buffer);
+            let ownerCall = fixture(owner).call;
+            const waitCall = fixture(waiter).call;
+            assert.equal(ownerCall('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+            assert.equal(waitCall(lib, 0x94B44F26), 1);
+            waitCall(lib, 0xF6DB0A0B, key, 0);
+            assert.equal(ownerCall(lib, 0x94B44F26), 1);
+            assert.equal(ownerCall(lib, 0x7574FDA1, key), 0);
+            assert.equal(ownerCall('sceNet', 0xAD6844C6, waiter), 0);
+            fixture(sleeper).call(lib, 0xF6DB0A0B, key + 4, 20000);
+            const spl = thread(waiter).waitId;
+            assert.ok(spl && thread(sleeper).waitingPromise);
+
+            await emulator.saveState(3);
+            assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
+            assert.equal(thread(waiter).state.V0, 4);
+            assert.equal(ownerCall(lib, 0x7574FDA1, key + 4), 0);
+            assert.equal(thread(sleeper).state.V0, 0);
+            await emulator.loadState(3);
+
+            ownerCall = fixture(owner).call;
+            assert.equal(thread(waiter).waitId, spl);
+            assert.ok(thread(sleeper).waitingPromise);
+            assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
+            assert.equal(thread(waiter).state.V0, 4);
+            assert.equal(fixture(waiter).call(lib, 0x94B44F26), 0);
+            assert.equal(fixture(waiter).call(lib, 0x515B2F33, 1), 0);
+            emulator.setPaused(false);
+            threadManager.clock.advanceMicroseconds(21000);
+            while (threadManager.clock.runDue()) {}
+            assert.equal(thread(sleeper).waitingPromise, null);
+            assert.equal(thread(sleeper).state.V0, 11);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
         it(`restores blocking PDP and PTP socket calls through a persistent save slot with ${backend}`, async () => {
             const emulator = new Emulator(createMemory());

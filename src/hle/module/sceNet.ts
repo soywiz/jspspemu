@@ -7,6 +7,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import {compareBytes} from "../libc";
 import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
+import {KernelWaitQueue} from '../manager/waitqueue';
 import {FBYTES, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
@@ -27,6 +28,10 @@ const calloutAlarm = 0x20;
 const calloutActive = 1;
 const calloutPending = 2;
 const calloutTickMicroseconds = 10000;
+const maximumNetworkTicks = Math.floor(0xffffffff / calloutTickMicroseconds);
+const networkWaitInterrupted = 4;
+const networkWaitTimeout = 11;
+const networkWaitInvalidTime = 22;
 const interfaceAllocation = 'sceNetMallocInternal';
 // An mbuf chains payload fragments at +0 and separately links queued packets at +4.
 const messageDataOffset = 8;
@@ -216,7 +221,9 @@ export class sceNet {
 		else network.leaveInfrastructure();
 		const driver = modules.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
 		const interfaceWake = driver?.terminateCommonNetwork(thread);
-		modules.getInitializedInstance('sceNet_lib', sceNet_lib)?.stopCallouts(thread);
+		const netLib = modules.getInitializedInstance('sceNet_lib', sceNet_lib);
+		const synchronizationWake = netLib?.stopSynchronization(thread);
+		netLib?.stopCallouts(thread);
 		this.calloutOptions = undefined;
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
 			if (block.allocated) block.deallocate();
@@ -227,7 +234,7 @@ export class sceNet {
 		this.poolSize = 0;
 		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
-		return thread.rescheduleAfterWake(interfaceWake === true || waiting === true || inetWake === true);
+		return thread.rescheduleAfterWake(synchronizationWake === true || interfaceWake === true || waiting === true || inetWake === true);
 	}
 
 	@nativeFunction(0x50647530, 150)
@@ -235,15 +242,17 @@ export class sceNet {
 		const thread = this.context.threadManager.threadUids.get(threadId);
 		if (!thread) return SceKernelErrors.ERROR_NET_INVALID_THREAD;
 		this.context.netManager.inet?.freeThreadInfo(thread);
+		this.context.moduleManager.getInitializedInstance('sceNet_lib', sceNet_lib)?.clearSleepAbort(thread);
 		return 0;
 	}
 
 	@nativeFunction(0xAD6844c6, 150)
-	@I32 sceNetThreadAbort(@I32 threadId: number) {
+	@I32 sceNetThreadAbort(@I32 threadId: number, @THREAD caller: Thread) {
 		const thread = this.context.threadManager.threadUids.get(threadId);
 		if (!thread) return SceKernelErrors.ERROR_NET_INVALID_THREAD;
 		this.context.netManager.inet?.abortThread(thread);
-		return 0;
+		const wake = this.hasMemoryPool && this.context.moduleManager.getByName('sceNet_lib').getInstance(sceNet_lib)?.abortSleep(thread);
+		return caller.rescheduleAfterWake(wake === true && thread.priority < caller.priority);
 	}
 
 	/** Convert string to a Mac address **/
@@ -298,6 +307,26 @@ export class sceNet_lib {
 	private calloutWorker?: Thread;
 	private callouts?: Map<number, NetCallout>;
 	private readyCallouts?: NetCallout[];
+	private splSemaphore?: number;
+	private splOwner?: Thread;
+	private channelWaits?: KernelWaitQueue<number>;
+	private pendingSleepAborts?: Set<Thread>;
+
+	private static readonly finishSplWait = registerStateCallback('scenet.finishSplWait',
+		({net, thread, acquired, resumeSleep}: {net: sceNet_lib; thread: Thread; acquired: number; resumeSleep: boolean}, result: number) => {
+			if (result !== 0) return result;
+			net.splOwner = thread;
+			if (resumeSleep && acquired !== networkWaitTimeout && net.clearSleepAbort(thread)) return networkWaitInterrupted;
+			return acquired;
+		});
+	private static readonly finishChannelWait = registerStateCallback('scenet.finishChannelWait',
+		({net, thread}: {net: sceNet_lib; thread: Thread}, result: number) => {
+			if (net.splSemaphore === undefined) return;
+			const lock = net.takeSpl(thread, result, true);
+			if (typeof lock === 'number') return lock;
+			// The channel result becomes visible only after the network lock is reacquired.
+			thread.suspendUntilDone(lock);
+		});
 
 	private static readonly activateCallout = registerStateCallback('scenet.activateCallout',
 		({net, callout}: {net: sceNet_lib; callout: NetCallout}) => {
@@ -317,6 +346,95 @@ export class sceNet_lib {
 
 	constructor(private context: EmulatorContext) { }
 
+	@nativeFunction(0x94B44F26, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetSplLock(@THREAD thread: Thread) {
+		if (this.splOwner === thread) return 0;
+		if (!this.networkPoolReady) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+		if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) {
+			return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+		}
+		this.splSemaphore ??= thread.manager.semaphores.create('SceNetSpl', 0, 1, 1);
+		return this.takeSpl(thread, 1);
+	}
+
+	@nativeFunction(0x515B2F33, 150, {preferGuestExport: true})
+	@I32 sceNetSplUnlock(@I32 token: number, @THREAD thread: Thread) {
+		return token ? thread.rescheduleAfterWake(this.releaseSpl(thread)) : 0;
+	}
+
+	private get networkPoolReady() {
+		return this.context.moduleManager.getInitializedInstance('sceNet', sceNet)?.hasMemoryPool;
+	}
+
+	private takeSpl(thread: Thread, acquired: number, resumeSleep = false) {
+		const finish = sceNet_lib.finishSplWait({net: this, thread, acquired, resumeSleep});
+		const wait = thread.manager.semaphores.wait(thread, this.splSemaphore!, 1, null, AcceptCallbacks.NO, false, finish);
+		return typeof wait === 'number' ? finish(wait) : wait;
+	}
+
+	private releaseSpl(thread: Thread) {
+		if (this.splSemaphore === undefined) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
+		this.splOwner = undefined;
+		return thread.manager.semaphores.signal(this.splSemaphore, 1, thread.priority);
+	}
+
+	@nativeFunction(0x205E8D17, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetSleepTicks(@U32 channel: number, @U32 ticks: number, @THREAD thread: Thread) {
+		if (ticks > maximumNetworkTicks) return networkWaitInvalidTime;
+		return this.sceNetSleepMicroseconds(channel, ticks * calloutTickMicroseconds, thread);
+	}
+
+	@nativeFunction(0xF6DB0A0B, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetSleepMicroseconds(@U32 channel: number, @U32 micros: number, @THREAD thread: Thread) {
+		if (!this.networkPoolReady) return networkWaitInvalidTime;
+		if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) return networkWaitInterrupted;
+		if (this.clearSleepAbort(thread)) return networkWaitInterrupted;
+		const queue = this.channelWaits ??= new KernelWaitQueue(this, 'sceNetChannelSleep');
+		const ownsSpl = this.splOwner === thread;
+		const wait = queue.wait(thread, channel, micros || null, AcceptCallbacks.NO, {
+			timeoutResult: networkWaitTimeout,
+			finish: ownsSpl ? sceNet_lib.finishChannelWait({net: this, thread}) : undefined,
+		});
+		if (ownsSpl) this.releaseSpl(thread);
+		return wait;
+	}
+
+	@nativeFunction(0x7574FDA1, 150, {preferGuestExport: true})
+	@I32 sceNetWakeup(@U32 channel: number, @THREAD caller: Thread) {
+		let reschedule = false;
+		for (const waiter of this.channelWaits?.entries.slice() ?? []) {
+			if (waiter.value !== channel) continue;
+			waiter.finish(0);
+			if (waiter.thread.running && waiter.thread.priority < caller.priority) reschedule = true;
+		}
+		return caller.rescheduleAfterWake(reschedule);
+	}
+
+	abortSleep(thread: Thread) {
+		const waiter = this.channelWaits?.entries.find(entry => entry.thread === thread);
+		if (!waiter) {
+			const pending = this.pendingSleepAborts ??= new Set();
+			for (const target of pending) {
+				if (thread.manager.threadUids.get(target.id) !== target) pending.delete(target);
+			}
+			pending.add(thread);
+			return false;
+		}
+		waiter.finish(networkWaitInterrupted);
+		return thread.running;
+	}
+
+	clearSleepAbort(thread: Thread) { return this.pendingSleepAborts?.delete(thread) ?? false; }
+
+	stopSynchronization(thread: Thread) {
+		const semaphore = this.splSemaphore;
+		this.splOwner = this.splSemaphore = undefined;
+		this.pendingSleepAborts?.clear();
+		const sleepers = this.channelWaits?.finishAll(networkWaitInterrupted, thread.priority);
+		const contenders = semaphore !== undefined && thread.manager.semaphores.delete(semaphore, thread.priority);
+		return sleepers === true || contenders === true;
+	}
+
 	@nativeFunction(0x25CC373A, 150, {preferGuestExport: true})
 	@I32 sceNetCalloutInit(@U32 address: number) {
 		const {memory} = this.context;
@@ -328,7 +446,7 @@ export class sceNet_lib {
 
 	@nativeFunction(0x7C86FBA4, 150, {preferGuestExport: true})
 	@I32 sceNetCalloutReset(@U32 address: number, @U32 ticks: number, @U32 callback: number, @U32 argument: number, @THREAD caller: Thread) {
-		if (ticks > Math.floor(0xffffffff / calloutTickMicroseconds)) return 0;
+		if (ticks > maximumNetworkTicks) return 0;
 		const {memory, threadManager} = this.context;
 		if ((address & 3) || !memory.isValidRange(address, calloutSize) || !memory.isValidRange(callback, 4)) {
 			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;

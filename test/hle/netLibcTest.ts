@@ -15,6 +15,98 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`releases and reacquires the PSP network lock across channel sleeps on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            emulator.display.unregister();
+            const {context} = emulator;
+            const {threadManager, kernelObjects} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const attach = (name: string, priority: number) => {
+                    const thread = threadManager.create(name, 0, priority, 0x3000);
+                    thread.id = threadManager.threadUids.allocate(thread);
+                    const {call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                    return {thread, call};
+                };
+                const owner = attach('Network lock fixture', 0x20);
+                const waiter = attach('Network channel fixture', 0x30);
+                const peer = attach('Second network channel fixture', 0x40);
+                const lib = 'sceNet_lib', key = 0x08931000;
+                const runTimers = (micros: number) => {
+                    threadManager.clock.advanceMicroseconds(micros);
+                    while (threadManager.clock.runDue()) {}
+                };
+                assert.equal(owner.call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+                assert.equal(owner.call(lib, 0x94B44F26), 1);
+                assert.equal(owner.call(lib, 0x94B44F26), 0);
+                waiter.call(lib, 0x94B44F26);
+                assert.ok(waiter.thread.waitingPromise);
+                const lock = waiter.thread.waitId;
+                assert.ok(kernelObjects.ids(KernelObjectType.Semaphore).includes(lock));
+                assert.equal(owner.call(lib, 0x515B2F33, 0), 0);
+                assert.ok(waiter.thread.waitingPromise);
+                assert.equal(owner.call(lib, 0x515B2F33, 1), 0);
+                assert.equal(waiter.thread.waitingPromise, null);
+                assert.equal(waiter.thread.state.V0, 1);
+
+                waiter.call(lib, 0xF6DB0A0B, key, 0);
+                peer.call(lib, 0xF6DB0A0B, key, 0);
+                assert.equal(owner.call(lib, 0x94B44F26), 1);
+                assert.equal(owner.call(lib, 0x7574FDA1, key + 0x80000000), 0);
+                assert.ok(waiter.thread.waitingPromise && peer.thread.waitingPromise);
+                assert.equal(owner.call(lib, 0x7574FDA1, key), 0);
+                assert.ok(waiter.thread.waitingPromise);
+                assert.equal(waiter.thread.waitId, lock);
+                assert.equal(peer.thread.waitingPromise, null);
+                assert.equal(peer.thread.state.V0, 0);
+                assert.equal(owner.call(lib, 0x515B2F33, 1), 0);
+                assert.equal(waiter.thread.waitingPromise, null);
+                assert.equal(waiter.thread.state.V0, 0);
+                assert.equal(waiter.call(lib, 0x94B44F26), 0);
+                assert.equal(waiter.call(lib, 0x515B2F33, 1), 0);
+
+                assert.equal(owner.call(lib, 0x7574FDA1, key), 0);
+                assert.equal(waiter.call(lib, 0x205E8D17, key, 0x68db9), 22);
+                waiter.call(lib, 0x205E8D17, key, 2);
+                runTimers(11000);
+                assert.ok(waiter.thread.waitingPromise);
+                runTimers(10000);
+                assert.equal(waiter.thread.state.V0, 11);
+                assert.equal(waiter.thread.waitingPromise, null);
+
+                waiter.call(lib, 0xF6DB0A0B, key, 1000);
+                assert.equal(owner.call('sceNet', 0xAD6844C6, waiter.thread.id), 0);
+                assert.equal(waiter.thread.state.V0, 4);
+                waiter.call(lib, 0xF6DB0A0B, key, 0);
+                runTimers(2000);
+                assert.ok(waiter.thread.waitingPromise);
+                assert.equal(owner.call(lib, 0x7574FDA1, key), 0);
+
+                assert.equal(owner.call('sceNet', 0xAD6844C6, waiter.thread.id), 0);
+                assert.equal(waiter.call(lib, 0xF6DB0A0B, key, 0), 4);
+                assert.equal(waiter.call(lib, 0x94B44F26), 1);
+                waiter.call(lib, 0xF6DB0A0B, key, 0);
+                assert.equal(owner.call(lib, 0x94B44F26), 1);
+                assert.equal(owner.call(lib, 0x7574FDA1, key), 0);
+                assert.equal(waiter.thread.waitId, lock);
+                assert.equal(owner.call('sceNet', 0xAD6844C6, waiter.thread.id), 0);
+                assert.equal(owner.call(lib, 0x515B2F33, 1), 0);
+                assert.equal(waiter.thread.state.V0, 4);
+                assert.equal(waiter.call(lib, 0x515B2F33, 1), 0);
+
+                waiter.call(lib, 0xF6DB0A0B, key, 0);
+                assert.equal(owner.call('sceNet', 0x281928A9), 0);
+                assert.equal(waiter.thread.waitingPromise, null);
+                assert.equal(waiter.thread.state.V0, 4);
+                assert.ok(!kernelObjects.ids(KernelObjectType.Semaphore).includes(lock));
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`replaces, cancels and delivers PSP network callouts on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

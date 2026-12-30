@@ -46,7 +46,7 @@ class Semaphore {
         return true;
     }
 
-    wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => void) {
+    wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => number | void) {
         return this.waiters.wait(thread, count, timeout, callbacks, {
             timeout: Semaphore.onTimeout(this),
             resume: Semaphore.onResume({semaphore: this, count}),
@@ -75,7 +75,7 @@ class Semaphore {
 export class SemaphoreManager {
     private static readonly waitAfterCallback = registerStateCallback('semaphore.waitAfterCallback', (
         {manager, thread, id, count, timeout, callbacks, finish}: {manager: SemaphoreManager, thread: Thread, id: number, count: number,
-            timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => void},
+            timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => number | void},
     ) => manager.wait(thread, id, count, timeout, callbacks, false, finish));
     private readonly semaphores: KernelObjectCollection<Semaphore>;
 
@@ -114,7 +114,7 @@ export class SemaphoreManager {
     }
 
     wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks,
-         pendingCallbacks = false, finish?: (result: number) => void) {
+         pendingCallbacks = false, finish?: (result: number) => number | void) {
         if (count <= 0) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
