@@ -1,5 +1,7 @@
+import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {EmulatorContext} from '../../src/emu/context';
 import {Emulator} from '../../src/emu/emulator';
+import {decodeState, encodeState, StateBindings} from '../../src/emu/persistent_state';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -326,6 +328,115 @@ describe('PSP NP Auth memory pool', () => {
             assert.equal(stat(output), 0x80550302);
             assert.equal(call('sceNpMatching2', 0x8BF37D8C), 0);
             assert.equal(arena.getTotalFreeMemory(), available);
+        });
+    }
+});
+
+describe('PSP NP Auth requests', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`delivers a cancellable service failure to the original guest callback on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, callbackManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const client = threadManager.create('NP Auth requester', 0, 0x20, 0x4000);
+                const worker = threadManager.create('NP Auth callback', 0, 0x21, 0x4000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, client.state);
+                const auth = (nid: number, ...args: number[]) => call('sceNpAuth', nid, ...args);
+                const create = (parameter: number) => auth(0xCD86A656, parameter);
+                const ticket = (id: number, output: number, length: number) => auth(0x3F1C1F70, id, output, length);
+                const abort = (id: number) => auth(0xD99455DD, id);
+                const destroy = (id: number) => auth(0x72BB0467, id);
+                const term = () => auth(0x4EC1F667);
+                const params = 0x08830000, service = params + 0x100, handler = params + 0x200;
+                const result = params + 0x300, output = params + 0x400, stats = params + 0x500;
+                const savedGp = 0x08850000;
+                client.state.GP = savedGp;
+                worker.state.GP = savedGp + 4;
+                const advance = () => {
+                    clock.advanceMicroseconds(2_000);
+                    while (clock.runDue()) { }
+                };
+                const callbacks = () => callbackManager.executeLaterPendingWithinThread(worker);
+                new MipsAssembler().assembleToMemory(memory, handler, [
+                    `lui $t0, ${result >>> 16}`, `ori $t0, $t0, ${result & 0xFFFF}`,
+                    'sw $a0, 0($t0)', 'sw $a1, 4($t0)', 'sw $a2, 8($t0)', 'sw $gp, 12($t0)',
+                    'lw $t1, 16($t0)', 'addiu $t1, $t1, 1', 'jr $ra', 'sw $t1, 16($t0)',
+                ]);
+                memory.sw(params, 36);
+                memory.sh(params + 4, 2);
+                memory.sh(params + 6, 1);
+                memory.sw(params + 8, service);
+                memory.sw(params + 28, handler);
+                memory.sw(params + 32, 0xABC123);
+                memory.getPointerStream(service, 32)!.writeStringz('test-service');
+                memory.sw(output, 0x5577BB99);
+                assert.equal(create(params), 0x80550302);
+                assert.equal(term(), 0x80550302);
+                assert.equal(auth(0xA1DE86F8, 0xA0, 0x4000, 0x20), 0);
+                assert.equal(create(params + 1), 0x80550311);
+                assert.equal(abort(0), 0x80550305);
+                assert.equal(destroy(0), 0x80550305);
+                const first = create(params);
+                assert.ok(first > 0 && first < 0x80000000);
+                memory.sw(params + 32, 0xABC456);
+                const second = create(params);
+                assert.ok(second > first && second < 0x80000000);
+                assert.equal(create(params), 0x80550304);
+                assert.equal(auth(0xF4531ADC, stats), 0);
+                assert.equal(memory.lwu(stats + 4), 0x80);
+                assert.equal(memory.lwu(stats + 8), 0);
+                assert.equal(ticket(first, output, 0x100), 0x80550306);
+                assert.equal(memory.lwu(result + 16), 0);
+
+                const bindings = new StateBindings(context, emulator['stateReferences']());
+                const snapshot = encodeState(context, bindings, 'np-auth', 0, false);
+                advance();
+                assert.equal(abort(second), 0);
+                assert.equal(ticket(second, output, 0x100), 0x80550307);
+                callbacks();
+                const checkFirst = () => {
+                    assert.equal(memory.lwu(result), first);
+                    assert.equal(memory.lwu(result + 4), 0x80550401);
+                    assert.equal(memory.lwu(result + 8), 0xABC123);
+                    assert.equal(memory.lwu(result + 12), savedGp);
+                    assert.equal(memory.lwu(result + 16), 1);
+                    assert.equal(worker.state.GP, savedGp + 4);
+                    assert.equal(ticket(first, output, 0x100), 0x80550401);
+                    assert.equal(memory.lwu(output), 0x5577BB99);
+                };
+                checkFirst();
+                assert.equal(destroy(first), 0);
+                assert.equal(destroy(first), 0x80550305);
+                assert.equal(destroy(second), 0);
+
+                decodeState(snapshot, bindings, 'np-auth').restore();
+                assert.equal(ticket(first, output, 0x100), 0x80550306);
+                assert.equal(destroy(second), 0);
+                advance();
+                callbacks();
+                checkFirst();
+                assert.equal(term(), 0);
+                assert.equal(auth(0xA1DE86F8, 0xA0, 0x4000, 0x20), 0);
+                assert.equal(ticket(first, output, 0x100), 0x80550305);
+
+                memory.sw(params, 32);
+                const pending = create(params);
+                assert.ok(pending > second && pending < 0x80000000);
+                advance();
+                assert.equal(term(), 0);
+                callbacks();
+                assert.equal(memory.lwu(result + 16), 1);
+                assert.equal(memory.lwu(output), 0x5577BB99);
+            } finally {
+                resume();
+                emulator.stop();
+            }
         });
     }
 });

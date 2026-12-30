@@ -205,11 +205,7 @@ export const unimplementedHle = [
         [0xE2F4F1C9, "sceNetIfDequeue"],
     ]],
     ["sceNpAuth", [
-        [0x3F1C1F70, "sceNpAuthGetTicket"],
         [0x6900F084, "sceNpAuthGetEntitlementById"],
-        [0x72BB0467, "sceNpAuthDestroyRequest"],
-        [0xCD86A656, "sceNpAuthCreateStartRequest"],
-        [0xD99455DD, "sceNpAuthAbortRequest"],
     ]],
     ["sceNpDrm", [
         [0x08D98894, "sceNpDrmEdataSetupKey"],
