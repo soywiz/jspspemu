@@ -24,7 +24,7 @@ export class CpuExecutor {
             } else {
                 if (state.config.backend === 'wasm') return CpuExecutor.runWasm(state);
                 CpuExecutor.finishDelaySlots(state);
-                const blocks = state.icache.blocks;
+                const blocks = state.icache.blocks && state.icache.prepareWasmBlocks();
                 if (blocks && state.kernelClock && state.canRunWasmBlocks) {
                     return blocks.withRegisters(state, () => CpuExecutor.dispatch(state));
                 }
@@ -127,6 +127,7 @@ export class CpuExecutor {
                 CpuExecutor.runWasm(state, 100000);
             } else {
                 CpuExecutor.finishDelaySlots(state);
+                if (state.icache.blocks) state.icache.prepareWasmBlocks();
                 // A region can end at an import even when the guest call has more work.
                 CpuExecutor.dispatch(state, 100000);
             }

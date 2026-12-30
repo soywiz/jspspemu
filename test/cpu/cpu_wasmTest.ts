@@ -1,6 +1,6 @@
 import {CpuConfig, CpuSpecialAddresses, CpuState, NativeFunction, SyscallManager, VCondition, VFPU_CTRL} from '../../src/core/cpu/cpu_core';
 import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler, type CompiledWasmModule, type WasmCompileRegion,
-    type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
+    type WasmCompilerSettings, type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Instructions} from '../../src/core/cpu/cpu_instructions';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
@@ -33,6 +33,45 @@ describe('shared worker CPU blocks', () => {
         state.setPC(entry);
         return {state, memory, clock};
     }
+
+    it('compiles representative encodings of every instruction implemented by the interpreter', async () => {
+        const {state} = setup([0x03e00008, 0]);
+        const instructions = Instructions.instance;
+        const encodings: {name: string; word: number}[] = [];
+        for (const type of instructions.instructions) {
+            if (!(`int_${type.name}` in state)) continue;
+            const freeBits = ~type.vm.mask;
+            const words = new Set<number>();
+            // Vary registers and immediates, including the two VFPU size bits
+            // when the instruction encoding leaves them available to operands.
+            for (const operands of [0, 0x126b1935, 0x0557ae5a]) for (const size of [0, 0x80, 0x8000, 0x8080]) {
+                if ((size & freeBits) !== size) continue;
+                const word = (type.vm.value & ~(freeBits & 0x8080)) | (operands & freeBits & ~0x8080) | size;
+                if (instructions.decodeForExecution(word) === type) words.add(word);
+            }
+            assert.ok(words.size, `No representative encoding for ${type.name}`);
+            for (const word of words) encodings.push({name: type.name, word});
+        }
+        const regions = encodings.map(({word}, i) => {
+            const start = entry + (i + 1) * 32;
+            return {start, words: Int32Array.of(word, 0x24420001, 0x03e00008, 0), entries: [start]};
+        });
+        state.config.backend = 'wasm';
+        let settings!: WasmCompilerSettings;
+        state.config.compileWasmRegions = async value => { settings = value; return []; };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        for (const mode of [settings, {...settings, simd: false},
+            {...settings, shared: false, scratch: 0, vramPagesOffset: 0, pages: 1}]) {
+            const modules = await new WasmRegionCompiler(mode).compile(regions);
+            const compiled = new Set(modules.flatMap(module => module.entries));
+            for (const [i, {name, word}] of encodings.entries()) {
+                assert.ok(compiled.has(regions[i].start), `Missing Wasm entry for ${name} 0x${(word >>> 0).toString(16)}`);
+            }
+        }
+    });
 
     it('links dense region requests in modules of up to 256 entries', async () => {
         const {state, memory} = setup([]);
@@ -454,6 +493,56 @@ describe('shared worker CPU blocks', () => {
                 assert.equal(hostCalls, mode ? 2 : 0);
             }
         }
+    });
+
+    for (const shared of [true, false]) it(`selects the Wasm compiler after switching a live ${shared ? 'shared' : 'local'} CPU`, async () => {
+        const memory = shared ? createSharedMemory(allocateWorkerRam(true)).memory : new TestMemory(entry + 0x10000);
+        const state = new CpuState(memory, new SyscallManager({}), new CpuConfig());
+        Object.defineProperty(state, 'kernelClock', {value: new KernelClock(() => {})});
+        state.config.vfpuPrecision = 'fast';
+        memory.setDataCacheEnabled(false);
+        memory.sw(entry + 4, 0x03e00008);
+        state.setPC(entry);
+        const syscall = state.syscallManager.register(Object.assign(new NativeFunction(), {
+            call: () => { state.V0++; },
+        }));
+        memory.sw(entry, (syscall << 6) | 12);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        let requested = 0;
+        state.config.compileWasmRegions = (settings, regions) => {
+            requested += regions.length;
+            return new WasmRegionCompiler(settings).compile(regions);
+        };
+
+        CpuExecutor.executeAtPC(state);
+        const hybrid = state.icache.blocks;
+        assert.equal(!!hybrid, shared);
+        assert.ok(!hybrid?.usesCompilerWorker);
+        assert.equal(state.V0, 1);
+        const javascriptCompilations = state.config.compilation.javascript.count;
+
+        state.config.backend = 'wasm';
+        state.setPC(entry);
+        CpuExecutor.executeAtPC(state);
+        const wasm = state.icache.blocks!;
+        assert.notEqual(wasm, hybrid);
+        assert.ok(wasm?.usesCompilerWorker);
+        assert.equal(wasm.usesMemoryBus, !shared);
+        assert.equal(state.V0, 2);
+        await wasm.flush();
+        assert.ok(requested > 0);
+        state.setPC(entry);
+        assert.ok(wasm.execute(state, 16));
+        assert.equal(state.V0, 3);
+        assert.equal(state.config.compilation.javascript.count, javascriptCompilations);
+
+        state.config.backend = 'javascript';
+        state.setPC(entry);
+        if (shared) CpuExecutor.executeAtPC(state);
+        else CpuExecutor.executeAtPCAsync(state);
+        assert.notEqual(state.icache.blocks, wasm);
+        assert.equal(state.V0, 4);
+        assert.ok(!state.icache.blocks?.usesCompilerWorker);
     });
 
     it('dispatches Wasm and unsupported instructions without generating JavaScript regions', async () => {
@@ -1312,7 +1401,10 @@ describe('shared worker CPU blocks', () => {
         state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
         state.setPC(entry);
 
-        CpuExecutor.executeAtPC(state);
+        const FailedWasmMemory = class {
+            constructor() { throw new RangeError('Wasm memory allocation failed'); }
+        };
+        Object_definePropertyTemporarilly(WebAssembly, 'Memory', {value: FailedWasmMemory}, () => CpuExecutor.executeAtPC(state));
         assert.equal(state.V0, 12);
         state.setPC(entry);
         state.V0 = 0;

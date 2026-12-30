@@ -2939,10 +2939,10 @@ export class WasmBlockCache {
     private active?: CpuState;
     private remainingClockBudget = 0;
 
-    static createWithWorkerBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
+    static createWithMemoryBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
                                onCompilerIdle: (cache: WasmBlockCache) => void, observesFetches = false) {
-        // The GE still shares guest RAM with the CPU. This page only holds
-        // the dispatcher's registers and tables, with all PSP accesses on the bus.
+        // Keep guest RAM and its caches in place. The Wasm page holds only
+        // the dispatcher's registers and tables, with PSP accesses on the bus.
         const scratchMemory = new WebAssembly.Memory({initial: 1, maximum: 1});
         return new WasmBlockCache(memory, scratchMemory, true, compileRegions, onCompilerIdle, 0, observesFetches);
     }

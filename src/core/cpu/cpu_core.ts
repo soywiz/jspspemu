@@ -3091,7 +3091,7 @@ export class InstructionCache {
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
     blocks?: WasmBlockCache;
-    private blockModeUsesBus?: boolean;
+    private blockMode?: 'hybrid' | 'wasm-shared' | 'wasm-bus';
     observesFetches = false;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, private config?: CpuConfig) {
@@ -3118,7 +3118,7 @@ export class InstructionCache {
         this.observesFetches = observes;
         this.invalidateAll();
         this.blocks = undefined;
-        this.blockModeUsesBus = undefined;
+        this.blockMode = undefined;
     }
 
     invalidateLine(address: number) {
@@ -3208,24 +3208,25 @@ export class InstructionCache {
 
     prepareWasmBlocks() {
         const {config, memory} = this;
-        if (!config || config.interpreted) return;
+        if (!config || config.interpreted || typeof WebAssembly === 'undefined') return;
         const sharedRam = workerWasmMemory(memory);
         const explicitWasm = config.backend === 'wasm';
         const usesBus = explicitWasm && (!sharedRam || config.vfpuPrecision !== 'fast' || !memory.coherentRam);
-        if (this.blockModeUsesBus === usesBus) return this.blocks;
-        if (this.blockModeUsesBus !== undefined) {
+        const mode = usesBus ? 'wasm-bus' : explicitWasm ? 'wasm-shared' : 'hybrid';
+        if (this.blockMode === mode) return this.blocks;
+        // JavaScript can have recorded regions without creating a Wasm cache.
+        if (this.blockMode !== undefined || this.compiledRegions.size) {
             this.invalidateAll();
             this.blocks = undefined;
         }
-        this.blockModeUsesBus = usesBus;
+        this.blockMode = mode;
         const ram = usesBus ? memory.wasmLayout?.memory : sharedRam;
         const onIdle = (blocks: WasmBlockCache) => this.prepareWasmCalls(blocks);
         try {
             if (ram) {
                 this.blocks = new WasmBlockCache(memory, ram, explicitWasm, config.compileWasmRegions, onIdle, undefined, this.observesFetches);
-            } else if (usesBus && typeof SharedArrayBuffer !== 'undefined' &&
-                memory.physicalViewRange(Memory.MAIN_OFFSET, 0).buffer instanceof SharedArrayBuffer) {
-                this.blocks = WasmBlockCache.createWithWorkerBus(memory, config.compileWasmRegions, onIdle, this.observesFetches);
+            } else if (usesBus) {
+                this.blocks = WasmBlockCache.createWithMemoryBus(memory, config.compileWasmRegions, onIdle, this.observesFetches);
             }
         } catch {
             config.compilation.wasmFailures++;
