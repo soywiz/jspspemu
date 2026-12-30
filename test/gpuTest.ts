@@ -22,7 +22,7 @@ import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReferen
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
-import {geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
+import {geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, scaledQuadSampling, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
@@ -3429,6 +3429,36 @@ describe('gpu', () => {
         vertices[11] = 28;
         data[GpuOpCodes.TWRAP] = 0;
         assert.equal(sample([0, 1, 2, 3]), undefined);
+    });
+
+    it('keeps normalized integer rasterizer reciprocals bit exact', () => {
+        const reference = (divisor: number) => {
+            const exponent = Math.floor(Math.log2(divisor));
+            const fraction = Math.floor(divisor * 2 ** (16 - exponent)) - 65536;
+            const segment = fraction >>> 8;
+            const significand = 1 + segment / 256;
+            const intercept = segment ? 16 * Math.floor(524288 / significand) : 8388735;
+            const slope = segment ? Math.floor(256 / (significand * significand)) : 257;
+            return ((2 * intercept - slope * (fraction & 255)) >> 8) * 2 ** (-exponent - 2);
+        };
+        for (let divisor = 65536; divisor < 131072; divisor++) {
+            assert.equal(geInterpolationScale(divisor), reference(divisor));
+        }
+        for (const divisor of [0.125, 1, 3.5, 37, 32767, 65535, 131073, 0x7fffffff, 0x80000000, 0xffffffff, 2 ** 32, 2 ** 40]) {
+            assert.equal(geInterpolationScale(divisor), reference(divisor));
+        }
+        let logarithms = 0;
+        const log2 = Math.log2;
+        Object_definePropertyTemporarilly(Math, 'log2', {configurable: true, value: (value: number) => {
+            logarithms++;
+            return log2(value);
+        }}, () => {
+            geInterpolationScale(0xffffffff);
+            geInterpolationScale(17);
+            assert.equal(logarithms, 0);
+            geInterpolationScale(3.5);
+            assert.equal(logarithms, 1);
+        });
     });
 
     it('sets up texture planes without sorting triangle vertices', () => {

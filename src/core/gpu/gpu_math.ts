@@ -151,14 +151,41 @@ export function multiplyGeMatrices(out: Float32Array, left: Float32Array, right:
     }
 }
 
-export function geInterpolationScale(divisor: number) {
-    const exponent = Math.floor(Math.log2(divisor));
-    const fraction = Math.floor(divisor * 2 ** (16 - exponent)) - 65536;
-    const segment = fraction >>> 8;
+function interpolationCoefficients(segment: number) {
     const significand = 1 + segment / 256;
     // The rasterizer uses a piecewise linear reciprocal of a 17-bit significand.
     const intercept = segment ? 16 * Math.floor(524288 / significand) : 8388608 + 127;
     const slope = segment ? Math.floor(256 / (significand * significand)) : 257;
+    return {intercept, slope};
+}
+
+function buildInterpolationReciprocals() {
+    const table = new Uint32Array(65536);
+    for (let segment = 0; segment < 256; segment++) {
+        const {intercept, slope} = interpolationCoefficients(segment);
+        for (let fraction = 0; fraction < 256; fraction++) {
+            table[(segment << 8) + fraction] = (2 * intercept - slope * fraction) >> 8;
+        }
+    }
+    return table;
+}
+
+let interpolationReciprocals: Uint32Array | undefined;
+const interpolationScales = Float64Array.from({length: 32}, (_, exponent) => 2 ** (-exponent - 2));
+
+export function geInterpolationScale(divisor: number) {
+    const integer = divisor >>> 0;
+    // GE triangle areas normally use integer subpixel coordinates. Normalize
+    // those areas with shifts and leave other divisors on the general path.
+    if (integer && integer === divisor) {
+        const exponent = 31 - Math.clz32(integer);
+        const significand = exponent >= 16 ? integer >>> (exponent - 16) : integer << (16 - exponent);
+        const table = interpolationReciprocals ??= buildInterpolationReciprocals();
+        return table[significand & 65535] * interpolationScales[exponent];
+    }
+    const exponent = Math.floor(Math.log2(divisor));
+    const fraction = Math.floor(divisor * 2 ** (16 - exponent)) - 65536;
+    const {intercept, slope} = interpolationCoefficients(fraction >>> 8);
     const reciprocal = (2 * intercept - slope * (fraction & 255)) >> 8;
     return reciprocal * 2 ** (-exponent - 2);
 }
