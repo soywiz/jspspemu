@@ -26,6 +26,8 @@ const messageTotalLengthOffset = 24;
 const messageHasPacketHeader = 2;
 const messageBroadcast = 0x100;
 const messageMulticast = 0x200;
+const messageRequiresTransmitFilter = 0x8000;
+const interfaceProtocolEtherType = 0x88c8;
 const transmitHeadOffset = 24;
 const transmitTailOffset = 28;
 const transmitCountOffset = 32;
@@ -261,6 +263,7 @@ export class sceNetIfhandle_driver {
     private ethernetTransitions?: Map<number, EthernetTransition>;
     private pendingAttach?: EthernetTransition;
     private pendingDetach?: EthernetTransition;
+    private packetCallbacks?: {filterReceive: number; filterTransmit: number; consumeReceive: number};
 
     private static readonly finishEthernetTransition = registerStateCallback('netIfhandle.finishEthernetTransition', (
         {driver, thread, notice}: {driver: sceNetIfhandle_driver; thread: Thread; notice: EthernetTransition}, result: number,
@@ -280,6 +283,27 @@ export class sceNetIfhandle_driver {
             thread.state.V0 = result;
             thread.state.V1 = resultHigh;
         });
+
+    private static readonly finishReceiveFilter = registerStateCallback('netIfhandle.finishReceiveFilter', (
+        {driver, thread, packet, consumed}: {driver: sceNetIfhandle_driver; thread: Thread; packet: number; consumed: boolean},
+        result: number,
+    ) => {
+        if (result < 0) driver.sceNetMFreem(thread, packet);
+        else if (!consumed) driver.queueReceivePacket(thread, packet);
+    });
+
+    private static readonly finishTransmitFilter = registerStateCallback('netIfhandle.finishTransmitFilter', (
+        {driver, thread, handle, packet, wake}: {driver: sceNetIfhandle_driver; thread: Thread; handle: number; packet: number; wake: boolean},
+        result: number,
+    ) => {
+        if (result >= 0) {
+            thread.state.V0 = driver.finishTransmitPacket(thread, packet, wake);
+            return;
+        }
+        const freed = driver.releasePackets(thread, [packet]).preempt;
+        const next = driver.dequeueTransmitPacket(thread, handle, true, wake || freed);
+        if (next !== undefined) thread.state.V0 = next;
+    });
 
     constructor(private context: EmulatorContext) { }
 
@@ -527,13 +551,17 @@ export class sceNetIfhandle_driver {
 
     private callDeviceCallback(thread: Thread, handle: number, offset: number, args: number[] = []) {
         const address = this.context.memory.lwu(handle + offset);
+        if (!this.canInvokeGuestCallback(thread, address)) return;
         this.invokeGuestCallback(thread, address, [handle, ...args], sceNetIfhandle_driver.finishDeviceCallback(thread));
     }
 
     private invokeGuestCallback(thread: Thread, address: number, args: number[], finish: (result: number, high: number) => void) {
-        if (thread.state.insideInterrupt || (address & 3) || !this.context.memory.isValidRange(address, 4)) return;
         // The driver routine runs in the caller's thread and may wait for an interface completion.
         return thread.state.continueAfterSyscall(() => thread.beginCallback(address, args, finish));
+    }
+
+    private canInvokeGuestCallback(thread: Thread, address: number) {
+        return !thread.state.insideInterrupt && (address & 3) === 0 && this.context.memory.isValidRange(address, 4);
     }
 
     private readEthernetNotice(thread: Thread, record: number, semaphore: number, bit: EthernetTransition['bit']) {
@@ -645,23 +673,31 @@ export class sceNetIfhandle_driver {
         if (!output || !length) return 0;
         const memory = this.context.memory;
         if (!memory.isValidRange(output, length)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        const copied = this.readMessageData(message, offset, length);
+        if (!copied) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        memory.writeUint8Array(output, copied);
+        return 0;
+    }
+
+    private readMessageData(message: number, offset: number, length: number) {
+        const memory = this.context.memory;
         const parts: {address: number; length: number}[] = [];
         let remaining = length;
         // Validate the requested span before writing, including links through empty fragments.
         for (const fragment of this.messageFragments(message)) {
-            if (!fragment) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            if (!fragment) return undefined;
             if (offset >= fragment.length) {
                 offset -= fragment.length;
                 continue;
             }
             const count = Math.min(remaining, fragment.length - offset);
-            if (!memory.isValidRange(fragment.data, offset + count)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            if (!memory.isValidRange(fragment.data, offset + count)) return undefined;
             parts.push({address: fragment.data + offset, length: count});
             remaining -= count;
             if (!remaining) break;
             offset = 0;
         }
-        if (remaining) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        if (remaining) return undefined;
 
         const copied = new Uint8Array(length);
         let position = 0;
@@ -669,8 +705,7 @@ export class sceNetIfhandle_driver {
             copied.set(memory.readBytes(part.address, part.length), position);
             position += part.length;
         }
-        memory.writeUint8Array(output, copied);
-        return 0;
+        return copied;
     }
 
     @nativeFunction(0xBFF3CEA5, 150)
@@ -737,11 +772,21 @@ export class sceNetIfhandle_driver {
         return {result, preempt: pool && freedPoolBuffer ? pool.handoff(thread.priority) : false};
     }
 
-    private signalInterface(thread: Thread | null, bit: number, returnValue = 0) {
+    private setInterfaceEvent(thread: Thread | null, bit: number) {
         const id = this.interfaceEventFlag;
-        if (!(id > 0)) return returnValue;
-        const wake = this.context.threadManager.eventFlags.set(id, bit, thread?.priority ?? -Infinity);
-        return wake === true && thread ? thread.rescheduleAfterWake(true, returnValue) : returnValue;
+        return id > 0 && this.context.threadManager.eventFlags.set(id, bit, thread?.priority ?? -Infinity) === true;
+    }
+
+    @nativeFunction(0x0542835F, 150)
+    @I32 sceNetIfhandleRegisterPacketCallbacks(@U32 filterReceive: number, @U32 filterTransmit: number, @U32 consumeReceive: number) {
+        this.packetCallbacks = {filterReceive, filterTransmit, consumeReceive};
+        return 0;
+    }
+
+    @nativeFunction(0x773FC77C, 150)
+    @I32 sceNetIfhandleUnregisterPacketCallbacks() {
+        this.packetCallbacks = undefined;
+        return 0;
     }
 
     @nativeFunction(0xC28F6FF2, 150)
@@ -762,13 +807,26 @@ export class sceNetIfhandle_driver {
             memory.sh(packet + messageTypeOffset, memory.lhu(packet + messageTypeOffset) | flag);
         }
         const etherType = (memory.lbu(data + 12) << 8) | memory.lbu(data + 13);
-        if (etherType === 0x88c8) {
-            // This EtherType needs a registered firmware protocol handler.
+        if (etherType === interfaceProtocolEtherType) {
+            const length = memory.isValidRange(packet + messageTotalLengthOffset, 4) ? memory.lw(packet + messageTotalLengthOffset) : 0;
+            const identifier = length >= 16 ? this.readMessageData(packet, 14, 2) : undefined;
+            const subtype = identifier ? (identifier[0] << 8) | identifier[1] : 0;
+            const consumed = subtype === 1;
+            const callback = consumed ? this.packetCallbacks?.consumeReceive :
+                subtype === 2 && length >= 48 ? this.packetCallbacks?.filterReceive : undefined;
+            if (callback && this.canInvokeGuestCallback(thread, callback)) {
+                return this.invokeGuestCallback(thread, callback, [packet],
+                    sceNetIfhandle_driver.finishReceiveFilter({driver: this, thread, packet, consumed}));
+            }
             this.sceNetMFreem(thread, packet);
             return;
         }
+        this.queueReceivePacket(thread, packet);
+    }
+
+    private queueReceivePacket(thread: Thread, packet: number) {
         this.appendReceivePacket(packet);
-        this.signalInterface(thread, receiveEventBit);
+        if (this.setInterfaceEvent(thread, receiveEventBit)) thread.rescheduleAfterWake(true);
     }
 
     private appendReceivePacket(packet: number) {
@@ -830,7 +888,35 @@ export class sceNetIfhandle_driver {
     @nativeFunction(0xE2F4F1C9, 150)
     @U32 sceNetIfDequeue(@THREAD thread: Thread, @U32 handle: number) {
         if ((handle & 3) || !this.context.memory.isValidRange(handle, 36)) return 0;
-        return this.signalInterface(thread, transmitEventBit, this.takeTransmitPacket(handle));
+        return this.dequeueTransmitPacket(thread, handle, false, false);
+    }
+
+    private dequeueTransmitPacket(thread: Thread, handle: number, resuming: boolean, wake: boolean) {
+        const {memory} = this.context;
+        while (true) {
+            const packet = this.takeTransmitPacket(handle);
+            wake = this.setInterfaceEvent(thread, transmitEventBit) || wake;
+            if (!packet || !memory.isValidRange(packet + messageTypeOffset, 2) ||
+                !(memory.lhu(packet + messageTypeOffset) & messageRequiresTransmitFilter)) {
+                return this.finishTransmitPacket(thread, packet, wake);
+            }
+            const callback = this.packetCallbacks?.filterTransmit;
+            if (callback && this.canInvokeGuestCallback(thread, callback)) {
+                const finish = sceNetIfhandle_driver.finishTransmitFilter({driver: this, thread, handle, packet, wake});
+                if (!resuming) return this.invokeGuestCallback(thread, callback, [packet], finish);
+                thread.beginCallback(callback, [packet], finish);
+                return;
+            }
+            wake = this.releasePackets(thread, [packet]).preempt || wake;
+        }
+    }
+
+    private finishTransmitPacket(thread: Thread, packet: number, wake: boolean) {
+        if (packet && this.dropControl.shouldDropPacket()) {
+            wake = this.releasePackets(thread, [packet]).preempt || wake;
+            packet = 0;
+        }
+        return wake && thread ? thread.rescheduleAfterWake(true, packet) : packet;
     }
 
     private takeTransmitPacket(handle: number) {

@@ -380,6 +380,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
     },
     "sceNetIfhandle_driver": {
         "0x0296C7D6": "sceNetIfhandleIfIoctl",
+        "0x0542835F": "sceNetIfhandle_driver_0542835F",
         "0x0C391E9F": "sceNetIfhandle_driver_0C391E9F",
         "0x1560F143": "sceNetMCopyback",
         "0x15CFE3C0": "sceNetMallocInternal",
@@ -400,6 +401,7 @@ export const ModuleKnownFunctionNamesDatabase: any = {
         "0x59F0D619": "sceNetMGetclr",
         "0x6AB53C27": "sceNetMDup",
         "0x76BAD213": "sceNetFreeInternal",
+        "0x773FC77C": "sceNetIfhandle_driver_773FC77C",
         "0x8FCB05A1": "sceNetIfhandleIfUp",
         "0x9A6261EC": "sceNetMCopydata",
         "0xA493AA5F": "sceNetMGet",

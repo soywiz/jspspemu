@@ -340,6 +340,133 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`routes interface frames through the registered protocol callbacks on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network protocol filter', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x30, observed = handle + 0x80;
+                const filterRx = handle + 0xc0, filterTx = filterRx + 0x40, consume = filterTx + 0x40;
+                const assembler = new MipsAssembler();
+                const observe = ['lui r8, ' + (observed >>> 16), 'ori r8, r8, ' + (observed & 0xffff)];
+                const makeFilter = (address: number, output: number, result: number) => {
+                    assembler.assembleToMemory(memory, address, [
+                        ...observe, 'sw r4, ' + output + '(r8)', 'lw r9, ' + (output + 24) + '(r8)',
+                        'addiu r9, r9, 1', 'sw r9, ' + (output + 24) + '(r8)',
+                        'lw r9, ' + result + '(r8)', 'jr r31', 'addu r2, r9, r0',
+                    ]);
+                };
+                makeFilter(filterRx, 0, 4);
+                makeFilter(filterTx, 8, 12);
+                makeFilter(consume, 16, 20);
+                memory.getPointerStream(name)!.writeStringz('SceNetProtocol');
+                const flag = call(kernel, 0x55C20A00, name, 0x200, 0);
+                assert.equal(call(lib, 0x30F69334, flag), 0);
+                memory.sw(handle, handle + 0x20);
+                assert.ok(call(lib, 0x0C391E9F, 0x2000) < 0x80000000);
+                assert.equal(call(driver, 0x0542835F, filterRx, filterTx, consume), 0);
+                const allocate = (size: number) => {
+                    const address = call(lib, 0x15CFE3C0, size);
+                    assert.ok(address > 0);
+                    memory.memset(address, 0, size);
+                    return address;
+                };
+                const packet = (subtype: number, size = 48, split = false) => {
+                    const address = allocate(112);
+                    const frame = address + 40;
+                    memory.sw(address + 8, frame);
+                    memory.sw(address + 12, split ? 15 : size);
+                    memory.sh(address + 18, 2);
+                    memory.sw(address + 24, size);
+                    memory.writeUint8Array(frame + 12, Uint8Array.of(0x88, 0xc8, 0, subtype));
+                    if (split) {
+                        const next = allocate(96);
+                        memory.sw(address, next);
+                        memory.sw(next + 8, next + 40);
+                        memory.sw(next + 12, size - 15);
+                        memory.sb(next + 40, subtype);
+                    }
+                    return address;
+                };
+                const run = (nid: number, ...args: number[]) => {
+                    call(driver, nid, ...args);
+                    for (let step = 0; step < 20 && thread.state.PC !== CpuSpecialAddresses.EXIT_INTERRUPT; step++) {
+                        CpuExecutor.executeAtPCAsync(thread.state);
+                    }
+                    assert.equal(thread.state.PC, CpuSpecialAddresses.EXIT_INTERRUPT);
+                    return thread.state.V0 >>> 0;
+                };
+                const checkPool = () => {
+                    assert.equal(call(lib, 0x4C2886CB, name + 0x18), 0);
+                    assert.equal(memory.lwu(name + 0x20), 0x1fe0);
+                };
+
+                const accepted = packet(2, 48, true);
+                run(0xC28F6FF2, handle, accepted);
+                assert.equal(memory.lwu(observed), accepted);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 4, 0x20, 0), 0);
+                assert.equal(call(lib, 0xE440A7D8), accepted);
+                call(lib, 0xF56FAC82, accepted);
+
+                const consumed = packet(1);
+                run(0xC28F6FF2, handle, consumed);
+                assert.equal(memory.lwu(observed + 16), consumed);
+                assert.equal(call(lib, 0xE440A7D8), 0);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 4, 0, 0), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_POLL_FAILED);
+                call(lib, 0xF56FAC82, consumed);
+
+                memory.sw(observed + 4, -1);
+                const refused = packet(2);
+                run(0xC28F6FF2, handle, refused);
+                assert.equal(memory.lwu(observed), refused);
+                assert.equal(call(lib, 0xE440A7D8), 0);
+                memory.sw(observed, 0);
+                const short = packet(2, 47);
+                run(0xC28F6FF2, handle, short);
+                assert.equal(memory.lwu(observed), 0);
+                checkPool();
+
+                const tx = packet(1);
+                memory.sh(tx + 18, 0x8002);
+                call(driver, 0x16246B99, handle, tx);
+                assert.equal(run(0xE2F4F1C9, handle), tx);
+                assert.equal(memory.lwu(observed + 8), tx);
+                call(lib, 0xF56FAC82, tx);
+
+                const normal = packet(1), rejectTx = packet(2), rejectTxFirst = packet(2);
+                memory.sw(observed + 12, -1);
+                memory.sh(rejectTx + 18, 0x8002);
+                memory.sh(rejectTxFirst + 18, 0x8002);
+                call(driver, 0x16246B99, handle, normal);
+                call(driver, 0x16246B99, handle, rejectTx);
+                call(driver, 0x16246B99, handle, rejectTxFirst);
+                assert.equal(run(0xE2F4F1C9, handle), normal);
+                assert.equal(memory.lwu(observed + 8), rejectTx);
+                assert.equal(memory.lwu(observed + 32), 3);
+                call(lib, 0xF56FAC82, normal);
+                assert.equal(call(kernel, 0x30FD48F0, flag, 8, 0x20, 0), 0);
+
+                assert.equal(call(driver, 0x773FC77C), 0);
+                memory.sw(observed + 16, 0);
+                memory.sw(observed + 8, 0);
+                run(0xC28F6FF2, handle, packet(1));
+                assert.equal(memory.lwu(observed + 16), 0);
+                const unhandled = packet(1);
+                memory.sh(unhandled + 18, 0x8002);
+                call(driver, 0x16246B99, handle, unhandled);
+                assert.equal(run(0xE2F4F1C9, handle), 0);
+                assert.equal(memory.lwu(observed + 8), 0);
+                checkPool();
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`opens, restores and closes the firmware network variable pool on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
