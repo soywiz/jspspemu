@@ -5,7 +5,7 @@ import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
 import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
-import {FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
+import {FBYTES, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
 import {sceNetAdhoc} from './sceNetAdhoc';
 import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
@@ -17,6 +17,15 @@ const interfaceAllocation = 'sceNetMallocInternal';
 const messageDataOffset = 8;
 const messageLengthOffset = 12;
 const messageHeaderSize = 16;
+const messageTypeOffset = 18;
+const messageTotalLengthOffset = 24;
+const messageHasPacketHeader = 2;
+
+interface MessageFragment {
+    address: number;
+    data: number;
+    length: number;
+}
 
 export class sceNet {
 	private poolSize = 0;
@@ -228,6 +237,26 @@ export class sceNetIfhandle_driver {
         block.deallocate();
     }
 
+    private *messageFragments(address: number): Generator<MessageFragment | undefined> {
+        const memory = this.context.memory;
+        const visited = new Set<number>();
+        while (address) {
+            const physical = address & Memory.MASK;
+            if ((address & 3) || !memory.isValidRange(address, messageHeaderSize) || visited.has(physical)) {
+                yield undefined;
+                return;
+            }
+            const length = memory.lw(address + messageLengthOffset);
+            if (length < 0) {
+                yield undefined;
+                return;
+            }
+            visited.add(physical);
+            yield {address, data: memory.lwu(address + messageDataOffset), length};
+            address = memory.lwu(address);
+        }
+    }
+
     @nativeFunction(0x4C2886CB, 150)
     @I32 sceNetGetMallocStatInternal(@PTR stat: Stream | null) {
         return this.net.sceNetGetMallocStat(stat);
@@ -263,30 +292,23 @@ export class sceNetIfhandle_driver {
         if (!output || !length) return 0;
         const memory = this.context.memory;
         if (!memory.isValidRange(output, length)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-        const visited = new Set<number>();
         const parts: {address: number; length: number}[] = [];
         let remaining = length;
         // Validate the requested span before writing, including links through empty fragments.
-        while (remaining > 0) {
-            const physical = message & Memory.MASK;
-            if ((message & 3) || !memory.isValidRange(message, messageHeaderSize) || visited.has(physical)) {
-                return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+        for (const fragment of this.messageFragments(message)) {
+            if (!fragment) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            if (offset >= fragment.length) {
+                offset -= fragment.length;
+                continue;
             }
-            visited.add(physical);
-            const size = memory.lw(message + messageLengthOffset);
-            if (size < 0) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-            if (offset >= size) {
-                offset -= size;
-            } else {
-                const data = memory.lwu(message + messageDataOffset);
-                const count = Math.min(remaining, size - offset);
-                if (!memory.isValidRange(data, offset + count)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
-                parts.push({address: data + offset, length: count});
-                remaining -= count;
-                offset = 0;
-            }
-            message = memory.lwu(message);
+            const count = Math.min(remaining, fragment.length - offset);
+            if (!memory.isValidRange(fragment.data, offset + count)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+            parts.push({address: fragment.data + offset, length: count});
+            remaining -= count;
+            if (!remaining) break;
+            offset = 0;
         }
+        if (remaining) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
 
         const copied = new Uint8Array(length);
         let position = 0;
@@ -296,6 +318,36 @@ export class sceNetIfhandle_driver {
         }
         memory.writeUint8Array(output, copied);
         return 0;
+    }
+
+    @nativeFunction(0xBFF3CEA5, 150)
+    @VOID sceNetMAdj(@U32 message: number, @I32 adjustment: number) {
+        const memory = this.context.memory;
+        if (!adjustment || !memory.isValidRange(message, messageTotalLengthOffset + 4)) return;
+        const fragments: MessageFragment[] = [];
+        let total = 0;
+        for (const fragment of this.messageFragments(message)) {
+            if (!fragment || (fragment.length > 0 && !memory.isValidRange(fragment.data, fragment.length))) return;
+            fragments.push(fragment);
+            total += fragment.length;
+        }
+        if (total > 0x7fffffff) return;
+
+        const trim = Math.min(Math.abs(adjustment), total);
+        const fromHead = adjustment > 0;
+        if (!fromHead) fragments.reverse();
+        let remaining = trim;
+        for (const {address, data, length} of fragments) {
+            if (!remaining) break;
+            const removed = Math.min(remaining, length);
+            memory.sw(address + messageLengthOffset, length - removed);
+            // A whole fragment stays linked as an empty buffer.
+            if (fromHead && removed < length) memory.sw(address + messageDataOffset, data + removed);
+            remaining -= removed;
+        }
+        if (memory.lhu(message + messageTypeOffset) & messageHasPacketHeader) {
+            memory.sw(message + messageTotalLengthOffset, total - trim);
+        }
     }
 
     @nativeFunction(0xF56FAC82, 150)

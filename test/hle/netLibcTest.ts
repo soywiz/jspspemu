@@ -8,7 +8,7 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
-        it(`copies and releases chained interface packet buffers on ${backend}`, () => {
+        it(`copies, trims and releases chained interface packet buffers on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
@@ -55,6 +55,50 @@ describe('PSP network utility exports', () => {
                 assert.equal(copy(first, 1, 7, output), SceKernelErrors.ERROR_NET_INVALID_ARGUMENT);
                 assert.equal(memory.lhu(output), 0x1919);
                 memory.sw(last, 0);
+
+                memory.sh(first + 18, 2);
+                memory.sw(first + 24, 7);
+                call(library, 0xBFF3CEA5, first, 4);
+                assert.equal(memory.lwu(first + 12), 0);
+                assert.equal(memory.lwu(first + 8), first + 64);
+                assert.equal(memory.lwu(last + 8), last + 65);
+                assert.equal(memory.lwu(last + 12), 3);
+                assert.equal(memory.lwu(first + 24), 3);
+                assert.equal(copy(first, 0, 3, output), 0);
+                assert.equal(memory.readBytes(output, 3).join(), '5,6,7');
+
+                header(first, empty, nextPacket, [1, 2, 3]);
+                header(last, 0, 0, [4, 5, 6, 7]);
+                memory.sw(first + 24, 7);
+                call(driver, 0xBFF3CEA5, first, -2);
+                assert.equal(memory.lwu(first + 12), 3);
+                assert.equal(memory.lwu(last + 8), last + 64);
+                assert.equal(memory.lwu(last + 12), 2);
+                assert.equal(memory.lwu(first + 24), 5);
+                call(library, 0xBFF3CEA5, first, -3);
+                assert.equal(memory.lwu(first + 12), 2);
+                assert.equal(memory.lwu(last + 12), 0);
+                assert.equal(memory.lwu(first + 24), 2);
+                call(driver, 0xBFF3CEA5, first, -0x80000000);
+                assert.equal(memory.lwu(first + 12), 0);
+                assert.equal(memory.lwu(first + 24), 0);
+                assert.equal(memory.lwu(first + 4), nextPacket);
+                assert.equal(memory.lwu(first), empty);
+                assert.equal(memory.lwu(empty), last);
+
+                memory.sw(last, first | 0x40000000);
+                memory.sw(first + 12, 3);
+                memory.sw(first + 24, 3);
+                call(driver, 0xBFF3CEA5, first, 1);
+                assert.equal(memory.lwu(first + 12), 3);
+                assert.equal(memory.lwu(first + 24), 3);
+                memory.sw(last, 0);
+                memory.sh(first + 18, 0);
+                call(driver, 0xBFF3CEA5, first, 2);
+                assert.equal(memory.lwu(first + 8), first + 66);
+                assert.equal(memory.lwu(first + 12), 1);
+                assert.equal(memory.lwu(first + 24), 3);
+
                 assert.equal(call(library, 0xF56FAC82, first), 0);
                 expectFree(reserved - 80);
                 assert.equal(memory.lbu(nextPacket + 64), 8);
