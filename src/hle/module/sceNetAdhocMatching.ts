@@ -2,7 +2,7 @@
 import {Stream} from "../../global/stream";
 import {MathUtils} from "../../global/math";
 import {EmulatorContext} from "../../emu/context";
-import {MemoryPartition, OutOfMemoryError} from "../manager/memory";
+import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from "../manager/memory";
 import {PspThreadAttributes, Thread} from "../manager/thread";
 import {I32, nativeFunction, PTR, U32} from "../utils";
 import {SceKernelErrors as Errors} from "../SceKernelErrors";
@@ -10,12 +10,15 @@ import {registerStateTypes} from "../../global/state_callback";
 
 const MATCHING_LIMIT = 15;
 const MEMBER_SIZE = 12;
+const MATCHING_POOL_HEADER_SIZE = 0x20;
 
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
 	}
 
 	private poolSize?: number;
+	private pool?: MemoryPartition;
+	private poolPeak = 0;
 	private readonly matchings = new Map<number, Matching>();
 	private nextId = 1;
 	private nextPort = 0x1000;
@@ -24,8 +27,20 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0x2A2A1E07, 150)
 	@I32 sceNetAdhocMatchingInit(@I32 memSize: number) {
 		if (this.poolSize !== undefined) return Errors.ERROR_NET_MATCHING_ALREADY_INITIALIZED;
-		if (memSize < 0x20) return Errors.ERROR_NET_MATCHING_NO_SPACE;
-		this.poolSize = memSize - 0x20;
+		if (memSize < MATCHING_POOL_HEADER_SIZE) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+		const reserved = Math.ceil(memSize / memoryBlockAlignment) * memoryBlockAlignment;
+		let pool: MemoryPartition;
+		try {
+			pool = this.context.memoryManager.userPartition.allocateLow(reserved, 'Ad Hoc Matching pool', memoryBlockAlignment);
+		} catch (error) {
+			if (error instanceof OutOfMemoryError) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+			throw error;
+		}
+		pool.allocateLow(MATCHING_POOL_HEADER_SIZE, 'Matching pool header');
+		if (reserved > memSize) pool.allocateHigh(reserved - memSize, 'Matching pool padding');
+		this.pool = pool;
+		this.poolSize = memSize - MATCHING_POOL_HEADER_SIZE;
+		this.poolPeak = 0;
 		this.context.threadManager.clock.advanceMicroseconds(91);
 		return 0;
 	}
@@ -41,7 +56,10 @@ export class sceNetAdhocMatching {
 	terminate() {
 		for (const matching of this.matchings.values()) matching.stop();
 		this.matchings.clear();
+		this.pool?.deallocate();
+		this.pool = undefined;
 		this.poolSize = undefined;
+		this.poolPeak = 0;
 		this.nextId = 1;
 		this.nextPort = 0x1000;
 	}
@@ -49,7 +67,7 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0x40F8F435, 150)
 	@I32 sceNetAdhocMatchingGetPoolMaxAlloc() {
 		if (this.poolSize === undefined) return Errors.ERROR_NET_MATCHING_NOT_INITIALIZED;
-		return 0;
+		return this.poolPeak ?? 0;
 	}
 
 	@nativeFunction(0x9C5CFB7D, 150)
@@ -57,8 +75,8 @@ export class sceNetAdhocMatching {
 		if (this.poolSize === undefined) return Errors.ERROR_NET_MATCHING_NOT_INITIALIZED;
 		if (!output || output.available < 12) return Errors.ERROR_NET_MATCHING_INVALID_ARGUMENT;
 		output.writeInt32(this.poolSize);
-		output.writeInt32(0);
-		output.writeInt32(this.poolSize);
+		output.writeInt32(this.poolPeak ?? 0);
+		output.writeInt32(this.pool?.getTotalFreeMemory() ?? this.poolSize);
 		return 0;
 	}
 
@@ -79,19 +97,29 @@ export class sceNetAdhocMatching {
 		}
 		if (this.matchings.size >= MATCHING_LIMIT) return Errors.ERROR_NET_MATCHING_NO_IDS;
 		port &= 0xFFFF;
+		if (port && this.portInUse(port)) return Errors.ERROR_NET_MATCHING_PORT_IN_USE;
+		let receiveAllocation: MemoryPartition | undefined;
+		if (this.pool) {
+			try {
+				receiveAllocation = this.pool.allocateLow(Math.ceil(bufSize / 4) * 4, 'Matching receive buffer', 4);
+			} catch (error) {
+				if (error instanceof OutOfMemoryError) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+				throw error;
+			}
+			this.poolPeak = Math.max(this.poolPeak, this.poolSize - this.pool.getTotalFreeMemory());
+		}
 		if (!port) {
 			do {
 				port = this.nextPort;
 				this.nextPort = port === 0x7FFF ? 0x1000 : port + 1;
 			} while (this.portInUse(port));
 		}
-		if (this.portInUse(port)) return Errors.ERROR_NET_MATCHING_PORT_IN_USE;
 		let id: number;
 		do {
 			id = this.nextId;
 			this.nextId = id === MATCHING_LIMIT ? 1 : id + 1;
 		} while (this.matchings.has(id));
-		const matching = new Matching(this.context, mode, maxPeers, port, bufSize, helloDelay, pingDelay, initCount, msgDelay, callback);
+		const matching = new Matching(this.context, mode, maxPeers, port, bufSize, helloDelay, pingDelay, initCount, msgDelay, callback, receiveAllocation);
 		matching.id = id;
 		this.matchings.set(id, matching);
 		this.context.threadManager.clock.advanceMicroseconds(54);
@@ -147,6 +175,7 @@ export class sceNetAdhocMatching {
 		const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
+		matching.receiveAllocation?.deallocate();
 		this.matchings.delete(matchingId);
 		this.context.threadManager.clock.advanceMicroseconds(10);
 		return 0;
@@ -293,7 +322,9 @@ export class Matching {
 
 	joinMac = '00:00:00:00:00:00';
 
-	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number, public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number, public msgDelay: number, public callback: number) {
+	constructor(private context: EmulatorContext, public mode: number, public maxPeers: number, public port: number,
+		public bufSize: number, public helloDelay: number, public pingDelay: number, public initCount: number,
+		public msgDelay: number, public callback: number, readonly receiveAllocation?: MemoryPartition) {
 	}
 
 	private static MAC_ALL = new Uint8Array([0, 0, 0, 0, 0, 0]);

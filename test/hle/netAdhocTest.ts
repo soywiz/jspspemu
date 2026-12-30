@@ -6,6 +6,60 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP Ad Hoc sockets', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`accounts for receive buffers in the ad hoc matching pool on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Matching pool', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const arena = context.memoryManager.userPartition;
+                const available = arena.getTotalFreeMemory(), output = 0x08930000;
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                const init = (size: number) => matching(0x2A2A1E07, size);
+                const create = (port: number, size: number) => matching(0xCA5EDA6F, 2, 2, port, size, 200000, 200000, 5, 200000, 0);
+                const term = () => matching(0x7945ECDA);
+                const remove = (id: number) => matching(0xF16EAF4F, id);
+                const stat = (size: number, peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, output), 0);
+                    assert.equal(memory.lwu(output), size);
+                    assert.equal(memory.lwu(output + 4), peak);
+                    assert.equal(memory.lwu(output + 8), free);
+                    assert.equal(matching(0x40F8F435), peak);
+                };
+
+                assert.equal(init(available + 0x100), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                assert.equal(arena.getTotalFreeMemory(), available);
+                assert.equal(create(3660, 0x1000), Errors.ERROR_NET_MATCHING_NOT_INITIALIZED);
+                assert.equal(init(0x3021), 0);
+                assert.equal(arena.getTotalFreeMemory(), available - 0x3100);
+                assert.equal(init(0x20000), Errors.ERROR_NET_MATCHING_ALREADY_INITIALIZED);
+                stat(0x3001, 0, 0x3001);
+
+                assert.equal(create(3660, 0x1000), 1);
+                assert.equal(create(3660, 0x1000), Errors.ERROR_NET_MATCHING_PORT_IN_USE);
+                assert.equal(create(3661, 0x2010), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                stat(0x3001, 0x1000, 0x2001);
+                assert.equal(create(3661, 0x2000), 2);
+                stat(0x3001, 0x3000, 1);
+                assert.equal(remove(1), 0);
+                stat(0x3001, 0x3000, 0x1001);
+                assert.equal(create(3660, 0x1000), 3);
+                stat(0x3001, 0x3000, 1);
+
+                assert.equal(term(), 0);
+                assert.equal(term(), 0);
+                assert.equal(arena.getTotalFreeMemory(), available);
+                assert.equal(init(0x3000), 0);
+                stat(0x2fe0, 0, 0x2fe0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.equal(arena.getTotalFreeMemory(), available);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`restarts ad hoc after terminating the network library on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
