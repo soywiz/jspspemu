@@ -1,4 +1,5 @@
 import {Emulator} from '../../src/emu/emulator';
+import {KernelObjectType} from '../../src/hle/manager/kernelobjects';
 import {NetManager, type AdhocEndpoint, type NetPacket} from '../../src/hle/manager/net';
 import {SceKernelErrors as Errors} from '../../src/hle/SceKernelErrors';
 import {assert, describe, it} from '../@microtest';
@@ -101,14 +102,16 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
-        it(`accounts for receive buffers in the ad hoc matching pool on ${backend}`, () => {
+        it(`accounts for matching contexts and receive buffers in the PSP variable pool on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;
             emulator.start();
             try {
                 const {context} = emulator;
-                const thread = context.threadManager.create('Matching pool', 0, 0x20, 0x2000);
-                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                let thread = context.threadManager.create('Matching pool', 0, 0x20, 0x2000);
+                thread.id = context.threadManager.threadUids.allocate(thread);
+                context.symbolLookup = {getSymbolAt: () => null};
+                let {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
                 const arena = context.memoryManager.userPartition;
                 const available = arena.getTotalFreeMemory(), output = 0x08930000;
                 const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
@@ -124,32 +127,53 @@ describe('PSP Ad Hoc sockets', () => {
                     assert.equal(matching(0x40F8F435), peak);
                 };
 
-                assert.equal(init(available + 0x100), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                assert.equal(matching(0x40F8F435), 0);
+                assert.equal(init(0), Errors.ERROR_KERNEL_ILLEGAL_MEMSIZE);
+                assert.equal(init(available + 0x100), Errors.ERROR_KERNEL_NO_MEMORY);
                 assert.equal(arena.getTotalFreeMemory(), available);
                 assert.equal(create(3660, 0x1000), Errors.ERROR_NET_MATCHING_NOT_INITIALIZED);
                 assert.equal(init(0x3021), 0);
                 assert.equal(arena.getTotalFreeMemory(), available - 0x3100);
+                const [poolId] = context.kernelObjects.ids(KernelObjectType.VariablePool);
+                memory.sw(output, 52);
+                assert.equal(call('ThreadManForUser', 0x39810265, poolId, output), 0);
+                assert.equal(memory.getPointerStream(output + 4, 32)!.readStringz(), 'SceNetAdhocMatchingMemoryPool');
                 assert.equal(init(0x20000), Errors.ERROR_NET_MATCHING_ALREADY_INITIALIZED);
-                stat(0x3001, 0, 0x3001);
+                stat(0x3008, 0, 0x3008);
 
                 assert.equal(create(3660, 0x1000), 1);
                 assert.equal(create(3660, 0x1000), Errors.ERROR_NET_MATCHING_PORT_IN_USE);
-                assert.equal(create(3661, 0x2010), Errors.ERROR_NET_MATCHING_NO_SPACE);
-                stat(0x3001, 0x1000, 0x2001);
-                assert.equal(create(3661, 0x2000), 2);
-                stat(0x3001, 0x3000, 1);
+                stat(0x3008, 0x1080, 0x1f88);
+                assert.equal(create(3661, 0x2000), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                stat(0x3008, 0x10f8, 0x1f88);
+                assert.equal(create(3661, 0x1f00), 3);
+                stat(0x3008, 0x3008, 0);
                 assert.equal(remove(1), 0);
-                stat(0x3001, 0x3000, 0x1001);
-                assert.equal(create(3660, 0x1000), 3);
-                stat(0x3001, 0x3000, 1);
+                stat(0x3008, 0x3008, 0x1080);
+                assert.equal(create(3660, 0x1000), 4);
+                stat(0x3008, 0x3008, 0);
 
                 assert.equal(term(), 0);
                 assert.equal(term(), 0);
                 assert.equal(arena.getTotalFreeMemory(), available);
-                assert.equal(init(0x3000), 0);
-                stat(0x2fe0, 0, 0x2fe0);
+                assert.equal(matching(0x40F8F435), 0x3008);
+                assert.equal(init(1), 0);
+                assert.equal(arena.getTotalFreeMemory(), available - 0x1000);
+                stat(0xfe0, 0x3008, 0xfe0);
+                assert.equal(create(3660, 307), 5);
+                stat(0xfe0, 0x3008, 0xe28);
+                await emulator.saveState();
                 assert.equal(call('sceNet', 0x281928A9), 0);
                 assert.equal(arena.getTotalFreeMemory(), available);
+
+                await emulator.loadState();
+                thread = context.threadManager.threadUids.get(thread.id)!;
+                ({memory, call} = syscallFixture(backend === 'interpreter', context, thread.state));
+                stat(0xfe0, 0x3008, 0xe28);
+                assert.equal(remove(5), 0);
+                stat(0xfe0, 0x3008, 0xfe0);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.equal(context.memoryManager.userPartition.getTotalFreeMemory(), available);
             } finally {
                 emulator.stop();
             }

@@ -203,12 +203,16 @@ export class ThreadManForUser {
 
     @nativeFunction(0x89B3D48C, 150)
     @I32 sceKernelDeleteVpl(@THREAD thread: Thread, @I32 id: number) {
+        return thread.rescheduleAfterWake(this.deletePool(id, thread.priority));
+    }
+
+    deletePool(id: number, priority: number) {
         const pool = this.pools.get(id);
         if (!pool) return Errors.ERROR_KERNEL_NOT_FOUND_VPOOL;
         this.pools.remove(id);
-        const preempt = pool.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, thread.priority);
+        const preempt = pool.waiters.finishAll(Errors.ERROR_KERNEL_WAIT_DELETE, priority);
         pool.partition.deallocate();
-        return thread.rescheduleAfterWake(preempt);
+        return preempt;
     }
 
     private allocate(thread: Thread, id: number, size: number, output: Stream | null, timeout: Stream | null, callbacks?: AcceptCallbacks) {

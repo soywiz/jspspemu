@@ -183,7 +183,8 @@ export class sceNet {
 		const initialized = modules.initializedModules;
 		// Games can shut down the parent library without explicitly terminating its ad hoc children.
 		sceNetAdhocDiscover.getInitialized(modules)?.terminate();
-		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
+		const waiting = initialized.includes('sceNetAdhocMatching') &&
+			modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate(thread);
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
@@ -195,7 +196,7 @@ export class sceNet {
 		this.poolSize = 0;
 		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
-		return 0;
+		return thread.rescheduleAfterWake(waiting === true);
 	}
 
 	@nativeFunction(0x50647530, 150)
