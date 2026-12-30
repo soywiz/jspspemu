@@ -215,6 +215,7 @@ export class SystemDialogs {
     }
 
     private chooseFocused() {
+        if (this.active?.options.cancelOnly) return;
         if (this.picker && (this.enterHint.hidden || document.activeElement !== this.back)) this.picker.confirm();
         else if (document.activeElement === this.back) this.cancel();
         else if (document.activeElement === this.decline) this.decline.click();

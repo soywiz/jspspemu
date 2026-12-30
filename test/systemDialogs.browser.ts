@@ -58,6 +58,16 @@ export async function checkDialogs() {
         check(hints() === '#psp-circle,#psp-cross', 'Swap the symbols with the PSP confirm button');
         press('d');
         check(await swapped === true, 'Circle should confirm the swapped dialog');
+
+        for (const swapButtons of [false, true]) {
+            const waiting = dialogs.show('Waiting for a Game Sharing request', {cancelOnly: true, swapButtons});
+            for (const key of [swapButtons ? 'd' : 's', 'Enter', ' ']) {
+                press(key);
+                check(dialog.open, 'Confirm must leave a cancel-only dialog open');
+            }
+            press(swapButtons ? 's' : 'd');
+            check(await waiting === null && !dialog.open, 'The displayed PSP cancel button must close the dialog');
+        }
     } finally {
         dialogs.dismissAll();
     }
