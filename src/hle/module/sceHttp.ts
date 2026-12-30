@@ -16,7 +16,7 @@ import {CPUSTATE, I32, I64, nativeFunction, PTR, STRING, THREAD, U32} from "../u
 import type {MyStorage} from "../vfs/indexeddb";
 import {FileOpenFlags} from "../vfs/vfs";
 import {sceNetApctl} from "./sceNetApctl";
-import {type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
+import {inetErrnoToPspError, type InetTcpClient, parseIPv4, type sceNetInet} from "./sceNetInet";
 import {sceNetResolver} from "./sceNetResolver";
 
 const methods = ['GET', 'POST', 'HEAD'];
@@ -1180,8 +1180,10 @@ export class sceHttp {
             if (tlsError) {
                 request.tlsError = {code: tlsError.code, detail: tlsError.detail};
                 this.recordNetworkPspError(request, tlsError.code);
-            } else if (result === Errors.ERROR_HTTP_NETWORK || result === Errors.ERROR_HTTP_TIMEOUT ||
-                result === Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER || result === Errors.ERROR_NET_RESOLVER_INVALID_HOST ||
+            } else if (result === Errors.ERROR_HTTP_NETWORK || result === Errors.ERROR_HTTP_TIMEOUT) {
+                const errno = operation.networkErrno ?? 0;
+                this.recordNetworkPspError(request, errno > 0 && errno <= 0xffff ? inetErrnoToPspError(errno) : result);
+            } else if (result === Errors.ERROR_NET_RESOLVER_NO_DNS_SERVER || result === Errors.ERROR_NET_RESOLVER_INVALID_HOST ||
                 result === Errors.ERROR_NET_RESOLVER_TIMEOUT) {
                 this.recordNetworkPspError(request, result);
             }

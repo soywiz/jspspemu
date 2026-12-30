@@ -7,11 +7,11 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP HTTP over virtual TCP', () => {
-    for (const interpreted of [false, true]) {
-        const backend = interpreted ? 'interpreter' : 'JavaScript JIT';
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        const interpreted = backend === 'interpreter';
         it(`exchanges streamed HTTP messages with a guest TCP server on the ${backend}`, async () => {
             const emulator = new Emulator();
-            emulator.interpreted = interpreted;
+            emulator.cpuConfig.backend = backend;
             emulator.start();
             const {context} = emulator;
             const {threadManager, memoryManager} = context;
@@ -20,6 +20,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 const clock = threadManager.clock;
                 clock.leaveIdle();
                 const client = threadManager.create('HTTP client', 0, 0x20, 0x4000);
+                client.id = threadManager.threadUids.allocate(client);
                 const server = threadManager.create('HTTP TCP server', 0, 0x21, 0x4000);
                 const {call, memory} = syscallFixture(interpreted, context, client.state);
                 const serverCall = syscallFixture(interpreted, context, server.state).call;
@@ -68,6 +69,14 @@ describe('PSP HTTP over virtual TCP', () => {
                 const reply = (fd: number, bytes: string) => {
                     memory.getPointerStream(serverBuffer, bytes.length)!.writeString(bytes);
                     assert.equal(inet(0x7AA671BC, fd, serverBuffer, bytes.length, 0), bytes.length);
+                };
+                const checkNetworkFailure = (request: number, errno: number, pspError: number) => {
+                    assert.equal(http(0xD081EC8F, request, output), 0);
+                    assert.equal(memory.lwu(output), errno);
+                    for (const id of [request, connection]) {
+                        assert.equal(http(0x2255551E, id, output), 0);
+                        assert.equal(memory.lwu(output), pspError);
+                    }
                 };
                 const get = createRequest('/hello?q=1');
                 assert.equal(http(0x4CC7D78F, get, output), Errors.ERROR_HTTP_BEFORE_SEND);
@@ -188,6 +197,16 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.equal(http(0xA5512E01, blocked), 0);
                 assert.equal(inet(0x8D7284EA, blockedPeer), 0);
 
+                const interrupted = createRequest('/interrupted');
+                http(0xBB70706F, interrupted, 0, 0);
+                const interruptedPeer = await accept();
+                assert.ok((await receive(interruptedPeer)).startsWith('GET /interrupted HTTP/1.1\r\n'));
+                assert.equal(serverCall('sceNet', 0xAD6844C6, client.id), 0);
+                assert.equal(await settle(client), Errors.ERROR_HTTP_NETWORK);
+                checkNetworkFailure(interrupted, 4, 0x80010004);
+                assert.equal(http(0xA5512E01, interrupted), 0);
+                assert.equal(inet(0x8D7284EA, interruptedPeer), 0);
+
                 assert.equal(http(0x1F0FC3E3, connection, 7000), 0);
                 const timedOut = createRequest('/timeout');
                 http(0xBB70706F, timedOut, 0, 0);
@@ -195,6 +214,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.ok((await receive(stalledPeer)).startsWith('GET /timeout HTTP/1.1\r\n'));
                 clock.advanceMicroseconds(10_000);
                 assert.equal(await settle(client), Errors.ERROR_HTTP_TIMEOUT);
+                checkNetworkFailure(timedOut, 11, Errors.ERROR_ERRNO_RESOURCE_UNAVAILABLE);
                 assert.equal(http(0xA5512E01, timedOut), 0);
                 assert.equal(inet(0x8D7284EA, stalledPeer), 0);
 
@@ -206,6 +226,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.ok((await receive(persistentPeer)).includes('\r\nConnection: keep-alive\r\n'));
                 reply(persistentPeer, 'HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nPSP');
                 assert.equal(await settle(client), 0);
+                checkNetworkFailure(first, 0, 0);
 
                 const overlapping = createRequest('/while-body-unread');
                 http(0xBB70706F, overlapping, 0, 0);
@@ -251,8 +272,7 @@ describe('PSP HTTP over virtual TCP', () => {
                 assert.ok((await receive(replacement)).startsWith('POST /submit-once HTTP/1.1\r\n'));
                 assert.equal(inet(0x805502DD, replacement), 0);
                 assert.equal(await settle(client), Errors.ERROR_HTTP_NETWORK);
-                assert.equal(http(0xD081EC8F, unsafe, output), 0);
-                assert.equal(memory.lwu(output), 104);
+                checkNetworkFailure(unsafe, 104, Errors.ERROR_ERRNO_CONNECTION_RESET);
                 assert.equal(http(0xA5512E01, unsafe), 0);
 
                 const last = createRequest('/before-disable');

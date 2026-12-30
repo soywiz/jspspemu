@@ -86,6 +86,10 @@ const SOCKET_BUFFER_LIMIT = 233016;
 const SOCKET_LIMIT = 255;
 const SOCKET_PROTOCOLS = new Map<number, number>([[1, 6], [2, 17], [3, 0], [6, 17], [10, 6]]);
 
+export function inetErrnoToPspError(errno: number) {
+    return errno === 0 ? 0 : 0x80010000 | (errno & 0xffff);
+}
+
 interface InetAddress {
     ip: number;
     port: number;
@@ -991,7 +995,7 @@ export class sceNetInet {
             case SO_LINGER: setting = socket.flags & SO_LINGER; break;
             case SO_TYPE: setting = socket.type; break;
             case SO_ERROR:
-                setting = socket.pendingError ? 0x80010000 | socket.pendingError : 0;
+                setting = inetErrnoToPspError(socket.pendingError);
                 socket.pendingError = 0;
                 break;
             default:
@@ -1365,8 +1369,7 @@ export class sceNetInet {
     @nativeFunction(0x8CA3A97E, 150)
     @U32 sceNetInetGetPspError(@THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
-        const errno = this.sceNetInetGetErrno(thread);
-        return errno === 0 ? 0 : 0x80010000 | (errno & 0xffff);
+        return inetErrnoToPspError(this.sceNetInetGetErrno(thread));
     }
 
     @nativeFunction(0xB75D5B0A, 150)
