@@ -233,6 +233,89 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`delivers per-interface events and exposes the registered Ethernet identity on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const sender = context.threadManager.create('Network event sender', 0, 0x30, 0x2000);
+                const reader = context.threadManager.create('Network event reader', 0, 0x20, 0x2000);
+                const interpreted = backend === 'interpreter';
+                const {memory, call} = syscallFixture(interpreted, context, sender.state);
+                const receive = syscallFixture(interpreted, context, reader.state).call;
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x40, mac = name + 0x20, out = mac + 0x10;
+                memory.getPointerStream(name)!.writeStringz('eth0');
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                const events = receive(kernel, 0x55C20A00, name, 0, 0);
+                const lifecycle = receive(kernel, 0x55C20A00, name, 0, 0);
+                assert.equal(call(lib, 0x30F69334, lifecycle), 0);
+                assert.ok(call(lib, 0x0C391E9F, 0x1000) < 0x80000000);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                const record = memory.lwu(handle);
+                call(driver, 0xAE81C0CB, handle, mac, name);
+                assert.ok(sender.waitingPromise);
+                assert.equal(receive(lib, 0xB8188F96, out, out + 4), 0);
+                assert.equal(receive(kernel, 0x3F53E640, memory.lwu(out + 4), 1), 0);
+                assert.equal(sender.waitingPromise, null);
+
+                assert.equal(call(driver, 0x9CBA24D4, name), handle);
+                assert.equal(call(driver, 0xC5623112, handle, out), 0);
+                assert.equal(memory.readBytes(out, 6).join(), '2,1,2,3,4,5');
+                assert.equal(call(driver, 0xC6D14282, handle, 0x89abcdef), 0);
+                assert.equal(call(driver, 0xD5AD6DEA, handle), 0x89abcdef);
+                assert.equal(memory.lwu(handle + 4), 0x89abcdef);
+                assert.equal(call(driver, 0xD5AD6DEA, 0), 0);
+
+                const other = handle + 0xc0, secondName = other + 0x30;
+                assert.equal(call(driver, 0x16042084, other), 0);
+                memory.getPointerStream(memory.lwu(other) + 20)!.writeStringz('eth1');
+                memory.getPointerStream(secondName)!.writeStringz('eth1');
+                assert.equal(call(driver, 0x9CBA24D4, secondName), other);
+                assert.equal(call(driver, 0xC9344A59, other), 0);
+
+                // This is the list and flag registration written by the guest network worker.
+                const firstLink = record + 0x110, tailLink = record + 0x114;
+                memory.sw(firstLink, 0);
+                memory.sw(tailLink, firstLink);
+                call(driver, 0x263767F6, handle, 0x51, 0x10203040);
+                assert.equal(memory.lwu(firstLink), 0);
+
+                const bit = 0x20;
+                memory.sw(record + 0x118, events);
+                memory.sw(record + 0x11c, bit);
+                receive(kernel, 0x402FCF22, events, bit, 0x20, out, 0);
+                assert.ok(reader.waitingPromise);
+                call(driver, 0x263767F6, handle, 0x52, 0x11223344);
+                assert.equal(reader.waitingPromise, null);
+                assert.equal(memory.lwu(out), bit);
+                call(driver, 0x263767F6, handle, 0x53, 0x99aabbcc);
+                assert.equal(receive(kernel, 0x30FD48F0, events, bit, 0x20, out), 0);
+                const first = memory.lwu(firstLink), second = memory.lwu(first);
+                assert.ok(first > 0 && second > 0 && first !== second);
+                assert.equal(memory.lwu(first + 4), firstLink);
+                assert.equal(memory.lwu(first + 8), 0x52);
+                assert.equal(memory.lwu(first + 12), 0x11223344);
+                assert.equal(memory.lwu(second), 0);
+                assert.equal(memory.lwu(second + 4), first);
+                assert.equal(memory.lwu(second + 8), 0x53);
+                assert.equal(memory.lwu(second + 12), 0x99aabbcc);
+                assert.equal(memory.lwu(tailLink), second);
+                assert.equal(call(lib, 0x4C2886CB, out), 0);
+                assert.equal(memory.lwu(out + 8), 0xfe0 - 328 - 48);
+
+                assert.equal(call(driver, 0xC9344A59, handle), 0);
+                assert.equal(call(driver, 0x9CBA24D4, name), 0);
+                assert.equal(call(driver, 0xC5623112, handle, out), SceKernelErrors.ERROR_NOT_FOUND);
+                assert.equal(call(lib, 0x4C2886CB, out), 0);
+                assert.equal(memory.lwu(out + 8), 0xfe0);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`dispatches Ethernet controls through their registered guest callbacks on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

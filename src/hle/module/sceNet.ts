@@ -4,6 +4,7 @@ import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
+import {compareBytes} from "../libc";
 import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manager/memory';
 import type {Thread} from '../manager/thread';
 import {FBYTES, I32, nativeFunction, PTR, THREAD, U32, VOID} from "../utils";
@@ -31,6 +32,7 @@ const interfaceProtocolEtherType = 0x88c8;
 const transmitHeadOffset = 24;
 const transmitTailOffset = 28;
 const transmitCountOffset = 32;
+const ethernetContextOffset = 4;
 const ethernetUpCallbackOffset = 8;
 const ethernetDownCallbackOffset = 12;
 const ethernetStartCallbackOffset = 16;
@@ -41,6 +43,11 @@ const ethernetNameOffset = 20;
 const ethernetMacOffset = 0xec;
 const ethernetCommandSignalOffset = 0x100;
 const ethernetCommandLockOffset = 0x104;
+const ethernetEventHeadOffset = 0x110;
+const ethernetEventTailOffset = 0x114;
+const ethernetEventFlagOffset = 0x118;
+const ethernetEventMaskOffset = 0x11c;
+const ethernetEventSize = 16;
 const attachEventBit = 1;
 const detachEventBit = 2;
 const receiveEventBit = 4;
@@ -425,9 +432,46 @@ export class sceNetIfhandle_driver {
         const sendWake = semaphores.delete(memory.lw(record + ethernetCommandSignalOffset), thread.priority);
         const lockWake = semaphores.delete(memory.lw(record + ethernetCommandLockOffset), thread.priority);
         const packets = this.takeReceivePackets(record).concat(this.takeTransmitPackets(handle));
-        const packetWake = this.releasePackets(thread, packets).preempt;
+        // Interface event records use the same next-pointer slot as packet fragments.
+        const eventHead = memory.lwu(record + ethernetEventHeadOffset);
+        const packetWake = this.releasePackets(thread, [...packets, eventHead]).preempt;
         const recordWake = this.freeInterfaceAllocation(thread, record);
         return packetWake || recordWake || sendWake === true || lockWake === true || wake;
+    }
+
+    @nativeFunction(0x9CBA24D4, 150)
+    @U32 sceNetFindIfhandleEther(@PTR name: Stream | null) {
+        if (!name?.available) return 0;
+        const {memory} = this.context;
+        for (const [handle, record] of this.ethernetHandles ?? []) {
+            const storedName = memory.getPointerStream(record + ethernetNameOffset);
+            if (compareBytes(storedName, name.slice(), Infinity, true) === 0) return handle;
+        }
+        return 0;
+    }
+
+    @nativeFunction(0xC5623112, 150)
+    @I32 sceNetGetIfhandleEtherMac(@U32 handle: number, @U32 output: number) {
+        const {memory} = this.context;
+        const record = this.ethernetHandles?.get(handle);
+        if (!record) return SceKernelErrors.ERROR_NOT_FOUND;
+        if (!memory.isValidRange(output, 6)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        memory.copy(record + ethernetMacOffset, output, 6);
+        return 0;
+    }
+
+    @nativeFunction(0xC6D14282, 150)
+    @I32 sceNetSetIfhandleContext(@U32 handle: number, @U32 value: number) {
+        const {memory} = this.context;
+        if ((handle & 3) || !memory.isValidRange(handle, 8)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        memory.sw(handle + ethernetContextOffset, value);
+        return 0;
+    }
+
+    @nativeFunction(0xD5AD6DEA, 150)
+    @U32 sceNetGetIfhandleContext(@U32 handle: number) {
+        const {memory} = this.context;
+        return (handle & 3) === 0 && memory.isValidRange(handle, 8) ? memory.lwu(handle + ethernetContextOffset) : 0;
     }
 
     @nativeFunction(0xAE81C0CB, 150)
@@ -883,6 +927,26 @@ export class sceNetIfhandle_driver {
         if ((record & 3) || !memory.isValidRange(record, 0x110)) return;
         memory.sw(record + 0x10c, result);
         this.semaphores.sceKernelSignalSema(thread, memory.lw(record + 0x100), 1);
+    }
+
+    @nativeFunction(0x263767F6, 150)
+    @VOID sceNetFlagIfEvent(@THREAD thread: Thread, @U32 handle: number, @U32 event: number, @U32 argument: number) {
+        const {memory, threadManager} = this.context;
+        if ((handle & 3) || !memory.isValidRange(handle, 4)) return;
+        const record = memory.lwu(handle);
+        if ((record & 3) || !memory.isValidRange(record, ethernetEventMaskOffset + 4)) return;
+        const flag = memory.lw(record + ethernetEventFlagOffset), mask = memory.lwu(record + ethernetEventMaskOffset);
+        const tail = memory.lwu(record + ethernetEventTailOffset);
+        if (!flag || !mask || (tail & 3) || !memory.isValidRange(tail, 4)) return;
+        const node = this.sceNetMallocInternal(ethernetEventSize);
+        if (!node) return;
+        memory.sw(node, 0);
+        memory.sw(node + 4, tail);
+        memory.sw(node + 8, event);
+        memory.sw(node + 12, argument);
+        memory.sw(tail, node);
+        memory.sw(record + ethernetEventTailOffset, node);
+        thread.rescheduleAfterWake(threadManager.eventFlags.set(flag, mask, thread.priority));
     }
 
     @nativeFunction(0xE2F4F1C9, 150)
