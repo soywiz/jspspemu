@@ -70,11 +70,12 @@ export const enum CpuSpecialAddresses {
     EXIT_EXTENDED_STACK = 0x0133700c,
 }
 
-const enum DelaySlot {
+export const enum DelaySlot {
     None,
     Branch,
     Jump,
     FallthroughBranch,
+    Annulled,
 }
 
 export const enum FpuException {
@@ -2853,6 +2854,14 @@ export class CpuState extends Instruction {
 
     private delaySlot = DelaySlot.None;
     get inBranchDelaySlot() { return this.delaySlot !== DelaySlot.None; }
+
+    continueWasmDelaySlot(target: number, kind: DelaySlot) {
+        if (kind === DelaySlot.Annulled) this.skipLikelySlot();
+        else {
+            this.nPC = target;
+            this.delaySlot = kind;
+        }
+    }
 
     int__link() {
         this.RA = this.branchLinkAddress();

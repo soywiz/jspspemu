@@ -1491,6 +1491,75 @@ describe('shared worker CPU blocks', () => {
         }
     });
 
+    it('executes nested transfers after conditional branches in Wasm', async () => {
+        const outerTarget = entry + 0x1000, innerTarget = entry + 0x1100;
+        const outerOpcodes = [
+            0x10800000, // beq a0, zero
+            0x50800000, // beql a0, zero
+            0x04900000, // bltzal a0
+            0x04930000, // bgezall a0
+            0x45000000, // bc1f
+            0x49030000, // bvtl 0
+        ];
+        const innerOpcodes = [
+            0x08000000 | (innerTarget >>> 2), // j
+            0x0c000000 | (innerTarget >>> 2), // jal
+            0x01000008, // jr t0
+            0x01004009, // jalr t0, t0
+            0x10a00000, // beq a1, zero
+            0x50a00000, // beql a1, zero
+            0x07f00000, // bltzal ra
+            0x45010000, // bc1t
+            0x49000000, // bvf 0
+        ];
+        for (const precision of ['fast', 'accurate'] as const) {
+            const {state, memory, clock} = setup([]);
+            state.config.backend = 'wasm';
+            state.config.vfpuPrecision = precision;
+            const blocks = state.icache.prepareWasmBlocks()!;
+            const cases: number[] = [];
+            for (const outer of outerOpcodes) for (const [index, inner] of innerOpcodes.entries()) {
+                const pc = entry + cases.length * 16;
+                memory.sw(pc, outer | ((outerTarget - pc - 4) / 4));
+                memory.sw(pc + 4, index < 4 ? inner : inner | ((innerTarget - pc - 8) / 4));
+                // A jump survives an annulled branch-likely slot.
+                if (cases.length & 1) memory.sw(pc + 8, 0x08000000 | ((innerTarget + 16) >>> 2));
+                state.icache.prepareWasmRegion(pc, blocks);
+                cases.push(pc);
+            }
+            await blocks.flush();
+            for (const pc of cases) for (const outerFlag of [0, 1, -1]) for (const innerFlag of [0, 1]) {
+                const reset = () => {
+                    state.setPC(pc);
+                    state.RA = innerFlag ? -4 : innerTarget;
+                    state.setGPR(4, outerFlag);
+                    state.setGPR(5, innerFlag);
+                    state.setGPR(8, innerTarget | 3);
+                    state.fcr31 = (outerFlag & 1) << 23;
+                    state.vfprc[VFPU_CTRL.CC] = outerFlag & 1;
+                };
+                const result = () => [state.PC, state.nPC, state.RA, state.getGPR(8), state.inBranchDelaySlot].join();
+                reset();
+                const before = clock.microseconds;
+                interpretCpuInstruction(state);
+                let executed = 1;
+                if (state.PC === pc + 4) {
+                    interpretCpuInstruction(state);
+                    executed++;
+                }
+                const cycles = executed + Math.round((clock.microseconds - before) * 222);
+                const expected = result();
+                reset();
+                assert.equal(blocks.execute(state, 1), false);
+                const start = clock.microseconds;
+                assert.ok(blocks.execute(state, 3));
+                assert.equal(result(), expected, `PC ${pc.toString(16)}, flags ${outerFlag},${innerFlag}`);
+                assert.equal(Math.round((clock.microseconds - start) * 222), cycles);
+            }
+            assert.equal(state.config.compilation.javascript.count, 0);
+        }
+    });
+
     it('links integer and scalar blocks, charging branches with their slots and respecting the clock budget', async () => {
         const {state, memory, clock} = setup([
             0x24010003, // li r1, 3

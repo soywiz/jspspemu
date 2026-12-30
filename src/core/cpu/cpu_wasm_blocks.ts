@@ -1,7 +1,7 @@
 import {BitUtils, MathFloat} from '../../global/math';
 import {guestMemoryBase, Memory, savedBufferLength, workerVramPages} from '../memory';
 import {instructionCacheLineSize} from '../cpu_instruction_cache';
-import {type CpuState, type FunctionInfo, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
+import {type CpuState, type FunctionInfo, DelaySlot, FpuException, VCondition, VFPU_CTRL} from './cpu_core';
 import {DecodedInstruction, Instruction} from './cpu_instruction';
 import {Instructions, reservedInstruction} from './cpu_instructions';
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuConstants, vfpuAverageWeights, vfpuHalfToFloatBits,
@@ -25,7 +25,8 @@ const pendingHandoff = vramWriteMask + 4; // Two i64 masks cover the 128-byte wr
 const vfpuControl = pendingHandoff + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
 const scalarExceptions = vfpuControl + VFPU_CTRL.MAX;
-const scratchWords = scalarExceptions + 1;
+const pendingBranchTarget = scalarExceptions + 1;
+const scratchWords = pendingBranchTarget + 1;
 // After the register scratch and the GE's page flags, outside saved guest RAM.
 const mathTablesOffset = 8192;
 const mathTables = [reciprocalSegments, reciprocalSqrtSegments, squareRootSegments];
@@ -47,6 +48,9 @@ const dbreakOpcode = 0x7000003f;
 // sets bit 0 and uses bit 1 for the delay slot. DBREAK sets only bit 1.
 const breakHandoff = 1, breakDelaySlot = 2;
 const debugBreakHandoff = 2;
+// This function field is distinct from SYSCALL and ERET. The delay kind
+// occupies the next three bits, leaving the full target in its own word.
+const delaySlotHandoff = 0x20;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
@@ -2296,6 +2300,51 @@ class BlockEmitter {
         return condition || inner.type.isRegister ? [] : [inner.targetAddress];
     }
 
+    private conditionalWithBranchInSlot(outer: DecodedInstruction, inner: DecodedInstruction, body: number[],
+                                        compare?: DecodedInstruction) {
+        const outerCondition = this.branchCondition(outer);
+        const branch = inner.type.isBranch;
+        const innerValue = branch ? this.branchCondition(inner) : this.jumpAddress(inner);
+        if (!outerCondition || !innerValue || (!branch && !inner.type.isJump)) return false;
+        const next = outer.PC + 8;
+        const takeOuter = branch ? [...constant(inner.targetAddress), ...constant(outer.targetAddress), ...get(3), Op.Select] :
+            constant(outer.targetAddress);
+        const keepInnerDelay = (target: number[], kind: number[], resume = constant(next)) => [
+            ...this.write(pendingBranchTarget, target),
+            ...this.write(pendingHandoff, [...kind, ...constant(6), Op.Shl, ...constant(delaySlotHandoff), Op.Or]),
+            ...resume, ...put(3),
+        ];
+        const jumpDelay = (target: number[]) => keepInnerDelay(target, constant(DelaySlot.Jump));
+
+        body.push(...outerCondition, ...put(2));
+        if (compare) body.push(...this.scalarComparison(compare));
+        if (outer.type.isCall) body.push(...this.write(31, constant(next)));
+        if (outer.type.isLikely) body.push(...get(2), Op.If, voidType);
+
+        if (this.observesFetches) body.push(...transfer(Transfer.InstructionFetch, 0, constant(inner.PC)));
+        // The inner comparison or register target uses the old link register.
+        body.push(...innerValue, ...put(3));
+        if (inner.type.isCall) body.push(...this.write(inner.type.isRegister ? inner.instruction.rd : 31, constant(inner.PC + 8)));
+        if (!outer.type.isLikely) body.push(...get(2), Op.If, voidType);
+        body.push(...takeOuter, ...put(3), Op.Else);
+
+        // A taken inner branch can override the outer target. A taken outer
+        // conditional ignores the inner jump while preserving its link.
+        // A fallthrough can leave a third live slot.
+        if (outer.type.isLikely) {
+            body.push(...(branch ? [...constant(next), ...put(3)] : jumpDelay(this.jumpAddress(inner))));
+        } else if (branch) {
+            const likely = inner.type.isLikely;
+            body.push(...keepInnerDelay(
+                [...constant(inner.targetAddress), ...constant(inner.PC + 8), ...get(3), Op.Select],
+                [...constant(DelaySlot.Branch), ...constant(likely ? DelaySlot.Annulled : DelaySlot.FallthroughBranch), ...get(3), Op.Select],
+                likely ? [...constant(next), ...constant(inner.PC), ...get(3), Op.Select] : constant(next),
+            ));
+        } else body.push(...jumpDelay(get(3)));
+        body.push(Op.End);
+        return true;
+    }
+
     private branch(di: DecodedInstruction, delay: number[], body: number[], compare?: DecodedInstruction) {
         const name = di.type.name;
         const fall = di.PC + 8;
@@ -2366,7 +2415,7 @@ class BlockEmitter {
         } : undefined;
         this.floatLocals = 2;
         let count = 0, target: number[] | undefined;
-        let stopsDispatch = false;
+        let stopsDispatch = false, extraBudget = 0;
         // Unknown on entry, including direct links. Only emit a runtime
         // guard until we see a prefix write or a guaranteed consumer.
         let prefixesClear: boolean | undefined;
@@ -2385,6 +2434,16 @@ class BlockEmitter {
                         count += 2;
                         break;
                     }
+                }
+                if (branch.type.isBranch && slot?.type.hasDelayedBranch &&
+                    this.conditionalWithBranchInSlot(branch, slot, body, compareBeforeBranch ? di : undefined)) {
+                    observe?.(offset, di.PC, compareBeforeBranch ? 2 : 1);
+                    count += compareBeforeBranch ? 3 : 2;
+                    // An untaken inner likely branch can also annul the next instruction.
+                    extraBudget = Number(!branch.type.isLikely && slot.type.isLikely);
+                    target = [];
+                    stopsDispatch = true;
+                    break;
                 }
                 const syscall = this.compileSyscalls && !!slot?.type.isSyscall;
                 const breakInDelaySlot = slot?.type.name === 'break';
@@ -2535,7 +2594,7 @@ class BlockEmitter {
         // ~budget when the dispatcher must stop and return to JavaScript.
         const locals = this.simdEnabled ? [3, 2, i32, 3, v128, this.floatLocals, f64] : [2, 2, i32, this.floatLocals, f64];
         return {pc, owner, count, stopsDispatch, targets: target ?? [pc + count * 4], code: [
-            ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count), Op.LtS, Op.Or,
+            ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count + extraBudget), Op.LtS, Op.Or,
             Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
             ...body,
         ]};
@@ -3359,13 +3418,15 @@ export class WasmBlockCache {
                 state.completeWasmDebugBreak(handoff & ~3, clock, elapsed, countHostCycles);
                 return true;
             }
-            if (handoff !== eretOpcode) {
+            if ((handoff & 63) === delaySlotHandoff) {
+                state.continueWasmDelaySlot(r[pendingBranchTarget], handoff >>> 6);
+            } else if (handoff !== eretOpcode) {
                 state.completeWasmSyscall(handoff, clock, elapsed, countHostCycles);
                 return true;
+            } else {
+                // Return after publishing the block's registers.
+                state.returnFromException();
             }
-            // Return after publishing the block's registers, without linking
-            // to the sequential PC or the enclosing branch's original target.
-            state.returnFromException();
         }
         state.checkCompiledCycles(clock, elapsed, countHostCycles, 0);
         return true;
