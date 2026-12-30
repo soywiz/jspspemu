@@ -55,6 +55,92 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('matches the dynamic WebKit shader for lit, fogged and dithered meshes at 4x', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 5) | (NumericEnum.Float << 7);
+        data[Op.SHADEMODE] = 1;
+        data[Op.PSM] = PixelFormat.RGBA_5551;
+        data[Op.ZBUFPTR] = 0xcc000;
+        data[Op.ZBUFWIDTH] = 512;
+        data[Op.MAXZ] = 65535;
+        data[Op.ZTESTENABLE] = data[Op.LIGHTINGENABLE] = data[Op.FOGENABLE] = data[Op.DITHERENABLE] = 1;
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(24);
+        data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(12);
+        data[Op.VIEWPORTZ1] = data[Op.VIEWPORTZ2] = float24(32767);
+        data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
+        data[Op.TFUNC] = 0;
+        data[Op.AMBIENTCOLOR] = data[Op.MATERIALAMBIENT] = 0xffffff;
+        data[Op.MATERIALALPHA] = data[Op.AMBIENTALPHA] = 255;
+        data[Op.FCOL] = 0x746597;
+        data[Op.FFAR] = float24(0.75);
+        data[Op.FDIST] = float24(1);
+        data[Op.DTH0] = data[Op.DTH2] = 0x3d3d;
+        data[Op.DTH1] = data[Op.DTH3] = 0xf1f1;
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+        const transfer = (strip: boolean) => {
+            data[Op.CLIPENABLE] = Number(strip);
+            const count = maxTexturePlaneTriangles * 3 + 6;
+            const vertices = new Float32Array(count * 8);
+            const order = strip ? [0, 1, 2, 3] : [0, 1, 2, 2, 1, 3];
+            for (let i = 0; i < count; i++) {
+                const corner = order[Math.min(i, order.length - 1)], x = corner & 1, y = corner >> 1;
+                vertices.set([x, y, 0, 0, 1, x * 2 - 1, y * 2 - 1, x / 4], i * 8);
+            }
+            buffer.addVertices(new Uint8Array(vertices.buffer), count, vertices.byteLength);
+            return OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+                buffer.createBatch(state, strip ? PrimitiveType.TriangleStrip : PrimitiveType.Triangles),
+            ]);
+        };
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false).finally(() => {
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
+        try {
+            driver.preciseBlending = false;
+            driver.textureScaling = 'off';
+            const commands = driver['commands'];
+            const device = driver['device'];
+            const compile = device.createRenderPipelineAsync.bind(device);
+            const pending: Promise<GPURenderPipeline>[] = [];
+            device.createRenderPipelineAsync = descriptor => {
+                const request = compile(descriptor);
+                pending.push(request);
+                return request;
+            };
+            const pipeline = commands['pipeline'].bind(commands);
+            let selected: GPURenderPipeline | undefined;
+            commands['pipeline'] = state => selected = pipeline(state);
+            for (const [index, strip] of [false, true].entries()) {
+                await driver.reset();
+                const mesh = transfer(strip);
+                await driver.drawBatchesTransfer(mesh);
+                const control = await pixels(driver);
+                const colors = new Set<number>();
+                for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) colors.add(control(x, y));
+                assert.ok(colors.size > 10, 'The fixture must exercise texture, fog and dithering');
+                for (let draw = 1; draw < 40; draw++) await driver.drawBatchesTransfer(mesh);
+                assert.equal(pending.length, index + 1);
+                const optimized = await pending[index];
+                await driver.reset();
+                await driver.drawBatchesTransfer(mesh);
+                assert.equal(selected, optimized);
+                const actual = await pixels(driver);
+                for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) {
+                    assert.equal(actual(x, y), control(x, y));
+                }
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('preserves blends at and around an occluding depth when using a depth snapshot', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

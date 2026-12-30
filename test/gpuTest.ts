@@ -2503,6 +2503,57 @@ describe('gpu', () => {
         assert.equal(pipeline(), withoutMipmaps);
     });
 
+    it('specializes frequent WebKit lit meshes asynchronously at 4x', async () => {
+        const params = new DrawParameters();
+        const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
+            reject: (reason: Error) => void}[] = [];
+        const module = {}, litModule = {};
+        const frame = {ratio: 2};
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            params, frame, module, dynamicEffects: true, pipelines: new Map(), litMeshPipelines: new Map(),
+            device: {
+                createShaderModule: () => litModule,
+                createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
+                createRenderPipelineAsync: (descriptor: GPURenderPipelineDescriptor) =>
+                    new Promise<GPURenderPipeline>((resolve, reject) => requests.push({descriptor, resolve, reject})),
+                pushErrorScope() {}, popErrorScope: async () => null,
+            },
+        });
+        const state = pipelineState(new GpuState(), PrimitiveType.TriangleStrip);
+        const plain = Effect.Triangle | Effect.Textured | Effect.Lighting | Effect.Fog | Effect.Dither | Effect.Depth;
+        const strip = plain | Effect.CullStrip | Effect.ClampDepth;
+        const draw = (effects: number, renderState = state) => {
+            params.int('geometry', 0, 0, 0, effects);
+            return commands['pipeline'](renderState);
+        };
+        const original = draw(plain);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(plain), original);
+        assert.equal(requests.length, 0);
+        frame.ratio = 4;
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(plain), original);
+        assert.equal(requests.length, 1);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(strip), original);
+        assert.equal(requests.length, 1);
+        const plainPipeline = requests[0].descriptor;
+        assert.equal(plainPipeline.vertex.module, litModule);
+        assert.equal(plainPipeline.fragment!.module, litModule);
+        assert.equal(plainPipeline.fragment!.constants!.requiredEffects, plain);
+        assert.equal(plainPipeline.fragment!.constants!.effectMask, 0);
+        requests[0].resolve(plainPipeline as unknown as GPURenderPipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        assert.equal(draw(plain), plainPipeline);
+        assert.equal(draw(plain | Effect.Projection), original);
+        assert.notEqual(draw(plain, {...state, depthCompare: 'greater-equal'}), plainPipeline);
+        assert.equal(draw(strip), original);
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1].descriptor.fragment!.constants!.requiredEffects, strip);
+        requests[1].reject(new Error('Pipeline creation failed'));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(strip), original);
+        assert.equal(requests.length, 2);
+    });
+
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             pipelines: new Map(), device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},

@@ -17,6 +17,8 @@ const maxReusableUploadSize = 4 * 1024 * 1024;
 const maxRetainedUploadBytes = 32 * 1024 * 1024;
 const maxRetainedUploads = 12;
 const maxOcclusionPipelines = 8;
+const maxLitMeshPipelines = 8;
+const litMeshWarmupDraws = 40;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -240,7 +242,15 @@ const shaderVariants = {
     litDitheredMagnifiedMesh: {id: 5, constants: {effectMask: 0, requiredEffects: litDitheredMagnifiedMesh}},
     litUntexturedMesh: {id: 6, constants: {effectMask: 0, requiredEffects: litUntexturedMesh}},
     litUntexturedStrip: {id: 7, constants: {effectMask: 0, requiredEffects: litUntexturedStrip}},
+    litDitheredMesh: {id: 8, constants: {effectMask: 0, requiredEffects: litDitheredMesh}},
 };
+
+type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip';
+interface LitMeshPipeline {
+    draws: number;
+    requested?: boolean;
+    pipeline?: GPURenderPipeline;
+}
 
 function readsDestinationAlpha(blend?: GPUBlendComponent) {
     return blend?.srcFactor === 'dst-alpha' || blend?.srcFactor === 'one-minus-dst-alpha';
@@ -333,6 +343,9 @@ export class Commands {
     private readonly pipelines = new Map<string | number, GPURenderPipeline>();
     private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
     private compilingLinearMesh = false;
+    private readonly litMeshPipelines = new Map<LitMeshShader, Map<string | number, LitMeshPipeline>>();
+    private litMeshModule?: GPUShaderModule;
+    private compilingLitMesh = false;
     private readonly occlusionPipelines = new Map<string | number, GPURenderPipeline | null>();
     private occlusionModule?: GPUShaderModule;
     private compilingOcclusion = false;
@@ -417,6 +430,7 @@ export class Commands {
             pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
             this.pipelines.set(key, pipeline);
         }
+        if (this.dynamicEffects) return this.litMeshPipeline(state, key) ?? pipeline;
         if (state.shader !== 'mesh' || typeof this.device.createRenderPipelineAsync !== 'function') return pipeline;
         const sampling = this.params.linearMeshSampling();
         if (!sampling) return pipeline;
@@ -432,6 +446,38 @@ export class Commands {
             ).finally(() => { this.compilingLinearMesh = false; });
         }
         return pipeline;
+    }
+
+    private litMeshPipeline(state: PipelineState, key: string | number) {
+        if (this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
+        const effects = this.params.effects;
+        const shader = effects === litDitheredMesh ? 'litDitheredMesh' : effects === litDitheredStrip ? 'litDitheredStrip' : undefined;
+        if (!shader) return;
+        let variants = this.litMeshPipelines.get(shader);
+        if (!variants) this.litMeshPipelines.set(shader, variants = new Map());
+        let variant = variants.get(key);
+        if (!variant) {
+            if (variants.size >= maxLitMeshPipelines) return;
+            variants.set(key, variant = {draws: 0});
+        }
+        if (variant.pipeline) return variant.pipeline;
+        if (variant.requested || ++variant.draws < litMeshWarmupDraws || this.compilingLitMesh) return;
+
+        // The general shader stays live while a repeatedly drawn material compiles.
+        variant.requested = true;
+        this.compilingLitMesh = true;
+        this.device.pushErrorScope('validation');
+        const module = this.litMeshModule ??= this.device.createShaderModule({
+            label: 'PSP GE lit and dithered mesh', code: geShader(this.canBufferTexturePlanes),
+        });
+        const descriptor = this.pipelineDescriptor({...state, shader}, 0, module);
+        descriptor.vertex.module = module;
+        const compiled = this.device.createRenderPipelineAsync(descriptor);
+        const validation = this.device.popErrorScope();
+        void Promise.all([compiled, validation]).then(
+            ([pipeline, error]) => { if (!error) variant.pipeline = pipeline; },
+            () => {},
+        ).finally(() => { this.compilingLitMesh = false; });
     }
 
     private occlusionPipeline(state: PipelineState, rect: Rect) {
