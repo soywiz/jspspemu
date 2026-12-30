@@ -187,6 +187,8 @@ export class sceNet {
 			modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate(thread);
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();
+		const driver = modules.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
+		const interfaceWake = driver?.terminateCommonNetwork(thread);
 		for (const block of this.poolArena?.childPartitions.slice() ?? []) {
 			if (block.allocated) block.deallocate();
 		}
@@ -196,7 +198,7 @@ export class sceNet {
 		this.poolSize = 0;
 		this.peakPoolUsage = 0;
 		thread.manager.clock.advanceMicroseconds(240);
-		return thread.rescheduleAfterWake(waiting === true);
+		return thread.rescheduleAfterWake(interfaceWake === true || waiting === true);
 	}
 
 	@nativeFunction(0x50647530, 150)
@@ -432,10 +434,13 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0x29ED84C5, 150)
     @I32 sceNetIfhandleDeletePool(@THREAD thread: Thread) {
+        return thread.rescheduleAfterWake(this.deleteInterfacePool(thread.priority));
+    }
+
+    private deleteInterfacePool(priority: number) {
         const id = this.interfacePoolId;
         this.interfacePoolId = -1;
-        if (id !== undefined && id > 0) this.variablePools.sceKernelDeleteVpl(thread, id);
-        return 0;
+        return id !== undefined && id > 0 && this.variablePools.deletePool(id, priority) === true;
     }
 
     @nativeFunction(0x2162EE67, 150)
@@ -465,9 +470,23 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xB9096E48, 150)
     @VOID sceNetIfhandleTerm(@THREAD thread: Thread) {
+        thread.rescheduleAfterWake(this.terminateInterfaces(thread));
+    }
+
+    terminateCommonNetwork(thread: Thread) {
+        const id = this.interfacePoolId;
+        const pool = id !== undefined && id > 0 ? this.variablePools.getPool(id) : undefined;
+        // Draining queued packets must not give a waiting allocator memory from a pool about to be deleted.
+        const poolWake = pool?.waiters.finishAll(SceKernelErrors.ERROR_KERNEL_WAIT_DELETE, thread.priority);
+        const interfaceWake = this.terminateInterfaces(thread);
+        const deleteWake = id !== undefined && id > 0 && this.deleteInterfacePool(thread.priority);
+        return interfaceWake || poolWake === true || deleteWake;
+    }
+
+    private terminateInterfaces(thread: Thread) {
         this.interfaceEventFlag = 0;
         const {preempt} = this.releasePackets(thread, this.takeReceivePackets());
-        if (this.closeEthernetHandles(thread) || preempt) thread.rescheduleAfterWake(true);
+        return this.closeEthernetHandles(thread) || preempt === true;
     }
 
     private closeEthernetHandles(thread: Thread) {

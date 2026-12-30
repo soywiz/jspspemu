@@ -3,6 +3,7 @@ import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {PspInterrupts} from '../../src/core/interrupt';
+import {create as createMemory} from '../../src/core/memory';
 import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
@@ -1708,6 +1709,77 @@ describe('PSP network utility exports', () => {
                     assert.equal(memory.lwu(output + 16 + offset), memory.lwu(output + offset));
                 }
             } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`closes Ethernet interfaces before releasing the common network pool on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network teardown fixture', 0, 0x20, 0x2000);
+                const allocator = context.threadManager.create('Waiting network allocator', 0, 0x30, 0x2000);
+                allocator.id = context.threadManager.threadUids.allocate(allocator);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const wait = syscallFixture(backend === 'interpreter', context, allocator.state).call;
+                const net = 'sceNet', driver = 'sceNetIfhandle_driver', lib = 'sceNetIfhandle_lib', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x40, status = name + 0x20, allocated = status + 0x40;
+                memory.getPointerStream(name)!.writeStringz('Network teardown');
+                const arena = context.memoryManager.userPartition;
+                const freeBefore = arena.getTotalFreeMemory();
+                const init = () => call(net, 0x39AF39A6, 0x2000, 0x20, 0x1000, 0x20, 0x1000);
+                const term = () => call(net, 0x281928A9);
+                const packet = () => {
+                    const address = call(lib, 0x4CF15C43, 0, 1);
+                    assert.ok(address);
+                    const data = memory.lwu(address + 8);
+                    memory.memset(data, 0, 14);
+                    memory.sw(address + 12, 14);
+                    memory.sw(address + 24, 14);
+                    return address;
+                };
+
+                for (const useDriverPool of [false, true, false]) {
+                    assert.equal(init(), 0);
+                    const pool = useDriverPool ? call(lib, 0x0C391E9F, 0x2000) : 0;
+                    if (useDriverPool) assert.ok(pool > 0 && pool < 0x80000000);
+                    const flag = call(kernel, 0x55C20A00, name, 0x200, 0);
+                    assert.equal(call(lib, 0x30F69334, flag), 0);
+                    assert.equal(call(driver, 0x16042084, handle), 0);
+                    const record = memory.lwu(handle);
+                    const signal = memory.lwu(record + 0x100);
+                    const lock = memory.lwu(record + 0x104);
+                    call(driver, 0xC28F6FF2, handle, packet());
+                    call(driver, 0x16246B99, handle, packet());
+                    assert.equal(memory.lwu(handle + 32), 1);
+                    if (pool) {
+                        memory.sw(allocated, 0x5a5a5a5a);
+                        wait(kernel, 0xBED27435, pool, 0x1d00, allocated, 0);
+                        assert.ok(allocator.waitingPromise);
+                    }
+                    assert.equal(term(), 0);
+                    assert.equal(call(lib, 0xE440A7D8), 0);
+                    assert.equal(call(driver, 0xE2F4F1C9, handle), 0);
+                    assert.equal(call(kernel, 0x58B1F937, signal, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                    assert.equal(call(kernel, 0x58B1F937, lock, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                    assert.equal(call(kernel, 0x30FD48F0, flag, 8, 0, 0), SceKernelErrors.ERROR_KERNEL_EVENT_FLAG_POLL_FAILED);
+                    if (pool) {
+                        assert.equal(allocator.waitingPromise, null);
+                        assert.equal(allocator.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
+                        assert.equal(memory.lwu(allocated), 0x5a5a5a5a);
+                        memory.sw(status, 52);
+                        assert.equal(call(kernel, 0x39810265, pool, status), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_VPOOL);
+                    }
+                    assert.equal(call(kernel, 0xEF9E4C70, flag), 0);
+                    assert.equal(arena.getTotalFreeMemory(), freeBefore);
+                }
+                assert.equal(term(), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore);
+            } finally {
+                resumeScheduler();
                 emulator.stop();
             }
         });
