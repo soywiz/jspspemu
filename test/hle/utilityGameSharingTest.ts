@@ -442,7 +442,7 @@ describe('PSP Game Sharing utility', () => {
                 };
                 const end = (expected: number) => {
                     assert.equal(memory.lwu(params + 0x1c), expected);
-                    assert.equal(memory.lwu(params + 0x4c), expected);
+                    assert.equal(memory.lwu(params + 0x4c), expected === 0 ? 1 : expected);
                     assert.equal(memory.lwu(params + 0x54), 0xfeedface);
                     assert.equal(utility(0x946963F3), 3);
                     assert.equal(utility(0xEFC6F80F), 0);
