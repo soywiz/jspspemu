@@ -109,6 +109,40 @@ export async function checkDialogs() {
     }
 }
 
+export async function checkSavedataWheel() {
+    const selection = picker();
+    const view = dialog.querySelector<HTMLElement>('.psp-save-view')!;
+    const detail = view.querySelector<HTMLElement>('.psp-save-detail')!;
+    const buttons = view.querySelectorAll<HTMLButtonElement>('.psp-save-icons button');
+    const wheel = (options: WheelEventInit, target = view) => target.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, ...options,
+    }));
+    const check = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
+    try {
+        check(!wheel({deltaY: 120}) && document.activeElement === buttons[2], 'A wheel step must select the next slot');
+        wheel({deltaY: -120});
+        check(document.activeElement === buttons[1], 'Scrolling up must focus the previous slot');
+        wheel({deltaY: 12});
+        check(document.activeElement === buttons[1], 'A small trackpad delta must not jump to the next slot');
+        wheel({deltaY: 30});
+        check(document.activeElement === buttons[2], 'Trackpad deltas must accumulate into one slot');
+        wheel({deltaY: -3, deltaMode: WheelEvent.DOM_DELTA_LINE});
+        check(document.activeElement === buttons[1], 'Line-mode scrolling must move one slot');
+        check(wheel({deltaX: 120, deltaY: 3}) && wheel({deltaY: 120, ctrlKey: true}) && document.activeElement === buttons[1],
+            'Horizontal scrolling and pinch zoom must leave the selection alone');
+        detail.textContent = 'Long save description.\n'.repeat(32);
+        check(detail.scrollHeight > detail.clientHeight && wheel({deltaY: 120}, detail) && document.activeElement === buttons[1],
+            'A scrollable save description must keep native scrolling');
+        wheel({deltaY: -120});
+        wheel({deltaY: -120});
+        check(document.activeElement === buttons[0], 'Scrolling past the first slot must keep it selected');
+        buttons[0].click();
+        check(await selection === '0', 'Confirm must use the slot selected by the wheel');
+    } finally {
+        dialogs.dismissAll();
+    }
+}
+
 export function keyboard(type = 8) {
     return dialogs.show('NOMBRE DEL PERFIL', {
         language: PspLanguages.SPANISH,

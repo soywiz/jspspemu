@@ -50,10 +50,13 @@ function timestamp(ms: number, {dateFormat, use12HourClock}: SavedataPicker) {
 export class SavedataView {
     private readonly icons = this.view.querySelector<HTMLElement>('.psp-save-icons')!;
     private readonly info = this.view.querySelector<HTMLElement>('.psp-save-info')!;
+    private readonly detail = this.view.querySelector<HTMLElement>('.psp-save-detail')!;
     private readonly buttons: HTMLButtonElement[] = [];
     private readonly urls: string[] = [];
     private selected: number;
     private readonly strings: string[];
+    private wheelDistance = 0;
+    private lastWheelTime = -Infinity;
 
     constructor(private view: HTMLElement, private data: SavedataPicker, language: PspLanguages,
                 private finish: (answer: string | null) => void) {
@@ -89,7 +92,24 @@ export class SavedataView {
         }
         if (entries.length) this.select(this.selected);
         else this.setText('count', '');
+        if (phase === 'list' && entries.length > 1) this.view.addEventListener('wheel', this.onWheel, {passive: false});
     }
+
+    private readonly onWheel = (event: WheelEvent) => {
+        const {deltaMode, deltaX, deltaY, timeStamp} = event;
+        if (!deltaY || Math.abs(deltaX) > Math.abs(deltaY) || event.ctrlKey || event.shiftKey) return;
+        if (this.detail.contains(event.target as Node) && this.detail.scrollHeight > this.detail.clientHeight) return;
+        event.preventDefault();
+        // Combine small trackpad events within one gesture. A wheel step or a
+        // large pixel delta moves at most one slot, like a directional press.
+        const step = 40;
+        if (timeStamp - this.lastWheelTime > 200 || this.wheelDistance * deltaY < 0) this.wheelDistance = 0;
+        this.lastWheelTime = timeStamp;
+        this.wheelDistance += deltaMode === WheelEvent.DOM_DELTA_PIXEL ? deltaY : Math.sign(deltaY) * step;
+        if (Math.abs(this.wheelDistance) < step) return;
+        this.move(Math.sign(this.wheelDistance));
+        this.wheelDistance = 0;
+    };
 
     private setText(part: string, value: string) {
         this.view.querySelector<HTMLElement>('.psp-save-' + part)!.textContent = value;
@@ -115,7 +135,7 @@ export class SavedataView {
         this.setText('stats', current.empty ? '' : timestamp(current.modified, this.data) + '    ' + Math.floor(current.size / 1024) + ' KB');
         this.setText('name', current.saveTitle || current.name);
         this.setText('detail', current.detail);
-        this.view.querySelector<HTMLElement>('.psp-save-detail')!.scrollTop = 0;
+        this.detail.scrollTop = 0;
         if (direction && matchMedia('(prefers-reduced-motion: no-preference)').matches) {
             for (const animation of this.info.getAnimations()) animation.cancel();
             this.info.animate([
@@ -139,6 +159,7 @@ export class SavedataView {
     }
 
     close() {
+        this.view.removeEventListener('wheel', this.onWheel);
         this.view.hidden = true;
         this.icons.replaceChildren();
         for (const url of this.urls) URL.revokeObjectURL(url);
