@@ -1,4 +1,5 @@
 import {EmulatorContext} from '../../src/emu/context';
+import {Emulator} from '../../src/emu/emulator';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
@@ -97,6 +98,56 @@ describe('PSP NP Matching2 memory pool', () => {
             assert.equal(destroy(1), 0);
             checkStat(smallCapacity, contextSize, smallCapacity);
             assert.equal(matching(0x8BF37D8C), 0);
+        });
+    }
+});
+
+describe('PSP NP Service memory pool', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`owns NP Service RAM independently of NP Auth through guest imports on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('NP Service pool test', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(emulator.interpreted, context, thread.state);
+                const arena = context.memoryManager.userPartition;
+                const available = arena.getTotalFreeMemory(), output = 0x08930000;
+                const init = (size: number) => call('sceNpService', 0x0F8F5821, size, 0x4000, 0x20);
+                const term = () => call('sceNpService', 0x00ACFAC3);
+                const stat = (address: number) => call('sceNpService', 0x250488F9, address);
+                assert.equal(term(), 0x80550502);
+                assert.equal(stat(output), 0x80550502);
+                assert.equal(init(0), 0x80550503);
+                assert.equal(init(available + 1), 0x80550504);
+                assert.equal(arena.getTotalFreeMemory(), available);
+
+                assert.equal(call('sceNpAuth', 0xA1DE86F8, 0x6000, 0x4000, 0x20), 0);
+                assert.equal(init(0x8000), 0);
+                assert.equal(init(0x4000), 0x80550501);
+                assert.equal(arena.getTotalFreeMemory(), available - 0xe000);
+
+                memory.sw(output + 12, 0x19182736);
+                assert.equal(stat(output + 1), 0x80550503);
+                assert.equal(stat(0), 0x80550503);
+                assert.equal(stat(output), 0);
+                assert.equal(memory.lwu(output), 0x8000);
+                assert.equal(memory.lwu(output + 4), 0);
+                assert.equal(memory.lwu(output + 8), 0x8000);
+                assert.equal(memory.lwu(output + 12), 0x19182736);
+                assert.equal(term(), 0);
+                assert.equal(arena.getTotalFreeMemory(), available - 0x6000);
+                assert.equal(stat(output), 0x80550502);
+                assert.equal(call('sceNpAuth', 0x4EC1F667), 0);
+                assert.equal(init(0x4000), 0);
+                assert.equal(stat(output), 0);
+                assert.equal(memory.lwu(output + 8), 0x4000);
+                assert.equal(term(), 0);
+                assert.equal(arena.getTotalFreeMemory(), available);
+            } finally {
+                emulator.stop();
+            }
         });
     }
 });

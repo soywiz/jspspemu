@@ -308,8 +308,9 @@ sceNpMatching2	0x55F7837F	Partial reference behavior	PPSSPP has partial discover
 sceNpMatching2	0x81C13E6D	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
 sceNpMatching2	0xAAD0946A	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
 sceNpMatching2	0xC870535A	Partial reference behavior	PPSSPP has partial discovery or callback behavior but lacks complete context ownership and room operations. Jpcsp marks them unimplemented.
-sceNpService	0x00ACFAC3	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
-sceNpService	0x0F8F5821	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
+sceNpService	0x00ACFAC3	Partial local behavior	Releases the NP Service RAM reservation without ending the separate NP Auth or Matching2 pools. Exact PSP termination ordering remains unverified.
+sceNpService	0x0F8F5821	Partial local behavior	Reserves guest RAM for the NP Service lifecycle and reports allocation and duplicate initialization failures. Guest code verifies allocation and reuse. PSP worker startup, stack and priority rules remain unverified.
+sceNpService	0x250488F9	Partial local behavior	Writes the reserved pool capacity, the idle peak and the available bytes to the three-word result described by Jpcsp. Physical PSP accounting and request activity remain unverified.
 sceNpService	0x4E851B10	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceNpService	0x5494274B	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.
 sceNpService	0x5F5E32AF	Reference placeholder	PPSSPP logs unimplemented operations or returns dummy identifiers. Jpcsp marks these operations unimplemented.

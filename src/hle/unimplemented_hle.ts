@@ -235,8 +235,6 @@ export const unimplementedHle = [
         [0xC870535A, "sceNpMatching2LeaveRoom"],
     ]],
     ["sceNpService", [
-        [0x00ACFAC3, "sceNpServiceTerm"],
-        [0x0F8F5821, "sceNpServiceInit"],
         [0x4E851B10, "sceNpRosterGetFriendListEntry"],
         [0x5494274B, "sceNpLookupCreateTransactionCtx"],
         [0x5F5E32AF, "sceNpRosterAbort"],
