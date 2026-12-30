@@ -156,11 +156,13 @@ export class DropboxSaves implements SaveMirror {
         }
     }
 
-    mountedListing(): SaveMirror['list'] {
+    mountedListing(onRefreshError?: (error: unknown) => void): SaveMirror['list'] {
+        // Refresh once per mount. Directory walks only use the published tree.
+        const ready = this.refreshDirectory().catch(error => onRefreshError?.(error));
         return async (directory, recursive = false) => {
             if (!isMirrorFolder(directory)) return;
-            await this.refreshDirectory();
-            return this.snapshot!.view.list(directory, recursive);
+            await ready;
+            return this.snapshot?.view.list(directory, recursive);
         };
     }
 

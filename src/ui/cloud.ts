@@ -248,11 +248,11 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
     };
     refresh();
     window.addEventListener('launcher-language', refresh);
-    window.addEventListener('online', () => void sync());
+    window.addEventListener('online', () => void sync(!!warning));
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
             if (syncing) schedule(0);
-        } else if (uploads) void sync();
+        } else if (uploads) void sync(!!warning);
     });
     async function initialize() {
         // Earlier builds only held a short-lived access token in this tab.
@@ -270,18 +270,20 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
             catch { notice(t(unavailable), true); }
             button('login').disabled = false;
             refresh();
-            if (session.account) void sync();
+            if (session.account) void sync(false);
         }
     }
     const ready = initialize();
 
     async function mount(): Promise<SaveMirror | undefined> {
-        // A deep link can boot a game before IndexedDB has opened. Wait for
-        // the account here, leaving network access to the first actual request.
+        // Resolve the account before mounting. Start the remote check alongside
+        // game loading so only the first directory access may have to wait.
         await ready;
         const saves = queue();
         if (!saves) return;
-        const list = saves.remote.mountedListing();
+        const list = saves.remote.mountedListing(error => {
+            if (saves === uploads && session.account === saves.owner) failed(error);
+        });
         const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
             if (saves !== uploads || warning === unavailable || session.account !== saves.owner) return fallback;
             try {

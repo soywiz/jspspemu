@@ -573,6 +573,9 @@ describe('Dropbox saves', () => {
         assert.equal(continuations, 0);
 
         now = 60_000;
+        // A running game's directory scan must stay local when the minute expires.
+        assert.equal(await list('PSP/SAVESTATES'), undefined);
+        assert.equal(continuations, 0);
         await Promise.all([remote.refreshDirectory(), remote.mountedListing()('PSP/SAVESTATES')]);
         assert.equal(continuations, 1);
         assert.equal((await list(dir))![0].name, file);
@@ -585,6 +588,24 @@ describe('Dropbox saves', () => {
         await remote.refreshDirectory();
         assert.equal((await list('PSP/SAVESTATES'))![0].size, 2);
         assert.equal(continuations, 2);
+        assert.equal(cloud.lists.length, 1);
+    });
+
+    it('checks for changes on mount even before the game opens a directory', async () => {
+        const cloud = dropbox();
+        let now = 0, continuations = 0;
+        const remote = new DropboxSaves((method, args, bytes) => {
+            if (method === 'list_folder/continue') continuations++;
+            return cloud.transfer(method, args, bytes);
+        }, undefined, () => now);
+        await remote.mountedListing()(dir);
+        now = 60_000;
+        const game = remote.mountedListing();
+        const secondGame = remote.mountedListing();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(continuations, 1);
+        await Promise.all([game(dir), secondGame(dir)]);
+        assert.equal(continuations, 1);
         assert.equal(cloud.lists.length, 1);
     });
 
