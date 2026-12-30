@@ -419,6 +419,7 @@ sceUsbMic	0x45310F07	Firmware ABI unverified	Both references leave the extended 
 sceUsbMic	0xB8E536EB	Partial local behavior	Applies signed gain to USB capture without changing analog input. The model assumes decibel arguments and uses the TalkMan WM8950 gain range. The physical PSP argument encoding and other two parameters remain unverified.
 sceUsbMic_driver	0xB8E536EB	Verified alias	Shares the user library's USB capture gain through the firmware driver export. See https://pspdev.github.io/psplibdoc/modules/usbmic.prx_sceUsbMic_driver.html.
 sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented USB mass storage capacity call and changes no state.
+sceUtility	0x0251B134	Partial local behavior	Opens automatic, continuous and user-confirmed screenshot sessions. The European MotorStorm Arctic Edge executable requests prompt mode 0. The screenshot list and overwrite-list modes remain pending.
 sceUtility	0x048BFC46	Different firmware library	The applet loader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x0940A1B9	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
@@ -451,6 +452,7 @@ sceUtility	0x89317C8F	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0xA03D29BA	Partial local behavior	Opens the installed unencrypted PSP executable from Memory Stick and replaces the running program through LoadExec. A missing, malformed or keyed title reports failure. The firmware transition and keyed title handling remain unverified.
 sceUtility	0xA084E056	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0xA7BB7C67	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
+sceUtility	0xAB083EA9	Partial local behavior	Writes automatic captures and asks for confirmation before writing the frame in mode 0. Declining reports cancellation without creating a file. The screenshot list and overwrite-list modes and exact physical PSP prompt timing remain pending.
 sceUtility	0xB62A4061	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0xB6CEE597	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
 sceUtility	0xB8592D5F	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.

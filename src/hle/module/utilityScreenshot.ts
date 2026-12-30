@@ -69,6 +69,22 @@ async function encodePng(width: number, height: number, pixels: Uint8Array) {
         pngChunk('IDAT', new Uint8Array(compressed)), pngChunk('IEND', new Uint8Array(0))]).arrayBuffer();
 }
 
+async function encodeJpeg(width: number, height: number, pixels: Uint8Array, quality: number) {
+    // The CommonJS build of jpeg-js requires Buffer, which browser workers lack.
+    if (typeof OffscreenCanvas !== 'undefined') {
+        const canvas = new OffscreenCanvas(width, height);
+        const context = canvas.getContext('2d');
+        if (context) {
+            const image = context.createImageData(width, height);
+            image.data.set(pixels);
+            context.putImageData(image, 0, 0);
+            const blob = await canvas.convertToBlob({type: 'image/jpeg', quality: quality / 100});
+            if (blob.type === 'image/jpeg') return blob.arrayBuffer();
+        }
+    }
+    return Uint8Array.from(encode({width, height, data: pixels}, quality).data).buffer;
+}
+
 function exists(error: unknown) {
     return error instanceof VfsError && error.code === Errors.ERROR_ERRNO_FILE_ALREADY_EXISTS;
 }
@@ -86,7 +102,7 @@ export async function writeScreenshot(files: FileManager, frame: Exclude<ReturnT
     const {imageFormat, quality, directory, name, autonumber, width, height, pixels} = frame;
     const suffix = imageFormat === 1 ? 'png' : 'jpeg';
     const bytes = imageFormat === 1 ? await encodePng(width, height, pixels) :
-        Uint8Array.from(encode({width, height, data: pixels}, Math.min(quality || 80, 100)).data).buffer;
+        await encodeJpeg(width, height, pixels, Math.min(quality || 80, 100));
     const folder = `${screenshotRoot}/${directory}`;
     for (const path of ['ms0:/PSP', screenshotRoot, folder]) {
         try { await files.mkdirAsync(path); }

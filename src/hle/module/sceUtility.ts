@@ -615,10 +615,11 @@ export class sceUtility {
         const startupType = pointer.sliceFrom(0x30).readUInt32();
         const mode = screenshotStartupMode(startupType);
         const continuous = mode === ScreenshotStartMode.ContinuousAuto || mode === ScreenshotStartMode.ContinuousFinish;
-        if (startupType !== 1 && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
+        const prompt = startupType === ScreenshotStartMode.Prompt;
+        if (!prompt && startupType !== ScreenshotStartMode.Automatic && !continuous) return SceKernelErrors.ERROR_UTILITY_IS_UNKNOWN;
         pointer.sliceFrom(0x34).writeUInt32(0);
         this.dialogType = DialogType.Screenshot;
-        this.screenshot = {pointer, continuous, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
+        this.screenshot = {pointer, continuous, prompt, status: DialogStepEnum.INIT, transition: this.context.threadManager.clock.microseconds + 1};
         return 0;
     }
 
@@ -677,19 +678,35 @@ export class sceUtility {
     private captureScreenshot(dialog: ScreenshotDialog, thread: Thread, pointer = dialog.pointer, continueSeries = false) {
         if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         if (continueSeries) pointer.sliceFrom(0x34).writeUInt32(0);
+        const active = () => this.screenshot === dialog && thread.manager.running;
         const finish = (result: number) => {
+            sceUtility.pendingScreenshots.delete(dialog);
+            if (!active()) return 0;
             pointer.sliceFrom(0x1c).writeUInt32(result);
             pointer.sliceFrom(0x34).writeUInt32(1);
             if (continueSeries) dialog.seriesResult = result;
             dialog.status = continueSeries ? DialogStepEnum.SCREENSHOT_READY : DialogStepEnum.SUCCESS;
-            sceUtility.pendingScreenshots.delete(dialog);
             return 0;
         };
         if (!this.context.config.memoryStickInserted) return finish(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
         const frame = readScreenshot(this.context.memory, pointer);
         if (typeof frame === 'number') return finish(frame);
         sceUtility.pendingScreenshots.add(dialog);
-        return writeScreenshot(this.context.fileManager, frame).then(finish, () => finish(SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE));
+        const write = () => writeScreenshot(this.context.fileManager, frame)
+            .then(finish, () => finish(SceKernelErrors.ERROR_SCREENSHOT_WRITE_IMAGE));
+        if (!dialog.prompt) return write();
+        const show = this.context.showSystemMessage;
+        if (!show) return finish(1); // SCE_UTILITY_DIALOG_RESULT_CANCEL
+        const {language, buttonSwap} = PspUtilityDialogCommon.struct.read(pointer.slice());
+        const message = language === PspLanguages.SPANISH ? '¿Guardar esta captura?' : 'Save this screenshot?';
+        return Promise.resolve(show(message, {language, swapButtons: buttonSwap === ButtonPreference.JAP, yesNo: true, defaultNo: true}))
+            .then(answer => {
+                if (answer === undefined || !active()) {
+                    sceUtility.pendingScreenshots.delete(dialog);
+                    return 0;
+                }
+                return answer === true ? write() : finish(1);
+            }, () => finish(1));
     }
 
     @nativeFunction(0xF9E0008C, 150)
@@ -2715,7 +2732,7 @@ interface InstalledTitleDialog {
 }
 
 const screenshotParameterSizes = [0x1b4, 0x3a0, 0x3a4];
-const enum ScreenshotStartMode { ContinuousFinish = 4, ContinuousAuto = 5 }
+const enum ScreenshotStartMode { Prompt = 0, Automatic = 1, ContinuousFinish = 4, ContinuousAuto = 5 }
 const enum ScreenshotSeriesMode { Start = 100, Finish = 101, Capture = 102 }
 
 function screenshotStartupMode(startupType: number) {
@@ -2747,6 +2764,7 @@ interface NpSigninDialog {
 interface ScreenshotDialog {
     pointer: Stream;
     continuous: boolean;
+    prompt?: boolean;
     status: DialogStepEnum;
     transition: number;
     seriesResult?: number;
