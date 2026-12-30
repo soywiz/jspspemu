@@ -2504,7 +2504,7 @@ class BlockEmitter {
         return [di.PC + 8];
     }
 
-    block(instructions: DecodedInstruction[], start: number, owner: number): Block | undefined {
+    block(instructions: DecodedInstruction[], start: number, owner: number, end = instructions.length): Block | undefined {
         const pc = instructions[start].PC;
         const body: number[] = [];
         let lastFetchedLine = -1;
@@ -2533,7 +2533,7 @@ class BlockEmitter {
         // Unknown on entry, including direct links. Only emit a runtime
         // guard until we see a prefix write or a guaranteed consumer.
         let prefixesClear: boolean | undefined;
-        for (let j = start; j < instructions.length && count < 64; j++) {
+        for (let j = start; j < end && count < 64; j++) {
             const di = instructions[j];
             const offset = body.length;
             const next = instructions[j + 1];
@@ -2884,8 +2884,13 @@ export class WasmRegionCompiler {
                 const pc = start + index * 4;
                 return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.decodeForExecution(word));
             });
-            for (const entry of entries) {
-                const block = emitter.block(instructions, (entry - start) >>> 2, start);
+            for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+                const entry = entries[entryIndex], nextEntry = entries[entryIndex + 1];
+                // Fall through to the next prepared entry instead of emitting
+                // its straight-line instructions a second time. The emitter
+                // still sees the entire region for delay slots and lookahead.
+                const end = nextEntry > entry ? (nextEntry - start) >>> 2 : undefined;
+                const block = emitter.block(instructions, (entry - start) >>> 2, start, end);
                 if (!block) continue;
                 const index = slot(entry);
                 if (blocks.length === 128 || usedSlots.has(index)) submit();

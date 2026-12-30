@@ -34,6 +34,37 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
+    it('shares a straight-line suffix between Wasm entries without skipping guest cycles', async () => {
+        const increment = 0x24420001; // addiu v0, v0, 1
+        const join = entry + 10 * 4;
+        const words = [0x10800009, increment, // beq a0, zero, join and its delay slot
+            ...Array<number>(16).fill(increment), 0x03e00008, increment];
+        const {state, clock} = setup(words);
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        state.setGPR(4, 1);
+        assert.ok(blocks.execute(state, 10));
+        assert.equal(state.PC, join);
+        assert.equal(state.V0, 9);
+        assert.equal(clock.microseconds, 10 / 222);
+        assert.ok(blocks.execute(state, 10));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.V0, 18);
+
+        state.setPC(entry);
+        state.setGPR(4, 0);
+        state.V0 = 0;
+        assert.ok(blocks.execute(state, 12));
+        assert.equal(state.PC, state.RA);
+        assert.equal(state.V0, 10);
+        assert.equal(clock.microseconds, 32 / 222);
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
     it('coalesces Wasm instruction fetches on a line and refetches after CACHE', async () => {
         const increment = 0x24420001; // addiu v0, v0, 1
         const words = [...Array<number>(8).fill(increment), 0xbc880000, // cache 8, 0(a0)
