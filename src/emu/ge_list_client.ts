@@ -143,15 +143,17 @@ export class GeListClient implements GeInterface {
 
     private command(command: GeCommand) {
         const sequence = ++this.sequence;
-        const vram = this.vramChanges();
-        if (command.kind === 'stall' && !this.failure && this.stallList === command.id &&
-            this.stallTranslation === vram.translation) {
-            if (!vram.writes.length) {
-                if (this.webKit && this.mailbox.tryAdvanceDecodingStall(command.address)) return 0;
-                if (this.mailbox.tryStall(sequence, command.address)) return this.mailbox.wait(sequence, true);
-            }
-            if (this.mailbox.tryAdvanceStall(command.address, vram.writes)) return 0;
+        const sharedStall = command.kind === 'stall' && !this.failure && this.stallList === command.id &&
+            this.stallTranslation === this.memory.vramTranslation;
+        // A stall that stays on the mailbox needs a VRAM payload only when
+        // there are CPU writes for the GE to observe.
+        if (sharedStall && !this.memory.hasPendingCpuVramWrites) {
+            if (this.webKit && this.mailbox.tryAdvanceDecodingStall(command.address)) return 0;
+            if (this.mailbox.tryStall(sequence, command.address)) return this.mailbox.wait(sequence, true);
+            if (this.mailbox.tryAdvanceStall(command.address)) return 0;
         }
+        const vram = this.vramChanges();
+        if (sharedStall && vram.writes.length && this.mailbox.tryAdvanceStall(command.address, vram.writes)) return 0;
         this.send({kind: 'command', sequence, command, vram});
         if (command.kind === 'stall') {
             this.stallList = command.id;

@@ -1522,14 +1522,22 @@ describe('gpu', () => {
         const client = new GeListClient(port, mailbox, local, memory, error => { throw error; });
         const start = Memory.MAIN_OFFSET + 0x100;
         const writes: {start: number; end: number}[] = [];
+        const takeWrites = memory.takeCpuVramWriteRanges.bind(memory);
+        let writeBatches = 0;
+        memory.takeCpuVramWriteRanges = () => {
+            writeBatches++;
+            return takeWrites();
+        };
         try {
             assert.equal(client.updateStallAddr(1, start), 0);
             ge.offerStall(2);
             assert.ok(ge.beginDrawingStall(2, start));
             assert.equal(client.updateStallAddr(1, start + 4), 0);
             assert.equal(client.updateStallAddr(1, start + 8), 0);
+            assert.equal(writeBatches, 1);
             memory.sw(Memory.DEFAULT_FRAME_ADDRESS, 42);
             assert.equal(client.updateStallAddr(1, start + 12), 0);
+            assert.equal(writeBatches, 2);
             assert.equal(ge.endDrawingStall(writes), start + 12);
             assert.equal(writes.length, 1);
             assert.equal(writes[0].start, Memory.DEFAULT_FRAME_ADDRESS);
@@ -1552,6 +1560,14 @@ describe('gpu', () => {
             assert.ok(mailbox.tryStall(8, 0));
             assert.ok(!ge.beginDrawingStall(8, start));
             assert.equal(ge.takeStall(), 0);
+
+            Object_definePropertyTemporarilly(client, 'webKit', {value: true}, () => {
+                const beforeDecode = writeBatches;
+                ge.beginDecodingStall(start + 24);
+                assert.equal(client.updateStallAddr(2, start + 28), 0);
+                assert.equal(ge.endDecodingStall(), start + 28);
+                assert.equal(writeBatches, beforeDecode);
+            });
         } finally {
             client.close();
         }

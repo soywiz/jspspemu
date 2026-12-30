@@ -353,6 +353,8 @@ export abstract class Memory {
         return index < ranges.length && ranges[index].start <= start;
     }
 
+    get hasPendingCpuVramWrites() { return this.cpuVramWrites.length !== 0; }
+
     takeCpuVramWriteRanges() {
         const ranges = this.cpuVramWrites;
         this.cpuVramWrites = [];
