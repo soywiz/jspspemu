@@ -219,6 +219,39 @@ describe('PSP NP Matching2 directory discovery', () => {
                 checkCallback(first, canceledWorlds, 0x80550C18, 0, 2);
                 assert.equal(freeRequestSpace(), idleSpace);
 
+                const room = base + 0x800, roomOptions = room + 0x80, roomCallbacks = roomOptions + 0x20;
+                const searchRoom = (id: number, request = room, requestOptions = 0, output = assigned) =>
+                    matching(0x81C13E6D, id, request, requestOptions, output);
+                const createRoom = () => matching(0xAAD0946A, first, room, options, roomOptions, roomCallbacks, assigned);
+                const joinRoom = () => matching(0x7BBFC427, first, room, options, roomOptions, roomCallbacks, assigned);
+                const leaveRoom = () => matching(0xC870535A, first, room, options, assigned);
+                assert.equal(searchRoom(second), 0x80550C09);
+                assert.equal(searchRoom(first, room + 1), 0x80550CCA);
+                assert.equal(searchRoom(first, room, options + 1), 0x80550CCA);
+                assert.equal(searchRoom(first, room, 0, assigned + 1), 0x80550CCA);
+                assert.equal(joinRoom(), 0x80550CC2);
+                assert.equal(leaveRoom(), 0x80550CC2);
+                assert.equal(control.memory.lwu(assigned), canceledWorlds);
+                control.memory.sw(room, 1);
+                control.memory.sw(room + 4, 2);
+                for (const [request, event] of [[() => searchRoom(first), 0x0106], [createRoom, 0x0101], [joinRoom, 0x0102],
+                    [leaveRoom, 0x0103]] as const) {
+                    assert.equal(request(), 0);
+                    const id = control.memory.lwu(assigned);
+                    assert.ok(id > canceledWorlds);
+                    assert.equal(control.memory.lwu(assigned + 4), 0xEEBBAADD);
+                    assert.equal(freeRequestSpace(), idleSpace - 4);
+                    assert.equal(control.memory.lwu(record), 0);
+                    pumpCallbacks();
+                    checkCallback(first, id, 0x80550C0E, 0, event);
+                    assert.equal(freeRequestSpace(), idleSpace);
+                }
+                assert.equal(searchRoom(first), 0);
+                const abortedSearch = control.memory.lwu(assigned);
+                assert.equal(matching(0xFADBA9DB, abortedSearch), 0);
+                pumpCallbacks();
+                checkCallback(first, abortedSearch, 0x80550C18, 0, 0x0106);
+
                 start(second);
                 respond(await accept('NPWR00002_00'), 404, xml('NPWR00002_00'));
                 assert.equal(await settle(startGuest.thread), 0x805508A6);
@@ -238,7 +271,7 @@ describe('PSP NP Matching2 directory discovery', () => {
                 assert.equal(control.memory.lhu(output), 62);
                 assert.equal(list(first, 1), 1);
                 assert.equal(control.memory.lhu(output), 41);
-                assert.equal(requestWorlds(first), 0);
+                assert.equal(searchRoom(first), 0);
                 const discarded = control.memory.lwu(assigned);
                 assert.equal(stop(first), 0);
                 assert.equal(matching(0xFADBA9DB, discarded), 0x80550C17);
@@ -274,6 +307,8 @@ describe('PSP NP Matching2 directory discovery', () => {
                 await checkSnapshotReplay(requestInfo(restored, 7), 0, 0x00040007, 1);
                 assert.equal(requestWorlds(restored), 0);
                 await checkSnapshotReplay(control.memory.lwu(assigned), 0x80550C0E, 0, 2);
+                assert.equal(searchRoom(restored, room, options), 0);
+                await checkSnapshotReplay(control.memory.lwu(assigned), 0x80550C0E, 0, 0x0106);
             } finally {
                 for (const release of resume) release();
                 for (const emulator of consoles) emulator.stop();

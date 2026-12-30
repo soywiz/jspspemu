@@ -211,10 +211,7 @@ export const unimplementedHle = [
     ]],
     ["sceNpMatching2", [
         [0x55F7837F, "sceNpMatching2SendRoomChatMessage"],
-        [0x81C13E6D, "sceNpMatching2SearchRoom"],
         [0xA3C298D1, "sceNpMatching2RegisterSignalingCallback"],
-        [0xAAD0946A, "sceNpMatching2CreateJoinRoom"],
-        [0xC870535A, "sceNpMatching2LeaveRoom"],
     ]],
     ["sceNwman", [
         [0x9555D68D, "sceNwman_driver_9555D68D"],

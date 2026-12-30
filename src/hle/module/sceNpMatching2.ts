@@ -18,6 +18,10 @@ const directoryTimeout = 20_000_000;
 const directoryLimit = 64 * 1024;
 const serverInfoEvent = 1;
 const worldInfoListEvent = 2;
+const createRoomEvent = 0x0101;
+const joinRoomEvent = 0x0102;
+const leaveRoomEvent = 0x0103;
+const searchRoomEvent = 0x0106;
 const resultSize = 4;
 const requestOptionsSize = 16;
 const requestDelay = 1000;
@@ -48,6 +52,7 @@ const enum RequestError {
     RequestAborted = 0x80550C18,
     InvalidContextId = 0x80550CBE,
     InvalidServerId = 0x80550CBF,
+    InvalidRoomId = 0x80550CC2,
     InvalidRequestParameter = 0x80550CCA,
 }
 
@@ -242,12 +247,53 @@ export class sceNpMatching2 {
         return this.requestServer(id, server, optionsAddress, assigned, state.GP, worldInfoListEvent);
     }
 
+    @nativeFunction(0x81C13E6D, 150)
+    @I32 sceNpMatching2SearchRoom(@I32 id: number, @U32 parameters: number, @U32 options: number,
+        @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestRoom(id, parameters, 56, options, assigned, state.GP, searchRoomEvent);
+    }
+
+    @nativeFunction(0xAAD0946A, 150)
+    @I32 sceNpMatching2CreateJoinRoom(@I32 id: number, @U32 parameters: number, @U32 options: number,
+        @U32 _callbackOptions: number, @U32 _extraOptions: number, @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestRoom(id, parameters, 112, options, assigned, state.GP, createRoomEvent);
+    }
+
+    @nativeFunction(0x7BBFC427, 150)
+    @I32 sceNpMatching2JoinRoom(@I32 id: number, @U32 parameters: number, @U32 options: number,
+        @U32 _callbackOptions: number, @U32 _extraOptions: number, @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestRoom(id, parameters, 48, options, assigned, state.GP, joinRoomEvent);
+    }
+
+    @nativeFunction(0xC870535A, 150)
+    @I32 sceNpMatching2LeaveRoom(@I32 id: number, @U32 parameters: number, @U32 options: number,
+        @U32 assigned: number, @CPUSTATE state: CpuState) {
+        return this.requestRoom(id, parameters, 32, options, assigned, state.GP, leaveRoomEvent);
+    }
+
+    private requestRoom(id: number, parameters: number, size: number, optionsAddress: number, assigned: number, gp: number,
+        event: number) {
+        const error = this.checkRequestContext(id);
+        if (error !== undefined) return error;
+        if (!this.directories?.get(id)?.servers) return RequestError.ContextNotStarted;
+        const {memory} = this.context;
+        if ((parameters & 3) || !memory.isValidRange(parameters, size) ||
+            (assigned && ((assigned & 3) || !memory.isValidRange(assigned, 4)))) return RequestError.InvalidRequestParameter;
+        if ((event === joinRoomEvent || event === leaveRoomEvent) && !(memory.lwu(parameters) || memory.lwu(parameters + 4))) {
+            return RequestError.InvalidRoomId;
+        }
+        const options = optionsAddress ? this.readRequestOptions(optionsAddress, gp) : this.defaultOptions?.get(id);
+        if (!options) return RequestError.InvalidRequestParameter;
+        // The public title directory provides no connection to a room agent.
+        return this.submitRequest(id, options, assigned, event, 0, RequestError.ServerNotAvailable);
+    }
+
     private requestServer(id: number, server: number, optionsAddress: number, assigned: number, gp: number, event: number) {
         const error = this.checkRequestContext(id);
         if (error !== undefined) return error;
         const directory = this.directories?.get(id);
         if (!directory?.servers) return RequestError.ContextNotStarted;
-        const {memory, threadManager} = this.context;
+        const {memory} = this.context;
         if ((server & 1) || !memory.isValidRange(server, 2) ||
             (assigned && ((assigned & 3) || !memory.isValidRange(assigned, 4)))) return RequestError.InvalidRequestParameter;
         const serverId = memory.lhu(server);
@@ -257,7 +303,16 @@ export class sceNpMatching2 {
         if (event === serverInfoEvent && status === undefined) return RequestError.ServerNotAvailable;
         const options = optionsAddress ? this.readRequestOptions(optionsAddress, gp) : this.defaultOptions?.get(id);
         if (!options) return RequestError.InvalidRequestParameter;
+        if (event === worldInfoListEvent) {
+            // The public directory advertises agents. World data requires a matching service.
+            return this.submitRequest(id, options, assigned, event, 0, RequestError.ServerNotAvailable);
+        }
+        return this.submitRequest(id, options, assigned, event, serverId | status! << 16);
+    }
 
+    private submitRequest(id: number, options: RequestOptions, assigned: number, event: number, payload: number,
+        error?: RequestError) {
+        const {memory, threadManager} = this.context;
         const requestId = this.nextRequestId ?? 1;
         if (requestId > 0xffffffff) return RequestError.OutOfMemory;
         const pool = this.pool!;
@@ -270,13 +325,8 @@ export class sceNpMatching2 {
         }
         this.updatePeakUsage(pool);
         this.nextRequestId = requestId + 1;
-        const request: MatchingRequest = {contextId: id, options, data, event};
-        if (event === worldInfoListEvent) {
-            // The public directory advertises agents. World data requires a matching service.
-            request.error = RequestError.ServerNotAvailable;
-        } else {
-            memory.writeInt32(data.low, serverId | status! << 16);
-        }
+        const request: MatchingRequest = {contextId: id, options, data, event, error};
+        if (error === undefined) memory.writeInt32(data.low, payload);
         if (assigned) memory.writeInt32(assigned, requestId);
         (this.requests ??= new Map()).set(requestId, request);
         request.cancelWake = threadManager.clock.schedule(requestDelay, sceNpMatching2.queueResult({module: this, requestId}));
