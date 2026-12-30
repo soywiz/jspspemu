@@ -827,6 +827,89 @@ describe('save states', () => {
         }
     });
 
+    it('resumes a blocked Ethernet receive-context callback from a persistent save slot', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const {context, memory} = emulator;
+        const {threadManager, moduleManager} = context;
+        const caller = threadManager.create('Network callback save caller', CpuSpecialAddresses.EXIT_THREAD, 0x20, 0x2000);
+        const callerId = caller.id = threadManager.threadUids.allocate(caller);
+        const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib', kernel = 'ThreadManForUser';
+        const handle = 0x08931000, mac = handle + 0x40, name = mac + 8, queue = handle + 0x60;
+        const select = handle + 0x100, filter = select + 0x80, wait = filter + 0x20;
+        const step = (thread: typeof caller) => {
+            try { thread.runStep(); }
+            catch (error) { if (!CpuBreakException.is(error)) throw error; }
+        };
+        try {
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x52, 0x58, 0x43, 0x54).buffer);
+            memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+            memory.getPointerStream(name)!.writeStringz('eth');
+            memory.sw(queue + 12, 1);
+            const call = syscallFixture(false, context, caller.state).call;
+            const gate = call(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+            const waitExport = moduleManager.getByName(kernel).getByNid(0x4E3A1105);
+            const waitSyscall = caller.state.syscallManager.register(waitExport);
+            const assembler = new MipsAssembler();
+            assembler.assembleToMemory(memory, wait, ['jr r31', `syscall ${waitSyscall}`]);
+            assembler.assembleToMemory(memory, filter, ['jr r31', 'li r2,0']);
+            assembler.assembleToMemory(memory, select, [
+                'addiu r29,r29,-16', 'sw r31,12(r29)',
+                `lui r8,${queue >>> 16}`, `ori r8,r8,${queue & 0xFFFF}`, 'sw r8,0(r6)',
+                `li r4,${gate}`, 'li r5,1', 'li r6,0', `jal ${wait}`, 'nop',
+                'lw r31,12(r29)', 'jr r31', 'addiu r29,r29,16',
+            ]);
+            assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+            assert.equal(call(lib, 0x1F94AFD9, select), 0);
+            assert.equal(call(driver, 0x16042084, handle), 0);
+            call(driver, 0xAE81C0CB, handle, mac, name);
+            const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+            const workerId = worker.id;
+            const runWorker = () => {
+                const activeWorker = threadManager.threadUids.get(workerId)!;
+                for (let i = 0; i < 32 && activeWorker.running; i++) step(activeWorker);
+                assert.ok(activeWorker.waitingPromise);
+                return activeWorker;
+            };
+            runWorker();
+            memory.sh(memory.lwu(handle) + 48, 1);
+            assert.equal(call(driver, 0x0542835F, filter, 0, 0), 0);
+            const packet = call(driver, 0x4CF15C43, 0, 1);
+            const data = memory.lwu(packet + 8);
+            memory.memset(data, 0, 48);
+            memory.writeUint8Array(data, memory.readBytes(mac, 6));
+            memory.writeUint8Array(data + 12, Uint8Array.of(0x88, 0xC8, 0, 2));
+            memory.sw(packet + 12, 48);
+            memory.sw(packet + 24, 48);
+            call(driver, 0xC28F6FF2, handle, packet);
+            for (let i = 0; i < 16 && caller.inCallback; i++) step(caller);
+            assert.ok(runWorker().inCallback);
+            assert.equal(worker.waitId, gate);
+            assert.equal(memory.lwu(queue + 8), 0);
+            await emulator.saveState(3);
+
+            assert.equal(call(kernel, 0x3F53E640, gate, 1), 0);
+            assert.ok(!runWorker().inCallback);
+            assert.equal(memory.lwu(queue), packet);
+            assert.equal(memory.lwu(queue + 8), 1);
+            await emulator.loadState(3);
+            assert.equal(memory.lwu(queue + 8), 0);
+            const restored = syscallFixture(false, context, threadManager.threadUids.get(callerId)!.state).call;
+            assert.equal(threadManager.threadUids.get(workerId)!.waitId, gate);
+            assert.equal(restored(kernel, 0x3F53E640, gate, 1), 0);
+            assert.ok(!runWorker().inCallback);
+            assert.equal(memory.lwu(queue), packet);
+            assert.equal(memory.lwu(queue + 8), 1);
+            assert.equal(restored(driver, 0xF56FAC82, packet), 0);
+            assert.equal(restored('sceNet', 0x281928A9), 0);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('restores a queued network receive callback through a persistent save slot', async () => {
         const emulator = new Emulator(createMemory());
         emulator.persistSaveStates = true;

@@ -84,6 +84,8 @@ const ethernetIoctlCallbackOffset = 20;
 const ethernetHandleLimit = 8;
 const ethernetRecordSize = 0x140;
 const ethernetNameOffset = 20;
+const ethernetFlagsOffset = 48;
+const ethernetInterfaceUp = 1;
 const ethernetMacOffset = 0xec;
 const ethernetCommandSignalOffset = 0x100;
 const ethernetCommandLockOffset = 0x104;
@@ -99,6 +101,10 @@ const transmitEventBit = 8;
 const netintrDeviceEvent = 8;
 const netintrRequestEvent = 16;
 const netintrReceiveRequest = 1 << 29;
+const receiveContextTail = 4;
+const receiveContextCount = 8;
+const receiveContextLimit = 12;
+const receiveContextDrops = 16;
 const networkRandomWords = 521;
 const networkRandomLag = 32;
 
@@ -416,6 +422,7 @@ export class sceNet_lib {
 	private netintrEventFlag?: number;
 	private netintrRequests = 0;
 	private receiveCallback?: NetGuestCallback;
+	private receiveContextCallback?: NetGuestCallback;
 	private deviceEventCallback?: NetGuestCallback;
 	private socketAlertCallback?: NetGuestCallback;
 	private socketAlertSemaphore?: number;
@@ -472,9 +479,10 @@ export class sceNet_lib {
 	private static readonly dispatchNetintr = registerStateCallback('scenet.dispatchNetintr',
 		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.dispatchNetintr(thread));
 	private static readonly finishNetintr = registerStateCallback('scenet.finishNetintr',
-		({net, thread}: {net: sceNet_lib; thread: Thread}) => {
-			if (net.netintrWorker === thread) thread.kernelEntry = sceNet_lib.dispatchNetintr({net, thread});
-			else net.deleteWorker(thread, 'Network interrupt worker stopped');
+		({net, thread}: {net: sceNet_lib; thread: Thread}) => net.resumeNetintr(thread));
+	private static readonly finishReceiveContext = registerStateCallback('scenet.finishReceiveContext',
+		({net, thread, driver, packet}: {net: sceNet_lib; thread: Thread; driver: sceNetIfhandle_driver; packet: number}, result: number) => {
+			net.finishReceiveContext(thread, driver, packet, result);
 		});
 
 	private static readonly beginSocketAlert = registerStateCallback('scenet.beginSocketAlert',
@@ -503,6 +511,19 @@ export class sceNet_lib {
 	@nativeFunction(0x949F1FBB, 150, {preferGuestExport: true})
 	@I32 sceNetUnregisterNetintrCallbacks() {
 		this.receiveCallback = this.deviceEventCallback = undefined;
+		return 0;
+	}
+
+	@nativeFunction(0x1F94AFD9, 150, {preferGuestExport: true})
+	@I32 sceNetRegisterReceiveContext(@U32 address: number, @THREAD caller: Thread) {
+		if (!address || !this.isCallbackAddress(address)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		this.receiveContextCallback = {address, gp: caller.state.GP};
+		return 0;
+	}
+
+	@nativeFunction(0x0A5A8751, 150, {preferGuestExport: true})
+	@I32 sceNetUnregisterReceiveContext() {
+		this.receiveContextCallback = undefined;
 		return 0;
 	}
 
@@ -562,15 +583,23 @@ export class sceNet_lib {
 
 	private dispatchNetintr(thread: Thread) {
 		const {memory} = this.context;
-		const events = memory.lwu(thread.stackPartition.low);
+		const eventOutput = thread.stackPartition.low;
+		let events = memory.lwu(eventOutput);
+		const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
 		const transitions = events & (attachEventBit | detachEventBit);
 		if (transitions) {
-			memory.sw(thread.stackPartition.low, events & ~transitions);
-			const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
+			events &= ~transitions;
+			memory.sw(eventOutput, events);
 			driver?.acknowledgeNetintrTransitions(thread, transitions);
 		}
+		if (events & receiveEventBit) {
+			const packet = driver?.dequeueFilteredReceive();
+			if (driver && packet) return this.dispatchReceiveContext(thread, driver, packet);
+			events &= ~receiveEventBit;
+			memory.sw(eventOutput, events);
+		}
 		if (events & netintrDeviceEvent) {
-			memory.sw(thread.stackPartition.low, events & ~(transitions | netintrDeviceEvent));
+			memory.sw(eventOutput, events & ~netintrDeviceEvent);
 			if (this.deviceEventCallback && this.context.moduleManager.getGuestModuleVersion('sceNetAdhoc_Library') === 0x0101) {
 				// The early Ad Hoc library receives an idle value when there is no device notice.
 				this.runNetintrCallback(thread, this.deviceEventCallback, [-1]);
@@ -586,9 +615,57 @@ export class sceNet_lib {
 		thread.kernelEntry = sceNet_lib.waitNetintr({net: this, thread});
 	}
 
-	private runNetintrCallback(thread: Thread, callback: NetGuestCallback, args: number[]) {
+	private resumeNetintr(thread: Thread) {
+		if (this.netintrWorker === thread) thread.kernelEntry = sceNet_lib.dispatchNetintr({net: this, thread});
+		else this.deleteWorker(thread, 'Network interrupt worker stopped');
+	}
+
+	private dispatchReceiveContext(thread: Thread, driver: sceNetIfhandle_driver, packet: number) {
+		const {memory} = this.context;
+		const record = memory.lwu(packet + messageInterfaceOffset);
+		const callback = this.receiveContextCallback;
+		if (!callback || !memory.isValidRange(record, ethernetFlagsOffset + 2) ||
+			!(memory.lhu(record + ethernetFlagsOffset) & ethernetInterfaceUp)) {
+			this.releaseReceivedPacket(thread, driver, packet);
+			return;
+		}
+		const output = thread.stackPartition.low + 4;
+		memory.sw(output, 0);
+		this.runNetintrCallback(thread, callback, [record, packet, output],
+			sceNet_lib.finishReceiveContext({net: this, thread, driver, packet}));
+	}
+
+	private finishReceiveContext(thread: Thread, driver: sceNetIfhandle_driver, packet: number, result: number) {
+		// The callback owns the packet on a negative return.
+		if (this.netintrWorker !== thread || result < 0) return this.resumeNetintr(thread);
+		const {memory} = this.context;
+		const queue = memory.lwu(thread.stackPartition.low + 4);
+		if ((queue & 3) || !memory.isValidRange(queue, receiveContextDrops + 4)) return this.releaseReceivedPacket(thread, driver, packet);
+		const count = memory.lw(queue + receiveContextCount);
+		if (count >= memory.lw(queue + receiveContextLimit)) {
+			memory.sw(queue + receiveContextDrops, memory.lw(queue + receiveContextDrops) + 1);
+			return this.releaseReceivedPacket(thread, driver, packet);
+		}
+		const tail = memory.lwu(queue + receiveContextTail);
+		if (tail && ((tail & 3) || !memory.isValidRange(tail, 8))) return this.releaseReceivedPacket(thread, driver, packet);
+		memory.sw(packet + 4, 0);
+		memory.sw(tail ? tail + 4 : queue, packet);
+		memory.sw(queue + receiveContextTail, packet);
+		memory.sw(queue + receiveContextCount, count + 1);
+		this.netintrRequests |= netintrReceiveRequest;
+		thread.manager.eventFlags.set(this.netintrEventFlag!, netintrRequestEvent, thread.priority);
+		this.resumeNetintr(thread);
+	}
+
+	private releaseReceivedPacket(thread: Thread, driver: sceNetIfhandle_driver, packet: number) {
 		thread.kernelEntry = undefined;
-		thread.beginCallback(callback.address, args, sceNet_lib.finishNetintr({net: this, thread}));
+		driver.releaseFilteredReceive(thread, packet, sceNet_lib.finishNetintr({net: this, thread}));
+	}
+
+	private runNetintrCallback(thread: Thread, callback: NetGuestCallback, args: number[],
+		finish: (result: number) => void = sceNet_lib.finishNetintr({net: this, thread})) {
+		thread.kernelEntry = undefined;
+		thread.beginCallback(callback.address, args, finish);
 		thread.state.GP = callback.gp;
 	}
 
@@ -644,6 +721,7 @@ export class sceNet_lib {
 		this.netintrEventFlag = this.socketAlertSemaphore = undefined;
 		this.netintrRequests = 0;
 		this.sceNetUnregisterNetintrCallbacks();
+		this.sceNetUnregisterReceiveContext();
 		this.sceNetUnregisterSocketAlert();
 		if (worker && (worker !== caller || !worker.inCallback)) this.deleteWorker(worker, 'Network interrupt worker stopped');
 		if (flag !== undefined) caller.manager.eventFlags.delete(flag, caller.priority);
@@ -1158,6 +1236,7 @@ export class sceNetIfhandle_driver {
     private interfaceEventFlag = 0;
     private receiveHead = 0;
     private receiveTail = 0;
+    private filteredReceivePackets?: number[];
     private ethernetHandles?: Map<number, number>;
     private attachedEthernetRecords?: Set<number>;
     private ethernetTransitions?: Map<number, EthernetTransition>;
@@ -1190,7 +1269,7 @@ export class sceNetIfhandle_driver {
         result: number,
     ) => {
         if (result < 0) driver.releaseMbufs(thread, packet, true, 'result', true);
-        else if (!consumed) driver.queueReceivePacket(thread, packet);
+        else if (!consumed) driver.queueFilteredReceive(thread, packet);
     });
 
     private static readonly finishTransmitFilter = registerStateCallback('netIfhandle.finishTransmitFilter', (
@@ -2372,6 +2451,26 @@ export class sceNetIfhandle_driver {
         if (this.setInterfaceEvent(thread, receiveEventBit)) thread.rescheduleAfterWake(true);
     }
 
+    private queueFilteredReceive(thread: Thread, packet: number) {
+        const record = this.context.memory.lwu(packet + messageInterfaceOffset);
+        const netintr = this.interfaceEventFlag === 0 && this.attachedEthernetRecords?.has(record)
+            ? this.context.moduleManager.getInitializedInstance('sceNet_lib', sceNet_lib)
+            : undefined;
+        const flag = netintr?.getNetintrEventFlag();
+        if (flag === undefined) return this.queueReceivePacket(thread, packet);
+        const wake = thread.manager.eventFlags.set(flag, receiveEventBit, thread.priority);
+        if (typeof wake === 'number') return this.queueReceivePacket(thread, packet);
+        (this.filteredReceivePackets ??= []).push(packet);
+        thread.rescheduleAfterWake(wake);
+    }
+
+    dequeueFilteredReceive() { return this.filteredReceivePackets?.shift(); }
+
+    releaseFilteredReceive(thread: Thread, packet: number, finish: () => void) {
+        const release = this.newMbufRelease(packet, true, finish);
+        if (this.runMbufRelease(thread, release, true)) finish();
+    }
+
     private appendReceivePacket(packet: number) {
         const {memory} = this.context;
         memory.sw(packet + 4, 0);
@@ -2385,7 +2484,16 @@ export class sceNetIfhandle_driver {
         for (let packet = this.sceNetIfhandleIfDequeue(); packet; packet = this.sceNetIfhandleIfDequeue()) {
             packets.push(packet);
         }
-        if (record === undefined) return packets;
+        const filtered = this.filteredReceivePackets ?? [];
+        if (record === undefined) {
+            this.filteredReceivePackets = undefined;
+            return packets.concat(filtered);
+        }
+        this.filteredReceivePackets = filtered.filter(packet => {
+            if (this.context.memory.lwu(packet + messageInterfaceOffset) !== record) return true;
+            packets.push(packet);
+            return false;
+        });
         return packets.filter(packet => {
             if (this.context.memory.lwu(packet + messageInterfaceOffset) === record) return true;
             this.appendReceivePacket(packet);

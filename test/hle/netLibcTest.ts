@@ -2308,6 +2308,135 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`routes filtered Ethernet packets through the guest receive context on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Receive-context driver fixture', 0x08800000, 0x20, 0x2000);
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
+                const handle = 0x08930200, mac = handle + 0x40, name = mac + 8, queue = handle + 0x60;
+                const result = handle + 0x80, stats = handle + 0xA0;
+                const filter = handle + 0x100, select = filter + 0x40, receive = select + 0x80, release = receive + 0x40;
+                const assembler = new MipsAssembler();
+                const resultAddress = [`lui r8,${result >>> 16}`, `ori r8,r8,${result & 0xFFFF}`];
+                assembler.assembleToMemory(memory, filter, [...resultAddress, 'lw r2,16(r8)', 'jr r31', 'nop']);
+                assembler.assembleToMemory(memory, select, [
+                    ...resultAddress, 'sw r4,0(r8)', 'sw r5,4(r8)',
+                    `lui r9,${queue >>> 16}`, `ori r9,r9,${queue & 0xFFFF}`, 'sw r9,0(r6)',
+                    'lw r9,8(r8)', 'addiu r9,r9,1', 'sw r9,8(r8)', 'lw r2,20(r8)', 'jr r31', 'nop',
+                ]);
+                assembler.assembleToMemory(memory, receive, [
+                    ...resultAddress, 'lw r9,12(r8)', 'addiu r9,r9,1', 'sw r9,12(r8)', 'jr r31', 'nop',
+                ]);
+                assembler.assembleToMemory(memory, release, [
+                    ...resultAddress, 'sw r4,24(r8)', 'jr r31', 'nop',
+                ]);
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                memory.getPointerStream(name)!.writeStringz('eth');
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                assert.equal(call(lib, 0x1F94AFD9, select), 0);
+                assert.equal(call(lib, 0xB3A48B7F, receive, 0), 0);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                call(driver, 0xAE81C0CB, handle, mac, name);
+                const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+                const step = (thread: typeof caller) => {
+                    try { thread.runStep(); }
+                    catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                };
+                const runWorker = () => {
+                    for (let i = 0; i < 48 && worker.running; i++) step(worker);
+                    assert.ok(worker.waitingPromise);
+                };
+                runWorker();
+                const record = memory.lwu(handle);
+                memory.sh(record + 48, 1);
+                assert.equal(call(driver, 0x0542835F, filter, 0, 0), 0);
+                const room = () => {
+                    assert.equal(call(driver, 0x4C2886CB, stats), 0);
+                    return memory.lwu(stats + 8);
+                };
+                const initialFree = room();
+                const frame = (external = 0) => {
+                    const packet = call(driver, 0x4CF15C43, 0, 1);
+                    assert.ok(memory.isValidRange(packet, 96));
+                    const data = external || memory.lwu(packet + 8);
+                    memory.memset(data, 0, 48);
+                    memory.writeUint8Array(data, memory.readBytes(mac, 6));
+                    memory.writeUint8Array(data + 12, Uint8Array.of(0x88, 0xC8, 0, 2));
+                    memory.sw(packet + 8, data);
+                    memory.sw(packet + 12, 48);
+                    memory.sw(packet + 24, 48);
+                    if (external) {
+                        memory.sh(packet + 18, 3);
+                        memory.sw(packet + 48, external);
+                        memory.sw(packet + 52, release);
+                        memory.sw(packet + 56, 64);
+                        memory.sw(packet + 68, packet);
+                        memory.sw(packet + 72, packet);
+                    }
+                    return packet;
+                };
+                const enqueue = (packet: number) => {
+                    call(driver, 0xC28F6FF2, handle, packet);
+                    for (let i = 0; i < 16 && caller.inCallback; i++) step(caller);
+                    assert.ok(!caller.inCallback);
+                };
+                const first = frame(), next = frame(), external = call(driver, 0x15CFE3C0, 64);
+                memory.sw(queue + 12, 2);
+                enqueue(first);
+                enqueue(next);
+                enqueue(frame(external));
+                assert.equal(memory.lwu(queue + 8), 0);
+                runWorker();
+                assert.equal(memory.lwu(result), record);
+                assert.equal(memory.lwu(result + 8), 3);
+                assert.equal(memory.lwu(result + 12), 1);
+                assert.equal(memory.lwu(result + 24), external);
+                assert.equal(memory.lwu(queue), first);
+                assert.equal(memory.lwu(queue + 4), next);
+                assert.equal(memory.lwu(first + 4), next);
+                assert.equal(memory.lwu(next + 4), 0);
+                assert.equal(memory.lwu(queue + 8), 2);
+                assert.equal(memory.lwu(queue + 16), 1);
+                assert.equal(call(driver, 0xF56FAC82, first), 0);
+                assert.equal(call(driver, 0xF56FAC82, next), 0);
+                assert.equal(call(driver, 0x76BAD213, external), 0);
+                assert.equal(room(), initialFree);
+
+                memory.memset(queue, 0, 12);
+                memory.sw(result + 20, -1);
+                const owned = frame();
+                enqueue(owned);
+                runWorker();
+                assert.equal(memory.lwu(result + 4), owned);
+                assert.equal(memory.lwu(queue + 8), 0);
+                assert.equal(memory.lwu(result + 12), 1);
+                assert.ok(room() < initialFree);
+                assert.equal(call(driver, 0xF56FAC82, owned), 0);
+                memory.sw(result + 16, -1);
+                enqueue(frame());
+                runWorker();
+                assert.equal(memory.lwu(result + 8), 4);
+                assert.equal(room(), initialFree);
+
+                memory.sw(result + 16, 0);
+                enqueue(frame());
+                assert.equal(call(lib, 0x0A5A8751), 0);
+                runWorker();
+                assert.equal(memory.lwu(result + 8), 4);
+                assert.equal(room(), initialFree);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`closes Ethernet interfaces before releasing the common network pool on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;
