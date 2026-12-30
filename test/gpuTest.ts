@@ -529,14 +529,14 @@ describe('gpu', () => {
         assert.equal(run(248), '1,1');
     });
 
-    it('keeps clamped RGB565 blur sprites in one batch transfer until a filter can reach an adjacent target', () => {
+    it('keeps clamped and repeating RGB565 blur sprites in one batch transfer until a filter can reach an adjacent target', () => {
         const base = Memory.DEFAULT_FRAME_ADDRESS, memory = new TestMemory(base + Memory.EDRAM_SIZE);
-        const run = (lastV: number, scale = 4, wrapV = 1) => {
+        const run = (lastV: number, scale = 4, wrapV = 1, targetRow = 136) => {
             const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
             const rows: (number | undefined)[] = [];
             gpu.drawBuffer.setRenderer({fastTextureScale: scale, captureTexture: (_, end) => { rows.push(end); return undefined; }});
             const op = GpuOpCodes, data = gpu.state.data;
-            data[op.FRAMEBUFPTR] = 136 * 256 * 2;
+            data[op.FRAMEBUFPTR] = targetRow * 256 * 2;
             data[op.FRAMEBUFWIDTH] = 256;
             data[op.PSM] = PixelFormat.RGBA_5650;
             data[op.TEXTUREMAPENABLE] = 1;
@@ -553,10 +553,28 @@ describe('gpu', () => {
             const draw = op.PRIM << 24 | PrimitiveType.Sprites << 16 | 2;
             memory.writeUint8Array(0x10000, new Uint8Array(Uint32Array.of(
                 op.VADDR << 24 | 0x11000, draw, op.TFLUSH << 24, draw, op.FINISH << 24, op.END << 24).buffer));
+            const pitch = 256 * 2, next = base + 256 * pitch;
+            const sample = 0x44332211;
+            let nextReads = 0;
+            const nextWrite = targetRow === 256 ? memory.deferVramWrite(next, pitch, pitch, () => { nextReads++; }) : undefined;
+            if (nextWrite) memory.sw(next - pitch, sample);
             const submissions: number[] = [];
-            gpu.onDrawBatches.add((_, batches) => { submissions.push(batches.length); gpu.sync(); });
+            gpu.onDrawBatches.add((_, batches) => {
+                submissions.push(batches.length);
+                if (nextWrite) for (const batch of batches) {
+                    const texture = batch.textureData!;
+                    assert.equal(texture.length, 256 * pitch);
+                    assert.equal(new DataView(texture.buffer, texture.byteOffset).getUint32(255 * pitch, true), sample);
+                }
+                gpu.sync();
+            });
             gpu.listEnqueue(0x10000, 0, 0, Stream.INVALID);
             Microtask.execute();
+            if (nextWrite) {
+                assert.equal(nextReads, 0);
+                assert.ok(memory.hasPendingVramWrite(next, nextWrite));
+                memory.readVramRange(next, pitch);
+            }
             gpu.unregister();
             return [submissions.join(), rows.map(row => row ?? '-').join()].join('/');
         };
@@ -565,8 +583,11 @@ describe('gpu', () => {
         assert.equal(run(135, 1), '2/136,136');
         assert.equal(run(136, 1), '1,1/137,137');
         assert.equal(run(135, 0), '1,1/-,-');
-        assert.equal(run(135, 4, 0), '1,1/-,-');
-        assert.equal(run(135, 1, 0), '1,1/-,-');
+        assert.equal(run(135, 4, 0), '2/136,136');
+        assert.equal(run(135, 1, 0), '2/136,136');
+        assert.equal(run(136, 4, 0), '1,1/137,137');
+        assert.equal(run(27, 4, 0), '1,1/28,28');
+        assert.equal(run(27, 4, 0, 256), '2/28,28');
     });
 
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {

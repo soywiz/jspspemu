@@ -1666,8 +1666,8 @@ export class PspGpu implements Component {
 		const texture = state.texture;
 		const format = texture.pixelFormat;
 		const linear = !footprint && !texture.swizzled && format <= PixelFormat.RGBA_8888;
-        if (footprint?.wrappedRow !== undefined &&
-            this.readsRenderTarget(texture.mipmap.address + footprint.wrappedRow, texture.mipmap.rowStride * 4)) return true;
+        if (footprint?.wrappedRow !== undefined && this.readsRenderTarget(texture.mipmap.address + footprint.wrappedRow,
+            PixelConverter.getSizeInBytes(format, texture.mipmap.rowStride))) return true;
 		for (let level = 0; level <= texture.mipmapMaxLevel; level++) {
 			const mipmap = texture.mipmaps[level];
 			const narrow = linear && mipmap.sampledWidth < mipmap.rowStride;

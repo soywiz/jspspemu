@@ -2,7 +2,7 @@
 import {ArrayBufferUtils} from "../../global/utils";
 import {MathUtils} from "../../global/math";
 import {getMemoryInstance, Memory} from "../memory";
-import {PixelFormat} from "../pixelformat";
+import {PixelConverter, PixelFormat} from "../pixelformat";
 import {alignSpriteSpan, GeTriangleSetup} from "./gpu_math";
 import type {DisplayFrameBuffer} from "../display";
 import {GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureLevelMode, TextureMapMode, TextureState, VertexInfo, WrapMode} from "./gpu_state";
@@ -736,7 +736,8 @@ export class OptimizedDrawBuffer {
         const narrow = sprite && texture.pixelFormat === PixelFormat.RGBA_5650 &&
             state.drawPixelFormat === PixelFormat.RGBA_5650 && (state.frameBuffer.width & 0x7fc) === mip.rowStride &&
             !(mip.address & Memory.EDRAM_SIZE) && mip.rowStride <= 256 && mip.rowStride === mip.textureWidth &&
-            texture.wrapV === WrapMode.Clamp && texture.filterMinification === 1 && texture.filterMagnification === 1;
+            (texture.wrapV === WrapMode.Clamp || mip.textureHeight === mip.sampledHeight) &&
+            texture.filterMinification === 1 && texture.filterMagnification === 1;
         // The narrow RGB565 blur bound also applies at native scale. The
         // other tiles use the scaled renderer's sampling rules.
         if (!narrow && (scale === 1 || mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
@@ -756,14 +757,18 @@ export class OptimizedDrawBuffer {
             const left = view.getInt16(pos, true), right = view.getInt16(pos + format.size, true);
             const top = view.getInt16(pos + 2, true), bottom = view.getInt16(pos + format.size + 2, true);
             const first = view.getUint16(uv, true), last = view.getUint16(uv + format.size, true);
-            // These integer sprites map one source row per guest row.
             // Bilinear sampling can touch the texel at the far endpoint.
+            // With repeat addressing, V=0 can also sample the last row.
+            const pitch = mip.rowStride * 2;
             const endRow = Math.max(first, last) + 1;
-            const bytes = endRow * mip.rowStride * 2;
+            const bytes = endRow * pitch;
+            const wrappedRow = texture.wrapV === WrapMode.Repeat && Math.min(first, last) === 0
+                ? (mip.sampledHeight - 1) * pitch : undefined;
+            const limit = wrappedRow === undefined ? bytes : wrappedRow + pitch;
             if (right <= Math.max(left, 0) || bottom <= Math.max(top, 0) ||
                 Math.abs(last - first) !== bottom - top || endRow >= mip.sampledHeight ||
-                (mip.address & (Memory.EDRAM_SIZE - 1)) + bytes > Memory.EDRAM_SIZE) return;
-            return {vertices, footprint: {endRow, bytes, filtered: true, destination: {right, bottom}, groupable: false}};
+                (mip.address & (Memory.EDRAM_SIZE - 1)) + limit > Memory.EDRAM_SIZE) return;
+            return {vertices, footprint: {endRow, bytes, filtered: true, wrappedRow, destination: {right, bottom}, groupable: false}};
         }
         if (!mapsScreenRows(state, format, vertices)) return;
         if (!sprite || scale === 2) return {vertices, footprint: screenRows};
@@ -1095,7 +1100,7 @@ export class OptimizedBatch {
                 skipWrappedRow, typeof rows === 'object' ? rows.first : undefined);
             if (resident) residentTextures.set(this, resident);
             else if (footprint?.wrappedRow !== undefined) {
-                const pitch = mipmap.rowStride * 4;
+                const pitch = PixelConverter.getSizeInBytes(state.texture.pixelFormat, mipmap.rowStride);
                 const image = new Uint8Array(footprint.wrappedRow + pitch);
                 image.set(memory.readBytes(mipmap.address, footprint.bytes));
                 image.set(memory.readBytes(mipmap.address + footprint.wrappedRow, pitch), footprint.wrappedRow);
