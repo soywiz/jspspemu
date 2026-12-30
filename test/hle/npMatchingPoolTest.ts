@@ -104,6 +104,78 @@ describe('PSP NP Matching2 memory pool', () => {
 
 describe('PSP NP Service memory pool', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`tracks title lookup transactions and reports missing sign-in on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const resume = context.threadManager.pauseForSnapshot();
+            try {
+                const thread = context.threadManager.create('NP lookup', 0, 0x20, 0x2000);
+                let fixture = syscallFixture(emulator.interpreted, context, thread.state);
+                const {memory} = fixture;
+                const service = (nid: number, ...args: number[]) => fixture.call('sceNpService', nid, ...args);
+                const create = 0x5494274B, abort = 0x4B4E4E71, destroy = 0xA670D3A3;
+                const storage = 0xC76F55ED, profile = 0x90E4DB6A;
+                const init = 0x0F8F5821, term = 0x00ACFAC3, stat = 0x250488F9;
+                const capacity = 0x40, address = 0x08938000;
+                const data = address + 32, length = address + 16, npId = address + 128, statistics = address + 192;
+                memory.getPointerStream(address, 10)!.writeString('NPWR01755!');
+                memory.getPointerStream(npId, 36)!.writeStringz('LookupPlayer');
+                memory.sw(length, 0xd1c2b3a4);
+                memory.sw(data, 0xf1eed302);
+                const checkStats = (peak: number, free: number) => {
+                    assert.equal(service(stat, statistics), 0);
+                    assert.equal(memory.lwu(statistics), capacity);
+                    assert.equal(memory.lwu(statistics + 4), peak);
+                    assert.equal(memory.lwu(statistics + 8), free);
+                };
+                assert.equal(service(create, address), 0x80550702);
+                assert.equal(service(init, capacity, 0x3800, 38), 0);
+                assert.equal(service(create, 0), 0x80550704);
+                assert.equal(service(create, 0x04000000 - 1), 0x80550704);
+                assert.equal(service(create, 0x08000000 + memory.mainRamSize - 1), 0x80550704);
+                assert.equal(service(create, address + 1), 0x80550704);
+                const roster = service(0xBE22EEA3);
+                assert.ok(roster > 0 && roster < 0x80000000);
+                assert.equal(service(destroy, roster), 0x8055070e);
+                const id = service(create, address);
+                assert.ok(id > 0 && id < 0x80000000);
+                checkStats(capacity, 0);
+                assert.equal(service(create, address), 0x80550703);
+                assert.equal(service(storage, id, data, 32, length + 1, 0), 0x80550704);
+                assert.equal(service(storage, id, data, 32, length, 0), 0x80550705);
+                assert.equal(service(profile, id, npId, data, 0, 0, 0, 0), 0x80550705);
+                assert.equal(memory.lwu(length), 0xd1c2b3a4);
+                assert.equal(memory.lwu(data), 0xf1eed302);
+                assert.equal(service(abort, id), 0);
+                assert.equal(service(storage, id, data, 32, length, 0), 0x80550707);
+                assert.equal(service(profile, id, npId, data, 0, 0, 0, 0), 0x80550707);
+                assert.equal(service(0x58251346, roster, 0), 0x80550a07);
+
+                context.symbolLookup = {getSymbolAt: () => null};
+                await emulator.saveState();
+                assert.equal(service(destroy, id), 0);
+                checkStats(capacity, 0x20);
+                const replacement = service(create, address);
+                assert.ok(replacement > id && replacement < 0x80000000);
+                assert.equal(service(abort, id), 0x8055070e);
+                await emulator.loadState();
+                fixture = syscallFixture(emulator.interpreted, context, thread.state);
+                checkStats(capacity, 0);
+                assert.equal(service(storage, id, data, 32, length, 0), 0x80550707);
+                assert.equal(service(destroy, replacement), 0x8055070e);
+                assert.equal(service(term), 0);
+                assert.equal(service(abort, id), 0x80550702);
+                assert.equal(service(init, capacity, 0x3800, 38), 0);
+                assert.equal(service(destroy, id), 0x8055070e);
+                checkStats(0, capacity);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`allocates, aborts and releases PSN roster requests through guest imports on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

@@ -18,18 +18,31 @@ const enum RosterError {
     Offline = 0x80550A07,
 }
 
-interface RosterRequest {
+const enum LookupError {
+    NotInitialized = 0x80550702,
+    OutOfMemory = 0x80550703,
+    InvalidArgument = 0x80550704,
+    NoLogin = 0x80550705,
+    TooManyObjects = 0x80550706,
+    Aborted = 0x80550707,
+    InvalidId = 0x8055070E,
+}
+
+interface ServiceRequest {
     block: MemoryPartition;
     aborted: boolean;
 }
 
-// Pool space charged for a local roster request. The firmware's private bookkeeping size is unknown.
-const rosterRequestSize = 0x20;
+// Pool space charged for a local request. The firmware's private bookkeeping size is unknown.
+const requestSize = 0x20;
+const titleIdLength = 9;
 
 export class sceNpService {
     private pool?: MemoryPartition;
-    private rosterRequests?: Map<number, RosterRequest>;
+    private rosterRequests?: Map<number, ServiceRequest>;
     private nextRosterId?: number;
+    private lookupTransactions?: Map<number, ServiceRequest>;
+    private nextLookupId?: number;
     private peakUsage?: number;
 
     constructor(private readonly context: EmulatorContext) { }
@@ -53,6 +66,7 @@ export class sceNpService {
         this.pool.deallocate();
         this.pool = undefined;
         this.rosterRequests = undefined;
+        this.lookupTransactions = undefined;
         this.peakUsage = undefined;
         return 0;
     }
@@ -74,17 +88,11 @@ export class sceNpService {
         if (!pool) return RosterError.NotInitialized;
         const id = this.nextRosterId ?? 1;
         if (id > 0x7fffffff) return RosterError.IdNotAvailable;
-        let block;
-        try {
-            block = pool.allocateLow(rosterRequestSize, 'NP roster request', 4);
-        } catch (error) {
-            if (error instanceof OutOfMemoryError) return RosterError.OutOfMemory;
-            throw error;
-        }
+        const request = this.allocateRequest(pool, 'NP roster request');
+        if (!request) return RosterError.OutOfMemory;
         const requests = this.rosterRequests ??= new Map();
-        requests.set(id, {block, aborted: false});
+        requests.set(id, request);
         this.nextRosterId = id + 1;
-        this.peakUsage = Math.max(this.peakUsage ?? 0, pool.size - pool.getTotalFreeMemory());
         return id;
     }
 
@@ -125,6 +133,81 @@ export class sceNpService {
     @I32 sceNpRosterGetBlockListEntry(@I32 id: number, @I32 count: number, @I32 start: number,
         @U32 total: number, @U32 retrieved: number, @U32 entries: number, @U32 options: number) {
         return this.readRoster(id, count, start, total, retrieved, entries, options);
+    }
+
+    @nativeFunction(0x5494274B, 150)
+    @I32 sceNpLookupCreateTransactionCtx(@U32 title: number) {
+        const pool = this.pool;
+        if (!pool) return LookupError.NotInitialized;
+        const {memory} = this.context;
+        if (!memory.isValidRange(title, titleIdLength)) return LookupError.InvalidArgument;
+        const titleId = memory.getPointerStream(title, titleIdLength)!.readString(titleIdLength);
+        if (!/^[A-Za-z0-9]{9}$/.test(titleId)) return LookupError.InvalidArgument;
+        const id = this.nextLookupId ?? 1;
+        if (id > 0x7fffffff) return LookupError.TooManyObjects;
+        const request = this.allocateRequest(pool, `NP lookup transaction ${titleId}`);
+        if (!request) return LookupError.OutOfMemory;
+        const transactions = this.lookupTransactions ??= new Map();
+        transactions.set(id, request);
+        this.nextLookupId = id + 1;
+        return id;
+    }
+
+    @nativeFunction(0x4B4E4E71, 150)
+    @I32 sceNpLookupAbortTransaction(@I32 id: number) {
+        const request = this.getLookupTransaction(id);
+        if (typeof request === 'number') return request;
+        request.aborted = true;
+        return 0;
+    }
+
+    @nativeFunction(0xA670D3A3, 150)
+    @I32 sceNpLookupDestroyTransactionCtx(@I32 id: number) {
+        const request = this.getLookupTransaction(id);
+        if (typeof request === 'number') return request;
+        request.block.deallocate();
+        this.lookupTransactions!.delete(id);
+        return 0;
+    }
+
+    @nativeFunction(0xC76F55ED, 150)
+    @I32 sceNpLookupTitleSmallStorage(@I32 id: number, @U32 data: number, @U32 size: number, @U32 length: number, @U32 options: number) {
+        const error = this.checkLookupTransaction(id);
+        if (error !== undefined) return error;
+        const {memory} = this.context;
+        if ((length & 3) || !memory.isValidRange(length, 4) || (size && !memory.isValidRange(data, size)) ||
+            (options && !memory.isValidRange(options, 4))) return LookupError.InvalidArgument;
+        return LookupError.NoLogin;
+    }
+
+    @nativeFunction(0x90E4DB6A, 150)
+    @I32 sceNpLookupUserProfile(@I32 id: number, @U32 npId: number, @U32 profile: number) {
+        const error = this.checkLookupTransaction(id);
+        if (error !== undefined) return error;
+        const {memory} = this.context;
+        if (!memory.isValidRange(npId, 36) || !memory.isValidRange(profile, 1)) return LookupError.InvalidArgument;
+        return LookupError.NoLogin;
+    }
+
+    private allocateRequest(pool: MemoryPartition, name: string): ServiceRequest | undefined {
+        try {
+            const block = pool.allocateLow(requestSize, name, 4);
+            this.peakUsage = Math.max(this.peakUsage ?? 0, pool.size - pool.getTotalFreeMemory());
+            return {block, aborted: false};
+        } catch (error) {
+            if (!(error instanceof OutOfMemoryError)) throw error;
+        }
+    }
+
+    private getLookupTransaction(id: number) {
+        if (!this.pool) return LookupError.NotInitialized;
+        return this.lookupTransactions?.get(id) ?? LookupError.InvalidId;
+    }
+
+    private checkLookupTransaction(id: number) {
+        const request = this.getLookupTransaction(id);
+        if (typeof request === 'number') return request;
+        if (request.aborted) return LookupError.Aborted;
     }
 
     private getRosterRequest(id: number) {
