@@ -89,6 +89,9 @@ const ethernetInterfaceUp = 1;
 const ethernetInterfaceRunning = 0x40;
 const ethernetInterfacePromiscuous = 0x100;
 const ethernetInterfaceDefaultFlags = 0x8822;
+const ethernetInterfaceMutableFlags = 0x71ad;
+const ethernetMtuOffset = 64;
+const ethernetDefaultMtu = 1500;
 const ethernetMacOffset = 0xec;
 const ethernetCommandSignalOffset = 0x100;
 const ethernetCommandLockOffset = 0x104;
@@ -110,6 +113,17 @@ const receiveContextTail = 4;
 const receiveContextCount = 8;
 const receiveContextLimit = 12;
 const receiveContextDrops = 16;
+
+const enum EthernetIoctlCommand {
+    SetFlags = 0x80206910,
+    GetFlags = 0xc0206911,
+    GetAddress = 0xc0206921,
+    GetEvent = 0xc020693d,
+    SetEventFlag = 0x8020693e,
+    GetEventFlag = 0xc020693e,
+    GetMtu = 0xc020697e,
+    SetMtu = 0x8020697f,
+}
 const networkRandomWords = 521;
 const networkRandomLag = 32;
 
@@ -185,13 +199,18 @@ type EthernetInterfaceQuery =
     | {kind: 'setEventFlag'; flag: number; mask: number}
     | {kind: 'eventFlag' | 'event'; output: number; argument: number};
 
+type EthernetInterfaceOperation =
+    | EthernetInterfaceQuery
+    | {kind: 'ioctl'; command: number; request: number; blocking: boolean}
+    | {kind: 'syncIoctl'; output: number};
+
 interface EthernetLinkChange {
     thread: Thread;
     net: sceNet_lib;
     record: number;
     handle: number;
     up: boolean;
-    query?: EthernetInterfaceQuery;
+    query?: EthernetInterfaceOperation;
     lock: number;
     signal: number;
     splToken?: number;
@@ -605,7 +624,20 @@ export class sceNet_lib {
 		return this.configureInterface(name, thread, {kind: 'event', output, argument});
 	}
 
-	private configureInterface(name: Stream | null, thread: Thread, operation: boolean | EthernetInterfaceQuery) {
+	@nativeFunction(0x13A8B98A, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetIfIoctl(@U32 _socket: number, @U32 command: number, @U32 request: number, @I32 wait: number, @THREAD thread: Thread) {
+		const {memory} = this.context;
+		if (!memory.isValidRange(request, 32)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+		return this.configureInterface(memory.getPointerStream(request, 16), thread, {kind: 'ioctl', command, request, blocking: wait > 0});
+	}
+
+	@nativeFunction(0xEA42B353, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetIfIoctlSync(@PTR name: Stream | null, @U32 output: number, @THREAD thread: Thread) {
+		if ((output & 3) || !this.context.memory.isValidRange(output, 4)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+		return this.configureInterface(name, thread, {kind: 'syncIoctl', output});
+	}
+
+	private configureInterface(name: Stream | null, thread: Thread, operation: boolean | EthernetInterfaceOperation) {
 		const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
 		return driver?.configureEthernetInterface(this, thread, name, operation) ?? SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
 	}
@@ -1699,6 +1731,7 @@ export class sceNetIfhandle_driver {
             record = this.pendingAttach.record;
             const flags = record + ethernetFlagsOffset;
             memory.sh(flags, memory.lhu(flags) | ethernetInterfaceDefaultFlags);
+            memory.sw(record + ethernetMtuOffset, ethernetDefaultMtu);
             memory.sw(record + ethernetEventTailOffset, record + ethernetEventHeadOffset);
             semaphores.signal(this.pendingAttach.semaphore, 1, thread.priority);
         }
@@ -1709,7 +1742,7 @@ export class sceNetIfhandle_driver {
         return record;
     }
 
-    configureEthernetInterface(net: sceNet_lib, thread: Thread, name: Stream | null, operation: boolean | EthernetInterfaceQuery) {
+    configureEthernetInterface(net: sceNet_lib, thread: Thread, name: Stream | null, operation: boolean | EthernetInterfaceOperation) {
         const {memory} = this.context;
         const record = this.findAttachedRecordByName(name);
         const handle = record && this.findEthernetHandle(thread, record);
@@ -1723,9 +1756,14 @@ export class sceNetIfhandle_driver {
             thread, net, record, handle, lock, signal, up: operation === true,
             query: typeof operation === 'boolean' ? undefined : operation,
         };
-        const wait = thread.manager.semaphores.wait(thread, lock, 1, null, AcceptCallbacks.NO, false,
-            sceNetIfhandle_driver.grantLinkLock({driver: this, change}));
-        if (wait !== 0) return wait;
+        const {semaphores} = thread.manager;
+        if (change.query?.kind === 'ioctl' && !change.query.blocking) {
+            if (semaphores.poll(lock, 1) !== 0) return SceKernelErrors.ERROR_NET_INTERFACE_BUSY;
+        } else if (change.query?.kind !== 'syncIoctl') {
+            const wait = semaphores.wait(thread, lock, 1, null, AcceptCallbacks.NO, false,
+                sceNetIfhandle_driver.grantLinkLock({driver: this, change}));
+            if (wait !== 0) return wait;
+        }
         this.armLinkChange(change);
         return thread.state.continueAfterSyscall(sceNetIfhandle_driver.beginLinkChange({driver: this, change}));
     }
@@ -1755,7 +1793,7 @@ export class sceNetIfhandle_driver {
 
     private applyLinkChange(change: EthernetLinkChange, spl: number) {
         const {memory} = this.context;
-        const {thread, handle, record, up} = change;
+        const {thread, handle, record, up, query} = change;
         thread.kernelEntry = undefined;
         if (spl !== 0 && spl !== 1) {
             thread.state.V0 = this.finishLinkChange(change, spl);
@@ -1766,15 +1804,26 @@ export class sceNetIfhandle_driver {
             thread.state.V0 = this.finishLinkChange(change, SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE);
             return;
         }
-        if (change.query) {
-            const result = this.dispatchInterfaceQuery(thread, record, change.query);
+        if (query?.kind === 'ioctl') {
+            this.applyInterfaceIoctl(change, query.command, query.request);
+            return;
+        }
+        if (query) {
+            const result = query.kind === 'syncIoctl' ? this.pollInterfaceIoctl(change, query.output)
+                : this.dispatchInterfaceQuery(thread, record, query);
             thread.state.V0 = this.finishLinkChange(change, result);
             return;
         }
 
+        const previous = memory.lhu(record + ethernetFlagsOffset);
+        this.applyInterfaceFlags(change, up ? previous | ethernetInterfaceUp : previous & ~ethernetInterfaceUp);
+    }
+
+    private applyInterfaceFlags(change: EthernetLinkChange, flags: number, ioctlRequest?: number) {
+        const {memory} = this.context;
+        const {thread, handle, record} = change;
+        const up = change.up = (flags & ethernetInterfaceUp) !== 0;
         const address = record + ethernetFlagsOffset;
-        const previous = memory.lhu(address);
-        const flags = up ? previous | ethernetInterfaceUp : previous & ~ethernetInterfaceUp;
         memory.sh(address, flags);
         memory.sw(record + ethernetCommandResultOffset, 0);
         const running = (flags & ethernetInterfaceRunning) !== 0;
@@ -1786,23 +1835,30 @@ export class sceNetIfhandle_driver {
         const offset = updateDriverFlags ? ethernetIoctlCallbackOffset : up ? ethernetUpCallbackOffset : ethernetDownCallbackOffset;
         const callback = memory.lwu(handle + offset);
         const args = [handle];
-        const originalStack = thread.state.SP;
-        const request = updateDriverFlags ? originalStack - 48 : originalStack;
-        if (updateDriverFlags) {
-            if (request < thread.stackPartition.low || !memory.isValidRange(request, 32)) {
+        let stack: number | undefined;
+        if (updateDriverFlags && ioctlRequest === undefined) {
+            stack = thread.state.SP - 48;
+            if (stack < thread.stackPartition.low || !memory.isValidRange(stack, 32)) {
                 thread.state.V0 = this.finishLinkChange(change, SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR);
                 return;
             }
-            memory.memset(request, 0, 32);
-            memory.copy(record + ethernetNameOffset, request, 16);
-            memory.sh(request + 16, flags);
-            args.push(5, request);
+            memory.memset(stack, 0, 32);
+            memory.copy(record + ethernetNameOffset, stack, 16);
+            memory.sh(stack + 16, flags);
+            ioctlRequest = stack;
         }
+        if (updateDriverFlags) args.push(5, ioctlRequest!);
+        this.issueInterfaceCommand(change, callback, args, stack);
+    }
+
+    private issueInterfaceCommand(change: EthernetLinkChange, callback: number, args: number[], stack?: number) {
+        const {memory} = this.context;
+        const {thread, record} = change;
         change.pending = true;
         memory.sw(record + ethernetCommandPendingOffset, memory.lw(record + ethernetCommandPendingOffset) + 1);
         if (this.isGuestCallbackAddress(callback)) {
             thread.beginCallback(callback, args, sceNetIfhandle_driver.finishLinkCallback({driver: this, change}));
-            if (updateDriverFlags) thread.state.SP = request;
+            if (stack !== undefined) thread.state.SP = stack;
         } else {
             this.waitForLinkResult(change);
         }
@@ -1810,11 +1866,21 @@ export class sceNetIfhandle_driver {
 
     private waitForLinkResult(change: EthernetLinkChange) {
         const {memory} = this.context;
-        const {net, thread, handle, record, up, signal} = change;
+        const {net, thread, handle, record, up, signal, query} = change;
         if (this.ethernetHandles?.get(handle) === record) {
-            const address = record + ethernetFlagsOffset;
-            const flags = memory.lhu(address);
-            memory.sh(address, up ? flags | ethernetInterfaceRunning : flags & ~ethernetInterfaceRunning);
+            if (query?.kind === 'ioctl' && query.command === EthernetIoctlCommand.SetMtu) {
+                const mtu = memory.lw(query.request + 16);
+                memory.sw(record + ethernetMtuOffset, mtu);
+                memory.sw(record + ethernetMtuOffset + 4, mtu >> 31);
+            } else {
+                const address = record + ethernetFlagsOffset;
+                const flags = memory.lhu(address);
+                memory.sh(address, up ? flags | ethernetInterfaceRunning : flags & ~ethernetInterfaceRunning);
+            }
+        }
+        if (query?.kind === 'ioctl' && !query.blocking) {
+            thread.state.V0 = this.finishLinkChange(change, 0);
+            return;
         }
         if (change.splToken) {
             net.releaseOwnedSpl(thread);
@@ -1832,17 +1898,78 @@ export class sceNetIfhandle_driver {
 
     private finishLinkChange(change: EthernetLinkChange, result: number) {
         const {memory} = this.context;
-        const {net, thread, handle, record, lock, previousExit} = change;
+        const {net, thread, handle, record, lock, previousExit, query} = change;
         const live = this.ethernetHandles?.get(handle) === record;
-        if (change.pending && live) {
+        const deferred = query?.kind === 'ioctl' && !query.blocking && result === 0;
+        if (change.pending && live && !deferred) {
             const pending = record + ethernetCommandPendingOffset;
             memory.sw(pending, Math.max(0, memory.lw(pending) - 1));
             if (result === 0) result = memory.lw(record + ethernetCommandResultOffset);
         }
         if (change.splToken) net.releaseOwnedSpl(thread);
         if (thread.onExit === change.exit) thread.onExit = previousExit;
-        if (live) thread.manager.semaphores.signal(lock, 1, thread.priority);
+        if (live && !deferred && (query?.kind !== 'syncIoctl' || result === 0)) {
+            thread.manager.semaphores.signal(lock, 1, thread.priority);
+        }
         return result;
+    }
+
+    private pollInterfaceIoctl({thread, record, signal}: EthernetLinkChange, output: number) {
+        const {memory} = this.context;
+        const pending = record + ethernetCommandPendingOffset;
+        while (memory.lw(pending) > 0) {
+            if (thread.manager.semaphores.poll(signal, 1) !== 0) return SceKernelErrors.ERROR_NET_INTERFACE_BUSY;
+            memory.sw(pending, memory.lw(pending) - 1);
+        }
+        memory.sw(output, memory.lwu(record + ethernetCommandResultOffset));
+        return 0;
+    }
+
+    private applyInterfaceIoctl(change: EthernetLinkChange, command: number, request: number) {
+        const {memory} = this.context;
+        const {thread, handle, record} = change;
+        memory.sw(record + ethernetCommandPendingOffset, 0);
+        memory.sw(record + ethernetCommandResultOffset, 0);
+        if (command === EthernetIoctlCommand.SetFlags) {
+            const previous = memory.lhu(record + ethernetFlagsOffset);
+            const requested = memory.lhu(request + 16);
+            const flags = (previous & ~ethernetInterfaceMutableFlags) | (requested & ethernetInterfaceMutableFlags);
+            this.applyInterfaceFlags(change, flags, request);
+            return;
+        }
+        if (command === EthernetIoctlCommand.SetMtu && memory.lw(request + 16) <= ethernetDefaultMtu) {
+            const callback = memory.lwu(handle + ethernetIoctlCallbackOffset);
+            this.issueInterfaceCommand(change, callback, [handle, 1, request]);
+            return;
+        }
+        const result = this.queryInterfaceIoctl(thread, record, command, request);
+        thread.state.V0 = this.finishLinkChange(change, result);
+    }
+
+    private queryInterfaceIoctl(thread: Thread, record: number, command: number, request: number) {
+        const {memory} = this.context;
+        switch (command) {
+            case EthernetIoctlCommand.GetFlags:
+                memory.sh(request + 16, memory.lhu(record + ethernetFlagsOffset));
+                return 0;
+            case EthernetIoctlCommand.GetMtu:
+                memory.sw(request + 16, memory.lwu(record + ethernetMtuOffset));
+                return 0;
+            case EthernetIoctlCommand.GetAddress:
+                return this.dispatchInterfaceQuery(thread, record, {kind: 'address', output: request + 18});
+        }
+        const output = memory.lwu(request + 16);
+        switch (command) {
+            case EthernetIoctlCommand.SetEventFlag:
+                if ((output & 3) || !memory.isValidRange(output, 8)) return SceKernelErrors.ERROR_NET_INVALID_ARGUMENT;
+                return this.dispatchInterfaceQuery(thread, record, {kind: 'setEventFlag', flag: memory.lw(output), mask: memory.lwu(output + 4)});
+            case EthernetIoctlCommand.GetEventFlag:
+                return this.dispatchInterfaceQuery(thread, record, {kind: 'eventFlag', output, argument: output + 4});
+            case EthernetIoctlCommand.GetEvent:
+                return this.dispatchInterfaceQuery(thread, record, {kind: 'event', output, argument: output + 4});
+            default:
+                return SceKernelErrors.ERROR_NET_INTERFACE_COMMAND_UNSUPPORTED;
+        }
     }
 
     private dispatchInterfaceQuery(thread: Thread, record: number, request: EthernetInterfaceQuery) {
@@ -1856,7 +1983,7 @@ export class sceNetIfhandle_driver {
             memory.sw(record + ethernetEventFlagOffset, request.flag);
             memory.sw(record + ethernetEventMaskOffset, request.mask);
             const head = record + ethernetEventHeadOffset;
-            if (!request.flag) {
+            if (!request.flag || !request.mask) {
                 this.releasePackets(thread, [memory.lwu(head)]);
                 memory.sw(head, 0);
                 memory.sw(record + ethernetEventTailOffset, head);

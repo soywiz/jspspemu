@@ -854,8 +854,30 @@ describe('save states', () => {
             assert.equal(memory.lwu(notice + 4), 0x10203040);
             assert.equal(restored(lib, 0xD1BE2CE9, name, notice, notice + 4), SceKernelErrors.ERROR_NET_NO_EVENT);
             assert.equal(next.join(), [restored(lib, 0x1858883D), restored('sceNet', 0x1858883D), restored(lib, 0x1858883D)].join());
-            assert.equal(restored('sceNet', 0x281928A9), 0);
-            assert.equal(restored(lib, 0xD60225A3, mac), 0);
+            memory.sw(handle + 12, activate);
+            memory.sh(name + 16, 0x8822);
+            const restoredLinkCall = syscallFixture(false, context, restoredLink.state).call;
+            restoredLinkCall(lib, 0x13A8B98A, 0, 0x80206910, name, 0);
+            for (let i = 0; i < 16 && (restoredLink.kernelEntry || restoredLink.inCallback); i++) {
+                try { restoredLink.runStep(); }
+                catch (error) { if (!CpuBreakException.is(error)) throw error; }
+            }
+            assert.equal(restoredLink.waitingPromise, null);
+            assert.equal(restored(lib, 0xEA42B353, name, notice), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+            await emulator.saveState(4);
+            restored(driver, 0xF94BAF52, handle, 0, 29);
+            assert.equal(restored(lib, 0xEA42B353, name, notice), 0);
+            assert.equal(memory.lw(notice), 29);
+
+            await emulator.loadState(4);
+            const resumed = syscallFixture(false, context, threadManager.threadUids.get(callerId)!.state).call;
+            assert.equal(resumed(lib, 0x13A8B98A, 0, 0xC0206911, name, 0), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+            assert.equal(resumed(lib, 0xEA42B353, name, notice), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+            resumed(driver, 0xF94BAF52, handle, 0, -31);
+            assert.equal(resumed(lib, 0xEA42B353, name, notice), 0);
+            assert.equal(memory.lw(notice), -31);
+            assert.equal(resumed('sceNet', 0x281928A9), 0);
+            assert.equal(resumed(lib, 0xD60225A3, mac), 0);
         } finally {
             emulator.stop();
         }

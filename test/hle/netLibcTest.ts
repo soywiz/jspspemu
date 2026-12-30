@@ -2385,6 +2385,10 @@ describe('PSP network utility exports', () => {
                 assert.equal(readNotice(), 0);
                 assert.equal(memory.lwu(output), 0x53);
                 call(driver, 0x263767F6, first, 0x54, 0x22);
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, event, 0), 0);
+                assert.equal(readNotice(), SceKernelErrors.ERROR_NET_NO_EVENT);
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, event, 8), 0);
+                call(driver, 0x263767F6, first, 0x55, 0x33);
                 assert.equal(call(lib, 0xAB7DD9A5, firstName, 0, 0x40), 0);
                 assert.equal(readNotice(), SceKernelErrors.ERROR_NET_NO_EVENT);
                 assert.equal(memory.lwu(firstRecord + 0x114), firstRecord + 0x110);
@@ -2486,6 +2490,103 @@ describe('PSP network utility exports', () => {
                 assert.equal(first.thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
                 assert.equal(second.thread.state.V0 >>> 0, SceKernelErrors.ERROR_KERNEL_WAIT_DELETE);
                 assert.equal(driverThread.call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
+        it(`polls generic interface commands and returns the Ethernet driver's result on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, memory} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const client = (name: string) => {
+                    const thread = threadManager.create(name, CpuSpecialAddresses.EXIT_INTERRUPT, 0x20, 0x2000);
+                    return {thread, call: syscallFixture(backend === 'interpreter', context, thread.state).call};
+                };
+                const sender = client('Interface command'), waiter = client('Queued interface command'), device = client('Driver acknowledgement');
+                const {call} = sender;
+                const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
+                const handle = 0x08930200, mac = handle + 0x40, request = handle + 0x60;
+                const status = handle + 0x80, log = handle + 0xa0, callback = handle + 0x100;
+                const getFlags = 0xC0206911, setFlags = 0x80206910, getMtu = 0xC020697E, setMtu = 0x8020697F;
+                const ioctl = (command: number, wait = 1) => call(lib, 0x13A8B98A, 0, command, request, wait);
+                const sync = () => call(lib, 0xEA42B353, request, status);
+                const run = (thread: typeof sender.thread) => {
+                    for (let i = 0; i < 32 && thread.running; i++) {
+                        if (!thread.kernelEntry && thread.state.PC === CpuSpecialAddresses.EXIT_INTERRUPT) break;
+                        try { thread.runStep(); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                };
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    `lui r8,${log >>> 16}`, `ori r8,r8,${log & 0xFFFF}`,
+                    'sw r4,0(r8)', 'sw r5,4(r8)', 'sw r6,8(r8)', 'jr r31', 'li r2,-9',
+                ]);
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                memory.getPointerStream(request)!.writeStringz('eth');
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                call(driver, 0xAE81C0CB, handle, mac, request);
+                run(threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!);
+                const record = memory.lwu(handle);
+                memory.sw(handle + 8, callback);
+                memory.sw(handle + 12, callback);
+                memory.sw(handle + 20, callback);
+
+                assert.equal(ioctl(0xC02069FF), SceKernelErrors.ERROR_NET_INTERFACE_COMMAND_UNSUPPORTED);
+                assert.equal(ioctl(getFlags, 0), 0);
+                assert.equal(memory.lhu(request + 16), 0x8822);
+                assert.equal(ioctl(getFlags, 0), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+                assert.equal(sync(), 0);
+                assert.equal(memory.lwu(status), 0);
+                assert.equal(ioctl(0xC0206921), 0);
+                assert.equal(memory.readBytes(request + 18, 6).join(), '2,1,2,3,4,5');
+                assert.equal(ioctl(getMtu), 0);
+                assert.equal(memory.lwu(request + 16), 1500);
+
+                memory.sh(request + 16, 0x8823);
+                ioctl(setFlags, 0);
+                run(sender.thread);
+                assert.equal(sender.thread.state.V0, 0);
+                assert.equal(sender.thread.waitingPromise, null);
+                assert.equal(memory.lwu(log), handle);
+                memory.sw(status, 0xdeadbeef);
+                assert.equal(sync(), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+                assert.equal(memory.lwu(status), 0xdeadbeef);
+                waiter.call(lib, 0x13A8B98A, 0, getFlags, request, 1);
+                assert.equal(waiter.thread.waitId, memory.lwu(record + 0x104));
+                device.call(driver, 0xF94BAF52, handle, 0, -37);
+                assert.equal(sync(), 0);
+                assert.equal(memory.lw(status), -37);
+                run(waiter.thread);
+                assert.equal(waiter.thread.state.V0, 0);
+                assert.equal(memory.lhu(request + 16), 0x8863);
+
+                memory.sw(request + 16, 1460);
+                ioctl(setMtu, 1);
+                run(sender.thread);
+                assert.equal(sender.thread.waitId, memory.lwu(record + 0x100));
+                assert.equal(memory.lwu(log + 4), 1);
+                assert.equal(memory.lwu(log + 8), request);
+                device.call(driver, 0xF94BAF52, handle, 0, 17);
+                assert.equal(sender.thread.state.V0, 17);
+                assert.equal(ioctl(getMtu), 0);
+                assert.equal(memory.lwu(request + 16), 1460);
+
+                memory.sw(request + 16, 1501);
+                assert.equal(ioctl(setMtu), SceKernelErrors.ERROR_NET_INTERFACE_COMMAND_UNSUPPORTED);
+                memory.sh(request + 16, 0x8822);
+                ioctl(setFlags, 0);
+                run(sender.thread);
+                assert.equal(sync(), SceKernelErrors.ERROR_NET_INTERFACE_BUSY);
+                assert.equal(device.call(driver, 0xC9344A59, handle), 0);
+                assert.equal(sync(), SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE);
+                assert.equal(call('sceNet', 0x281928A9), 0);
             } finally {
                 resumeScheduler();
                 emulator.stop();
