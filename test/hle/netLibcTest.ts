@@ -2308,6 +2308,93 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        for (const version of [0x0101, 0x0102]) it(`dispatches and reads interface notices for Ad Hoc ${version.toString(16)} on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, kernelObjects, memory} = context;
+            context.moduleManager.getGuestModuleVersion = name => name === 'sceNetAdhoc_Library' ? version : undefined;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const caller = threadManager.create('Interface notification fixture', CpuSpecialAddresses.EXIT_INTERRUPT, 0x20, 0x2000);
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const lib = 'sceNet_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const first = 0x08930200, second = first + 0x40, mac = second + 0x40;
+                const firstName = mac + 8, secondName = firstName + 0x10, output = secondName + 0x10;
+                const log = output + 0x40, callback = log + 0x40;
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                memory.getPointerStream(firstName)!.writeStringz('eth0');
+                memory.getPointerStream(secondName)!.writeStringz('eth1');
+                new MipsAssembler().assembleToMemory(memory, callback, [
+                    `lui r8,${log >>> 16}`, `ori r8,r8,${log & 0xFFFF}`,
+                    'lw r9,0(r8)', 'sll r10,r9,2', 'addu r10,r10,r8', 'sw r4,4(r10)',
+                    'addiu r9,r9,1', 'sw r9,0(r8)', 'jr r31', 'nop',
+                ]);
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x20, 0x1000, 0x30, 0x2000), 0);
+                assert.equal(call(lib, 0xB3A48B7F, 0, callback), 0);
+                const worker = threadManager.threads.elements.find(thread => thread.name === 'SceNetNetintr')!;
+                const runWorker = () => {
+                    for (let i = 0; i < 48 && worker.running; i++) {
+                        try { worker.runStep(); }
+                        catch (error) { if (!CpuBreakException.is(error)) throw error; }
+                    }
+                    assert.ok(worker.waitingPromise);
+                };
+                const attach = (handle: number, name: number) => {
+                    assert.equal(call(driver, 0x16042084, handle), 0);
+                    call(driver, 0xAE81C0CB, handle, mac, name);
+                    runWorker();
+                    assert.equal(caller.state.V0, 0);
+                    return memory.lwu(handle);
+                };
+                const firstRecord = attach(first, firstName);
+                const secondRecord = attach(second, secondName);
+                const event = kernelObjects.ids(KernelObjectType.EventFlag).find(id => {
+                    memory.sw(output, 52);
+                    return call(kernel, 0xA66B0120, id, output) === 0 && memory.readStringz(output + 4) === 'SceNetNetintr';
+                })!;
+                assert.ok(event);
+                assert.equal(call(lib, 0x8D33C11D, firstName, output + 1), 0);
+                assert.equal(memory.readBytes(output + 1, 6).join(), '2,1,2,3,4,5');
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, event, 8), 0);
+                assert.equal(call(lib, 0x80E1933E, firstName, output, output + 4), 0);
+                assert.equal(memory.lwu(output), event);
+                assert.equal(memory.lwu(output + 4), 8);
+                call(driver, 0x263767F6, first, 0x51, 0x10203040);
+                call(driver, 0x263767F6, first, 0x52, 0x99aabbcc);
+                assert.equal(memory.lwu(log), 0);
+                runWorker();
+                const count = memory.lwu(log), records = Array.from({length: count}, (_, i) => memory.lwu(log + 4 + i * 4));
+                assert.equal(records.join(), (version === 0x0101
+                    ? [secondRecord, secondRecord] : [firstRecord, secondRecord, firstRecord, secondRecord]).join());
+                const readNotice = () => call(lib, 0xD1BE2CE9, firstName, output, output + 4);
+                for (const [type, argument] of [[0x51, 0x10203040], [0x52, 0x99aabbcc]]) {
+                    assert.equal(readNotice(), 0);
+                    assert.equal(memory.lwu(output), type);
+                    assert.equal(memory.lwu(output + 4), argument);
+                }
+                memory.sw(output, 0xdeadbeef);
+                assert.equal(readNotice(), SceKernelErrors.ERROR_NET_NO_EVENT);
+                assert.equal(memory.lwu(output), 0xdeadbeef);
+                const external = call(kernel, 0x55C20A00, firstName, 0, 0);
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, external, 0x20), 0);
+                call(driver, 0x263767F6, first, 0x53, 0x11);
+                assert.equal(call(kernel, 0x30FD48F0, external, 0x20, 0, 0), 0);
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, event, 8), 0);
+                assert.equal(readNotice(), 0);
+                assert.equal(memory.lwu(output), 0x53);
+                call(driver, 0x263767F6, first, 0x54, 0x22);
+                assert.equal(call(lib, 0xAB7DD9A5, firstName, 0, 0x40), 0);
+                assert.equal(readNotice(), SceKernelErrors.ERROR_NET_NO_EVENT);
+                assert.equal(memory.lwu(firstRecord + 0x114), firstRecord + 0x110);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`serializes link changes until the Ethernet driver acknowledges them on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

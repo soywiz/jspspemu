@@ -776,7 +776,7 @@ describe('save states', () => {
         }
     });
 
-    it('restores an Ethernet link change and the network random stream through a persistent save slot', async () => {
+    it('restores an Ethernet link change, queued notice and network random stream through a persistent save slot', async () => {
         const emulator = new Emulator(createMemory());
         emulator.persistSaveStates = true;
         emulator.start();
@@ -787,8 +787,8 @@ describe('save states', () => {
         const callerId = caller.id = threadManager.threadUids.allocate(caller);
         const linkCaller = threadManager.create('Ethernet link save caller', CpuSpecialAddresses.EXIT_INTERRUPT, 0x21, 0x2000);
         const linkCallerId = linkCaller.id = threadManager.threadUids.allocate(linkCaller);
-        const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib';
-        const handle = 0x08931000, mac = handle + 0x40, name = mac + 8;
+        const driver = 'sceNetIfhandle_driver', lib = 'sceNet_lib', kernel = 'ThreadManForUser';
+        const handle = 0x08931000, mac = handle + 0x40, name = mac + 8, notice = name + 0x20;
         try {
             context.symbolLookup = {getSymbolAt: () => null};
             await emulator['preparePersistedState'](Uint8Array.of(0x49, 0x46, 0x4e, 0x44).buffer);
@@ -811,6 +811,9 @@ describe('save states', () => {
             runWorker();
             const record = memory.lwu(handle);
             assert.equal(call(lib, 0xD60225A3, mac), record);
+            const event = call(kernel, 0x55C20A00, name, 0, 0);
+            assert.equal(call(lib, 0xAB7DD9A5, name, event, 0x20), 0);
+            call(driver, 0x263767F6, handle, 0x51, 0x10203040);
             for (let i = 0; i < 519; i++) call(lib, 0x1858883D);
             const activate = handle + 0x100;
             new MipsAssembler().assembleToMemory(memory, activate, ['jr r31', 'nop']);
@@ -828,6 +831,8 @@ describe('save states', () => {
             const next = [call(lib, 0x1858883D), call(lib, 0x1858883D), call(lib, 0x1858883D)];
             call(driver, 0xF94BAF52, handle, 0, 17);
             assert.equal(linkCaller.state.V0, 17);
+            assert.equal(call(lib, 0xD1BE2CE9, name, notice, notice + 4), 0);
+            assert.equal(call(lib, 0xD1BE2CE9, name, notice, notice + 4), SceKernelErrors.ERROR_NET_NO_EVENT);
             call(driver, 0x54D1AEA1, handle);
             runWorker();
             assert.equal(call(lib, 0xD60225A3, mac), 0);
@@ -841,6 +846,13 @@ describe('save states', () => {
             restored(driver, 0xF94BAF52, handle, 0, 23);
             assert.equal(restoredLink.state.V0, 23);
             assert.equal(memory.lwu(record + 0x108), 0);
+            assert.equal(restored(lib, 0x80E1933E, name, notice, notice + 4), 0);
+            assert.equal(memory.lwu(notice), event);
+            assert.equal(memory.lwu(notice + 4), 0x20);
+            assert.equal(restored(lib, 0xD1BE2CE9, name, notice, notice + 4), 0);
+            assert.equal(memory.lwu(notice), 0x51);
+            assert.equal(memory.lwu(notice + 4), 0x10203040);
+            assert.equal(restored(lib, 0xD1BE2CE9, name, notice, notice + 4), SceKernelErrors.ERROR_NET_NO_EVENT);
             assert.equal(next.join(), [restored(lib, 0x1858883D), restored('sceNet', 0x1858883D), restored(lib, 0x1858883D)].join());
             assert.equal(restored('sceNet', 0x281928A9), 0);
             assert.equal(restored(lib, 0xD60225A3, mac), 0);

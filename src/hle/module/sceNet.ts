@@ -180,12 +180,18 @@ interface NetWorkerOptions {
 	stackSize: number;
 }
 
+type EthernetInterfaceQuery =
+    | {kind: 'address'; output: number}
+    | {kind: 'setEventFlag'; flag: number; mask: number}
+    | {kind: 'eventFlag' | 'event'; output: number; argument: number};
+
 interface EthernetLinkChange {
     thread: Thread;
     net: sceNet_lib;
     record: number;
     handle: number;
     up: boolean;
+    query?: EthernetInterfaceQuery;
     lock: number;
     signal: number;
     splToken?: number;
@@ -440,6 +446,8 @@ export class sceNet_lib {
 	private netintrWorker?: Thread;
 	private netintrEventFlag?: number;
 	private netintrRequests = 0;
+	private netintrLastInterface?: number;
+	private netintrDeviceInterfaces?: number[];
 	private receiveCallback?: NetGuestCallback;
 	private receiveContextCallback?: NetGuestCallback;
 	private deviceEventCallback?: NetGuestCallback;
@@ -530,6 +538,7 @@ export class sceNet_lib {
 	@nativeFunction(0x949F1FBB, 150, {preferGuestExport: true})
 	@I32 sceNetUnregisterNetintrCallbacks() {
 		this.receiveCallback = this.deviceEventCallback = undefined;
+		this.netintrDeviceInterfaces = undefined;
 		return 0;
 	}
 
@@ -576,9 +585,29 @@ export class sceNet_lib {
 		return this.configureInterface(name, thread, false);
 	}
 
-	private configureInterface(name: Stream | null, thread: Thread, up: boolean) {
+	@nativeFunction(0x8D33C11D, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigGetEtherAddr(@PTR name: Stream | null, @U32 output: number, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, {kind: 'address', output});
+	}
+
+	@nativeFunction(0xAB7DD9A5, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigSetIfEventFlag(@PTR name: Stream | null, @I32 flag: number, @U32 mask: number, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, {kind: 'setEventFlag', flag, mask});
+	}
+
+	@nativeFunction(0x80E1933E, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigGetIfEventFlag(@PTR name: Stream | null, @U32 output: number, @U32 mask: number, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, {kind: 'eventFlag', output, argument: mask});
+	}
+
+	@nativeFunction(0xD1BE2CE9, 150, {preferGuestExport: true, disableInsideInterrupt: true})
+	@I32 sceNetConfigGetIfEvent(@PTR name: Stream | null, @U32 output: number, @U32 argument: number, @THREAD thread: Thread) {
+		return this.configureInterface(name, thread, {kind: 'event', output, argument});
+	}
+
+	private configureInterface(name: Stream | null, thread: Thread, operation: boolean | EthernetInterfaceQuery) {
 		const driver = this.context.moduleManager.getInitializedInstance('sceNetIfhandle_driver', sceNetIfhandle_driver);
-		return driver?.changeEthernetLink(this, thread, name, up) ?? SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
+		return driver?.configureEthernetInterface(this, thread, name, operation) ?? SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE;
 	}
 
 	private startNetintr(options: NetWorkerOptions) {
@@ -624,7 +653,8 @@ export class sceNet_lib {
 		if (transitions) {
 			events &= ~transitions;
 			memory.sw(eventOutput, events);
-			driver?.acknowledgeNetintrTransitions(thread, transitions);
+			const record = driver?.acknowledgeNetintrTransitions(thread, transitions);
+			if (record) this.netintrLastInterface = record;
 		}
 		if (events & receiveEventBit) {
 			const packet = driver?.dequeueFilteredReceive();
@@ -634,12 +664,15 @@ export class sceNet_lib {
 		}
 		if (events & netintrDeviceEvent) {
 			memory.sw(eventOutput, events & ~netintrDeviceEvent);
-			if (this.deviceEventCallback && this.context.moduleManager.getGuestModuleVersion('sceNetAdhoc_Library') === 0x0101) {
-				// The early Ad Hoc library receives an idle value when there is no device notice.
-				this.runNetintrCallback(thread, this.deviceEventCallback, [-1]);
-				return;
-			}
+			const earlyWorker = this.context.moduleManager.getGuestModuleVersion('sceNetAdhoc_Library') === 0x0101;
+			this.netintrDeviceInterfaces = earlyWorker ? [this.netintrLastInterface ?? -1] : driver?.listAttachedEthernetRecords();
 		}
+		const notice = this.netintrDeviceInterfaces?.shift();
+		if (notice !== undefined && this.deviceEventCallback) {
+			this.runNetintrCallback(thread, this.deviceEventCallback, [notice]);
+			return;
+		}
+		this.netintrDeviceInterfaces = undefined;
 		if ((this.netintrRequests & netintrReceiveRequest) && this.receiveCallback) {
 			this.netintrRequests &= ~netintrReceiveRequest;
 			this.runNetintrCallback(thread, this.receiveCallback, []);
@@ -657,6 +690,7 @@ export class sceNet_lib {
 	private dispatchReceiveContext(thread: Thread, driver: sceNetIfhandle_driver, packet: number) {
 		const {memory} = this.context;
 		const record = memory.lwu(packet + messageInterfaceOffset);
+		if (record) this.netintrLastInterface = record;
 		const callback = this.receiveContextCallback;
 		if (!callback || !memory.isValidRange(record, ethernetFlagsOffset + 2) ||
 			!(memory.lhu(record + ethernetFlagsOffset) & ethernetInterfaceUp)) {
@@ -754,6 +788,7 @@ export class sceNet_lib {
 		this.netintrWorker = undefined;
 		this.netintrEventFlag = this.socketAlertSemaphore = undefined;
 		this.netintrRequests = 0;
+		this.netintrLastInterface = undefined;
 		this.sceNetUnregisterNetintrCallbacks();
 		this.sceNetUnregisterReceiveContext();
 		this.sceNetUnregisterSocketAlert();
@@ -1556,6 +1591,8 @@ export class sceNetIfhandle_driver {
         return 0;
     }
 
+    listAttachedEthernetRecords() { return Array.from(this.attachedEthernetRecords ?? []); }
+
     @nativeFunction(0xC5623112, 150)
     @I32 sceNetGetIfhandleEtherMac(@U32 handle: number, @U32 output: number) {
         const {memory} = this.context;
@@ -1655,17 +1692,24 @@ export class sceNetIfhandle_driver {
     }
 
     acknowledgeNetintrTransitions(thread: Thread, events: number) {
+        let record: number | undefined;
         const {semaphores} = thread.manager;
         if ((events & attachEventBit) && this.pendingAttach) {
             const {memory} = this.context;
-            const flags = this.pendingAttach.record + ethernetFlagsOffset;
+            record = this.pendingAttach.record;
+            const flags = record + ethernetFlagsOffset;
             memory.sh(flags, memory.lhu(flags) | ethernetInterfaceDefaultFlags);
+            memory.sw(record + ethernetEventTailOffset, record + ethernetEventHeadOffset);
             semaphores.signal(this.pendingAttach.semaphore, 1, thread.priority);
         }
-        if ((events & detachEventBit) && this.pendingDetach) semaphores.signal(this.pendingDetach.semaphore, 1, thread.priority);
+        if ((events & detachEventBit) && this.pendingDetach) {
+            record = this.pendingDetach.record;
+            semaphores.signal(this.pendingDetach.semaphore, 1, thread.priority);
+        }
+        return record;
     }
 
-    changeEthernetLink(net: sceNet_lib, thread: Thread, name: Stream | null, up: boolean) {
+    configureEthernetInterface(net: sceNet_lib, thread: Thread, name: Stream | null, operation: boolean | EthernetInterfaceQuery) {
         const {memory} = this.context;
         const record = this.findAttachedRecordByName(name);
         const handle = record && this.findEthernetHandle(thread, record);
@@ -1675,7 +1719,10 @@ export class sceNetIfhandle_driver {
         }
         const lock = memory.lw(record + ethernetCommandLockOffset);
         const signal = memory.lw(record + ethernetCommandSignalOffset);
-        const change: EthernetLinkChange = {thread, net, record, handle, up, lock, signal};
+        const change: EthernetLinkChange = {
+            thread, net, record, handle, lock, signal, up: operation === true,
+            query: typeof operation === 'boolean' ? undefined : operation,
+        };
         const wait = thread.manager.semaphores.wait(thread, lock, 1, null, AcceptCallbacks.NO, false,
             sceNetIfhandle_driver.grantLinkLock({driver: this, change}));
         if (wait !== 0) return wait;
@@ -1717,6 +1764,11 @@ export class sceNetIfhandle_driver {
         change.splToken = spl;
         if (!this.attachedEthernetRecords?.has(record) || this.ethernetHandles?.get(handle) !== record) {
             thread.state.V0 = this.finishLinkChange(change, SceKernelErrors.ERROR_NET_LOCAL_ADDRESS_UNAVAILABLE);
+            return;
+        }
+        if (change.query) {
+            const result = this.dispatchInterfaceQuery(thread, record, change.query);
+            thread.state.V0 = this.finishLinkChange(change, result);
             return;
         }
 
@@ -1791,6 +1843,52 @@ export class sceNetIfhandle_driver {
         if (thread.onExit === change.exit) thread.onExit = previousExit;
         if (live) thread.manager.semaphores.signal(lock, 1, thread.priority);
         return result;
+    }
+
+    private dispatchInterfaceQuery(thread: Thread, record: number, request: EthernetInterfaceQuery) {
+        const {memory} = this.context;
+        if (request.kind === 'address') {
+            if (!memory.isValidRange(request.output, 6)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+            memory.copy(record + ethernetMacOffset, request.output, 6);
+            return 0;
+        }
+        if (request.kind === 'setEventFlag') {
+            memory.sw(record + ethernetEventFlagOffset, request.flag);
+            memory.sw(record + ethernetEventMaskOffset, request.mask);
+            const head = record + ethernetEventHeadOffset;
+            if (!request.flag) {
+                this.releasePackets(thread, [memory.lwu(head)]);
+                memory.sw(head, 0);
+                memory.sw(record + ethernetEventTailOffset, head);
+            } else if (!memory.lwu(head)) {
+                memory.sw(record + ethernetEventTailOffset, head);
+            }
+            return 0;
+        }
+        const {output, argument} = request;
+        if ((output & 3) || (argument & 3) || !memory.isValidRange(output, 4) || !memory.isValidRange(argument, 4)) {
+            return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+        }
+        if (request.kind === 'eventFlag') {
+            const flag = memory.lwu(record + ethernetEventFlagOffset);
+            const mask = memory.lwu(record + ethernetEventMaskOffset);
+            memory.sw(output, flag);
+            memory.sw(argument, mask);
+            return 0;
+        }
+        const head = record + ethernetEventHeadOffset;
+        const notice = memory.lwu(head);
+        if ((notice & 3) || !memory.isValidRange(notice, ethernetEventSize)) return SceKernelErrors.ERROR_NET_NO_EVENT;
+        const next = memory.lwu(notice);
+        const event = memory.lwu(notice + 8);
+        const value = memory.lwu(notice + 12);
+        memory.sw(head, next);
+        if (next && !(next & 3) && memory.isValidRange(next, 8)) memory.sw(next + 4, head);
+        else memory.sw(record + ethernetEventTailOffset, head);
+        this.freeInterfaceAllocation(thread, notice);
+        memory.sw(output, event);
+        memory.sw(argument, value);
+        return 0;
     }
 
     @nativeFunction(0xB8188F96, 150)
