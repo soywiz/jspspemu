@@ -703,6 +703,22 @@ export class sceUsbMic {
 
 	@nativeFunction(0xB8E536EB, 270)
 	@I32 sceUsbMicInputInit(@I32 _reserved1: number, @I32 gain: number, @I32 _reserved2: number) {
+		return this.setInputGain((gain << 16) >> 16);
+	}
+
+	@nativeFunction(0x45310F07, 270)
+	@I32 sceUsbMicInputInitEx(@U32 address: number, @THREAD thread: Thread) {
+		if (!this.context.usb?.microphoneDriverStarted) return SceKernelErrors.ERROR_USBMIC_NOT_STARTED;
+		const {memory} = this.context;
+		const parameterSize = 24;
+		if (!address || (address & 1) || (!thread.isKernelMode && address + parameterSize >= 0x80000000) ||
+			!memory.isValidRange(address, parameterSize)) return SceKernelErrors.ERROR_USBMIC_PRIV_REQUIRED;
+		// The USB driver packs the low halfword of each of six slots for the device.
+		// The second halfword is the gain shared with the basic initializer.
+		return this.setInputGain(memory.lh(address + 4));
+	}
+
+	private setInputGain(gain: number) {
 		// Treat gain as dB and model the TalkMan microphone's WM8950 PGA range.
 		const steps = MathUtils.clamp(Math.trunc(gain / 0.75), -16, 47);
 		this.inputLevel = {gain: 10 ** (steps * 0.75 / 20)};

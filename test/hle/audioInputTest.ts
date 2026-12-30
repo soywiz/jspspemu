@@ -1,5 +1,5 @@
 import {Emulator} from '../../src/emu/emulator';
-import {create as createMemory} from '../../src/core/memory';
+import {create as createMemory, Memory} from '../../src/core/memory';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceAudio} from '../../src/hle/module/sceAudio';
@@ -262,7 +262,8 @@ describe('PSP audio input', () => {
                 clock.leaveIdle();
                 const thread = threadManager.create('USB input gain', 0, 0x20, 0x2000);
                 let fixture = syscallFixture(backend === 'interpreter', context, thread.state);
-                const init = 0xB8E536EB, output = 0x08830200;
+                const init = 0xB8E536EB, initEx = 0x45310F07;
+                const driverName = 0x08830000, params = 0x08830100, output = 0x08830200;
                 const usb = (nid: number, ...args: number[]) => fixture.call('sceUsbMic', nid, ...args);
                 let token: number | undefined;
                 microphone.onRequest = request => { token = request; };
@@ -278,11 +279,22 @@ describe('PSP audio input', () => {
                     while (clock.runDue()) {}
                 };
 
-                assert.equal(fixture.call('sceUsbMic_driver', init, 0, 6, 0), 0);
+                assert.equal(usb(initEx, 0), 0x80243821);
+                memory.getPointerStream(driverName)!.writeStringz('USBMicDriver');
+                assert.equal(fixture.call('sceUsb', 0xAE5DE6AF, driverName, 0, 0), 0);
+                assert.equal(usb(initEx, 0), 0x80243804);
+                assert.equal(usb(initEx, params + 1), 0x80243804);
+                assert.equal(usb(initEx, params | 0x80000000), 0x80243804);
+                assert.equal(usb(initEx, Memory.MAIN_OFFSET + memory.mainRamSize - 20), 0x80243804);
+
+                assert.equal(fixture.call('sceUsbMic_driver', init, 0, 0x00010006, 0), 0);
                 memory.memset(output, 0xa5, 129);
                 assert.equal(usb(0x5F7F368D, 64, 44100, output), 64);
                 feedSamples();
-                assert.equal(usb(init, 0, -6, 0), 0);
+                [0x01230012, 0x04abfffa, 0xffff1234, 0x05061000, 0xbaba0067, 0xffff0011]
+                    .forEach((value, index) => memory.sw(params + index * 4, value));
+                assert.equal(fixture.call('sceUsbMic_driver', initEx, params), 0);
+                assert.equal(usb(initEx, 0), 0x80243804);
                 advance(1500);
                 assert.equal(memory.lh(output), Math.round(.25 * 32767 * 10 ** .3));
                 assert.equal(memory.lh(output + 2), Math.round(-.25 * 32768 * 10 ** .3));
@@ -316,6 +328,10 @@ describe('PSP audio input', () => {
                 advance(1500);
                 assert.equal(memory.lh(output), 8192);
                 assert.equal(memory.lh(output + 2), -8192);
+
+                assert.equal(usb(initEx, params), 0);
+                assert.equal(fixture.call('sceUsb', 0xC2464FA0, driverName, 0, 0), 0);
+                assert.equal(usb(initEx, params), 0x80243821);
             } finally {
                 resume();
                 emulator.stop();

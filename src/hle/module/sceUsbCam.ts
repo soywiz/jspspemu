@@ -38,7 +38,8 @@ export class sceUsb {
 
     get chargingRequested() { return this.product !== 0 && this.chargeRequested; }
     get chargingSessionActive() { return this.product !== 0 && this.drivers.has(busDriver); }
-    get microphoneSessionActive() { return this.product === microphoneProduct && this.drivers.has(microphoneDriver); }
+    get microphoneDriverStarted() { return this.drivers.has(microphoneDriver); }
+    get microphoneSessionActive() { return this.product === microphoneProduct && this.microphoneDriverStarted; }
     get accessoryAttached() {
         return (this.product === cameraProduct && this.drivers.has(cameraDriver) && this.context.camera?.connected) ||
             (this.microphoneSessionActive && this.context.microphone?.connected);
