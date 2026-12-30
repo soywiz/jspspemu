@@ -835,6 +835,82 @@ describe('USB camera', () => {
     });
 
     for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
+        it(`tracks the USB drivers loaded by both Utility APIs on ${backend}`, () => {
+            const emulator = new Emulator(create());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const resumeScheduler = emulator.context.threadManager.pauseForSnapshot();
+            try {
+                const {context, memory} = emulator;
+                const {threadManager} = context;
+                const caller = threadManager.create('Utility USB driver list', 0, 0x20, 0x2000);
+                caller.start();
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const {call} = syscallFixture(backend === 'interpreter', context, caller.state);
+                const utility = (nid: number, id: number) => {
+                    call('sceUtility', nid, id);
+                    clock.advanceMicroseconds(26000);
+                    while (clock.runDue()) { }
+                    assert.equal(caller.waitingPromise, null);
+                    return caller.state.V0 >>> 0;
+                };
+                const output = 0x08930100, name = output + 0x180;
+                const list = () => {
+                    for (let index = 0; index < 6; index++) memory.sw(output + index * 48, 48);
+                    const count = call('sceUsb', 0x4E537366, 3, output, 6);
+                    assert.ok(count <= 6);
+                    return Array.from({length: count}, (_, index) => {
+                        const record = output + index * 48;
+                        return [memory.getPointerStream(record + 4, 32)!.readStringz(), memory.lwu(record + 36)];
+                    });
+                };
+                const expectList = (drivers: [string, number][]) => assert.equal(JSON.stringify(list()), JSON.stringify(drivers));
+                const mic = 'USBMicDriver', pspcm = 'USBPSPCommunicationDriver', gps = 'USBGps_Driver';
+                memory.getPointerStream(name, 32)!.writeStringz(mic);
+                const state = (library: string) => call(library, 0x112CC951, name);
+                assert.equal(utility(0x0D5BC6D2, 3), 0);
+                expectList([[mic, 2]]);
+                assert.equal(state('sceUsb'), 2);
+                assert.equal(utility(0x2A2B3DE0, 0x0200), 0);
+                assert.equal(utility(0x2A2B3DE0, 0x0201), 0);
+                expectList([[mic, 2], [pspcm, 2]]);
+                assert.equal(call('sceUsb', 0xAE5DE6AF, name, 0, 0), 0);
+                assert.equal(state('sceUsb_driver'), 1);
+                expectList([[mic, 1], [pspcm, 2]]);
+                assert.equal(call('sceUsb', 0xC2464FA0, name, 0, 0), 0);
+                expectList([[pspcm, 2], [mic, 2]]);
+                assert.equal(utility(0xF64910F0, 3), 0);
+                expectList([[pspcm, 2], [mic, 2]]);
+                assert.equal(utility(0xE49BFE92, 0x0201), 0);
+                assert.equal(state('sceUsb_driver'), SceKernelErrors.ERROR_USB_DRIVER_NOT_FOUND);
+                assert.equal(call('sceUsb', 0x112CC951, 0), SceKernelErrors.ERROR_INVALID_POINTER);
+                memory.sb(name + 0x40, 0);
+                assert.equal(call('sceUsb', 0x112CC951, name + 0x40), SceKernelErrors.ERROR_USB_DRIVER_NOT_FOUND);
+                expectList([[pspcm, 2]]);
+                assert.equal(utility(0x0D5BC6D2, 2), 0);
+                assert.equal(utility(0x0D5BC6D2, 5), 0);
+                assert.equal(utility(0x0D5BC6D2, 4), 0);
+                expectList([[pspcm, 2], [gps, 2], ['USBCamDriver', 2], ['USBCamMicDriver', 2]]);
+                assert.equal(utility(0xF64910F0, 5), 0);
+                assert.equal(utility(0xF64910F0, 4), 0);
+                assert.equal(utility(0xE49BFE92, 0x0200), 0);
+                expectList([]);
+
+                const descriptor = name + 0x40;
+                memory.sw(descriptor, name);
+                assert.equal(call('sceUsbBus_driver', 0xB1644BE7, descriptor), 0);
+                assert.equal(utility(0x2A2B3DE0, 0x0201), 0);
+                assert.equal(utility(0xE49BFE92, 0x0201), 0);
+                expectList([[mic, 2]]);
+                assert.equal(call('sceUsbBus_driver', 0xC1E2A540, descriptor), 0);
+                expectList([]);
+            } finally {
+                emulator.stop();
+                resumeScheduler();
+            }
+        });
+
         it(`enumerates and restores USB driver records in firmware order on ${backend}`, async () => {
             const emulator = new Emulator(create());
             emulator.cpuConfig.backend = backend;
@@ -911,16 +987,27 @@ describe('USB camera', () => {
                 expectRecord(0, names[1], 1);
                 expectRecord(1, names[2].slice(0, 31), 2);
                 expectRecord(2, names[0], 2);
+                // This fixture uses player pause. The USB Utility test above exercises the scheduler delay.
+                const interruptsEnabled = caller.state.IC;
+                caller.state.IC = 0;
+                assert.equal(call('sceUtility', 0x0D5BC6D2, 3), 0);
+                caller.state.IC = interruptsEnabled;
+                assert.equal(list(3, 4), 4);
+                expectRecord(3, 'USBMicDriver', 2);
                 await emulator.saveState(5);
                 assert.equal(unregister(drivers[0]), 0);
+                assert.equal(call('sceUtility', 0xF64910F0, 3), 0);
                 assert.equal(list(3, 0, 0), 2);
                 await emulator.loadState(5);
                 call = guest();
                 prepare();
-                assert.equal(list(3, 4), 3);
+                assert.equal(list(3, 4), 4);
                 expectRecord(0, names[1], 1);
                 expectRecord(1, names[2].slice(0, 31), 2);
                 expectRecord(2, names[0], 2);
+                expectRecord(3, 'USBMicDriver', 2);
+                assert.equal(call('sceUtility', 0xF64910F0, 3), 0);
+                assert.equal(list(3, 0, 0), 3);
             } finally {
                 emulator.stop();
             }

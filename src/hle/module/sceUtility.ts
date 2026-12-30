@@ -35,6 +35,7 @@ import {sceNetAdhocctl} from "./sceNetAdhocctl";
 import {ApctlAddressField, apctlAddressLength, sceNetApctl} from "./sceNetApctl";
 import {parseIPv4} from "./sceNetInet";
 import {sceReg} from "./sceReg";
+import {sceUsb} from "./sceUsbCam";
 import {readScreenshot, writeScreenshot} from "./utilityScreenshot";
 
 const savedataPath = 'ms0:/PSP/SAVEDATA/';
@@ -231,6 +232,20 @@ export class sceUtility {
 
 	get legacyNetworkLatestId() { return this.latestNetParamId; }
 
+	get loadedUsbDrivers() {
+		const drivers: string[] = [];
+		for (const {id, legacyId, names} of usbDriverModules) {
+			if (this.loadedModules.has(id) || this.loadedUsbModules.has(legacyId)) drivers.push(...names);
+		}
+		return drivers;
+	}
+
+	private updateUsbDriverRegistry(id: number, legacy = false) {
+		if (usbDriverModules.some(module => id === (legacy ? module.legacyId : module.id))) {
+			this.context.moduleManager.getByName('sceUsb').getInstance(sceUsb)!.refreshStoppedDrivers();
+		}
+	}
+
 	private get registry() { return this.context.moduleManager.getByName('sceReg').getInstance(sceReg)!; }
 
 	private get apctl() { return this.context.moduleManager.getByName('sceNetApctl').getInstance(sceNetApctl)!; }
@@ -254,12 +269,14 @@ export class sceUtility {
 			return SceKernelErrors.ERROR_KERNEL_LIBRARY_NOT_FOUND;
 		}
 		this.loadedModules.add(module);
+		this.updateUsbDriverRegistry(module);
 		return 0;
 	}
 
 	private unloadModule(module: PspModule, kind: keyof typeof moduleLoadErrors) {
 		if (PspModule[module] === undefined) return moduleLoadErrors[kind].badId;
 		if (!this.loadedModules.delete(module)) return moduleLoadErrors[kind].unloaded;
+		this.updateUsbDriverRegistry(module);
 		if (module === PspModule.PSP_MODULE_AV_AVCODEC) {
 			this.context.jpeg?.reset();
 			this.context.audiocodec?.reset();
@@ -2296,13 +2313,16 @@ export class sceUtility {
 		if (id < 1 || id > 5) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
 		if (this.loadedUsbModules.has(id)) return SceKernelErrors.ERROR_NET_MODULE_ALREADY_LOADED;
 		this.loadedUsbModules.add(id);
+		this.updateUsbDriverRegistry(id, true);
 		return this.delayUtilityCall(thread, 25000, 0);
 	}
 
 	@nativeFunction(0xF64910F0, 270)
 	@U32 sceUtilityUnloadUsbModule(@U32 id: number) {
 		if (id < 1 || id > 5) return SceKernelErrors.ERROR_NET_MODULE_BAD_ID;
-		return this.loadedUsbModules.delete(id) ? 0 : SceKernelErrors.ERROR_NET_MODULE_NOT_LOADED;
+		if (!this.loadedUsbModules.delete(id)) return SceKernelErrors.ERROR_NET_MODULE_NOT_LOADED;
+		this.updateUsbDriverRegistry(id, true);
+		return 0;
 	}
 
 	private getSystemParamInt(id: PSP_SYSTEMPARAM_ID) {
@@ -2989,6 +3009,13 @@ enum PspModule {
 	PSP_MODULE_IRDA = 0x0600,
 	PSP_MODULE_0601 = 0x0601,
 }
+
+const usbDriverModules = [
+	{id: PspModule.PSP_MODULE_USB_PSPCM, legacyId: 1, names: ['USBPSPCommunicationDriver']},
+	{id: PspModule.PSP_MODULE_USB_MIC, legacyId: 3, names: ['USBMicDriver']},
+	{id: PspModule.PSP_MODULE_USB_CAM, legacyId: 4, names: ['USBCamDriver', 'USBCamMicDriver']},
+	{id: PspModule.PSP_MODULE_USB_GPS, legacyId: 5, names: ['USBGps_Driver']},
+];
 
 const moduleDependencies: Partial<Record<PspModule, PspModule[]>> = {
 	[PspModule.PSP_MODULE_NET_HTTP]: [PspModule.PSP_MODULE_NET_INET, PspModule.PSP_MODULE_NET_PARSEURI, PspModule.PSP_MODULE_NET_PARSEHTTP],
