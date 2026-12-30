@@ -157,6 +157,7 @@ export class sceNetAdhocctl {
     }
 
     private clearSession() {
+        if (this.product) sceNetAdhocDiscover.getInitialized(this.context.moduleManager)?.onControlClosed();
         this.cancelTransition();
         this.clearKernelDiscovery();
         this.clearGameMode();

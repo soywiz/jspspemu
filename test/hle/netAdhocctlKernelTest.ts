@@ -528,6 +528,112 @@ describe('PSP ad hoc control driver imports', () => {
             }
         });
 
+        it(`completes discovery when its control session closes on the ${backend}`, () => {
+            const factory = NetManager.adhocFactory;
+            let wake: ((host: boolean) => void) | undefined;
+            let cancelled = 0;
+            NetManager.adhocFactory = () => ({
+                scan: () => () => {},
+                watch: (_group, available) => {
+                    wake = available;
+                    return () => { cancelled++; };
+                },
+                join() {}, send() {}, close() {},
+            });
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Ad hoc control shutdown', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, context, thread.state);
+                const ctl = (nid: number, ...args: number[]) => call('sceNetAdhocctl', nid, ...args);
+                const discover = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const product = 0x08830000, params = product + 32, state = params + 32;
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                memory.sw(params, 0);
+                memory.getPointerStream(params + 4, 8)!.writeStringz('CARDS');
+                memory.sw(params + 12, 10);
+                memory.sw(params + 16, -1);
+                const init = 0x941B3877, update = 0x52DE1B97, status = 0x944DDBC6;
+                assert.equal(ctl(0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(discover(init, params), 0);
+                assert.equal(discover(update), 0);
+                clock.advanceMicroseconds(5000);
+                while (clock.runDue()) { }
+                assert.equal(discover(status), 1);
+                assert.ok(wake);
+
+                assert.equal(ctl(0x9D689E13), 0);
+                assert.equal(cancelled, 1);
+                assert.equal(discover(status), 1);
+                assert.equal(memory.lwu(params + 16), 0xffffffff);
+                assert.equal(ctl(0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(ctl(0xEC0635C1, 0), 0);
+                wake!(true);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 2);
+                assert.equal(memory.lwu(params + 16), SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED);
+                assert.equal(discover(0xA2246614), 0);
+                clock.advanceMicroseconds(1_200_000);
+                while (clock.runDue()) { }
+                assert.equal(ctl(0x75ECD386, state), 0);
+                assert.equal(memory.lwu(state), 1);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = factory;
+            }
+        });
+
+        it(`reports a rejected discovery group when the control call fails on the ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Ad hoc discovery create error', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, context, thread.state);
+                const discover = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const product = 0x08830000, params = product + 32;
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                memory.sw(params, 0);
+                memory.getPointerStream(params + 4, 8)!.writeStringz('BAD-NET');
+                memory.sw(params + 12, 10);
+                memory.sw(params + 16, -1);
+                let cancelled = 0;
+                context.netManager.watchAdhocDiscovery = (_group, available) => {
+                    available(true);
+                    return () => { cancelled++; };
+                };
+                const update = 0x52DE1B97, status = 0x944DDBC6;
+                assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1800, 0x20, product), 0);
+                assert.equal(discover(0x941B3877, params), 0);
+                assert.equal(discover(update), 0);
+                assert.equal(memory.lwu(params + 16), 0xffffffff);
+                clock.advanceMicroseconds(4_010_000);
+                while (clock.runDue()) { }
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 2);
+                assert.equal(memory.lwu(params + 16), SceKernelErrors.ERROR_NET_ADHOCCTL_INVALID_ARGUMENT);
+                assert.equal(cancelled, 1);
+                assert.equal(discover(0xA2246614), 0);
+            } finally {
+                emulator.stop();
+                resume();
+            }
+        });
+
         it(`restarts an unfinished discovery after network shutdown on the ${backend}`, () => {
             const factory = NetManager.adhocFactory;
             const watches: ((host: boolean) => void)[] = [];

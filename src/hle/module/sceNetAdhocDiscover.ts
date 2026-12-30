@@ -5,7 +5,7 @@ import {SceKernelErrors} from "../SceKernelErrors";
 import type {ModuleManager} from "../manager/module";
 import {CPUSTATE, I32, nativeFunction, PTR} from "../utils";
 
-const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done }
+const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done, ControlClosed }
 const enum Result { PeerFound, Cancelled, NoPeer }
 const enum DiscoverError { AlreadyStarted = 0x80411301, InvalidParameter = 0x80411302, CannotSuspend = 0x80411303 }
 const BEACON_INTERVAL_US = 102400;
@@ -73,7 +73,7 @@ export class sceNetAdhocDiscover {
     @nativeFunction(0xF7D13214, 150)
     @I32 sceNetAdhocDiscoverStop(@CPUSTATE state: CpuState) {
         if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
-        if (this.discovery && this.discovery.phase !== Phase.Done) {
+        if (this.discovery && this.discovery.phase !== Phase.Done && this.discovery.phase !== Phase.ControlClosed) {
             this.suspendAllowed = false;
             this.discovery.stop = Result.Cancelled;
         }
@@ -103,6 +103,16 @@ export class sceNetAdhocDiscover {
         }
     }
 
+    onControlClosed() {
+        this.suspendAllowed = false;
+        const operation = this.discovery;
+        if (!operation || operation.phase === Phase.Done) return;
+        operation.stop ??= SceKernelErrors.ERROR_NET_ADHOCCTL_NOT_INITIALIZED;
+        operation.phase = Phase.ControlClosed;
+        operation.cancelWatch?.();
+        operation.cancelWatch = undefined;
+    }
+
     @nativeFunction(0xA423A21B, 150)
     @I32 sceNetAdhocDiscoverRequestSuspend(@CPUSTATE state: CpuState) {
         if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
@@ -117,6 +127,8 @@ export class sceNetAdhocDiscover {
         if (!hasStackSpace(state, DISCOVERY_STACK_SIZE)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         const operation = this.discovery;
         if (!operation || operation.phase === Phase.Done) return 0;
+        // Publish the old operation's result without using a control session reopened by the caller.
+        if (operation.phase === Phase.ControlClosed) return this.finish(operation, operation.stop!);
         const ctl = this.ctl;
         const now = this.context.threadManager.clock.microseconds;
         if (operation.deadline !== undefined && now >= operation.deadline) operation.stop ??= Result.NoPeer;
@@ -135,28 +147,32 @@ export class sceNetAdhocDiscover {
                 if (result !== 0) return this.finish(operation, result);
                 operation.phase = Phase.Listening;
                 operation.cancelWatch = this.context.netManager.watchAdhocDiscovery(operation.group, host => {
-                    if (operation.wakeOnLan &&
-                        (this.discovery !== operation || operation.phase !== Phase.Listening || operation.stop !== undefined)) return;
+                    if (this.discovery !== operation || operation.phase !== Phase.Listening || operation.stop !== undefined) return;
                     operation.host = host;
                     operation.wakeAt ??= this.context.threadManager.clock.microseconds + 4000000;
                     if (operation.wakeOnLan) ctl.signalDiscoveryWake();
                 });
                 break;
             }
-            case Phase.Listening:
+            case Phase.Listening: {
                 if (operation.wakeAt === undefined || now < operation.wakeAt || !ctl.wakeDiscovery()) break;
                 if (operation.wakeOnLan) this.suspendAllowed = true;
                 operation.deadline = now + operation.timeout;
                 operation.phase = operation.host ? Phase.Connecting : Phase.Scanning;
-                if (operation.host) ctl.sceNetAdhocctlCreate(operation.group);
-                else ctl.sceNetAdhocctlScan();
+                const result = operation.host ? ctl.sceNetAdhocctlCreate(operation.group) : ctl.sceNetAdhocctlScan();
+                if (result !== 0) return this.finish(operation, result);
                 break;
+            }
             case Phase.Scanning: {
                 if (ctl.transitioning) break;
                 const result = ctl.joinDiscoveredNetwork(operation.group);
-                if (result === undefined) ctl.sceNetAdhocctlScan();
-                else if (result === 0) operation.phase = Phase.Connecting;
-                else return this.finish(operation, result);
+                if (result === undefined) {
+                    const scan = ctl.sceNetAdhocctlScan();
+                    if (scan !== 0) return this.finish(operation, scan);
+                } else {
+                    if (result !== 0) return this.finish(operation, result);
+                    operation.phase = Phase.Connecting;
+                }
                 break;
             }
             case Phase.Connecting:
