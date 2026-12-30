@@ -287,7 +287,8 @@ interface Block {
     owner: number;
     count: number;
     targets: number[];
-    code: number[];
+    prefix: number[];
+    body: number[];
     stopsDispatch: boolean;
 }
 
@@ -362,11 +363,11 @@ export function supportsWasmSimd() {
     ]));
 }
 
-function linkBlock(block: Block, blocks: Block[], local: Map<number, number>, firstBlockFunction: number) {
+function blockSuffix(block: Block, blocks: Block[], local: Map<number, number>, firstBlockFunction: number) {
     const {owner, count, targets} = block;
     // A CACHE during async compilation can require linking this block
     // again with different local indices. Keep the emitted body intact.
-    const code = block.code.slice();
+    const suffix: number[] = [];
     const edge = (pc?: number) => {
         const index = pc === undefined ? undefined : local.get(pc);
         const direct = index !== undefined && blocks[index].owner === owner;
@@ -377,9 +378,9 @@ function linkBlock(block: Block, blocks: Block[], local: Map<number, number>, fi
             ...(block.stopsDispatch ? [...constant(-1), Op.Xor, Op.Return] :
                 direct ? [Op.ReturnCall, ...unsignedLeb(firstBlockFunction + index)] : [Op.Return])];
     };
-    if (targets.length === 2) code.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
-    code.push(...edge(targets[targets.length - 1]), Op.End);
-    return code;
+    if (targets.length === 2) suffix.push(...get(3), Op.If, voidType, ...edge(targets[0]), Op.End);
+    suffix.push(...edge(targets[targets.length - 1]), Op.End);
+    return suffix;
 }
 
 class BlockEmitter {
@@ -2816,14 +2817,12 @@ class BlockEmitter {
         if (!count) return;
         // (PC, budget) -> (next PC, remaining). A negative result encodes
         // ~budget when the dispatcher must stop and return to JavaScript.
-        const locals = this.simdEnabled ? [3 + Number(!!scalarLocals), 2, i32, 3, v128] : [2 + Number(!!scalarLocals), 2, i32];
-        if (scalarLocals) locals.push(scalarLocals, i32);
-        locals.push(this.floatLocals, f64);
-        return {pc, owner, count, stopsDispatch, targets: target ?? [pc + count * 4], code: [
-            ...locals, ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count + extraBudget), Op.LtS, Op.Or,
-            Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End,
-            ...body,
-        ]};
+        const prefix = this.simdEnabled ? [3 + Number(!!scalarLocals), 2, i32, 3, v128] : [2 + Number(!!scalarLocals), 2, i32];
+        if (scalarLocals) prefix.push(scalarLocals, i32);
+        prefix.push(this.floatLocals, f64,
+            ...get(0), ...constant(pc), Op.Ne, ...get(1), ...constant(count + extraBudget), Op.LtS, Op.Or,
+            Op.If, voidType, ...get(0), ...get(1), ...constant(-1), Op.Xor, Op.Return, Op.End);
+        return {pc, owner, count, stopsDispatch, targets: target ?? [pc + count * 4], prefix, body};
     }
 
     dispatcher() {
@@ -2913,14 +2912,20 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     const emitsBlocks = blocks.length !== 0;
     const importsVramStore = shared && emitsBlocks;
     const firstBlockFunction = importsVramStore ? 8 : 7;
-    const code = emitsBlocks ? blocks.map(block => linkBlock(block, blocks, local, firstBlockFunction)) :
+    const code = emitsBlocks ? blocks.map(block => [block.prefix, block.body, blockSuffix(block, blocks, local, firstBlockFunction)]) :
         [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic(), emitter.exponentMath(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])];
-    // Code dominates module size. Write each finished body directly into the
-    // final buffer instead of flattening and spreading all bytes repeatedly.
+            emitter.scalarArithmetic(), emitter.exponentMath(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])]
+            .map(body => [body]);
+    // Write the entry guard, body and linked exits straight into the module.
     const count = unsignedLeb(code.length);
-    const sizes = code.map(body => unsignedLeb(body.length));
-    const length = code.reduce((total, body, i) => total + sizes[i].length + body.length, count.length);
+    let length = count.length;
+    const sizes = code.map(parts => {
+        let bodyLength = 0;
+        for (const part of parts) bodyLength += part.length;
+        const size = unsignedLeb(bodyLength);
+        length += size.length + bodyLength;
+        return size;
+    });
     const header = [
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
@@ -2948,8 +2953,10 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
     for (let i = 0; i < code.length; i++) {
         bytes.set(sizes[i], offset);
         offset += sizes[i].length;
-        bytes.set(code[i], offset);
-        offset += code[i].length;
+        for (const part of code[i]) {
+            bytes.set(part, offset);
+            offset += part.length;
+        }
     }
     return bytes;
 }

@@ -5586,7 +5586,7 @@ describe('shared worker CPU blocks', () => {
         state.getFunction(entry).execute(state);
         const blocks = state.icache.blocks!;
         const emitted = blocks['owners'].get(entry);
-        assert.ok(typeof emitted === 'object' && 'code' in emitted && Array.isArray(emitted.code) && emitted.code.some((byte, i, code) =>
+        assert.ok(typeof emitted === 'object' && 'body' in emitted && Array.isArray(emitted.body) && emitted.body.some((byte, i, code) =>
             byte === 0xfd && code[i + 1] === 0xe6 && code[i + 2] === 1)); // f32x4.mul
         await blocks.flush();
 
