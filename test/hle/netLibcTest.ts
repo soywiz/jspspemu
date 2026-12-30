@@ -2,6 +2,7 @@ import {Config} from '../../src/hle/config';
 import {MipsAssembler} from '../../src/core/cpu/cpu_assembler';
 import {CpuSpecialAddresses} from '../../src/core/cpu/cpu_core';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
+import {PspInterrupts} from '../../src/core/interrupt';
 import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
@@ -11,6 +12,138 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`releases external network buffers synchronously during a guest interrupt on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager, interruptManager} = context;
+            const resumeScheduler = threadManager.pauseForSnapshot();
+            try {
+                const thread = threadManager.create('Network interrupt release fixture', 0, 0x20, 0x3000);
+                const {memory, state, modules, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                interruptManager.stateForInterrupt = () => state;
+                const assembler = new MipsAssembler();
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const intr = 'InterruptManager', line = PspInterrupts.PSP_VBLANK_INT;
+                const command = 0x08930100, log = command + 0x40, handler = log + 0x40, release = handler + 0x80;
+                const stubs = release + 0x100;
+                const makeStub = (library: string, nid: number, address: number) => {
+                    const syscall = state.syscallManager.register(modules.getByName(library).getByNid(nid));
+                    assembler.assembleToMemory(memory, address, ['jr r31', 'syscall ' + syscall]);
+                    return address;
+                };
+                const freeOne = makeStub(driver, 0xF8825DC4, stubs);
+                const concat = makeStub(lib, 0x3E8DD3F8, stubs + 8);
+                const prepend = makeStub(driver, 0xC3325FDC, stubs + 16);
+                const isInterrupt = makeStub(intr, 0xFE28C6D9, stubs + 24);
+                const wait = makeStub(kernel, 0x4E3A1105, stubs + 32);
+                memory.getPointerStream(log + 48)!.writeStringz('ReleaseIrq');
+                const semaphore = call(kernel, 0xD6DA4BA1, log + 48, 0, 0, 1);
+                assert.ok(semaphore > 0 && semaphore < 0x80000000);
+                assembler.assembleToMemory(memory, handler, [
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)', 'sw r16, 8(r29)', 'addu r16, r5, r0',
+                    'lw r25, 0(r16)', 'lw r4, 4(r16)', 'lw r5, 8(r16)', 'lw r6, 12(r16)',
+                    'jalr r25', 'nop', 'sw r2, 16(r16)', 'li r8, 1', 'sw r8, 20(r16)',
+                    'lw r16, 8(r29)', 'lw r31, 12(r29)', 'jr r31', 'addiu r29, r29, 16',
+                ]);
+                assembler.assembleToMemory(memory, release, [
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)', 'sw r16, 8(r29)', 'addu r16, r5, r0',
+                    'lw r8, 0(r16)', 'addiu r8, r8, 1', 'sw r8, 0(r16)', 'sw r4, 4(r16)', 'sw r6, 8(r16)',
+                    'jal ' + isInterrupt, 'nop', 'sw r2, 12(r16)',
+                    'li r4, ' + semaphore, 'li r5, 1', 'li r6, 0', 'jal ' + wait, 'nop', 'sw r2, 16(r16)',
+                    'lw r16, 8(r29)', 'lw r31, 12(r29)', 'addiu r29, r29, 16', 'jr r31', 'li r2, 0x77',
+                ]);
+                const wasmEntries = new Set<number>();
+                if (backend === 'wasm') {
+                    const blocks = state.icache.prepareWasmBlocks()!;
+                    state.icache.prepareWasmRegion(handler, blocks);
+                    state.icache.prepareWasmRegion(release, blocks);
+                    await blocks.flush();
+                    const execute = blocks.execute.bind(blocks);
+                    blocks.execute = (state, budget) => {
+                        const address = state.PC;
+                        const ran = execute(state, budget);
+                        if (ran) wasmEntries.add(address);
+                        return ran;
+                    };
+                }
+                const slot = 4;
+                assert.equal(call(intr, 0xCA04A2B9, line, slot, handler, command), 0);
+                assert.equal(call(intr, 0xFB8E22EC, line, slot), 0);
+                const invoke = (stub: number, packet: number, argument = 0) => {
+                    memory.sw(command, stub);
+                    memory.sw(command + 4, packet);
+                    memory.sw(command + 8, argument);
+                    memory.sw(command + 20, 0);
+                    const registers = [state.PC, state.SP, state.RA, state.V0, state.getGPR(16)];
+                    interruptManager.interrupt(line);
+                    assert.equal(memory.lwu(command + 20), 1);
+                    assert.equal([state.PC, state.SP, state.RA, state.V0, state.getGPR(16)].join(), registers.join());
+                    assert.equal(state.insideInterrupt, false);
+                    assert.equal(thread.waitingPromise, null);
+                    return memory.lwu(command + 16);
+                };
+                assert.ok(call(lib, 0x0C391E9F, 0x1400) < 0x80000000);
+                const freeBytes = () => {
+                    assert.equal(call(lib, 0x4C2886CB, log + 20), 0);
+                    return memory.lwu(log + 28);
+                };
+                const capacity = freeBytes();
+                const make = () => {
+                    const message = call(lib, 0xA493AA5F, 0, 3);
+                    assert.ok(message > 0);
+                    memory.sw(message + 12, 4);
+                    memory.sw(message + 20, 0x04030201);
+                    return message;
+                };
+                const external = () => {
+                    const message = make(), payload = call(lib, 0x15CFE3C0, 64);
+                    assert.ok(payload > 0);
+                    memory.sw(payload, 0x08070605);
+                    memory.sh(message + 18, 1);
+                    memory.sw(message + 8, payload);
+                    memory.sw(message + 48, payload);
+                    memory.sw(message + 52, release);
+                    memory.sw(message + 56, 64);
+                    memory.sw(message + 60, log);
+                    memory.sw(message + 68, message);
+                    memory.sw(message + 72, message);
+                    return {message, payload};
+                };
+                const verifyRelease = (calls: number, payload: number) => {
+                    assert.equal(memory.lwu(log), calls);
+                    assert.equal(memory.lwu(log + 4), payload);
+                    assert.equal(memory.lwu(log + 8), 64);
+                    assert.equal(memory.lwu(log + 12), 1);
+                    assert.equal(memory.lwu(log + 16), SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT);
+                    assert.equal(call(lib, 0x76BAD213, payload), 0);
+                };
+                const first = external(), next = make();
+                memory.sw(first.message, next);
+                assert.equal(invoke(freeOne, first.message), next);
+                verifyRelease(1, first.payload);
+                const suffix = external();
+                invoke(concat, next, suffix.message);
+                assert.equal(memory.lwu(next + 12), 8);
+                assert.equal(memory.lwu(next + 24), 0x08070605);
+                verifyRelease(2, suffix.payload);
+                assert.equal(call(lib, 0xF56FAC82, next), 0);
+                const last = external();
+                const reserved = call(lib, 0x15CFE3C0, freeBytes() - 128);
+                assert.ok(reserved > 0);
+                assert.equal(invoke(prepend, last.message, 8), 0);
+                verifyRelease(3, last.payload);
+                assert.equal(call(lib, 0x76BAD213, reserved), 0);
+                assert.equal(freeBytes(), capacity);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+                if (backend === 'wasm') assert.ok(wasmEntries.has(handler) && wasmEntries.has(release));
+            } finally {
+                resumeScheduler();
+                emulator.stop();
+            }
+        });
+
         it(`writes packet ranges and extends network buffer chains on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

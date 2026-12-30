@@ -681,7 +681,11 @@ export class sceNetIfhandle_driver {
     }
 
     private canInvokeGuestCallback(thread: Thread, address: number) {
-        return !thread.state.insideInterrupt && (address & 3) === 0 && this.context.memory.isValidRange(address, 4);
+        return !thread.state.insideInterrupt && this.isGuestCallbackAddress(address);
+    }
+
+    private isGuestCallbackAddress(address: number) {
+        return (address & 3) === 0 && this.context.memory.isValidRange(address, 4);
     }
 
     private readEthernetNotice(thread: Thread, record: number, semaphore: number, bit: EthernetTransition['bit']) {
@@ -893,12 +897,17 @@ export class sceNetIfhandle_driver {
                     const data = memory.lwu(message + mbufExternalDataOffset);
                     const callback = memory.lwu(message + mbufExternalReleaseOffset);
                     if (!(flags & messageExternalPool) && callback) {
-                        if (this.canInvokeGuestCallback(thread, callback)) {
+                        if (this.isGuestCallbackAddress(callback)) {
                             const args = [data, memory.lwu(message + mbufExternalArgumentOffset), memory.lwu(message + mbufExternalSizeOffset)];
-                            const finish = sceNetIfhandle_driver.finishExternalRelease({driver: this, thread, release});
-                            if (!resuming) this.invokeGuestCallback(thread, callback, args, finish);
-                            else thread.beginCallback(callback, args, finish);
-                            return false;
+                            if (thread.state.insideInterrupt) {
+                                // The release must finish on the interrupt stack before freeing the packet header.
+                                this.context.interruptManager.callGuestHandler(thread.state, callback, args);
+                            } else {
+                                const finish = sceNetIfhandle_driver.finishExternalRelease({driver: this, thread, release});
+                                if (!resuming) this.invokeGuestCallback(thread, callback, args, finish);
+                                else thread.beginCallback(callback, args, finish);
+                                return false;
+                            }
                         }
                     } else release.preempt = this.freeInterfaceAllocation(thread, data) || release.preempt;
                 } else {
