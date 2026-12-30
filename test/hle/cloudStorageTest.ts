@@ -699,6 +699,38 @@ describe('Dropbox saves', () => {
         assert.equal(calls.splice(0).join(), 'list_folder/continue');
     });
 
+    it('waits a minute before retrying the first recursive listing, even after reopening', async () => {
+        const cloud = dropbox();
+        await cloud.open().write(file, record(file, 1));
+        let cached: Awaited<ReturnType<DropboxDirectoryStore['load']>>;
+        const store: DropboxDirectoryStore = {
+            async load() { return structuredClone(cached); },
+            async save(state) { cached = structuredClone(state); },
+        };
+        let now = 0, unavailable = true;
+        const calls: string[] = [];
+        const open = () => new DropboxSaves((method, args, bytes) => {
+            calls.push(method);
+            if (unavailable) return Promise.resolve(new Response(null, {status: 503}));
+            return cloud.transfer(method, args, bytes);
+        }, store, () => now);
+        const first = open();
+        assert.equal(await first.mountedListing()(dir), undefined);
+        assert.equal(calls.splice(0).join(), 'list_folder');
+
+        now = 59_999;
+        unavailable = false;
+        assert.equal(await first.mountedListing()(dir), undefined);
+        assert.equal(await open().mountedListing()(dir), undefined);
+        assert.equal(calls.length, 0);
+
+        now = 60_000;
+        assert.equal((await open().mountedListing()(dir))![0].size, 1);
+        assert.equal(calls.splice(0).join(), 'list_folder');
+        assert.equal((await open().mountedListing()(dir))![0].size, 1);
+        assert.equal(calls.length, 0);
+    });
+
     it('reopens the cursor cache, applies paginated moves and deletions, and rebuilds on reset', async () => {
         const folder = (path_display: string) => ({'.tag': 'folder', path_display});
         const savedFile = (path_display: string) => ({'.tag': 'file', path_display, size: 12, client_modified: '2026-01-01T00:00:00Z'});

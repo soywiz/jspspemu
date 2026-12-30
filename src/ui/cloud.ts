@@ -120,7 +120,10 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
                 load: async () => (await directoryStorage()).getAsync(owner),
                 save: async state => {
                     const db = await directoryStorage();
-                    if (session.account === owner) await db.replaceAsync([[owner, state]], []);
+                    if (session.account !== owner) return;
+                    if (state.cursor) await db.replaceAsync([[owner, state]], []);
+                    // A failed first listing must not replace another tab's completed tree.
+                    else await db.updateAsync(owner, (saved: typeof state | undefined) => saved?.cursor ? saved : state);
                 },
             }));
         }

@@ -38,7 +38,13 @@ function info(entry: Metadata): SaveInfo {
 
 type DirectoryEntry = SaveInfo & {rev?: string};
 type DirectoryChange = {name: string; entry?: DirectoryEntry};
-type DirectoryState = {cursor: string; entries: DirectoryEntry[]; checkedAt?: number; failedAt?: number; confirmations?: DirectoryChange[]};
+type DirectoryState = {
+    cursor?: string;
+    entries?: DirectoryEntry[];
+    checkedAt?: number;
+    failedAt?: number;
+    confirmations?: DirectoryChange[];
+};
 export type DropboxDirectoryStore = {
     load(): Promise<DirectoryState | undefined>;
     save(state: DirectoryState): Promise<void>;
@@ -100,7 +106,6 @@ class DirectoryTree {
 export class DropboxSaves implements SaveMirror {
     private snapshot?: {
         checkedAt?: number;
-        failedAt?: number;
         cursor: string;
         tree: DirectoryTree;
         view: DirectoryTree;
@@ -108,6 +113,7 @@ export class DropboxSaves implements SaveMirror {
         recheckWrites: Set<string>;
     };
     private directoryLoaded = false;
+    private failedAt?: number;
     private refreshing?: Promise<void>;
     private pending = Promise.resolve();
 
@@ -172,15 +178,12 @@ export class DropboxSaves implements SaveMirror {
         return this.refreshing ??= this.enqueue(async () => {
             await this.restoreDirectory();
             if (this.directoryIsFresh()) return;
-            const snapshot = this.snapshot;
-            if (this.isRecent(snapshot?.failedAt)) throw new Error('Dropbox directory refresh is waiting to retry.');
+            if (this.isRecent(this.failedAt)) throw new Error('Dropbox directory refresh is waiting to retry.');
             try { await this.fetchDirectory(); }
             catch (error) {
-                // Preserve the last successful check and cursor when throttling retries.
-                if (snapshot) {
-                    snapshot.failedAt = this.now();
-                    await this.saveDirectory();
-                }
+                // Throttle retries even before the first successful recursive listing.
+                this.failedAt = this.now();
+                await this.saveDirectory();
                 throw error;
             }
         }).finally(() => { this.refreshing = undefined; });
@@ -198,19 +201,27 @@ export class DropboxSaves implements SaveMirror {
         if (this.directoryLoaded) return;
         this.directoryLoaded = true;
         const saved = await this.directoryStore?.load().catch(() => undefined);
+        this.failedAt = saved?.failedAt;
         if (!saved?.cursor || !Array.isArray(saved.entries)) return;
         const tree = new DirectoryTree();
         for (const entry of saved.entries) tree.apply({name: entry.name, entry});
         const confirmations = saved.confirmations ?? [];
         const view = confirmations.length ? tree.copy() : tree;
         for (const change of confirmations) view.apply(change);
-        this.snapshot = {checkedAt: saved.checkedAt, failedAt: saved.failedAt, cursor: saved.cursor, tree, view, confirmations, recheckWrites: new Set()};
+        this.snapshot = {checkedAt: saved.checkedAt, cursor: saved.cursor, tree, view, confirmations, recheckWrites: new Set()};
     }
 
     private async saveDirectory() {
-        if (!this.directoryStore || !this.snapshot) return;
-        const {checkedAt, failedAt, cursor, tree, confirmations} = this.snapshot;
-        await this.directoryStore.save({checkedAt, failedAt, cursor, entries: tree.list('', true, true)!, confirmations}).catch(() => {});
+        if (!this.directoryStore) return;
+        const snapshot = this.snapshot;
+        const state: DirectoryState = {failedAt: this.failedAt};
+        if (snapshot) {
+            state.checkedAt = snapshot.checkedAt;
+            state.cursor = snapshot.cursor;
+            state.entries = snapshot.tree.list('', true, true)!;
+            state.confirmations = snapshot.confirmations;
+        }
+        await this.directoryStore.save(state).catch(() => {});
     }
 
     private async fetchDirectory() {
@@ -226,6 +237,7 @@ export class DropboxSaves implements SaveMirror {
         // Publish the tree and cursor together after all pages validate.
         for (const change of result.changes) tree.apply(change);
         this.snapshot = {checkedAt: this.now(), cursor: result.cursor, tree, view: tree, confirmations: [], recheckWrites: new Set()};
+        this.failedAt = undefined;
         await this.saveDirectory();
     }
 
