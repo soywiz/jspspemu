@@ -15,6 +15,32 @@ function complete(transaction: IDBTransaction) {
     });
 }
 
+export async function checkFlushDuringCompilation() {
+    const database = 'wasm-artifact-test-' + crypto.randomUUID();
+    const regions = [{start: 0x08804000, entries: [0x08804000], words: Int32Array.of(0)}];
+    const binaries = [{bytes: new Uint8Array(8), entries: regions[0].entries}];
+    const cache = new WasmResumeArtifacts('compiler', database);
+    const db = await result(indexedDB.open(database));
+    let batch = 0;
+    const remember = () => cache.remember(`compiler/test/${batch++}`, regions, binaries);
+    remember();
+    const ongoing = setInterval(remember, 20);
+    try {
+        await new Promise(resolve => setTimeout(resolve, 425));
+        if (batch < 4) throw new Error('The fixture did not produce a stream of compilation results');
+        const store = db.transaction('batches').objectStore('batches');
+        if (!await result(store.get('compiler/test/0'))) {
+            throw new Error('Continued compilation postponed the first artifact write');
+        }
+    } finally {
+        clearInterval(ongoing);
+        clearTimeout(cache['timer']);
+        cache['db']?.close();
+        db.close();
+        await result(indexedDB.deleteDatabase(database));
+    }
+}
+
 export async function checkRetention() {
     const database = 'wasm-artifact-test-' + crypto.randomUUID();
     const regions = [{start: 0x08804000, entries: [0x08804000], words: Int32Array.of(0)}];

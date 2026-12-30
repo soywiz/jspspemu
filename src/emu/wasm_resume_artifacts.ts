@@ -7,6 +7,7 @@ const maxBatches = 4096;
 const maxStoredBytes = 64 * 1024 * 1024;
 const maxBatchBytes = 128 * 1024;
 const maxPendingBytes = 8 * 1024 * 1024;
+const writeDelayMs = 175;
 
 interface Artifact {
     regions: WasmCompileRegion[];
@@ -112,9 +113,8 @@ export class WasmResumeArtifacts {
         if (bytes > maxBatchBytes || this.pendingBytes - previous + bytes > maxPendingBytes) return;
         this.pending.set(key, {regions, binaries, bytes, created: Date.now()});
         this.pendingBytes += bytes - previous;
-        // Write after the burst of warmup compilations has finished.
-        if (this.timer !== undefined) clearTimeout(this.timer);
-        this.timer = setTimeout(() => this.flush(), 750);
+        // Bound each write window from the first artifact in the batch.
+        this.timer ??= setTimeout(() => this.flush(), writeDelayMs);
     }
 
     private flush() {
