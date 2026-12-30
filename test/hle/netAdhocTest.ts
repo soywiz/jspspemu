@@ -179,6 +179,102 @@ describe('PSP Ad Hoc sockets', () => {
             }
         });
 
+        it(`accounts for matching announcements and keepalives on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const resume = context.threadManager.pauseForSnapshot();
+            try {
+                const thread = context.threadManager.create('Matching announcement pool', 0, 0x20, 0x2000);
+                const {memory, state, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                state.SP -= 0x20;
+                const output = 0x08930000, length = output + 12, payload = length + 4, received = payload + 32;
+                const matching = (nid: number, ...args: number[]) => call('sceNetAdhocMatching', nid, ...args);
+                const create = (size: number, mode: number, callback = 0) => {
+                    assert.equal(matching(0x2A2A1E07, size), 0);
+                    memory.sw(state.SP, callback);
+                    const id = matching(0xCA5EDA6F, mode, 2, 3660, 64, 200000, 200000, 5, 200000);
+                    assert.ok(id > 0 && id <= 15);
+                    return id;
+                };
+                const start = (id: number, size: number, eventStack = 0x2000) =>
+                    matching(0x93EF3843, id, 0x30, eventStack, 0x30, 0x2000, size, size ? payload : 0);
+                const stop = (id: number) => assert.equal(matching(0x32B156B3, id), 0);
+                const term = () => assert.equal(matching(0x7945ECDA), 0);
+                const stat = (size: number, peak: number, free: number) => {
+                    assert.equal(matching(0x9C5CFB7D, output), 0);
+                    assert.equal(memory.lwu(output), size);
+                    assert.equal(memory.lwu(output + 4), peak);
+                    assert.equal(memory.lwu(output + 8), free);
+                };
+
+                memory.writeUint8Array(payload, new Uint8Array([5, 8, 13, 21, 34]));
+                let id = create(232, 1);
+                assert.equal(start(id, 5), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                stat(200, 200, 0);
+                assert.equal(matching(0xB5D96C2A, id, length, 0), Errors.ERROR_NET_MATCHING_NOT_RUNNING);
+                stop(id);
+                term();
+
+                id = create(232, 2);
+                assert.equal(start(id, 5), 0); // Keepalive buffer is best-effort.
+                stat(200, 200, 0);
+                stop(id);
+                term();
+
+                id = create(264, 3);
+                assert.equal(start(id, 5), 0); // Only the announcement fits.
+                stat(232, 232, 0);
+                stop(id);
+                stat(232, 232, 40);
+                term();
+
+                id = create(304, 1);
+                assert.equal(start(id, 5), 0);
+                stat(272, 248, 24);
+                assert.equal(matching(0xB58E61B7, id, 8, payload), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                stat(272, 248, 24);
+                assert.equal(matching(0xB5D96C2A, id, length, 0), 0);
+                assert.equal(memory.lwu(length), 21);
+                assert.equal(matching(0xB5D96C2A, id, length, received), 0);
+                assert.equal(memory.readBytes(received, 6).join(), '5,8,13,21,34,1');
+                assert.equal(matching(0xB58E61B7, id, 1, payload), 0);
+                stat(272, 272, 32);
+                assert.equal(matching(0xB58E61B7, id, 0, 0), 0);
+                assert.equal(matching(0xB5D96C2A, id, length, 0), 0);
+                assert.equal(memory.lwu(length), 0);
+                stat(272, 272, 24);
+                stop(id);
+                stat(272, 272, 80);
+                assert.equal(start(id, 0), 0);
+                stat(272, 272, 32);
+                stop(id);
+                stat(272, 272, 80);
+                term();
+
+                id = create(304, 2);
+                assert.equal(start(id, 5), 0);
+                stat(272, 272, 56);
+                assert.equal(matching(0xB5D96C2A, id, length, 0), 0);
+                assert.equal(memory.lwu(length), 0);
+                assert.equal(matching(0xB58E61B7, id, 5, payload), Errors.ERROR_NET_MATCHING_INVALID_MODE);
+                stop(id);
+                stat(272, 272, 80);
+                term();
+
+                id = create(304, 1, 0x08830000);
+                const impossibleStack = context.memoryManager.userPartition.getTotalFreeMemory() + 0x100;
+                assert.equal(start(id, 5, impossibleStack), Errors.ERROR_NET_MATCHING_NO_SPACE);
+                assert.equal(matching(0xB5D96C2A, id, length, 0), Errors.ERROR_NET_MATCHING_NOT_RUNNING);
+                stat(272, 272, 80);
+                term();
+            } finally {
+                emulator.stop();
+                resume();
+            }
+        });
+
         it(`restarts ad hoc after terminating the network library on ${backend}`, () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

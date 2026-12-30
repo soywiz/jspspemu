@@ -12,6 +12,8 @@ import {ThreadManForUser as VariablePools} from "./threadman/ThreadManForUser_vp
 const MATCHING_LIMIT = 15;
 const MEMBER_SIZE = 12;
 const MATCHING_CONTEXT_SIZE = 0x70;
+const HELLO_HEADER_SIZE = 12;
+const PING_PACKET_SIZE = 10;
 
 export class sceNetAdhocMatching {
 	constructor(private context: EmulatorContext) {
@@ -32,6 +34,14 @@ export class sceNetAdhocMatching {
 
 	private get matchingPool() {
 		return this.poolId === undefined ? undefined : this.variablePools.getPool(this.poolId);
+	}
+
+	private allocateFromMatchingPool(size: number) {
+		const pool = this.matchingPool;
+		if (!pool) return undefined;
+		const address = pool.tryAllocate(size);
+		if (address !== undefined) this.poolPeak = Math.max(this.poolPeak ?? 0, pool.capacity - pool.freeSize);
+		return address;
 	}
 
 	/** Initialise the Adhoc matching library */
@@ -110,15 +120,13 @@ export class sceNetAdhocMatching {
 		let receiveAllocation: MemoryPartition | undefined;
 		if (this.poolId !== undefined) {
 			const pool = this.matchingPool;
-			const record = pool?.tryAllocate(MATCHING_CONTEXT_SIZE);
+			const record = this.allocateFromMatchingPool(MATCHING_CONTEXT_SIZE);
 			if (!pool || record === undefined) return Errors.ERROR_NET_MATCHING_NO_SPACE;
-			this.poolPeak = Math.max(this.poolPeak ?? 0, pool.capacity - pool.freeSize);
-			const buffer = pool.tryAllocate(bufSize);
+			const buffer = this.allocateFromMatchingPool(bufSize);
 			if (buffer === undefined) {
 				pool.free(record);
 				return Errors.ERROR_NET_MATCHING_NO_SPACE;
 			}
-			this.poolPeak = Math.max(this.poolPeak, pool.capacity - pool.freeSize);
 			allocations = [record, buffer];
 		} else if (this.pool) {
 			try {
@@ -210,31 +218,52 @@ export class sceNetAdhocMatching {
 	@nativeFunction(0x93EF3843, 150)
     @I32 sceNetAdhocMatchingStart(
         @I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number,
-        @I32 _inthPri: number, @I32 inthStack: number, @I32 optLen: number, @PTR optData: Stream | null
+        @I32 _inthPri: number, @I32 inthStack: number, @I32 optLen: number, @PTR optData: Stream | null, @THREAD thread: Thread
     ) {
-        return this.start(matchingId, evthPri, evthStack, 2, inthStack, 2, optLen, optData);
+        return this.start(thread, matchingId, evthPri, evthStack, 2, inthStack, 2, optLen, optData);
 	}
 
 	@nativeFunction(0xE8454C65, 150)
 	@I32 sceNetAdhocMatchingStart2(
 		@I32 matchingId: number, @I32 evthPri: number, @I32 evthStack: number, @I32 evthPartition: number,
-		@I32 _inthPri: number, @I32 inthStack: number, @I32 inthPartition: number, @I32 optLen: number, @PTR optData: Stream | null
+		@I32 _inthPri: number, @I32 inthStack: number, @I32 inthPartition: number, @I32 optLen: number, @PTR optData: Stream | null,
+		@THREAD thread: Thread
 	) {
-		return this.start(matchingId, evthPri, evthStack, evthPartition, inthStack, inthPartition, optLen, optData);
+		return this.start(thread, matchingId, evthPri, evthStack, evthPartition, inthStack, inthPartition, optLen, optData);
 	}
 
-	private start(matchingId: number, evthPri: number, evthStack: number, evthPartition: number, inthStack: number, inthPartition: number,
-		optLen: number, optData: Stream | null) {
+	private start(thread: Thread, matchingId: number, evthPri: number, evthStack: number, evthPartition: number,
+		inthStack: number, inthPartition: number, optLen: number, optData: Stream | null) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) return Errors.ERROR_NET_MATCHING_RUNNING;
 		if (evthStack < 0x100 || inthStack < 0x100) return Errors.ERROR_NET_MATCHING_STACK_TOO_SHORT;
 		if (evthPartition < 1 || evthPartition > 6 || inthPartition < 1 || inthPartition > 6) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (optLen < 0 || optLen > (optData?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
-		matching.hello = optLen ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
-		const result = matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition]);
-		if (result === 0) this.context.threadManager.clock.advanceMicroseconds(413);
-		return result;
+		let helloAllocation: number | undefined;
+		if (this.poolId !== undefined && matching.mode !== Mode.Client) {
+			helloAllocation = this.allocateFromMatchingPool(HELLO_HEADER_SIZE + optLen);
+			if (helloAllocation === undefined) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+		}
+		// The firmware still starts the session if its keepalive buffer does not fit.
+		const pingAllocation = this.allocateFromMatchingPool(PING_PACKET_SIZE);
+		const hello = optLen && matching.mode !== Mode.Client ? optData!.readBytes(optLen).slice() : new Uint8Array(0);
+		const result = matching.start(evthPri, evthStack, this.context.memoryManager.memoryPartitionsUid[evthPartition], hello);
+		if (result !== 0) {
+			return thread.rescheduleAfterWake(this.freePacketBuffers(thread, helloAllocation, pingAllocation), result);
+		}
+		matching.helloAllocation = helloAllocation;
+		matching.pingAllocation = pingAllocation;
+		this.context.threadManager.clock.advanceMicroseconds(413);
+		return 0;
+	}
+
+	private freePacketBuffers(thread: Thread, hello: number | undefined, ping?: number) {
+		const pool = this.matchingPool;
+		if (!pool) return false;
+		const freedPing = ping !== undefined && pool.free(ping);
+		const freedHello = hello !== undefined && pool.free(hello);
+		return (freedPing || freedHello) && pool.handoff(thread.priority);
 	}
 
 	@nativeFunction(0xB5D96C2A, 150)
@@ -261,15 +290,20 @@ export class sceNetAdhocMatching {
 	}
 
 	@nativeFunction(0xB58E61B7, 150)
-	@I32 sceNetAdhocMatchingSetHelloOpt(@I32 matchingId: number, @I32 length: number, @PTR data: Stream | null) {
+	@I32 sceNetAdhocMatchingSetHelloOpt(@I32 matchingId: number, @I32 length: number, @PTR data: Stream | null, @THREAD thread: Thread) {
 		const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (!matching.running) return Errors.ERROR_NET_MATCHING_NOT_RUNNING;
 		if (matching.mode === Mode.Client) return Errors.ERROR_NET_MATCHING_INVALID_MODE;
 		if (length < 0 || length > (data?.available ?? 0)) return Errors.ERROR_NET_MATCHING_INVALID_OPTION_LENGTH;
+		// The replacement must fit while the old announcement is still live.
+		const allocation = this.allocateFromMatchingPool(HELLO_HEADER_SIZE + length);
+		if (this.poolId !== undefined && allocation === undefined) return Errors.ERROR_NET_MATCHING_NO_SPACE;
+		const previous = matching.helloAllocation;
+		matching.helloAllocation = allocation;
 		matching.hello = length ? data!.readBytes(length).slice() : new Uint8Array(0);
 		this.context.threadManager.clock.advanceMicroseconds(13 + length * 0.01);
-		return 0;
+		return thread.rescheduleAfterWake(this.freePacketBuffers(thread, previous));
 	}
 
 	@nativeFunction(0xC58BCD9E, 150)
@@ -325,12 +359,15 @@ export class sceNetAdhocMatching {
 
 	/** Stop a matching object */
 	@nativeFunction(0x32B156B3, 150)
-    @I32 sceNetAdhocMatchingStop(@I32 matchingId: number) {
+    @I32 sceNetAdhocMatchingStop(@I32 matchingId: number, @THREAD thread: Thread) {
         const matching = this.matchings.get(matchingId);
 		if (!matching) return Errors.ERROR_NET_MATCHING_INVALID_ID;
 		if (matching.running) this.context.threadManager.clock.advanceMicroseconds(369);
         matching.stop();
-		return 0;
+		const wake = this.freePacketBuffers(thread, matching.helloAllocation, matching.pingAllocation);
+		matching.helloAllocation = undefined;
+		matching.pingAllocation = undefined;
+		return thread.rescheduleAfterWake(wake);
 	}
 }
 
@@ -357,6 +394,8 @@ export class Matching {
 
 	public mac = new Uint8Array([1, 2, 3, 4, 5, 6]);
 	public hello = new Uint8Array(0);
+	helloAllocation?: number;
+	pingAllocation?: number;
 	private readonly candidates = new Set<string>();
 	private readonly members = new Map<string, {mac: Uint8Array, cancelTimeout: () => void}>();
 	private readonly sending = new Map<string, {id: number, cancel: () => void}>();
@@ -411,7 +450,7 @@ export class Matching {
 		return this.members.delete(address);
 	}
 
-	start(eventPriority: number, stackSize: number, partition: MemoryPartition) {
+	start(eventPriority: number, stackSize: number, partition: MemoryPartition, hello: Uint8Array<ArrayBuffer>) {
 		if (this.callback) {
 			const manager = this.context.threadManager;
 			const attributes = partition === manager.memoryManager.kernelPartition ? PspThreadAttributes.Kernel : 0;
@@ -433,6 +472,7 @@ export class Matching {
 			thread.kernelEntry = () => this.dispatchCallback(thread);
 			thread.start();
 		}
+		this.hello = hello;
 		this.state = State.START;
 		this.onMessageCancelable = this.context.netManager.onmessage(this.port).add(packet => {
 			const event = Event[packet.type as keyof typeof Event];
