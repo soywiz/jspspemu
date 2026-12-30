@@ -50,6 +50,8 @@ const npSigninInitDelay = 200000;
 const npSigninCancelWindow = 1000000;
 const npSigninCloseDelay = 501000;
 const npAuthServiceDown = 0x80550401;
+const psnRequestSize = 0x54;
+const storeCheckoutRequestSize = 0x50;
 const installedTitleRequestSize = 0x64;
 const gameSharingRequestSize = 0x64;
 const legacyGameSharingRequestSize = 0x54;
@@ -74,6 +76,7 @@ const moduleLoadErrors = {
 
 export class sceUtility {
     private static readonly pendingMessages = new WeakMap<MessageDialog, AbortController>();
+    private static readonly pendingOnlineDialogs = new WeakSet<OnlineDialog>();
     private static readonly pendingHtmlViewers = new WeakSet<HtmlViewerDialog>();
     // Keep host requests outside snapshots. A restored dialog opens again on its next update.
     private static readonly pendingPickers = new WeakSet<SavedataDialog>();
@@ -217,6 +220,7 @@ export class sceUtility {
     private netconf?: NetconfDialog;
     private screenshot?: ScreenshotDialog;
     private npSignin?: NpSigninDialog;
+    private onlineDialog?: OnlineDialog;
     private gameSharing?: GameSharingDialog;
     private htmlViewer?: HtmlViewerDialog;
     private htmlViewerStarted = false;
@@ -281,7 +285,8 @@ export class sceUtility {
 
     private get dialogBusy() {
         return this.message || this.savedata || this.osk || this.gameInstall?.active ||
-            this.activeInstalledTitle() || this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin() || this.activeGameSharing();
+            this.activeInstalledTitle() || this.activeNetconf() || this.activeScreenshot() || this.activeNpSignin() ||
+            this.activeOnlineDialog() || this.activeGameSharing();
     }
 
     @nativeFunction(0x4DB1E739, 150)
@@ -585,6 +590,105 @@ export class sceUtility {
         dialog.pointer.sliceFrom(PspUtilityDialogCommon.struct.length).writeUInt32(dialog.outcome);
         dialog.status = DialogStepEnum.SHUTDOWN;
         dialog.transition = this.context.threadManager.clock.microseconds + npSigninCloseDelay;
+        return 0;
+    }
+
+    @nativeFunction(0xA7BB7C67, 500)
+    @U32 sceUtilityPsnInitStart(@PTR pointer: Stream | null) {
+        return this.startOnlineDialog(DialogType.Psn, pointer, psnRequestSize);
+    }
+
+    @nativeFunction(0x094198B8, 500)
+    @U32 sceUtilityPsnGetStatus() { return this.onlineDialogStatus(DialogType.Psn); }
+
+    @nativeFunction(0x0940A1B9, 500)
+    @U32 sceUtilityPsnUpdate(@I32 _animationSpeed: number) { return this.updateOnlineDialog(DialogType.Psn); }
+
+    @nativeFunction(0xC130D441, 500)
+    @U32 sceUtilityPsnShutdownStart() { return this.closeOnlineDialog(DialogType.Psn); }
+
+    @nativeFunction(0xDA97F1AA, 500)
+    @U32 sceUtilityStoreCheckoutInitStart(@PTR pointer: Stream | null) {
+        return this.startOnlineDialog(DialogType.StoreCheckout, pointer, storeCheckoutRequestSize);
+    }
+
+    @nativeFunction(0x3AAD51DC, 500)
+    @U32 sceUtilityStoreCheckoutGetStatus() { return this.onlineDialogStatus(DialogType.StoreCheckout); }
+
+    @nativeFunction(0xB8592D5F, 500)
+    @U32 sceUtilityStoreCheckoutUpdate(@I32 _animationSpeed: number) { return this.updateOnlineDialog(DialogType.StoreCheckout); }
+
+    @nativeFunction(0x54A5C62F, 500)
+    @U32 sceUtilityStoreCheckoutShutdownStart() { return this.closeOnlineDialog(DialogType.StoreCheckout); }
+
+    private startOnlineDialog(type: DialogType.Psn | DialogType.StoreCheckout, pointer: Stream | null, size: number) {
+        if (pointer && (pointer.byteOffset & 3)) return SceKernelErrors.ERROR_UTILITY_INVALID_PARAM_ADDR;
+        const error = this.validateDialogRequest(pointer, [size]);
+        if (error || !pointer) return error;
+        this.dialogType = type;
+        this.onlineDialog = {
+            pointer: pointer.sliceWithLength(0, size),
+            status: DialogStepEnum.INIT,
+            transition: this.context.threadManager.clock.microseconds + npSigninInitDelay,
+        };
+        return 0;
+    }
+
+    private activeOnlineDialog() {
+        const dialog = this.onlineDialog;
+        if (!dialog || this.context.threadManager.clock.microseconds < dialog.transition) return dialog;
+        if (dialog.status === DialogStepEnum.INIT) dialog.status = DialogStepEnum.PROCESSING;
+        else if (dialog.status === DialogStepEnum.SHUTDOWN) this.onlineDialog = undefined;
+        return this.onlineDialog;
+    }
+
+    private onlineDialogStatus(type: DialogType.Psn | DialogType.StoreCheckout) {
+        if (this.dialogType !== type) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        return this.activeOnlineDialog()?.status ?? DialogStepEnum.NONE;
+    }
+
+    private updateOnlineDialog(type: DialogType.Psn | DialogType.StoreCheckout) {
+        if (this.dialogType !== type) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeOnlineDialog();
+        if (dialog?.status !== DialogStepEnum.PROCESSING) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        const {showSystemMessage, threadManager} = this.context;
+        const pending = sceUtility.pendingOnlineDialogs;
+        if (pending.has(dialog)) return 0;
+        const complete = (answer: SystemMessageResult) => {
+            pending.delete(dialog);
+            if (answer === undefined || this.onlineDialog !== dialog || threadManager.running === false) return;
+            const result = answer === false || answer === null ? 1 : npAuthServiceDown;
+            const offset = PspUtilityDialogCommon.struct.offsetOfField('result');
+            dialog.pointer.sliceFrom(offset).writeUInt32(result);
+            dialog.status = DialogStepEnum.SUCCESS;
+            threadManager.eventOcurred();
+        };
+        if (!showSystemMessage) {
+            complete(true);
+            return 0;
+        }
+
+        const {language, buttonSwap} = PspUtilityDialogCommon.struct.read(dialog.pointer.slice());
+        const service = type === DialogType.Psn ? 'PlayStation Network' : 'PlayStation Store';
+        const message = language === PspLanguages.SPANISH ? `${service} no está disponible.` :
+            language === PspLanguages.JAPANESE ? `${service} は現在利用できません。` : `${service} is unavailable.`;
+        pending.add(dialog);
+        try {
+            const response = showSystemMessage(message, {language, swapButtons: buttonSwap === ButtonPreference.JAP, canCancel: true});
+            if (response instanceof Promise) void response.then(complete, () => complete(true));
+            else complete(response);
+        } catch {
+            complete(true);
+        }
+        return 0;
+    }
+
+    private closeOnlineDialog(type: DialogType.Psn | DialogType.StoreCheckout) {
+        if (this.dialogType !== type) return SceKernelErrors.ERROR_UTILITY_WRONG_TYPE;
+        const dialog = this.activeOnlineDialog();
+        if (dialog?.status !== DialogStepEnum.SUCCESS) return SceKernelErrors.ERROR_UTILITY_INVALID_STATUS;
+        dialog.status = DialogStepEnum.SHUTDOWN;
+        dialog.transition = this.context.threadManager.clock.microseconds + 40_000;
         return 0;
     }
 
@@ -2691,7 +2795,7 @@ enum DialogStepEnum {
 	SCREENSHOT_READY = 5,
 }
 
-enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin, InstalledTitle, GameSharing }
+enum DialogType { Savedata, Message, Osk, GameInstall, Netconf, Screenshot, NpSignin, InstalledTitle, GameSharing, Psn, StoreCheckout }
 
 interface GameSharingDialog {
     pointer: Stream;
@@ -2758,6 +2862,12 @@ interface NpSigninDialog {
     cancelButton: PspCtrlButtons;
     previousButtons: PspCtrlButtons;
     outcome?: NpSigninOutcome;
+}
+
+interface OnlineDialog {
+    pointer: Stream;
+    status: DialogStepEnum;
+    transition: number;
 }
 
 interface ScreenshotDialog {

@@ -427,12 +427,12 @@ sceUsbstorBoot	0xE58818A8	Reference placeholder	PPSSPP logs the unimplemented US
 sceUtility	0x0251B134	Partial local behavior	Opens automatic, continuous and user-confirmed screenshot sessions. The European MotorStorm Arctic Edge executable requests prompt mode 0. The screenshot list and overwrite-list modes remain pending.
 sceUtility	0x048BFC46	Different firmware library	The applet loader resolves in sceUtility_private. Jpcsp lists it under its Java class name.
 sceUtility	0x06A48659	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
-sceUtility	0x0940A1B9	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
-sceUtility	0x094198B8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
+sceUtility	0x0940A1B9	Partial local behavior	Presents the unavailable PSN service in the system dialog and writes the service error or user cancellation. Taiko no Tatsujin Portable DX takes its failure branch after the error. A live PSN session and hardware timing remain unverified.
+sceUtility	0x094198B8	Partial local behavior	Reports the PSN dialog phase in the polling loop used by Taiko no Tatsujin Portable DX. Only the offline flow is available. Transition timing has no firmware capture.
 sceUtility	0x1281DA8E	Partial local behavior	Validates the 0x64-byte installed-title request described by Jpcsp and owns the shared utility dialog slot. The exact firmware validation and timing remain unverified.
 sceUtility	0x2995D020	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0x2B96173B	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
-sceUtility	0x3AAD51DC	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
+sceUtility	0x3AAD51DC	Partial local behavior	Reports distinct Store Checkout dialog phases. Taiko no Tatsujin Portable DX leaves its polling loop after shutdown. The behavior of an authenticated checkout is pending.
 sceUtility	0x3AD50AE7	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
 sceUtility	0x417BED54	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
 sceUtility	0x41E30674	Reference behavior disagrees	PPSSPP returns success without setting a string. Jpcsp always rejects the system parameter ID. A hardware result is unverified.
@@ -441,7 +441,7 @@ sceUtility	0x434D4B3A	Partial local behavior	Returns saved or active addresses, 
 sceUtility	0x4B0A8FE5	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
 sceUtility	0x4CB183A4	Different firmware library	The firmware export is sceUtilityCopyNetParam in sceUtility_netparam_internal. Copies to a saved slot commit to the browser console profile before the import returns success.
 sceUtility	0x4FED24D8	Verified local behavior	Returns the selection shared with the system registry infrastructure latest_id key. Guest tests verify a reload, a raw registry write, and selection through Netconf.
-sceUtility	0x54A5C62F	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
+sceUtility	0x54A5C62F	Partial local behavior	Closes the completed Store Checkout dialog and releases its shared utility slot. The retail Taiko loop observes completion. Hardware shutdown timing and finishing a live checkout remain unverified.
 sceUtility	0x5D63AA06	Different firmware library	The firmware export is sceUtilitySetNetParam in sceUtility_netparam_internal. The guest can edit the draft name, SSID, proxy fields, fixed addresses, DNS, browser-start and wireless authentication settings there. Copies of the draft commit the supported fields to the selected profile.
 sceUtility	0x5EF1C24A	Partial local behavior	Releases a finished install dialog after Jpcsp's 2 ms shutdown delay. Physical PSP timing and shutdown after a successful launch remain unverified.
 sceUtility	0x61D0686E	Different firmware library	The firmware export is sceUtilityDeleteNetParam in sceUtility_netparam_internal. Guest deletions survive a browser reload, including removal of a seeded profile.
@@ -456,21 +456,21 @@ sceUtility	0x88BC7406	Reference placeholder	PPSSPP lists null handlers. Jpcsp us
 sceUtility	0x89317C8F	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xA03D29BA	Partial local behavior	Opens the installed unencrypted PSP executable from Memory Stick and replaces the running program through LoadExec. A missing, malformed or keyed title reports failure. The firmware transition and keyed title handling remain unverified.
 sceUtility	0xA084E056	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS subscriber.
-sceUtility	0xA7BB7C67	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
+sceUtility	0xA7BB7C67	Partial local behavior	Validates the 84-byte PSN block supplied by the retail Taiko no Tatsujin Portable DX caller and opens the offline dialog. The firmware's other parameters and authenticated operations remain unmodeled.
 sceUtility	0xAB083EA9	Partial local behavior	Writes automatic captures and asks for confirmation before writing the frame in mode 0. Declining reports cancellation without creating a file. The screenshot list and overwrite-list modes and exact physical PSP prompt timing remain pending.
 sceUtility	0xB62A4061	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
 sceUtility	0xB6CEE597	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
-sceUtility	0xB8592D5F	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
+sceUtility	0xB8592D5F	Partial local behavior	Completes checkout with a real user cancellation or an unavailable-service error. Tests verify the result field and unchanged trailing parameters. Purchasing and entitlement checks remain unimplemented.
 sceUtility	0xBC6B6296	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for netplay.
 sceUtility	0xC0DE0001	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
 sceUtility	0xC0DE0002	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
 sceUtility	0xC0DE0003	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
 sceUtility	0xC0DE0004	Emulator internal helper	PPSSPP uses these private HLE scheduling and dialog hooks internally. They are not PSP imports.
-sceUtility	0xC130D441	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PSN.
+sceUtility	0xC130D441	Partial local behavior	Closes the finished PSN dialog without changing its result. Taiko no Tatsujin Portable DX calls shutdown and observes its completion. Firmware timing and live-session teardown remain unverified.
 sceUtility	0xC4700FA3	Partial local behavior	Reports the installed-title lifecycle by guest time, including the finished state after a failed launch and the release of the dialog slot. Physical PSP phase boundaries remain unverified.
 sceUtility	0xD17A0573	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
 sceUtility	0xD852CDCE	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for PS3 scan.
-sceUtility	0xDA97F1AA	Reference placeholder	PPSSPP logs an unimplemented call. Jpcsp uses its unimplemented dialog class for Store Checkout.
+sceUtility	0xDA97F1AA	Partial local behavior	Opens Store Checkout with the 80-byte layout supplied by Taiko no Tatsujin Portable DX and Split/Second. The authenticated request and the service-specific fields remain unimplemented.
 sceUtility	0xE19C97D6	Partial local behavior	Writes the sign-in outcome and common result on shutdown. Physical PSP results and live authentication are unverified.
 sceUtility	0xE7B778D8	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for RSS reader.
 sceUtility	0xED0FAD38	Reference placeholder	PPSSPP lists null handlers. Jpcsp uses its unimplemented dialog class for savedata error.
