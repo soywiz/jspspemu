@@ -2580,6 +2580,19 @@ describe('gpu', () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(strip), original);
         assert.equal(requests.length, 2);
+
+        const textured = plain & ~Effect.Dither;
+        const texturedStrip = strip & ~Effect.Dither;
+        for (const [index, effects] of [textured, texturedStrip].entries()) {
+            for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(effects), original);
+            assert.equal(requests.length, index + 3);
+            const descriptor = requests[index + 2].descriptor;
+            assert.equal(descriptor.fragment!.constants!.requiredEffects, effects);
+            assert.equal(descriptor.fragment!.constants!.effectMask, 0);
+            requests[index + 2].resolve(descriptor as unknown as GPURenderPipeline);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.equal(draw(effects), descriptor);
+        }
     });
 
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {

@@ -55,7 +55,7 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
-    it('matches the dynamic WebKit shader for lit, fogged and dithered meshes at 4x', async () => {
+    it('matches the dynamic WebKit shader for lit and fogged meshes with and without dithering at 4x', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
@@ -65,7 +65,7 @@ describe('WebGPU scaled edges', () => {
         data[Op.ZBUFPTR] = 0xcc000;
         data[Op.ZBUFWIDTH] = 512;
         data[Op.MAXZ] = 65535;
-        data[Op.ZTESTENABLE] = data[Op.LIGHTINGENABLE] = data[Op.FOGENABLE] = data[Op.DITHERENABLE] = 1;
+        data[Op.ZTESTENABLE] = data[Op.LIGHTINGENABLE] = data[Op.FOGENABLE] = 1;
         data[Op.ZTST] = TestFunctionEnum.Always;
         data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(24);
         data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(12);
@@ -117,14 +117,16 @@ describe('WebGPU scaled edges', () => {
             const pipeline = commands['pipeline'].bind(commands);
             let selected: GPURenderPipeline | undefined;
             commands['pipeline'] = state => selected = pipeline(state);
-            for (const [index, strip] of [false, true].entries()) {
+            const variants = [[false, true], [true, true], [false, false], [true, false]];
+            for (const [index, [strip, dither]] of variants.entries()) {
                 await driver.reset();
+                data[Op.DITHERENABLE] = Number(dither);
                 const mesh = transfer(strip);
                 await driver.drawBatchesTransfer(mesh);
                 const control = await pixels(driver);
                 const colors = new Set<number>();
                 for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) colors.add(control(x, y));
-                assert.ok(colors.size > 10, 'The fixture must exercise texture, fog and dithering');
+                assert.ok(colors.size > 10, 'The fixture must exercise texture and fog');
                 for (let draw = 1; draw < 40; draw++) await driver.drawBatchesTransfer(mesh);
                 assert.equal(pending.length, index + 1);
                 const optimized = await pending[index];

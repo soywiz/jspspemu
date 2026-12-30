@@ -229,8 +229,10 @@ const meshEffects = meshRequired | commonEffects | Effect.Lighting | Effect.Fog 
     Effect.Dither;
 const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
 const litDepthMesh = Effect.Triangle | Effect.Lighting | Effect.Fog | Effect.Depth;
-const litDitheredMesh = litDepthMesh | Effect.Textured | Effect.Dither;
-const litDitheredStrip = litDitheredMesh | Effect.CullStrip | Effect.ClampDepth;
+const litTexturedMesh = litDepthMesh | Effect.Textured;
+const litTexturedStrip = litTexturedMesh | Effect.CullStrip | Effect.ClampDepth;
+const litDitheredMesh = litTexturedMesh | Effect.Dither;
+const litDitheredStrip = litTexturedStrip | Effect.Dither;
 const litDitheredMagnifiedMesh = litDitheredMesh | Effect.Magnify;
 const litUntexturedMesh = litDepthMesh | Effect.ClampDepth;
 const litUntexturedStrip = litUntexturedMesh | Effect.CullStrip;
@@ -243,9 +245,17 @@ const shaderVariants = {
     litUntexturedMesh: {id: 6, constants: {effectMask: 0, requiredEffects: litUntexturedMesh}},
     litUntexturedStrip: {id: 7, constants: {effectMask: 0, requiredEffects: litUntexturedStrip}},
     litDitheredMesh: {id: 8, constants: {effectMask: 0, requiredEffects: litDitheredMesh}},
+    litTexturedMesh: {id: 9, constants: {effectMask: 0, requiredEffects: litTexturedMesh}},
+    litTexturedStrip: {id: 10, constants: {effectMask: 0, requiredEffects: litTexturedStrip}},
 };
 
-type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip';
+type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip' | 'litTexturedMesh' | 'litTexturedStrip';
+const litMeshShaders: Readonly<Partial<Record<number, LitMeshShader>>> = {
+    [litTexturedMesh]: 'litTexturedMesh',
+    [litTexturedStrip]: 'litTexturedStrip',
+    [litDitheredMesh]: 'litDitheredMesh',
+    [litDitheredStrip]: 'litDitheredStrip',
+};
 interface LitMeshPipeline {
     draws: number;
     requested?: boolean;
@@ -450,8 +460,7 @@ export class Commands {
 
     private litMeshPipeline(state: PipelineState, key: string | number) {
         if (this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
-        const effects = this.params.effects;
-        const shader = effects === litDitheredMesh ? 'litDitheredMesh' : effects === litDitheredStrip ? 'litDitheredStrip' : undefined;
+        const shader = litMeshShaders[this.params.effects];
         if (!shader) return;
         let variants = this.litMeshPipelines.get(shader);
         if (!variants) this.litMeshPipelines.set(shader, variants = new Map());
@@ -468,7 +477,7 @@ export class Commands {
         this.compilingLitMesh = true;
         this.device.pushErrorScope('validation');
         const module = this.litMeshModule ??= this.device.createShaderModule({
-            label: 'PSP GE lit and dithered mesh', code: geShader(this.canBufferTexturePlanes),
+            label: 'PSP GE lit mesh', code: geShader(this.canBufferTexturePlanes),
         });
         const descriptor = this.pipelineDescriptor({...state, shader}, 0, module);
         descriptor.vertex.module = module;
