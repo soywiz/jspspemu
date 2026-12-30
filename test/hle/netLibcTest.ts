@@ -2,10 +2,67 @@ import {Config} from '../../src/hle/config';
 import {makeDnsQuery, readDnsReply} from '../../src/hle/manager/inet_dns';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {EmulatorContext} from '../../src/emu/context';
+import {Emulator} from '../../src/emu/emulator';
 import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
+    for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`reserves the common network pool in guest RAM on ${backend}`, () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                const thread = context.threadManager.create('Network pool test', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const arena = context.memoryManager.userPartition;
+                const output = 0x08930000;
+                const freeBefore = arena.getTotalFreeMemory();
+                const init = (size: number, priority = 0x20) => call('sceNet', 0x39AF39A6, size, priority, 0x1000, 0x20, 0x1000);
+                const term = () => call('sceNet', 0x281928A9);
+                const stat = () => call('sceNet', 0xCC393E48, output);
+
+                assert.equal(init(0), SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE);
+                assert.equal(init(0x20000, 7), SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY);
+                assert.equal(init(freeBefore + 0x100), SceKernelErrors.ERROR_KERNEL_NO_MEMORY);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore);
+                assert.equal(stat(), 0);
+                assert.equal(memory.lwu(output), 0);
+
+                assert.equal(init(0x20000), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x20000);
+                assert.equal(stat(), 0);
+                assert.equal(memory.lwu(output), 0x1ffe0);
+                assert.equal(init(0x20000), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x20000);
+                assert.equal(init(freeBefore + 0x100), SceKernelErrors.ERROR_KERNEL_NO_MEMORY);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x20000);
+                assert.equal(stat(), 0);
+                assert.equal(memory.lwu(output), 0x1ffe0);
+
+                const neighbour = arena.allocateLow(0x100, 'Network pool resize guard', 0x100);
+                memory.sw(neighbour.low, 0x91827364);
+                assert.equal(init(0x30000), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x30100);
+                assert.equal(memory.lwu(neighbour.low), 0x91827364);
+                neighbour.deallocate();
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x30000);
+                assert.equal(init(0x10021), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore - 0x10100);
+                assert.equal(stat(), 0);
+                assert.equal(memory.lwu(output), 0x10001);
+                assert.equal(term(), 0);
+                assert.equal(term(), 0);
+                assert.equal(arena.getTotalFreeMemory(), freeBefore);
+                assert.equal(stat(), 0);
+                assert.equal(memory.lwu(output), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+    }
+
     it('matches DNS replies to the request before reading the wire answer', () => {
         const query = makeDnsQuery(0x1234, 'DNS.PSP.TEST.', false)!;
         const answer = new Uint8Array(query.packet.length + 16);

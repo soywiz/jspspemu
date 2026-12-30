@@ -11,6 +11,7 @@ import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 
 export class sceNet {
 	private poolSize = 0;
+	private pool?: MemoryPartition;
 	constructor(private context: EmulatorContext) { }
 
 	@nativeFunction(0x39AF39A6, 150)
@@ -24,6 +25,17 @@ export class sceNet {
     ) {
 		if (memoryPoolSize <= 0) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMSIZE;
 		if (calloutprio < 8 || calloutprio > 0x77 || netintrprio < 8 || netintrprio > 0x77) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_PRIORITY;
+		const reserved = Math.ceil(memoryPoolSize / memoryBlockAlignment) * memoryBlockAlignment;
+		const previous = this.pool;
+		if (previous?.size !== reserved && (!previous || !previous.resize(0, reserved - previous.size))) {
+			try {
+				this.pool = this.context.memoryManager.userPartition.allocateLow(reserved, 'sceNet pool', memoryBlockAlignment);
+			} catch (error) {
+				if (error instanceof OutOfMemoryError) return SceKernelErrors.ERROR_KERNEL_NO_MEMORY;
+				throw error;
+			}
+			previous?.deallocate();
+		}
 		this.poolSize = Math.max(0, memoryPoolSize - 0x20);
 		thread.manager.clock.advanceMicroseconds(305 + this.poolSize / 640);
 		return 0;
@@ -37,6 +49,8 @@ export class sceNet {
 		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();
+		this.pool?.deallocate();
+		this.pool = undefined;
 		this.poolSize = 0;
 		thread.manager.clock.advanceMicroseconds(240);
 		return 0;

@@ -267,6 +267,9 @@ sceMt19937	0xF40C98E6	Partial local behavior	The fallback advances the guest con
 sceNand	0xB07C41D4	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
 sceNand	0xC1376222	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
 sceNand	0xCE9843E6	Different firmware library	All three geometry exports resolve in sceNand_driver. See https://github.com/uofw/uofw/blob/master/src/kd/lowio/nand.c.
+sceNet	0x281928A9	Partial local behavior	Releases the common guest RAM pool and shuts down active ad hoc libraries. The precise effects on infrastructure modules and physical PSP teardown timing remain open.
+sceNet	0x39AF39A6	Partial local behavior	Reserves aligned guest RAM for the common networking pool and reports allocation failure. The firmware's callout and interrupt workers and hardware behavior on repeated initialization remain unverified.
+sceNet	0xCC393E48	Partial local behavior	Reports the requested capacity minus the 32-byte pool header, matching the offline PSP capture. The peak and available values still lack accounting for individual networking allocations.
 sceNetAdhoc	0x0AD043ED	Different firmware library	The Connect export resolves in sceNetAdhocctl. PPSSPP also lists it in sceNetAdhoc. See https://pspdev.github.io/psplibdoc/modules/pspnet_adhocctl.prx_sceNetAdhocctl.html.
 sceNetAdhoc	0x756E6E6F	Emulator internal helper	PPSSPP marks __NetTriggerCallbacks as its private callback sentinel.
 sceNetAdhocMatching	0x756E6F00	Emulator internal helper	PPSSPP marks __NetMatchingCallbacks as its private callback sentinel.
