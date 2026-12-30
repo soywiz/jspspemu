@@ -1026,8 +1026,8 @@ export class sceUtility {
 
     private finishGameSharing(dialog: GameSharingDialog, result: number) {
         dialog.pointer.sliceFrom(0x1c).writeUInt32(result);
-        // The legacy callback ABI reports a completed transfer as 1 in its own result field.
-        const transferResult = result === 0 && dialog.pointer.length === legacyGameSharingRequestSize ? 1 : result;
+        // The transfer result is separate from the common dialog result in both request layouts.
+        const transferResult = result === 0 ? 1 : result;
         dialog.pointer.sliceFrom(0x4c).writeUInt32(transferResult);
         dialog.upload = undefined;
         dialog.program = undefined;

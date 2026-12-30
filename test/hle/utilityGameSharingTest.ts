@@ -552,7 +552,7 @@ describe('PSP Game Sharing utility', () => {
                     while (status() === 2 && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 1));
                     assert.equal(status(), 3);
                     assert.equal(memory.lwu(address + 0x1c), result);
-                    assert.equal(memory.lwu(address + 0x4c), result);
+                    assert.equal(memory.lwu(address + 0x4c), result === 0 ? 1 : result);
                     assert.equal(memory.lwu(address + 0x64), 0xfeedface);
                     assert.equal(shutdown(), 0);
                     assert.equal(status(), 4);
