@@ -2547,6 +2547,31 @@ describe('gpu', () => {
         assert.notEqual(base, pipeline({stencilReadMask: 511}));
     });
 
+    it('reuses the unblended WebGPU pipeline when blending only replaces the color', () => {
+        const pipelines = new Map<number | string, GPURenderPipeline>();
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            pipelines, device: {createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor},
+        });
+        const replacement: GPUBlendComponent = {operation: 'add', srcFactor: 'one', dstFactor: 'zero'};
+        const base: PipelineState = {
+            topology: 'triangle-list', cullMode: 'back', writeMask: 15, depthWriteEnabled: true,
+            depthCompare: 'greater', stencilReadMask: 255, stencilWriteMask: 255, stencil: {passOp: 'replace'},
+        };
+        for (const expandLines of [false, true]) {
+            const state = {...base, expandLines};
+            const replace = commands['pipeline']({...state, blend: replacement});
+            const descriptor = replace as unknown as GPURenderPipelineDescriptor;
+            assert.equal(Array.from(descriptor.fragment!.targets)[0]!.blend, undefined);
+            assert.equal(replace, commands['pipeline']({...state, blend: {}}));
+            assert.equal(replace, commands['pipeline'](state));
+            assert.notEqual(replace, commands['pipeline']({...state, blend: {...replacement, dstFactor: 'one'}}));
+            assert.notEqual(replace, commands['pipeline']({...state, blend: {...replacement, operation: 'reverse-subtract'}}));
+            assert.notEqual(replace, commands['pipeline']({...state, stencilWriteMask: 0}));
+        }
+        assert.ok([...pipelines.keys()].some(key => typeof key === 'number'));
+        assert.ok([...pipelines.keys()].some(key => typeof key === 'string'));
+    });
+
     it('draws with the existing mesh pipeline while linear variants compile', async () => {
         const params = new DrawParameters();
         const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;

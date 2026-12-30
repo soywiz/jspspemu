@@ -329,12 +329,20 @@ const blendFactorKey = {
     'one-minus-constant': 12,
 } satisfies Record<GPUBlendFactor, number>;
 
+function pipelineColorBlend(blend: GPUBlendComponent | undefined) {
+    // Adding the source with a zero destination weight writes the same RGBA
+    // as disabling blending. The alpha component already uses those defaults.
+    if (blend && ((blend.operation ?? 'add') !== 'add' || (blend.srcFactor ?? 'one') !== 'one' ||
+        (blend.dstFactor ?? 'zero') !== 'zero')) return blend;
+}
+
 function pipelineKey(state: PipelineState) {
-    const {blend, cullMode, stencil} = state;
+    const {cullMode, stencil} = state;
+    const blend = pipelineColorBlend(state.blend);
     const shader = state.shader ? shaderVariants[state.shader].id : 0;
     if ((blend && blend.operation !== 'add') || state.expandLines || shader >= 16 ||
         (state.writeMask >>> 4) || ((state.stencilReadMask | state.stencilWriteMask) >>> 8)) {
-        return JSON.stringify(state);
+        return JSON.stringify(blend === state.blend ? state : {...state, blend});
     }
     // Fit 17 raster bits, 8 blend bits and 28 stencil bits in one exact integer.
     // Blend constants are dynamic, as is the stencil reference.
@@ -526,12 +534,13 @@ export class Commands {
 
     private pipelineDescriptor(state: PipelineState, linearMeshSampling = 0, fragmentModule = this.module): GPURenderPipelineDescriptor {
         const {topology, cullMode, blend, writeMask, stencil, shader, ...depth} = state;
+        const color = pipelineColorBlend(blend);
         const base = shader && shaderVariants[shader].constants;
         const constants = linearMeshSampling ? {...base, linearMeshSampling} : base;
         return {
             layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
             fragment: {module: fragmentModule, entryPoint: 'fragmentMain', constants, targets: [{
-                format: 'rgba8unorm', writeMask, blend: blend && {color: blend, alpha: {}},
+                format: 'rgba8unorm', writeMask, blend: color && {color, alpha: {}},
             }]},
             primitive: {topology, cullMode},
             depthStencil: {format: depthFormat, stencilFront: stencil, stencilBack: stencil, ...depth},
