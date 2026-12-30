@@ -7,6 +7,7 @@ import {Emulator} from '../../src/emu/emulator';
 import {PgfFont} from '../../src/format/pgf';
 import {waitAsync} from '../../src/global/async';
 import {Stream} from '../../src/global/stream';
+import {internalFonts} from '../../src/hle/font_registry';
 import {sceLibFont} from '../../src/hle/module/sceLibFont';
 import type {Thread} from '../../src/hle/manager/thread';
 import {assert, describe, it} from '../@microtest';
@@ -22,6 +23,58 @@ describe('sceLibFont', () => {
         library: {handle: 0x100, userData: 0, alloc: 0, free: 0, slots: 1, slotAddress: 0,
             allocations: [], reserved: new Set(), bitmap: null},
     }, character)!;
+
+    it('keeps the bundled PGF shadow tables readable by older guest font libraries', () => {
+        for (const {file} of internalFonts) {
+            const data = readFileSync(`data/flash0/font/${file}`);
+            const font = new PgfFont(data);
+            const {count, width, offset} = font['shadowMap'];
+            assert.equal(count, 1, file);
+            assert.equal(width, 16, file);
+            assert.equal(data.readUInt16LE(offset), 0, file);
+            assert.equal(font.readGlyph(0), null, file);
+            assert.equal(font.readShadow(0x41), null, file);
+        }
+    });
+
+    it('refreshes restored file-callback metadata before reading a bundled PGF glyph', () => {
+        const data = readFileSync('data/flash0/font/ltn0.pgf');
+        const current = new PgfFont(data);
+        const shadowOffset = current['shadowMap'].offset;
+        const old = Buffer.concat([data.subarray(0, shadowOffset), data.subarray(shadowOffset + 4)]);
+        old.writeUInt32LE(0, 364);
+        const savedMetadata = new PgfFont(old.subarray(0, current['glyphOffset'] / 8 - 4));
+        const restored = new sceLibFont(context);
+        const library = {handle: 0x100, userData: 0, alloc: 0, free: 0, slots: 1, slotAddress: 0x300,
+            allocations: [], reserved: new Set<number>(), bitmap: null};
+        const source = {library, name: 'flash0:/font/ltn0.pgf', open: 1, close: 2, read: 3, seek: 4};
+        const font = {library, font: savedMetadata, source, key: null, style: null, allocations: [], references: 1, onDemand: true};
+        restored['libraries'].set(library.handle, library);
+        restored['readUserFont'] = (_thread, _source, operations, complete, _cancel, first) => {
+            let offset = 0, next = first ?? operations.next();
+            while (!next.done) {
+                const request = next.value;
+                if ('seek' in request) {
+                    offset = request.seek;
+                    next = operations.next(new Uint8Array(0));
+                } else {
+                    const end = offset + request.size * request.count;
+                    next = operations.next(data.subarray(offset, end));
+                    offset = end;
+                }
+            }
+            complete(0, next.value, () => {});
+            return 0;
+        };
+
+        const character = 0x41;
+        restored['loadUserGlyph']({} as Thread, font, character, false, status => assert.equal(status, 0));
+        const expected = current.decodeBitmap(current.readGlyph(character)!)!;
+        const glyph = font.font.readGlyph(character);
+        const pixels = glyph && font.font.decodeBitmap(glyph);
+        assert.ok(pixels, 'The restored metadata must read a valid glyph from the updated PGF');
+        assert.equal(pixels?.join(), expected.join());
+    });
 
     it('retries optimum font lookup by language when the requested face is unavailable', () => {
         const library = Stream.fromSize(0x4c);

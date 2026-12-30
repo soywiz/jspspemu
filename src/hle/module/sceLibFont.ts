@@ -77,6 +77,7 @@ interface UserFontFile {
 	close: number;
 	read: number;
 	seek: number;
+	metadataCurrent?: boolean;
 }
 
 type FontAllocator = Pick<FontLibrary, 'alloc' | 'free' | 'userData'>;
@@ -578,7 +579,7 @@ export class sceLibFont {
 		}
 		const slot = this.reserveFont(library, `callback:${name}`, error);
 		if (typeof slot === 'number') return slot;
-		const file = {library, name, open, close, read, seek};
+		const file = {library, name, open, close, read, seek, metadataCurrent: true};
 		return this.readUserFont(thread, file, readPgfMetadata(), (status, bytes, done) => {
 			let pgf: PgfFont | undefined;
 			try {
@@ -817,12 +818,25 @@ export class sceLibFont {
 		character &= 0xFFFF;
 		if (!font.source || character < font.font.firstCharacter) return;
 		const alternate = this.context.memory.lhu(font.library.handle + 0x48);
-		const operations = font.font.loadGlyphForCharacter(character, alternate, shadow);
+		const operations = this.readUserGlyph(font, font.source, character, alternate, shadow);
 		const first = operations.next();
 		if (first.done) return;
 		return this.readUserFont(thread, font.source, operations, (status, _value, complete) => {
 			ready(this.libraries.get(font.library.handle) === font.library ? status : FontError.InvalidLibrary, complete);
 		}, undefined, first);
+	}
+
+	private *readUserGlyph(font: LoadedFont, file: UserFontFile, character: number, alternate: number, shadow: boolean) {
+		// A restored callback-backed font reopens its source. Refresh offsets for bundled PGFs
+		// whose shadow tables may have changed since that metadata was saved.
+		if (!file.metadataCurrent) {
+			const path = file.name.replace(/^flash0:\/+/, 'flash0:/');
+			if (internalFonts.some(({file: name}) => `flash0:/font/${name}` === path)) {
+				font.font = new PgfFont(yield* readPgfMetadata());
+			}
+			file.metadataCurrent = true;
+		}
+		yield* font.font.loadGlyphForCharacter(character, alternate, shadow);
 	}
 
 	@nativeFunction(0x5C3E4A9E, 150)
