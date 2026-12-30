@@ -203,11 +203,9 @@ export const unimplementedHle = [
         [0x2E005032, "sceNet_lib_2E005032"],
         [0x33B230BD, "sceNet_lib_33B230BD"],
         [0x6B294EE4, "sceNet_lib_6B294EE4"],
-        [0x757085B0, "sceNet_lib_757085B0"],
         [0x949F1FBB, "sceNet_lib_949F1FBB"],
         [0xA8B6205A, "sceNet_lib_A8B6205A"],
         [0xB3A48B7F, "sceNet_lib_B3A48B7F"],
-        [0xCA3CF5EB, "_sce_pspnet_thread_enter"],
         [0xD60225A3, "sceNet_lib_D60225A3"],
     ]],
     ["sceNpAuth", [

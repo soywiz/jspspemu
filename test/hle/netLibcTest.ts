@@ -15,6 +15,104 @@ import {syscallFixture} from './syscallFixture';
 
 describe('PSP network utility exports', () => {
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        for (const version of [0x0101, 0x0102]) it(`accounts for PSP network thread records for Ad Hoc ${version.toString(16)} on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            context.moduleManager.getGuestModuleVersion = name => name === 'sceNetAdhoc_Library' ? version : undefined;
+            const keepSemaphore = version === 0x0102;
+            const allocation = keepSemaphore ? 96 : 104;
+            const {threadManager, kernelObjects} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const attach = (name: string) => {
+                    const thread = threadManager.create(name, 0, 0x20, 0x3000);
+                    thread.id = threadManager.threadUids.allocate(thread);
+                    return {thread, ...syscallFixture(backend === 'interpreter', context, thread.state)};
+                };
+                const {thread, memory, call} = attach('Network thread info fixture');
+                const other = attach('Other network thread');
+                thread.state.SP = thread.stackPartition.high - 64;
+                const lib = 'sceNet_lib', status = 0x08931000;
+                const poolFree = () => {
+                    assert.equal(call('sceNet', 0xCC393E48, status), 0);
+                    return memory.lwu(status + 8);
+                };
+                assert.equal(call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+                assert.equal(call('sceNetInet', 0x17943399), 0);
+                const available = poolFree();
+                assert.equal(call(lib, 0xBB2B3DDB, thread.id), 0);
+                assert.equal(call(lib, 0x435843CB), SceKernelErrors.ERROR_NET_NO_SPACE);
+                const reserved = call('sceNetIfhandle_driver', 0x15CFE3C0, available);
+                assert.ok(reserved);
+                assert.equal(call(lib, 0xCA3CF5EB), 0);
+                assert.equal(call(lib, 0xBB2B3DDB, thread.id), 0);
+                assert.equal(call('sceNetIfhandle_driver', 0x76BAD213, reserved), 0);
+                const optionalError = status + 16;
+                memory.sw(optionalError, 0x1234);
+                const record = call(lib, 0xCA3CF5EB, optionalError);
+                assert.ok(memory.isValidRange(record, 100));
+                assert.equal(memory.lwu(optionalError), 0x1234);
+                assert.equal(memory.lwu(record + 8), thread.id);
+                assert.equal(memory.lhu(record + 12), 1);
+                assert.equal(memory.lhu(record + 80), keepSemaphore ? 0 : 1);
+                assert.equal(poolFree(), available - allocation);
+                const firstSemaphore = memory.lwu(record + 76);
+                assert.ok(kernelObjects.ids(KernelObjectType.Semaphore).includes(firstSemaphore));
+                assert.equal(call(lib, 0x45452B7B), 0x80410105);
+                assert.equal(call('sceNet', 0x50647530, thread.id), 0x80410105);
+                assert.equal(call(lib, 0xD861EF33, 17), 0);
+                assert.equal(call(lib, 0x435843CB), 17);
+                assert.equal(call('sceNetInet', 0xFBABE411), 17);
+                assert.equal(call('sceNetInet', 0x8D7284EA, 200), 0xffffffff);
+                assert.equal(call(lib, 0x435843CB), 9);
+                assert.equal(call(lib, 0xCA3CF5EB), record);
+                assert.equal(call(lib, 0x435843CB), 0);
+                assert.equal(memory.lwu(record + 76), firstSemaphore);
+                assert.equal(memory.lhu(record + 12), 2);
+
+                const second = other.call(lib, 0xCA3CF5EB, 0);
+                assert.ok(second && second !== record);
+                assert.equal(memory.lwu(record), second);
+                assert.equal(memory.lwu(second + 4), record);
+                assert.equal(other.call(lib, 0x6D5D42D7, thread.id), record);
+                assert.equal(memory.lhu(record + 12), 3);
+                assert.equal(other.call(lib, 0xC21E18B2, record), 0);
+                assert.equal(call(lib, 0x757085B0, record, 19), 0xffffffff);
+                assert.equal(call(lib, 0x435843CB), 19);
+                assert.equal(call(lib, 0x757085B0, record, 0), 0);
+                assert.equal(kernelObjects.ids(KernelObjectType.Semaphore).includes(firstSemaphore), keepSemaphore);
+                assert.equal(call(lib, 0xBB2B3DDB, thread.id), record);
+                assert.equal(call(lib, 0xCA3CF5EB), record);
+                assert.equal(memory.lwu(record + 76) === firstSemaphore, keepSemaphore);
+                assert.equal(call(lib, 0x757085B0, record, 0), 0);
+                const callback = status + 64, callout = record + 36;
+                new MipsAssembler().assembleToMemory(memory, callback, ['jr r31', 'nop']);
+                assert.equal(call(lib, 0x7C86FBA4, callout, 50, callback, 0), 0);
+                const alarm = memory.lwu(callout + 32);
+                assert.ok(kernelObjects.ids(KernelObjectType.Alarm).includes(alarm));
+                assert.equal(call('sceNet', 0x50647530, thread.id), 0);
+                assert.ok(!kernelObjects.ids(KernelObjectType.Alarm).includes(alarm));
+                assert.equal(call(lib, 0xBB2B3DDB, thread.id), 0);
+                assert.equal(call(lib, 0xBB2B3DDB, other.thread.id), second);
+                assert.equal(poolFree(), available - allocation);
+                assert.equal(other.call(lib, 0x757085B0, second, 0), 0);
+                assert.equal(call('sceNet', 0x50647530, other.thread.id), 0);
+                assert.equal(call(lib, 0x45452B7B), 0);
+                assert.equal(poolFree(), available);
+
+                const live = call(lib, 0xCA3CF5EB);
+                const liveSemaphore = memory.lwu(live + 76);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.ok(!kernelObjects.ids(KernelObjectType.Semaphore).includes(liveSemaphore));
+                assert.equal(call(lib, 0xBB2B3DDB, thread.id), 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`releases and reacquires the PSP network lock across channel sleeps on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

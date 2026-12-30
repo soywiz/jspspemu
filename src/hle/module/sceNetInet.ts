@@ -11,7 +11,7 @@ import {KernelWaitQueue} from "../manager/waitqueue";
 import type {MemoryPartition} from '../manager/memory';
 import {WlanTransmitQueue} from '../manager/wlan_tx';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
-import {sceNet} from './sceNet';
+import {sceNet, sceNet_lib} from './sceNet';
 
 const AF_INET = 2;
 const SOCK_DGRAM = 2;
@@ -303,13 +303,21 @@ export class sceNetInet {
         return (thread.state.SP >>> 0) - thread.stackPartition.low >= 0xff0;
     }
 
+    private get netLibrary() { return this.context.moduleManager.getInitializedInstance('sceNet_lib', sceNet_lib); }
+
+    private getErrno(thread: Thread) { return this.netLibrary?.getThreadErrno(thread.id) ?? this.errno.get(thread); }
+
+    private setErrno(thread: Thread, errno: number) {
+        if (this.netLibrary?.sceNetSetThreadErrno(errno, thread) !== 0) this.errno.set(thread, errno);
+    }
+
     private fail(thread: Thread, errno: number) {
-        this.errno.set(thread, errno);
+        this.setErrno(thread, errno);
         return -1;
     }
 
     private succeed(thread: Thread, result = 0) {
-        this.errno.set(thread, 0);
+        this.setErrno(thread, 0);
         return result;
     }
 
@@ -489,7 +497,7 @@ export class sceNetInet {
     }
 
     tcpClientTimedOut(thread: Thread) {
-        return this.errno.get(thread) === EAGAIN;
+        return this.getErrno(thread) === EAGAIN;
     }
 
     private closeSocket(socket: InetSocket, reset: boolean) {
@@ -578,7 +586,7 @@ export class sceNetInet {
     private waitForSocket(thread: Thread, socketId: number, check: () => number | undefined, timeout: number) {
         return this.waiters.wait(thread, {socketId, check}, timeout || null, AcceptCallbacks.NO, {
             timeoutResult: -1,
-            timeout: () => { this.errno.set(thread, EAGAIN); },
+            timeout: () => { this.setErrno(thread, EAGAIN); },
         });
     }
 
@@ -1415,7 +1423,7 @@ export class sceNetInet {
     @I32 sceNetInetGetErrno(@THREAD thread: Thread) {
         if (!this.hasNetworkStackSpace(thread)) return SceKernelErrors.ERROR_NET_INSUFFICIENT_STACK;
         thread.manager.clock.advanceMicroseconds(1.5);
-        return this.errno.get(thread) ?? SceKernelErrors.ERROR_NET_NO_SPACE;
+        return this.getErrno(thread) ?? SceKernelErrors.ERROR_NET_NO_SPACE;
     }
 
     @nativeFunction(0x8CA3A97E, 150)
@@ -1442,7 +1450,7 @@ export class sceNetInet {
                           @THREAD thread: Thread) {
         thread.manager.clock.advanceMicroseconds(4);
         if (family !== AF_INET) {
-            this.errno.set(thread, EAFNOSUPPORT);
+            this.setErrno(thread, EAFNOSUPPORT);
             return -1;
         }
         return writeIPv4(input, output, true);
@@ -1453,7 +1461,7 @@ export class sceNetInet {
                           @THREAD thread: Thread) {
         thread.manager.clock.advanceMicroseconds(2);
         if (family !== AF_INET) {
-            this.errno.set(thread, EAFNOSUPPORT);
+            this.setErrno(thread, EAFNOSUPPORT);
             return 0;
         }
         if (!input || input.available < 4) return 0;
@@ -1461,7 +1469,7 @@ export class sceNetInet {
         thread.manager.clock.advanceMicroseconds(5);
         const length = address.length + 1;
         if (size < length) {
-            this.errno.set(thread, ENOSPC);
+            this.setErrno(thread, ENOSPC);
             return 0;
         }
         const memory = this.context.memory;

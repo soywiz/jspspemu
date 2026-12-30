@@ -723,6 +723,10 @@ describe('save states', () => {
             let ownerCall = fixture(owner).call;
             const waitCall = fixture(waiter).call;
             assert.equal(ownerCall('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+            const threadInfo = waitCall(lib, 0xCA3CF5EB);
+            assert.ok(context.memory.isValidRange(threadInfo, 100));
+            const threadInfoSemaphore = context.memory.lwu(threadInfo + 76);
+            assert.equal(waitCall(lib, 0xD861EF33, 75), 0);
             assert.equal(waitCall(lib, 0x94B44F26), 1);
             waitCall(lib, 0xF6DB0A0B, key, 0);
             assert.equal(ownerCall(lib, 0x94B44F26), 1);
@@ -735,17 +739,25 @@ describe('save states', () => {
             await emulator.saveState(3);
             assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
             assert.equal(thread(waiter).state.V0, 4);
+            assert.equal(waitCall(lib, 0x757085B0, threadInfo, 0), 0);
+            assert.equal(ownerCall('sceNet', 0x50647530, waiter), 0);
             assert.equal(ownerCall(lib, 0x7574FDA1, key + 4), 0);
             assert.equal(thread(sleeper).state.V0, 0);
             await emulator.loadState(3);
 
             ownerCall = fixture(owner).call;
+            const restored = fixture(waiter).call;
             assert.equal(thread(waiter).waitId, spl);
             assert.ok(thread(sleeper).waitingPromise);
             assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
             assert.equal(thread(waiter).state.V0, 4);
-            assert.equal(fixture(waiter).call(lib, 0x94B44F26), 0);
-            assert.equal(fixture(waiter).call(lib, 0x515B2F33, 1), 0);
+            assert.equal(restored(lib, 0xBB2B3DDB, waiter), threadInfo);
+            assert.equal(context.memory.lwu(threadInfo + 76), threadInfoSemaphore);
+            assert.equal(restored(lib, 0x435843CB), 75);
+            assert.equal(restored(lib, 0x94B44F26), 0);
+            assert.equal(restored(lib, 0x515B2F33, 1), 0);
+            assert.equal(restored(lib, 0x757085B0, threadInfo, 0), 0);
+            assert.equal(ownerCall('sceNet', 0x50647530, waiter), 0);
             emulator.setPaused(false);
             threadManager.clock.advanceMicroseconds(21000);
             while (threadManager.clock.runDue()) {}
