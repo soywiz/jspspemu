@@ -226,7 +226,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerReexports('sceNetIfhandle_driver', 'sceNetIfhandle', [0xC80181A2, 0xFD8585E1]);
 	manager.registerAlias('sceNetIfhandle_lib', 'sceNetIfhandle_driver', [
 		0x0C391E9F, 0x15CFE3C0, 0x2162EE67, 0x29ED84C5, 0x30602CE9, 0x30F69334, 0x4C2886CB,
-		0x76BAD213, 0x9A6261EC, 0xB9096E48, 0xBFF3CEA5, 0xD5DA7B3C, 0xE440A7D8, 0xF56FAC82,
+		0x4FB43BCE, 0x76BAD213, 0x9A6261EC, 0xB8188F96, 0xB9096E48, 0xBFF3CEA5, 0xD5DA7B3C, 0xE440A7D8, 0xF56FAC82,
 	]);
 	manager.registerModule(sceNetLibc);
 	manager.registerAlias('sceNet_lib', 'sceNet', [

@@ -25,14 +25,14 @@ export class ThreadManForUser {
         return thread.rescheduleAfterWake(this.semaphores.cancel(id, count, numWaiting, thread.priority));
     }
 
-    private wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+    wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => void) {
         if (thread.state.insideInterrupt) return SceKernelErrors.ERROR_KERNEL_CANNOT_BE_CALLED_FROM_INTERRUPT;
         if (!thread.manager.dispatchEnabled || !this.context.interruptManager.enabled) {
             return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
         }
         const pending = callbacks === AcceptCallbacks.YES && this.context.callbackManager.hasPendingFor(thread);
         thread.manager.clock.advance(1000);
-        return this.semaphores.wait(thread, id, count, timeout, callbacks, pending);
+        return this.semaphores.wait(thread, id, count, timeout, callbacks, pending, finish);
     }
 
     @nativeFunction(0x6D212BAC, 150)

@@ -1,5 +1,6 @@
 ﻿import {Memory} from "../../core/memory";
-import {mac2string} from "../../global/utils";
+import {AcceptCallbacks, mac2string} from "../../global/utils";
+import {registerStateCallback} from "../../global/state_callback";
 import {Stream} from "../../global/stream";
 import {EmulatorContext} from "../../emu/context";
 import {SceKernelErrors} from "../SceKernelErrors";
@@ -28,6 +29,14 @@ const messageMulticast = 0x200;
 const transmitHeadOffset = 24;
 const transmitTailOffset = 28;
 const transmitCountOffset = 32;
+const ethernetHandleLimit = 8;
+const ethernetRecordSize = 0x140;
+const ethernetNameOffset = 20;
+const ethernetMacOffset = 0xec;
+const ethernetCommandSignalOffset = 0x100;
+const ethernetCommandLockOffset = 0x104;
+const attachEventBit = 1;
+const detachEventBit = 2;
 const receiveEventBit = 4;
 const transmitEventBit = 8;
 
@@ -35,6 +44,13 @@ interface MessageFragment {
     address: number;
     data: number;
     length: number;
+}
+
+interface EthernetTransition {
+    handle: number;
+    record: number;
+    semaphore: number;
+    bit: typeof attachEventBit | typeof detachEventBit;
 }
 
 export class sceNet {
@@ -237,6 +253,23 @@ export class sceNetIfhandle_driver {
     private interfaceEventFlag = 0;
     private receiveHead = 0;
     private receiveTail = 0;
+    private ethernetHandles?: Map<number, number>;
+    private ethernetTransitions?: Map<number, EthernetTransition>;
+    private pendingAttach?: EthernetTransition;
+    private pendingDetach?: EthernetTransition;
+
+    private static readonly finishEthernetTransition = registerStateCallback('netIfhandle.finishEthernetTransition', (
+        {driver, thread, notice}: {driver: sceNetIfhandle_driver; thread: Thread; notice: EthernetTransition}, result: number,
+    ) => {
+        driver.finishTransition(thread, notice, result);
+    });
+
+    private static readonly cancelEthernetTransition = registerStateCallback('netIfhandle.cancelEthernetTransition', (
+        {driver, thread, notice, cancel}: {driver: sceNetIfhandle_driver; thread: Thread; notice: EthernetTransition; cancel?: () => void},
+    ) => {
+        cancel?.();
+        driver.removeTransition(notice, thread.priority);
+    });
 
     constructor(private context: EmulatorContext) { }
 
@@ -297,22 +330,161 @@ export class sceNetIfhandle_driver {
     }
 
     @nativeFunction(0x30F69334, 150)
-    @I32 sceNetIfhandleInit(@I32 eventFlag: number) {
+    @I32 sceNetIfhandleInit(@THREAD thread: Thread, @I32 eventFlag: number) {
+        const preempt = this.closeEthernetHandles(thread);
         this.interfaceEventFlag = eventFlag;
         this.receiveHead = this.receiveTail = 0;
         this.dropControl.sceNetSetDropRate(0, 0);
-        return 0;
+        return preempt ? thread.rescheduleAfterWake(true) : 0;
     }
 
     @nativeFunction(0xB9096E48, 150)
     @VOID sceNetIfhandleTerm(@THREAD thread: Thread) {
         this.interfaceEventFlag = 0;
-        const packets: number[] = [];
-        for (let packet = this.sceNetIfhandleIfDequeue(); packet; packet = this.sceNetIfhandleIfDequeue()) {
-            packets.push(packet);
+        const {preempt} = this.releasePackets(thread, this.takeReceivePackets());
+        if (this.closeEthernetHandles(thread) || preempt) thread.rescheduleAfterWake(true);
+    }
+
+    private closeEthernetHandles(thread: Thread) {
+        let wake = false;
+        for (const [handle, record] of this.ethernetHandles ?? []) {
+            wake = this.destroyEthernetHandle(thread, handle, record) || wake;
         }
-        const {preempt} = this.releasePackets(thread, packets);
-        if (preempt) thread.rescheduleAfterWake(true);
+        return wake;
+    }
+
+    @nativeFunction(0x16042084, 150)
+    @I32 sceNetCreateIfhandleEther(@U32 handle: number) {
+        const {memory, threadManager} = this.context;
+        if (!handle || (handle & 3) || !memory.isValidRange(handle, 4)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const handles = this.ethernetHandles ??= new Map();
+        if (handles.has(handle)) return SceKernelErrors.ERROR_BUSY;
+        if (handles.size >= ethernetHandleLimit) return SceKernelErrors.ERROR_OUT_OF_MEMORY;
+        const record = this.interfacePoolId === undefined && !this.net.hasMemoryPool
+            ? 0 : this.sceNetMallocInternal(ethernetRecordSize);
+        memory.sw(handle, record);
+        if (!record) return SceKernelErrors.ERROR_OUT_OF_MEMORY;
+        memory.memset(record, 0, ethernetRecordSize);
+        const semaphores = threadManager.semaphores;
+        memory.sw(record + ethernetCommandSignalOffset, semaphores.create('SceNetIoctlSema', 1, 0, 255));
+        memory.sw(record + ethernetCommandLockOffset, semaphores.create('SceNetIoctlOKSema', 1, 1, 1));
+        handles.set(handle, record);
+        return 0;
+    }
+
+    @nativeFunction(0xC9344A59, 150)
+    @I32 sceNetDestroyIfhandleEther(@THREAD thread: Thread, @U32 handle: number) {
+        if (!handle) return SceKernelErrors.ERROR_INVALID_POINTER;
+        const record = this.ethernetHandles?.get(handle);
+        if (!record) return SceKernelErrors.ERROR_NOT_FOUND;
+        return thread.rescheduleAfterWake(this.destroyEthernetHandle(thread, handle, record));
+    }
+
+    private destroyEthernetHandle(thread: Thread, handle: number, record: number) {
+        const {memory, threadManager} = this.context;
+        this.ethernetHandles!.delete(handle);
+        let wake = false;
+        for (const notice of this.ethernetTransitions?.values() ?? []) {
+            if (notice.handle === handle) wake = this.removeTransition(notice, thread.priority) || wake;
+        }
+        const semaphores = threadManager.semaphores;
+        const sendWake = semaphores.delete(memory.lw(record + ethernetCommandSignalOffset), thread.priority);
+        const lockWake = semaphores.delete(memory.lw(record + ethernetCommandLockOffset), thread.priority);
+        const packets = this.takeReceivePackets(record).concat(this.takeTransmitPackets(handle));
+        const packetWake = this.releasePackets(thread, packets).preempt;
+        const recordWake = this.freeInterfaceAllocation(thread, record);
+        return packetWake || recordWake || sendWake === true || lockWake === true || wake;
+    }
+
+    @nativeFunction(0xAE81C0CB, 150)
+    @I32 sceNetAttachIfhandleEther(@THREAD thread: Thread, @U32 handle: number, @U32 mac: number, @PTR name: Stream | null) {
+        const {memory} = this.context;
+        if (!handle || !name?.available || !memory.isValidRange(mac, 6)) return SceKernelErrors.ERROR_INVALID_POINTER;
+        if (this.pendingAttach) return SceKernelErrors.ERROR_BUSY;
+        const record = this.ethernetHandles?.get(handle);
+        if (!record) return SceKernelErrors.ERROR_NOT_FOUND;
+        if (!memory.isValidRange(handle, 44)) return SceKernelErrors.ERROR_INVALID_POINTER;
+
+        const nameBytes = name.readBytes(Math.min(name.available, 16));
+        const terminator = nameBytes.indexOf(0);
+        memory.memset(handle + transmitHeadOffset, 0, 20);
+        memory.memset(record + ethernetNameOffset, 0, 16);
+        memory.writeUint8Array(record + ethernetNameOffset, terminator < 0 ? nameBytes : nameBytes.subarray(0, terminator));
+        memory.writeUint8Array(record + ethernetMacOffset, memory.readBytes(mac, 6));
+        return this.beginTransition(thread, handle, record, attachEventBit);
+    }
+
+    @nativeFunction(0x54D1AEA1, 150)
+    @I32 sceNetDetachIfhandleEther(@THREAD thread: Thread, @U32 handle: number) {
+        if (!handle) return SceKernelErrors.ERROR_INVALID_POINTER;
+        if (this.pendingDetach) return SceKernelErrors.ERROR_BUSY;
+        const record = this.ethernetHandles?.get(handle);
+        if (!record) return SceKernelErrors.ERROR_NOT_FOUND;
+        const {preempt} = this.releasePackets(thread, this.takeReceivePackets(record));
+        const wait = this.beginTransition(thread, handle, record, detachEventBit);
+        return typeof wait === 'number' && preempt ? thread.rescheduleAfterWake(true, wait) : wait;
+    }
+
+    private beginTransition(thread: Thread, handle: number, record: number, bit: EthernetTransition['bit']) {
+        const {semaphores, eventFlags} = this.context.threadManager;
+        const semaphore = semaphores.create(bit === attachEventBit ? 'SceNetAttachIfhandleEther' : 'SceNetDetachIfhandleEther', 1, 0, 1);
+        const notice = {handle, record, semaphore, bit};
+        (this.ethernetTransitions ??= new Map()).set(semaphore, notice);
+        if (bit === attachEventBit) this.pendingAttach = notice;
+        else this.pendingDetach = notice;
+        const signal = eventFlags.set(this.interfaceEventFlag, bit, thread.priority);
+        if (typeof signal === 'number') {
+            this.removeTransition(notice, thread.priority);
+            return signal;
+        }
+        const finish = sceNetIfhandle_driver.finishEthernetTransition({driver: this, thread, notice});
+        const wait = this.semaphores.wait(thread, semaphore, 1, null, AcceptCallbacks.NO, finish);
+        if (typeof wait === 'number') {
+            this.finishTransition(thread, notice, wait);
+            return thread.rescheduleAfterWake(signal, wait);
+        }
+        wait.cancel = sceNetIfhandle_driver.cancelEthernetTransition({driver: this, thread, notice, cancel: wait.cancel});
+        return wait;
+    }
+
+    private removeTransition(notice: EthernetTransition, priority: number) {
+        if (!this.ethernetTransitions?.delete(notice.semaphore)) return false;
+        if (this.pendingAttach === notice) this.pendingAttach = undefined;
+        if (this.pendingDetach === notice) this.pendingDetach = undefined;
+        return this.context.threadManager.semaphores.delete(notice.semaphore, priority) === true;
+    }
+
+    private finishTransition(thread: Thread, notice: EthernetTransition, result: number) {
+        const current = this.ethernetTransitions?.has(notice.semaphore);
+        this.removeTransition(notice, thread.priority);
+        if (current && notice.bit === detachEventBit && result === 0) {
+            this.releasePackets(thread, this.takeTransmitPackets(notice.handle));
+        }
+    }
+
+    @nativeFunction(0xB8188F96, 150)
+    @I32 sceNetIfhandleGetAttachEther(@THREAD thread: Thread, @U32 record: number, @U32 semaphore: number) {
+        return this.readEthernetNotice(thread, record, semaphore, attachEventBit);
+    }
+
+    @nativeFunction(0x4FB43BCE, 150)
+    @I32 sceNetIfhandleGetDetachEther(@THREAD thread: Thread, @U32 record: number, @U32 semaphore: number) {
+        return this.readEthernetNotice(thread, record, semaphore, detachEventBit);
+    }
+
+    private readEthernetNotice(thread: Thread, record: number, semaphore: number, bit: EthernetTransition['bit']) {
+        const {memory} = this.context;
+        if ((record & 3) || (semaphore & 3) || !memory.isValidRange(record, 4) || !memory.isValidRange(semaphore, 4) ||
+            (!thread.isKernelMode && (record >= 0x80000000 || semaphore >= 0x80000000))) {
+            return SceKernelErrors.ERROR_NET_INVALID_ARG;
+        }
+        const notice = bit === attachEventBit ? this.pendingAttach : this.pendingDetach;
+        if (!notice) return SceKernelErrors.ERROR_NET_NO_INTERFACE_EVENT;
+        memory.sw(record, notice.record);
+        memory.sw(semaphore, notice.semaphore);
+        if (bit === attachEventBit) this.pendingAttach = undefined;
+        else this.pendingDetach = undefined;
+        return 0;
     }
 
     private allocationAt(address: number) {
@@ -388,13 +560,19 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0x76BAD213, 150)
     @I32 sceNetFreeInternal(@THREAD thread: Thread, @U32 address: number) {
+        return this.freeInterfaceAllocation(thread, address) ? thread.rescheduleAfterWake(true) : 0;
+    }
+
+    private freeInterfaceAllocation(thread: Thread, address: number) {
         const block = this.allocationAt(address);
-        const id = this.selectedInterfacePoolId;
-        if (block) this.releaseAllocation(block);
-        else if (id !== undefined && address && (thread.isKernelMode || address < 0x80000000)) {
-            this.variablePools.sceKernelFreeVpl(thread, id, address & Memory.MASK);
+        if (block) {
+            this.releaseAllocation(block);
+            return false;
         }
-        return 0;
+        const id = this.selectedInterfacePoolId;
+        if (id === undefined || !address || (!thread.isKernelMode && address >= 0x80000000)) return false;
+        const pool = this.variablePools.getPool(id);
+        return pool?.free(address & Memory.MASK) ? pool.handoff(thread.priority) : false;
     }
 
     @nativeFunction(0x9A6261EC, 150)
@@ -525,11 +703,29 @@ export class sceNetIfhandle_driver {
             this.sceNetMFreem(thread, packet);
             return;
         }
+        this.appendReceivePacket(packet);
+        this.signalInterface(thread, receiveEventBit);
+    }
+
+    private appendReceivePacket(packet: number) {
+        const {memory} = this.context;
         memory.sw(packet + 4, 0);
         if (this.receiveTail) memory.sw(this.receiveTail + 4, packet);
         else this.receiveHead = packet;
         this.receiveTail = packet;
-        this.signalInterface(thread, receiveEventBit);
+    }
+
+    private takeReceivePackets(record?: number) {
+        const packets: number[] = [];
+        for (let packet = this.sceNetIfhandleIfDequeue(); packet; packet = this.sceNetIfhandleIfDequeue()) {
+            packets.push(packet);
+        }
+        if (record === undefined) return packets;
+        return packets.filter(packet => {
+            if (this.context.memory.lwu(packet + messageInterfaceOffset) === record) return true;
+            this.appendReceivePacket(packet);
+            return false;
+        });
     }
 
     @nativeFunction(0xE440A7D8, 150)
@@ -569,20 +765,32 @@ export class sceNetIfhandle_driver {
 
     @nativeFunction(0xE2F4F1C9, 150)
     @U32 sceNetIfDequeue(@THREAD thread: Thread, @U32 handle: number) {
+        if ((handle & 3) || !this.context.memory.isValidRange(handle, 36)) return 0;
+        return this.signalInterface(thread, transmitEventBit, this.takeTransmitPacket(handle));
+    }
+
+    private takeTransmitPacket(handle: number) {
         const {memory} = this.context;
         const headAddress = handle + transmitHeadOffset, tailAddress = handle + transmitTailOffset;
         const countAddress = handle + transmitCountOffset;
         if ((handle & 3) || !memory.isValidRange(handle, 36)) return 0;
         const head = memory.lwu(headAddress);
         const count = memory.lw(countAddress);
-        if (count <= 0 || !head || (head & 3) || !memory.isValidRange(head, 8)) {
-            return this.signalInterface(thread, transmitEventBit);
-        }
+        if (count <= 0 || !head || (head & 3) || !memory.isValidRange(head, 8)) return 0;
         const next = memory.lwu(head + 4);
         memory.sw(headAddress, next);
         if (!next) memory.sw(tailAddress, 0);
         memory.sw(countAddress, count - 1);
         memory.sw(head + 4, 0);
-        return this.signalInterface(thread, transmitEventBit, head);
+        return head;
+    }
+
+    private takeTransmitPackets(handle: number) {
+        const packets: number[] = [];
+        if (!this.context.memory.isValidRange(handle, 36)) return packets;
+        for (let packet = this.takeTransmitPacket(handle); packet; packet = this.takeTransmitPacket(handle)) {
+            packets.push(packet);
+        }
+        return packets;
     }
 }

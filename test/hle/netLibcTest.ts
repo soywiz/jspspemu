@@ -130,6 +130,106 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`waits for guest acknowledgement when attaching and detaching an Ethernet interface on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                let driverThread = context.threadManager.create('Network device', 0, 0x20, 0x2000);
+                let workerThread = context.threadManager.create('Network worker', 0, 0x30, 0x2000);
+                driverThread.id = context.threadManager.threadUids.allocate(driverThread);
+                workerThread.id = context.threadManager.threadUids.allocate(workerThread);
+                context.symbolLookup = {getSymbolAt: () => null};
+                let {memory, call} = syscallFixture(backend === 'interpreter', context, driverThread.state);
+                let worker = syscallFixture(backend === 'interpreter', context, workerThread.state).call;
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x40, mac = name + 0x20, output = mac + 0x10;
+                const other = handle + 0x100;
+                memory.getPointerStream(name)!.writeStringz('eth0');
+                memory.writeUint8Array(mac, Uint8Array.of(2, 1, 2, 3, 4, 5));
+                const flag = worker(kernel, 0x55C20A00, name, 0x200, 0);
+                assert.equal(call(lib, 0x30F69334, flag), 0);
+                assert.equal(call(driver, 0x16042084, handle), SceKernelErrors.ERROR_OUT_OF_MEMORY);
+                assert.ok(call(lib, 0x0C391E9F, 0x2000) < 0x80000000);
+                assert.equal(call(driver, 0x16042084, handle), 0);
+                const record = memory.lwu(handle);
+                assert.ok(record !== 0);
+                const ioctlWait = memory.lwu(record + 0x100), ioctlLock = memory.lwu(record + 0x104);
+                assert.equal(worker(kernel, 0x58B1F937, ioctlWait, 1), SceKernelErrors.ERROR_KERNEL_SEMA_ZERO);
+                assert.equal(worker(kernel, 0x58B1F937, ioctlLock, 1), 0);
+
+                call(driver, 0xAE81C0CB, handle, mac, name);
+                assert.ok(driverThread.waitingPromise);
+                assert.equal(memory.getPointerStream(record + 20)!.readStringz(16), 'eth0');
+                assert.equal(memory.readBytes(record + 0xec, 6).join(), '2,1,2,3,4,5');
+                assert.equal(worker(driver, 0xAE81C0CB, handle, mac, name), SceKernelErrors.ERROR_BUSY);
+                assert.equal(worker(kernel, 0x30FD48F0, flag, 1, 0x20, 0), 0);
+                assert.equal(worker(lib, 0xB8188F96, output, output + 4), 0);
+                assert.equal(memory.lwu(output), record);
+                const attach = memory.lwu(output + 4);
+                assert.equal(worker(driver, 0xB8188F96, output, output + 4), SceKernelErrors.ERROR_NET_NO_INTERFACE_EVENT);
+                await emulator.saveState();
+                assert.ok(driverThread.releaseWait());
+                assert.equal(worker(kernel, 0x58B1F937, attach, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                await emulator.loadState();
+                driverThread = context.threadManager.threadUids.get(driverThread.id)!;
+                workerThread = context.threadManager.threadUids.get(workerThread.id)!;
+                ({memory, call} = syscallFixture(backend === 'interpreter', context, driverThread.state));
+                worker = syscallFixture(backend === 'interpreter', context, workerThread.state).call;
+                assert.ok(driverThread.waitingPromise);
+                assert.equal(worker(kernel, 0x3F53E640, attach, 1), 0);
+                assert.equal(driverThread.waitingPromise, null);
+                assert.equal(driverThread.state.V0, 0);
+                assert.equal(worker(kernel, 0x58B1F937, attach, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+
+                const packet = () => {
+                    const address = call(lib, 0x15CFE3C0, 96);
+                    assert.ok(address > 0);
+                    memory.memset(address, 0, 96);
+                    memory.sw(address + 8, address + 40);
+                    memory.sw(address + 12, 14);
+                    memory.sh(address + 18, 2);
+                    memory.sw(address + 24, 14);
+                    memory.sb(address + 40, 2);
+                    memory.sb(address + 52, 8);
+                    return address;
+                };
+                const ownRx = packet(), otherRx = packet(), ownTx = packet();
+                memory.sw(other, other + 0x20);
+                call(driver, 0xC28F6FF2, handle, ownRx);
+                call(driver, 0xC28F6FF2, other, otherRx);
+                call(driver, 0x16246B99, handle, ownTx);
+                call(driver, 0x54D1AEA1, handle);
+                assert.ok(driverThread.waitingPromise);
+                assert.equal(memory.lwu(handle + 24), ownTx);
+                assert.equal(worker(driver, 0x54D1AEA1, handle), SceKernelErrors.ERROR_BUSY);
+                assert.equal(worker(lib, 0xE440A7D8), otherRx);
+                assert.equal(worker(lib, 0xE440A7D8), 0);
+                assert.equal(worker(kernel, 0x30FD48F0, flag, 2, 0x20, 0), 0);
+                assert.equal(worker(driver, 0x4FB43BCE, output, output + 4), 0);
+                assert.equal(memory.lwu(output), record);
+                const detach = memory.lwu(output + 4);
+                assert.equal(worker(lib, 0x4FB43BCE, output, output + 4), SceKernelErrors.ERROR_NET_NO_INTERFACE_EVENT);
+                assert.equal(worker(kernel, 0x3F53E640, detach, 1), 0);
+                assert.equal(driverThread.waitingPromise, null);
+                assert.equal(memory.lwu(handle + 24), 0);
+                assert.equal(memory.lwu(handle + 28), 0);
+                assert.equal(memory.lwu(handle + 32), 0);
+                assert.equal(worker(kernel, 0x58B1F937, detach, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                call(lib, 0x76BAD213, otherRx);
+                assert.equal(call(driver, 0xC9344A59, handle), 0);
+                assert.equal(call(driver, 0xC9344A59, handle), SceKernelErrors.ERROR_NOT_FOUND);
+                assert.equal(worker(kernel, 0x58B1F937, ioctlWait, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                assert.equal(worker(kernel, 0x58B1F937, ioctlLock, 1), SceKernelErrors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE);
+                assert.equal(call(lib, 0x4C2886CB, output), 0);
+                assert.equal(memory.lwu(output + 8), 0x1fe0);
+                assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
         it(`opens, restores and closes the firmware network variable pool on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

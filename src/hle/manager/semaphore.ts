@@ -46,10 +46,11 @@ class Semaphore {
         return true;
     }
 
-    wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks) {
+    wait(thread: Thread, count: number, timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => void) {
         return this.waiters.wait(thread, count, timeout, callbacks, {
             timeout: Semaphore.onTimeout(this),
             resume: Semaphore.onResume({semaphore: this, count}),
+            finish,
         });
     }
 
@@ -73,9 +74,9 @@ class Semaphore {
 
 export class SemaphoreManager {
     private static readonly waitAfterCallback = registerStateCallback('semaphore.waitAfterCallback', (
-        {manager, thread, id, count, timeout, callbacks}: {manager: SemaphoreManager, thread: Thread, id: number, count: number,
-            timeout: Stream | null, callbacks: AcceptCallbacks},
-    ) => manager.wait(thread, id, count, timeout, callbacks));
+        {manager, thread, id, count, timeout, callbacks, finish}: {manager: SemaphoreManager, thread: Thread, id: number, count: number,
+            timeout: Stream | null, callbacks: AcceptCallbacks, finish?: (result: number) => void},
+    ) => manager.wait(thread, id, count, timeout, callbacks, false, finish));
     private readonly semaphores: KernelObjectCollection<Semaphore>;
 
     constructor(registry: KernelObjects) {
@@ -113,7 +114,7 @@ export class SemaphoreManager {
     }
 
     wait(thread: Thread, id: number, count: number, timeout: Stream | null, callbacks: AcceptCallbacks,
-         pendingCallbacks = false) {
+         pendingCallbacks = false, finish?: (result: number) => void) {
         if (count <= 0) return Errors.ERROR_KERNEL_ILLEGAL_COUNT;
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;
@@ -121,10 +122,10 @@ export class SemaphoreManager {
         if (timeout === Stream.INVALID) return Errors.ERROR_KERNEL_ILLEGAL_ADDR;
         semaphore.waiters.cleanup();
         if (pendingCallbacks && semaphore.canAcquire(count)) {
-            thread.manager.runPendingBeforeWait(thread, SemaphoreManager.waitAfterCallback({manager: this, thread, id, count, timeout, callbacks}));
+            thread.manager.runPendingBeforeWait(thread, SemaphoreManager.waitAfterCallback({manager: this, thread, id, count, timeout, callbacks, finish}));
         }
         if (semaphore.acquire(count)) return 0;
-        return semaphore.wait(thread, count, timeout, callbacks);
+        return semaphore.wait(thread, count, timeout, callbacks, finish);
     }
 
     poll(id: number, count: number) {
