@@ -51,6 +51,7 @@ export type AdhocFactory = (endpoint: AdhocEndpoint) => AdhocTransport;
 // Browser resources must never become part of a save-state graph.
 const transports = new WeakMap<NetManager, AdhocTransport>();
 const packetDropChecks = new WeakMap<NetManager, () => boolean>();
+const infrastructureListeners = new WeakMap<NetManager, Signal1<InetLan | undefined>>();
 
 export class NetManager {
 	static adhocFactory?: AdhocFactory;
@@ -117,6 +118,12 @@ export class NetManager {
 		this.onPacket.dispatch(packet);
 	}
 
+	onInfrastructureChanged(callback: (lan?: InetLan) => void) {
+		let listeners = infrastructureListeners.get(this);
+		if (!listeners) infrastructureListeners.set(this, listeners = new Signal1());
+		return listeners.add(callback);
+	}
+
 	joinInfrastructure(bssid: Uint8Array, onLease: (lease?: InetLanLease) => void, requested?: InetLanLease) {
 		this.lan?.close();
 		const params = new URLSearchParams({lan: mac2string(bssid)});
@@ -140,18 +147,21 @@ export class NetManager {
 				onLease();
 			} else {
 				onLease(lease);
+				infrastructureListeners.get(this)?.dispatch(this.lan);
 			}
 		}, () => this.shouldDropPacket());
 		this.inet?.attachLan(this.lan);
 	}
 
 	leaveInfrastructure() {
-		if (this.lan) {
-			this.inet?.disconnectLan(this.lan);
-			this.lan.close();
+		const lan = this.lan;
+		if (lan) {
+			this.inet?.disconnectLan(lan);
+			lan.close();
 		}
 		this.lan = undefined;
 		this.infrastructureActive = false;
+		if (lan) infrastructureListeners.get(this)?.dispatch(undefined);
 	}
 
 	isLocalMac(address: Uint8Array) {

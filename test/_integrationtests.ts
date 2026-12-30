@@ -12,6 +12,7 @@ if (includeStandaloneTests) {
     if (!process.argv.includes('--skip-network')) {
         require('./httpLanTest');
         require('./npMatching2LanTest');
+        require('./netUpnpLanTest');
     }
     require('./saveStateMediaTest');
     require('./gpuStripTest');

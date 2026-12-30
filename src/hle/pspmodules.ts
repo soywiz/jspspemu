@@ -54,6 +54,7 @@ import * as sceNetAdhocDiscover from './module/sceNetAdhocDiscover';
 import * as sceNetAdhocMatching from './module/sceNetAdhocMatching';
 import * as sceNetApctl from './module/sceNetApctl';
 import * as sceNetInet from './module/sceNetInet';
+import {sceNetUpnp} from './module/sceNetUpnp';
 import * as sceNetResolver from './module/sceNetResolver';
 import * as sceNp from './module/sceNp';
 import * as sceNpAuth from './module/sceNpAuth';
@@ -235,6 +236,7 @@ function registerModules(manager: ModuleManager) {
 	manager.registerAlias('sceNetApctl_internal_user', 'sceNetApctl');
 	manager.registerModule(sceNetInet);
 	manager.registerModule(sceNetResolver);
+	manager.registerClass(sceNetUpnp);
 	manager.registerModule(sceNp);
 	manager.registerModule(sceNpAuth);
 	manager.registerModule(sceNpMatching2);

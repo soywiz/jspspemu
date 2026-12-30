@@ -16,6 +16,8 @@ export interface InetLanPacket {
 }
 
 export const inetBroadcast = 0xffffffff;
+export const ssdpMulticast = 0xeffffffa;
+export const ssdpPort = 1900;
 
 export function isIPv4(value: number) {
     return Number.isInteger(value) && (value >>> 0) === value;
@@ -82,8 +84,9 @@ export class InetLan {
     }
 
     send(protocol: InetLanPacket['protocol'], to: number, sourcePort: number, port: number, data: Uint8Array) {
+        const discovery = to === ssdpMulticast && port === ssdpPort;
         if (!this.lease || this.socket.readyState !== WebSocket.OPEN ||
-            (!this.isOnNetwork(to) && !(protocol === 'udp' && this.isBroadcast(to)))) return false;
+            (!this.isOnNetwork(to) && !(protocol === 'udp' && (this.isBroadcast(to) || discovery)))) return false;
         if (this.shouldDropPacket?.()) return true; // An accepted packet can still be lost on the radio.
         this.socket.send(JSON.stringify({type: 'inet', protocol, to, sourcePort, port, data: Stream.fromUint8Array(data).toBase64()}));
         return true;

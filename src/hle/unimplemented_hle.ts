@@ -204,13 +204,6 @@ export const unimplementedHle = [
         [0x76BAD213, "sceNetFreeInternal"],
         [0xE2F4F1C9, "sceNetIfDequeue"],
     ]],
-    ["sceNetUpnp", [
-        [0x27045362, "sceNetUpnpGetNatInfo"],
-        [0x3432B2E5, "sceNetUpnpStart"],
-        [0x3E32ED9E, "sceNetUpnpStop"],
-        [0x540491EF, "sceNetUpnpTerm"],
-        [0xE24220B5, "sceNetUpnpInit"],
-    ]],
     ["sceNpAuth", [
         [0x3F1C1F70, "sceNpAuthGetTicket"],
         [0x6900F084, "sceNpAuthGetEntitlementById"],

@@ -10,6 +10,8 @@ const lanPrefixLength = 24;
 const lanMask = 0xffffff00;
 const lanGateway = lanSubnet + 1;
 const lanBroadcast = 0xffffffff;
+const ssdpMulticast = 0xeffffffa;
+const ssdpPort = 1900;
 
 async function resolveLanName(name, reverse) {
     const records = reverse ? await dns.reverse(name) : await dns.resolve4(name);
@@ -60,7 +62,8 @@ function registerLanPeer(rooms, socket, bssid, params, resolveName) {
             ![message.port, message.sourcePort].every(port => Number.isInteger(port) && port > 0 && port <= 65535) ||
             typeof message.data !== 'string' || message.data.length > 88000 || message.data.length % 4 !== 0 ||
             !/^[A-Za-z0-9+/]*={0,2}$/.test(message.data)) return;
-        const broadcast = message.to === lanBroadcast || message.to === lanSubnet + 255;
+        const broadcast = message.to === lanBroadcast || message.to === lanSubnet + 255 ||
+            (message.to === ssdpMulticast && message.port === ssdpPort);
         const packet = JSON.stringify({type: 'inet', protocol: message.protocol, from: ip, port: message.port,
             sourcePort: message.sourcePort, data: message.data});
         if (broadcast && message.protocol === 'udp') {
