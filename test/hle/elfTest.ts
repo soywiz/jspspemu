@@ -933,6 +933,39 @@ describe('elf', () => {
     }
 
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
+        it(`validates the USB/WLAN module option size at SDK 2.80 on ${backend}`, async () => {
+            const image = new Uint8Array(await downloadFileAsync('data/pspautotests-disabled/tests/modules/startoptions/child.prx'));
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {threadManager, moduleManager} = emulator.context;
+                const thread = threadManager.create('Module option caller', 0x08830000, 0x20, 0x2000, PspThreadAttributes.UsbWlan);
+                const {memory, call} = syscallFixture(backend === 'interpreter', emulator.context, thread.state);
+                const buffer = 0x08a00000, options = 0x08831000;
+                memory.writeUint8Array(buffer, image);
+                const load = () => call('ModuleMgrForUser', 0xF9275D98, image.byteLength, buffer, 0, options);
+                const unload = (id: number) => call('ModuleMgrForUser', 0x2E0911AA, id);
+                const setSdk = (version: number) => call('SysMemUserForUser', 0x342061E5, version);
+
+                assert.equal(setSdk(0x0207ffff), 0);
+                memory.sw(options, 0x10);
+                const legacy = load();
+                assert.equal(moduleManager.getGuestModule(legacy)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(unload(legacy), legacy);
+
+                assert.equal(setSdk(0x02080000), 0);
+                const resident = moduleManager.getGuestModuleIds();
+                assert.equal(load(), SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE);
+                assert.equal(moduleManager.getGuestModuleIds().join(), resident.join());
+
+                memory.sw(options, 0x14);
+                const current = load();
+                assert.equal(moduleManager.getGuestModule(current)?.moduleInfo.name, 'startoptionschild');
+                assert.equal(unload(current), current);
+            } finally { emulator.stop(); }
+        });
+
         it(`loads and splits a caller-owned PRX block on ${backend}`, async () => {
             const emulator = new Emulator();
             emulator.cpuConfig.backend = backend;

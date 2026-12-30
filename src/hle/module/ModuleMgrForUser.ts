@@ -157,10 +157,8 @@ export class ModuleMgrForUser {
 		if (end < 0) return limit < 1023 ? SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR : SceKernelErrors.ERROR_KERNEL_FILENAME_TOO_LONG;
 		const path = String.fromCharCode(...pathBytes.subarray(0, end));
 		if (path.includes('%')) return SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE_FILE;
-		if (options && !memory.isValidRange(options, 0x14)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
-		if (options && (this.context.compiledSdkVersion >>> 16) >= 0x0208 && memory.readUInt32(options) !== 0x14) {
-			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
-		}
+		const optionError = this.validateLoadOptions(options, true);
+		if (optionError) return optionError;
 		const position = options ? memory.readUInt8(options + 0x10) : 0;
 		if (!output || position > 1) return SceKernelErrors.ERROR_KERNEL_INVALID_ARGUMENT;
 		if ((output & 3) || !memory.isValidRange(output, 4)) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
@@ -231,11 +229,21 @@ export class ModuleMgrForUser {
 		return this.context.moduleManager.findGuestModuleIdByName(name) ?? SceKernelErrors.ERROR_KERNEL_UNKNOWN_MODULE;
 	}
 
-	private getLoadPosition(optionAddress: number, kernelAddresses = false) {
-		if (optionAddress) {
-			const valid = kernelAddresses ? this.context.memory.isValidRange(optionAddress, 0x14) : this.validUserRange(optionAddress, 0x14);
-			if (!valid) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+	private validateLoadOptions(address: number, kernelAddresses: boolean) {
+		if (!address) return 0;
+		const {memory, compiledSdkVersion} = this.context;
+		const size = 0x14;
+		const valid = kernelAddresses ? memory.isValidRange(address, size) : this.validUserRange(address, size);
+		if (!valid) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ADDR;
+		if ((compiledSdkVersion >>> 16) >= 0x0208 && memory.readUInt32(address) !== size) {
+			return SceKernelErrors.ERROR_KERNEL_ILLEGAL_SIZE;
 		}
+		return 0;
+	}
+
+	private getLoadPosition(optionAddress: number, kernelAddresses = false) {
+		const error = this.validateLoadOptions(optionAddress, kernelAddresses);
+		if (error) return error;
 		const position = optionAddress ? this.context.memory.readUInt8(optionAddress + 0x10) : 0;
 		if (position > 4) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_MEMBLOCK_ALLOC_TYPE;
 		if (position >= 3) return SceKernelErrors.ERROR_KERNEL_ILLEGAL_ALIGNMENT_SIZE;
