@@ -204,7 +204,6 @@ export const unimplementedHle = [
         [0x33B230BD, "sceNet_lib_33B230BD"],
         [0x6B294EE4, "sceNet_lib_6B294EE4"],
         [0x949F1FBB, "sceNet_lib_949F1FBB"],
-        [0xA8B6205A, "sceNet_lib_A8B6205A"],
         [0xB3A48B7F, "sceNet_lib_B3A48B7F"],
         [0xD60225A3, "sceNet_lib_D60225A3"],
     ]],

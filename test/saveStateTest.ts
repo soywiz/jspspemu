@@ -732,9 +732,14 @@ describe('save states', () => {
             assert.equal(ownerCall(lib, 0x94B44F26), 1);
             assert.equal(ownerCall(lib, 0x7574FDA1, key), 0);
             assert.equal(ownerCall('sceNet', 0xAD6844C6, waiter), 0);
-            fixture(sleeper).call(lib, 0xF6DB0A0B, key + 4, 20000);
+            const sleeperCall = fixture(sleeper).call;
+            const timedRecord = sleeperCall(lib, 0xCA3CF5EB);
+            sleeperCall(lib, 0xF6DB0A0B, key + 4, 20000);
+            const timedSemaphore = context.memory.lwu(timedRecord + 76);
+            const alarm = context.memory.lwu(timedRecord + 68);
             const spl = thread(waiter).waitId;
-            assert.ok(spl && thread(sleeper).waitingPromise);
+            assert.ok(spl && timedSemaphore && alarm);
+            assert.equal(thread(sleeper).waitId, timedSemaphore);
 
             await emulator.saveState(3);
             assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
@@ -749,6 +754,8 @@ describe('save states', () => {
             const restored = fixture(waiter).call;
             assert.equal(thread(waiter).waitId, spl);
             assert.ok(thread(sleeper).waitingPromise);
+            assert.equal(thread(sleeper).waitId, timedSemaphore);
+            assert.equal(context.memory.lwu(timedRecord + 68), alarm);
             assert.equal(ownerCall(lib, 0x515B2F33, 1), 0);
             assert.equal(thread(waiter).state.V0, 4);
             assert.equal(restored(lib, 0xBB2B3DDB, waiter), threadInfo);

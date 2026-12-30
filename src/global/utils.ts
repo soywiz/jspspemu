@@ -743,6 +743,7 @@ export class WaitingThreadInfo<T> {
     // sceKernelReleaseWaitThread must leave its result and timer intact.
     internal?: boolean;
     resultOnRelease?: T;
+    release?: () => boolean;
     asInternal() {
         this.internal = true;
         return this;

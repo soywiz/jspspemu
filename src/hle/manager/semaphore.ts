@@ -136,6 +136,13 @@ export class SemaphoreManager {
         return semaphore.acquire(count) ? 0 : Errors.ERROR_KERNEL_SEMA_ZERO;
     }
 
+    releaseWaiter(id: number, thread: Thread) {
+        const waiter = this.semaphores.get(id)?.waiters.entries.find(entry => entry.thread === thread);
+        if (!waiter) return false;
+        waiter.finish(Errors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
+        return true;
+    }
+
     signal(id: number, count: number, currentPriority: number) {
         const semaphore = this.semaphores.get(id);
         if (!semaphore) return Errors.ERROR_KERNEL_NOT_FOUND_SEMAPHORE;

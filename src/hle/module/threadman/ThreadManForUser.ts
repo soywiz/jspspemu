@@ -558,7 +558,7 @@ export class ThreadManForUser {
         const thread = this.getThreadById(threadId);
         if (!thread) return SceKernelErrors.ERROR_KERNEL_NOT_FOUND_THREAD;
         if (!thread.releaseWait()) return SceKernelErrors.ERROR_KERNEL_THREAD_IS_NOT_WAIT;
-        return current.rescheduleAfterWake(!thread.suspended && thread.priority < current.priority);
+        return current.rescheduleAfterWake(thread.running && !thread.suspended && thread.priority < current.priority);
     }
 
     @nativeFunction(0xFFC36A14, 150)

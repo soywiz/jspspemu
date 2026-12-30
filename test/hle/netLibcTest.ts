@@ -113,6 +113,98 @@ describe('PSP network utility exports', () => {
             }
         });
 
+        it(`uses the PSP thread record semaphore for targeted network waits on ${backend}`, () => {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            emulator.display.unregister();
+            const {context} = emulator;
+            const {threadManager, kernelObjects, memory} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const attach = (name: string, priority: number) => {
+                    const thread = threadManager.create(name, 0, priority, 0x3000);
+                    thread.id = threadManager.threadUids.allocate(thread);
+                    return {thread, call: syscallFixture(backend === 'interpreter', context, thread.state).call};
+                };
+                const caller = attach('Network wakeup caller', 0x20);
+                const first = attach('First recorded sleeper', 0x30);
+                const next = attach('Second recorded sleeper', 0x40);
+                const lib = 'sceNet_lib', key = 0x08931000;
+                const runTimers = (micros: number) => {
+                    threadManager.clock.advanceMicroseconds(micros);
+                    while (threadManager.clock.runDue()) {}
+                };
+                assert.equal(caller.call('sceNet', 0x39AF39A6, 0x4000, 0x28, 0x1800, 0x30, 0x1000), 0);
+                const record = first.call(lib, 0xCA3CF5EB);
+                const other = next.call(lib, 0xCA3CF5EB);
+                const sema = memory.lwu(record + 76);
+                first.call(lib, 0xF6DB0A0B, key, 0);
+                next.call(lib, 0xF6DB0A0B, key, 0);
+                assert.equal(first.thread.waitId, sema);
+                assert.equal(next.thread.waitId, memory.lwu(other + 76));
+                assert.equal(memory.lwu(record + 32), key);
+                const status = key + 0x80;
+                memory.sw(status, 56);
+                assert.equal(caller.call('ThreadManForUser', 0xBC6FEBC5, sema, status), 0);
+                assert.equal(memory.lwu(status + 52), 1);
+                assert.equal(caller.call(lib, 0xB8C4A858, first.thread.id, key + 4), 0);
+                assert.ok(first.thread.waitingPromise && next.thread.waitingPromise);
+                assert.equal(caller.call(lib, 0xB8C4A858, first.thread.id, key), 0);
+                assert.equal(first.thread.state.V0, 0);
+                assert.equal(memory.lwu(record + 32), 0);
+                assert.ok(next.thread.waitingPromise);
+                assert.equal(caller.call(lib, 0xB8C4A858, -1, key), 0);
+                assert.equal(next.thread.waitingPromise, null);
+
+                assert.equal(caller.call(lib, 0xC9C97945, record), 0);
+                assert.equal(memory.lwu(record + 72) & 2, 2);
+                assert.equal(first.call(lib, 0xF6DB0A0B, key, 0), 4);
+                first.call(lib, 0xF6DB0A0B, key, 5000);
+                const timeout = memory.lwu(record + 68);
+                assert.ok(kernelObjects.ids(KernelObjectType.Alarm).includes(timeout));
+                assert.equal(memory.lwu(record + 60), 5000);
+                memory.sw(status, 20);
+                assert.equal(caller.call('ThreadManForUser', 0xDAA3F564, timeout, status), 0);
+                assert.equal(memory.lwu(status + 16), record + 36);
+                runTimers(4500);
+                assert.ok(first.thread.waitingPromise);
+                runTimers(1000);
+                assert.equal(first.thread.state.V0, 11);
+                assert.equal(memory.lwu(record + 72) & 1, 0);
+
+                first.call(lib, 0xF6DB0A0B, key, 90000);
+                const canceled = memory.lwu(record + 68);
+                assert.ok(kernelObjects.ids(KernelObjectType.Alarm).includes(canceled));
+                assert.equal(caller.call(lib, 0xC9C97945, record), 0);
+                assert.equal(first.thread.state.V0, 4);
+                assert.ok(!kernelObjects.ids(KernelObjectType.Alarm).includes(canceled));
+
+                assert.equal(first.call(lib, 0x94B44F26), 1);
+                first.call(lib, 0xF6DB0A0B, key, 90000);
+                assert.equal(caller.call(lib, 0x94B44F26), 1);
+                assert.equal(caller.call('ThreadManForUser', 0x2C34E053, first.thread.id), 0);
+                assert.ok(first.thread.waitingPromise && first.thread.waitId !== sema);
+                assert.equal(caller.call(lib, 0x515B2F33, 1), 0);
+                assert.equal(first.thread.state.V0, 0);
+                assert.equal(first.call(lib, 0x94B44F26), 0);
+                assert.equal(first.call(lib, 0x515B2F33, 1), 0);
+
+                const raw = key + 0x100, handler = raw + 0x100;
+                new MipsAssembler().assembleToMemory(memory, handler, ['jr r31', 'nop']);
+                assert.equal(caller.call(lib, 0x25CC373A, raw), 0);
+                assert.equal(caller.call(lib, 0xA8B6205A, raw, 0, handler, 0), 0);
+                assert.equal(memory.lwu(raw + 24), 1);
+                assert.equal(caller.call(lib, 0xA8B6205A, raw, 12345, handler, 0), 0);
+                assert.equal(memory.lwu(raw + 24), 12345);
+                assert.equal(caller.call('sceNet', 0x281928A9), 0);
+                assert.equal(kernelObjects.ids(KernelObjectType.Alarm).length, 0);
+            } finally {
+                resume();
+                emulator.stop();
+            }
+        });
+
         it(`releases and reacquires the PSP network lock across channel sleeps on ${backend}`, () => {
             const emulator = new Emulator(createMemory());
             emulator.cpuConfig.backend = backend;

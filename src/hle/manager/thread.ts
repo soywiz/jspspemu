@@ -423,6 +423,7 @@ export class Thread {
         const promise = this.waitingPromise;
         const info = this.info;
         if (!promise || !info || info.internal) return false;
+        if (info.release?.()) return true;
         info.cancel?.();
         this.completeWait(promise, info.resultOnRelease ?? SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED);
         return true;

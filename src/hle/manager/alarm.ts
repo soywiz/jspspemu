@@ -87,7 +87,7 @@ export class AlarmManager {
         this.clock.advance(setupCycles);
         const alarm: Alarm = {common, deadline: Integer64.fromNumber(this.clock.microseconds + delay), cancelTimer: () => {}};
         const id = this.alarms.allocate(alarm);
-        alarm.cancelTimer = this.clock.schedule(delay, AlarmManager.fireInternalAlarm({manager: this, id, callback}));
+        alarm.cancelTimer = this.clock.schedule(Math.max(minimumFirstDelay, delay), AlarmManager.fireInternalAlarm({manager: this, id, callback}));
         this.clock.advance(setupCycles);
         return id;
     }
