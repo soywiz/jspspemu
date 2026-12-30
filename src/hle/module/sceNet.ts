@@ -7,6 +7,7 @@ import {memoryBlockAlignment, MemoryPartition, OutOfMemoryError} from '../manage
 import type {Thread} from '../manager/thread';
 import {FBYTES, I32, nativeFunction, PTR, THREAD, U32} from "../utils";
 import {sceNetAdhoc} from './sceNetAdhoc';
+import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {sceNetAdhocMatching} from './sceNetAdhocMatching';
 
 export class sceNet {
@@ -46,6 +47,7 @@ export class sceNet {
 		const modules = this.context.moduleManager;
 		const initialized = modules.initializedModules;
 		// Games can shut down the parent library without explicitly terminating its ad hoc children.
+		if (initialized.includes('sceNetAdhocDiscover')) modules.getByName('sceNetAdhocDiscover').getInstance(sceNetAdhocDiscover)?.terminate();
 		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();

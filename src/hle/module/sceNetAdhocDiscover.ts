@@ -69,6 +69,13 @@ export class sceNetAdhocDiscover {
         return 0;
     }
 
+    terminate() {
+        const cancelWatch = this.discovery?.cancelWatch;
+        this.discovery = undefined;
+        this.suspendAllowed = false;
+        cancelWatch?.();
+    }
+
     @nativeFunction(0xA423A21B, 150)
     @I32 sceNetAdhocDiscoverRequestSuspend() {
         if (this.discovery || !this.suspendAllowed) return DiscoverError.CannotSuspend;

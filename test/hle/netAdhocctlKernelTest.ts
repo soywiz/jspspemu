@@ -314,6 +314,86 @@ describe('PSP ad hoc control driver imports', () => {
             }
         });
 
+        it(`restarts an unfinished discovery after network shutdown on the ${backend}`, () => {
+            const factory = NetManager.adhocFactory;
+            const watches: ((host: boolean) => void)[] = [];
+            let cancelled = 0;
+            NetManager.adhocFactory = () => ({
+                scan: () => () => {},
+                watch: (_group, available) => {
+                    watches.push(available);
+                    return () => { cancelled++; };
+                },
+                join() {}, send() {}, close() {},
+            });
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            const {context} = emulator;
+            const {threadManager} = context;
+            const resume = threadManager.pauseForSnapshot();
+            try {
+                const {clock} = threadManager;
+                clock.leaveIdle();
+                const thread = threadManager.create('Ad hoc discovery restart', 0, 0x20, 0x2000);
+                const {memory, call} = syscallFixture(interpreted, context, thread.state);
+                const discover = (nid: number, ...args: number[]) => call('sceNetAdhocDiscover', nid, ...args);
+                const product = 0x08830000, first = product + 32, second = first + 32;
+                memory.sw(product, 0);
+                memory.getPointerStream(product + 4, 12)!.writeStringz('TEST00001');
+                for (const params of [first, second]) {
+                    memory.sw(params, 1);
+                    memory.getPointerStream(params + 4, 8)!.writeStringz('CARDS');
+                    memory.sw(params + 12, 1);
+                    memory.sw(params + 16, -1);
+                }
+                const advance = (microseconds: number) => {
+                    clock.advanceMicroseconds(microseconds);
+                    while (clock.runDue()) { }
+                };
+                const start = () => {
+                    assert.equal(call('sceNet', 0x39AF39A6, 0x20000, 32, 0x1000, 32, 0x1000), 0);
+                    assert.equal(call('sceNetAdhocctl', 0xE26F226E, 0x1800, 0x20, product), 0);
+                };
+                const update = 0x52DE1B97, status = 0x944DDBC6;
+                start();
+                assert.equal(discover(0x941B3877, first), 0);
+                assert.equal(discover(update), 0);
+                advance(5000);
+                assert.equal(discover(status), 1);
+                assert.equal(watches.length, 1);
+                assert.equal(call('sceNet', 0x281928A9), 0);
+                assert.equal(cancelled, 1);
+                assert.equal(discover(status), 0);
+                assert.equal(memory.lwu(first + 16), 0xffffffff);
+                assert.equal(discover(0xA423A21B), 0x80411303);
+
+                start();
+                assert.equal(discover(0x941B3877, second), 0);
+                assert.equal(discover(update), 0);
+                advance(5000);
+                assert.equal(watches.length, 2);
+                watches[0](true);
+                advance(5_000_000);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 1);
+                assert.equal(memory.lwu(second + 16), 0xffffffff);
+                assert.equal(discover(0xF7D13214), 0);
+                assert.equal(discover(update), 0);
+                advance(120000);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(update), 0);
+                assert.equal(discover(status), 2);
+                assert.equal(memory.lwu(second + 16), 1);
+                assert.equal(memory.lwu(first + 16), 0xffffffff);
+                assert.equal(cancelled, 2);
+            } finally {
+                emulator.stop();
+                resume();
+                NetManager.adhocFactory = factory;
+            }
+        });
+
         it(`allows one public suspend request after wireless discovery has ended on the ${backend}`, () => {
             const factory = NetManager.adhocFactory;
             let nearby: (() => void) | undefined;
