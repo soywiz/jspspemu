@@ -51,6 +51,54 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('restores a pitched VRAM target with one native-size upload', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory();
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const height = 272, stride = drawWidth + 4, scale = 4;
+        const pixel = (x: number, y: number) => (((x + y + 11) & 255) << 24) | ((x & 255) << 16) | ((y & 255) << 8) | 0x3c;
+        const size = ((height - 1) * stride + drawWidth) * 4;
+        const source = memory.readBytes(address, size);
+        const ram = new Uint32Array(source.buffer, source.byteOffset, size / 4);
+        ram.fill(0xfedcba98);
+        for (let y = 0; y < height; y++) for (let x = 0; x < drawWidth; x++) ram[y * stride + x] = pixel(x, y);
+        const state = new GpuState(), stats = new GpuStats();
+        state.data[GpuOpCodes.FRAMEBUFPTR] = address - Memory.DEFAULT_FRAME_ADDRESS;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = stride;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_8888;
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, scale, false, {} as LazyFramebufferReadback);
+        const plane = frame.width * frame.height;
+        const read = device.createBuffer({size: plane * 5, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const encoder = device.createCommandEncoder();
+            frame.select(state, false, encoder);
+            assert.equal(stats.webgpuUploadBytes, drawWidth * height * 4);
+            const {width: hostWidth, height: hostHeight} = frame;
+            encoder.copyTextureToBuffer({texture: frame.color},
+                {buffer: read, bytesPerRow: hostWidth * 4}, [hostWidth, hostHeight]);
+            encoder.copyTextureToBuffer({texture: frame.depth, aspect: 'stencil-only'},
+                {buffer: read, offset: plane * 4, bytesPerRow: hostWidth}, [hostWidth, hostHeight]);
+            device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const bytes = read.getMappedRange();
+            const color = new Uint32Array(bytes, 0, plane), stencil = new Uint8Array(bytes, plane * 4);
+            for (const y of [0, scale - 1, scale, hostHeight - 1]) {
+                for (const x of [0, scale - 1, scale, hostWidth - 1]) {
+                    const expected = pixel(Math.floor(x / scale), Math.floor(y / scale));
+                    const index = y * hostWidth + x;
+                    assert.equal(color[index], expected >>> 0);
+                    assert.equal(stencil[index], expected >>> 24);
+                }
+            }
+        } finally {
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('maps native RGB565 for a pitched GE transfer into RAM and preserves the source row padding', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

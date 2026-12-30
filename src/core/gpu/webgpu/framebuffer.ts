@@ -1745,13 +1745,22 @@ export class Framebuffer {
                 dirty.rowBytes >= lcdWidth * 4 && this.matchesDownloadedColor(write, 0xffffff);
             if (this.uploadColorPatch(target, encoder, dirty, stencilOnly)) return;
         }
-        // A full, tightly packed target already has the input layout of the
-        // snapshot restore shader. Upload guest pixels once, then expand both
-        // color and stencil at render scale on the GPU.
+        // Upload native rows, then expand color and stencil together on the GPU.
+        // A pitched target can share its padding with another surface.
+        const rowBytes = target.width * target.bytes;
+        const uploadSize = rowBytes * target.rows;
         if (this.restoreRGBA && this.allowLazyReadback && this.ratio > 1 && stencil &&
-            target.width === target.stride && target.size <= this.uploadPixels.byteLength) {
-            const data = new Uint8Array(this.uploadPixels.buffer, 0, target.size);
-            data.set(this.memory.readBytes(target.address, target.size));
+            !(rowBytes % 4) && !(target.width * this.ratio % 4) && uploadSize <= this.uploadPixels.byteLength) {
+            const pitch = target.stride * target.bytes;
+            const source = this.memory.readDisplay(target.address, target.size, pitch, rowBytes);
+            const data = new Uint8Array(this.uploadPixels.buffer, 0, uploadSize);
+            if (pitch === rowBytes) data.set(source);
+            else {
+                for (let row = 0; row < target.rows; row++) {
+                    const start = row * pitch;
+                    data.set(source.subarray(start, start + rowBytes), row * rowBytes);
+                }
+            }
             this.device.queue.writeBuffer(this.prepareColorRestore().pixels, 0, data);
             this.stats.webgpuUploadBytes += data.byteLength;
             this.dispatchColorRestore(target, encoder, 0, 0, target.width, target.rows);
