@@ -1,6 +1,7 @@
 import type {EmulatorContext} from "../../emu/context";
 import type {Stream} from "../../global/stream";
 import {SceKernelErrors} from "../SceKernelErrors";
+import type {ModuleManager} from "../manager/module";
 import {I32, nativeFunction, PTR} from "../utils";
 
 const enum Phase { Starting, Listening, Scanning, Connecting, Stopping, Stopped, Done }
@@ -14,7 +15,7 @@ interface Discovery {
     wakeOnLan: boolean;
     timeout: number;
     phase: Phase;
-    stop?: Result;
+    stop?: number;
     wakeAt?: number;
     deadline?: number;
     host: boolean;
@@ -25,6 +26,12 @@ interface Discovery {
 export class sceNetAdhocDiscover {
     private discovery?: Discovery;
     private suspendAllowed = false;
+
+    static getInitialized(modules: ModuleManager) {
+        if (modules.initializedModules.includes('sceNetAdhocDiscover')) {
+            return modules.getByName('sceNetAdhocDiscover').getInstance(sceNetAdhocDiscover);
+        }
+    }
 
     constructor(private context: EmulatorContext) { }
 
@@ -75,6 +82,14 @@ export class sceNetAdhocDiscover {
         this.discovery = undefined;
         this.suspendAllowed = false;
         cancelWatch?.();
+    }
+
+    onWlanUnavailable() {
+        this.suspendAllowed = false;
+        const operation = this.discovery;
+        if (operation && operation.phase !== Phase.Starting && operation.phase !== Phase.Done) {
+            operation.stop ??= SceKernelErrors.ERROR_NET_ADHOCCTL_WLAN_SWITCH_OFF;
+        }
     }
 
     @nativeFunction(0xA423A21B, 150)

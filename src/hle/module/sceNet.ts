@@ -47,7 +47,7 @@ export class sceNet {
 		const modules = this.context.moduleManager;
 		const initialized = modules.initializedModules;
 		// Games can shut down the parent library without explicitly terminating its ad hoc children.
-		if (initialized.includes('sceNetAdhocDiscover')) modules.getByName('sceNetAdhocDiscover').getInstance(sceNetAdhocDiscover)?.terminate();
+		sceNetAdhocDiscover.getInitialized(modules)?.terminate();
 		if (initialized.includes('sceNetAdhocMatching')) modules.getByName('sceNetAdhocMatching').getInstance(sceNetAdhocMatching)?.terminate();
 		if (initialized.includes('sceNetAdhoc')) modules.getByName('sceNetAdhoc').getInstance(sceNetAdhoc)?.terminate();
 		this.context.adhocControl?.terminate();

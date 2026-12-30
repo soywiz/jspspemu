@@ -6,6 +6,7 @@ import {ADHOC_GAME_MODE_PORT, AdhocGameModeData} from "../manager/adhoc_gamemode
 import {AdhocNetwork, AdhocPeer} from "../manager/net";
 import type {Thread} from '../manager/thread';
 import {I32, nativeFunction, PTR, STRING, THREAD, U32} from "../utils";
+import {sceNetAdhocDiscover} from './sceNetAdhocDiscover';
 import {scePower} from './scePower';
 
 const SCAN_INFO_SIZE = 28;
@@ -359,6 +360,7 @@ export class sceNetAdhocctl {
     }
 
     onWlanUnavailable() {
+        sceNetAdhocDiscover.getInitialized(this.context.moduleManager)?.onWlanUnavailable();
         const active = this.transitioning || !this.disconnected;
         this.cancelTransition();
         this.clearIdleDisconnect();
