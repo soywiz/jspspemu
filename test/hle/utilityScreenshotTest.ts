@@ -155,6 +155,41 @@ describe('PSP screenshot utility', () => {
                 threadManager.clock.advanceMicroseconds(50000);
                 assert.equal(await status(), 0);
 
+                params.sliceFrom(0x30).writeUInt32(100);
+                params.sliceFrom(0x68).writeStringz('series');
+                assert.equal(await utility(0x0251B134, address), 0);
+                threadManager.clock.advanceMicroseconds(250000);
+                assert.equal(await utility(0xAB083EA9, 1), 0);
+                assert.equal(await status(), 5);
+                params.sliceFrom(0x30).writeUInt32(102);
+                for (const [index, color, pixel] of [
+                    ['0001', 0x001f, '255,0,0,255'], ['0002', 0x07e0, '0,255,0,255'],
+                ] as const) {
+                    memory.sh(framebuffer + 10, color);
+                    assert.equal(await utility(0x86A03A27, address), 0);
+                    assert.equal(await status(), 5);
+                    assert.equal(memory.lwu(address + 0x1c), 0);
+                    assert.equal(memory.lwu(address + 0x34), 1);
+                    const png = await card.readAllAsync(`${directory}/series_${index}.png`);
+                    const view = new DataView(png);
+                    const rows = zlib_inflate(new Uint8Array(png, 41, view.getUint32(33)), 18);
+                    assert.equal(rows.subarray(1, 5).join(), pixel);
+                }
+                emulator.context.config.memoryStickInserted = false;
+                assert.equal(await utility(0x86A03A27, address), 0);
+                assert.equal(await status(), 5);
+                assert.equal(memory.lwu(address + 0x1c), SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
+                emulator.context.config.memoryStickInserted = true;
+                params.sliceFrom(0x30).writeUInt32(101);
+                assert.equal(await utility(0x86A03A27, address), 0);
+                assert.equal(await status(), 3);
+                assert.equal(memory.lwu(address + 0x1c), SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);
+                const listing = await fileManager.openDirectoryAsync(`ms0:/${directory}`);
+                assert.equal(listing.childs.filter(entry => entry.name?.startsWith('series_')).length, 2);
+                assert.equal(await utility(0xF9E0008C), 0);
+                threadManager.clock.advanceMicroseconds(50000);
+                assert.equal(await status(), 0);
+
                 params.sliceFrom(0x30).writeUInt32(1);
                 emulator.context.config.memoryStickInserted = false;
                 await screenshot(SceKernelErrors.ERROR_SCREENSHOT_NO_MEMORY_STICK);

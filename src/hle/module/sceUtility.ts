@@ -662,18 +662,26 @@ export class sceUtility {
         // PSPSDK declares no argument. Only a recognizable screenshot block overrides InitStart's block.
         const explicit = address && !(address & 3) ? this.context.memory.getPointerStream(address) : null;
         const pointer = explicit && !this.validateDialogRequest(explicit, screenshotParameterSizes, true) ? explicit : dialog.pointer;
-        if (screenshotStartupMode(pointer.sliceFrom(0x30).readUInt32()) !== ScreenshotStartMode.ContinuousAuto) {
+        const startupType = pointer.sliceFrom(0x30).readUInt32();
+        if (startupType === ScreenshotSeriesMode.Finish) {
+            pointer.sliceFrom(0x1c).writeUInt32(dialog.seriesResult ?? 0);
+            dialog.status = DialogStepEnum.SUCCESS;
+            return 0;
+        }
+        if (startupType !== ScreenshotSeriesMode.Capture && screenshotStartupMode(startupType) !== ScreenshotStartMode.ContinuousAuto) {
             return SceKernelErrors.ERROR_SCREENSHOT_CONT_MODE_NOT_INIT;
         }
-        return this.captureScreenshot(dialog, thread, pointer);
+        return this.captureScreenshot(dialog, thread, pointer, startupType === ScreenshotSeriesMode.Capture);
     }
 
-    private captureScreenshot(dialog: ScreenshotDialog, thread: Thread, pointer = dialog.pointer) {
+    private captureScreenshot(dialog: ScreenshotDialog, thread: Thread, pointer = dialog.pointer, continueSeries = false) {
         if (!thread.state.IC || !thread.manager.dispatchEnabled) return SceKernelErrors.ERROR_KERNEL_WAIT_CAN_NOT_WAIT;
+        if (continueSeries) pointer.sliceFrom(0x34).writeUInt32(0);
         const finish = (result: number) => {
             pointer.sliceFrom(0x1c).writeUInt32(result);
             pointer.sliceFrom(0x34).writeUInt32(1);
-            dialog.status = DialogStepEnum.SUCCESS;
+            if (continueSeries) dialog.seriesResult = result;
+            dialog.status = continueSeries ? DialogStepEnum.SCREENSHOT_READY : DialogStepEnum.SUCCESS;
             sceUtility.pendingScreenshots.delete(dialog);
             return 0;
         };
@@ -2708,10 +2716,11 @@ interface InstalledTitleDialog {
 
 const screenshotParameterSizes = [0x1b4, 0x3a0, 0x3a4];
 const enum ScreenshotStartMode { ContinuousFinish = 4, ContinuousAuto = 5 }
+const enum ScreenshotSeriesMode { Start = 100, Finish = 101, Capture = 102 }
 
 function screenshotStartupMode(startupType: number) {
     // PPSSPP observed raw value 100 for continuous capture in Dream Club Portable.
-    return startupType === 100 ? ScreenshotStartMode.ContinuousAuto : startupType & 7;
+    return startupType === ScreenshotSeriesMode.Start ? ScreenshotStartMode.ContinuousAuto : startupType & 7;
 }
 
 interface HtmlViewerDialog {
@@ -2740,6 +2749,7 @@ interface ScreenshotDialog {
     continuous: boolean;
     status: DialogStepEnum;
     transition: number;
+    seriesResult?: number;
 }
 
 enum NetconfAction { ConnectAccessPoint, ShowAccessPointStatus, ConnectAdhoc, ConnectLastAccessPoint, CreateAdhoc, JoinAdhoc }
