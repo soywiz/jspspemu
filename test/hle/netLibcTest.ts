@@ -1161,17 +1161,23 @@ describe('PSP network utility exports', () => {
             try {
                 const {context} = emulator;
                 const thread = context.threadManager.create('Network protocol filter', 0, 0x20, 0x2000);
-                const {memory, call} = syscallFixture(backend === 'interpreter', context, thread.state);
+                const {memory, call, modules, state} = syscallFixture(backend === 'interpreter', context, thread.state);
                 const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const intr = 'InterruptManager', line = PspInterrupts.PSP_VBLANK_INT, slot = 4;
                 const handle = 0x08930200, name = handle + 0x30, observed = handle + 0x80;
                 const filterRx = handle + 0xc0, filterTx = filterRx + 0x40, consume = filterTx + 0x40;
+                const release = consume + 0x40, interrupt = release + 0x40, command = interrupt + 0x40;
                 const assembler = new MipsAssembler();
-                const observe = ['lui r8, ' + (observed >>> 16), 'ori r8, r8, ' + (observed & 0xffff)];
+                const syscall = (library: string, nid: number) => state.syscallManager.register(modules.getByName(library).getByNid(nid));
+                const inInterrupt = syscall(intr, 0xFE28C6D9);
                 const makeFilter = (address: number, output: number, result: number) => {
                     assembler.assembleToMemory(memory, address, [
-                        ...observe, 'sw r4, ' + output + '(r8)', 'lw r9, ' + (output + 24) + '(r8)',
-                        'addiu r9, r9, 1', 'sw r9, ' + (output + 24) + '(r8)',
-                        'lw r9, ' + result + '(r8)', 'jr r31', 'addu r2, r9, r0',
+                        'addiu r29, r29, -16', 'sw r16, 0(r29)',
+                        'lui r16, ' + (observed >>> 16), 'ori r16, r16, ' + (observed & 0xffff),
+                        'sw r4, ' + output + '(r16)', 'lw r9, ' + (output + 24) + '(r16)',
+                        'addiu r9, r9, 1', 'sw r9, ' + (output + 24) + '(r16)',
+                        'syscall ' + inInterrupt, 'sw r2, ' + (output + 36) + '(r16)',
+                        'lw r2, ' + result + '(r16)', 'lw r16, 0(r29)', 'jr r31', 'addiu r29, r29, 16',
                     ]);
                 };
                 makeFilter(filterRx, 0, 4);
@@ -1275,7 +1281,171 @@ describe('PSP network utility exports', () => {
                 assert.equal(run(0xE2F4F1C9, handle), 0);
                 assert.equal(memory.lwu(observed + 8), 0);
                 checkPool();
+
+                const irq = context.interruptManager;
+                irq.stateForInterrupt = () => state;
+                assembler.assembleToMemory(memory, release, [
+                    'addiu r29, r29, -16', 'sw r16, 0(r29)', 'addu r16, r5, r0',
+                    'lw r8, 0(r16)', 'addiu r8, r8, 1', 'sw r8, 0(r16)', 'sw r4, 4(r16)',
+                    'syscall ' + inInterrupt, 'sw r2, 8(r16)', 'lw r16, 0(r29)', 'jr r31', 'addiu r29, r29, 16',
+                ]);
+                assembler.assembleToMemory(memory, interrupt, [
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)', 'sw r16, 8(r29)', 'addu r16, r5, r0',
+                    'lw r25, 0(r16)', 'lw r4, 4(r16)', 'lw r5, 8(r16)', 'jalr r25', 'nop', 'sw r2, 12(r16)',
+                    'lw r16, 8(r29)', 'lw r31, 12(r29)', 'jr r31', 'addiu r29, r29, 16',
+                ]);
+                const rxStub = command + 32, txStub = rxStub + 8, releases = txStub + 8;
+                assembler.assembleToMemory(memory, rxStub, ['jr r31', 'syscall ' + syscall(driver, 0xC28F6FF2)]);
+                assembler.assembleToMemory(memory, txStub, ['jr r31', 'syscall ' + syscall(driver, 0xE2F4F1C9)]);
+                const invoke = (stub: number, mbuf = 0) => {
+                    memory.sw(command, stub);
+                    memory.sw(command + 4, handle);
+                    memory.sw(command + 8, mbuf);
+                    irq.interrupt(line);
+                    return memory.lwu(command + 12);
+                };
+                const external = (subtype: number, transmit: boolean) => {
+                    const mbuf = packet(subtype), payload = allocate(64);
+                    memory.copy(memory.lwu(mbuf + 8), payload, 48);
+                    memory.sw(mbuf + 8, payload);
+                    memory.sh(mbuf + 18, transmit ? 0x8003 : 3);
+                    memory.sw(mbuf + 48, payload);
+                    memory.sw(mbuf + 52, release);
+                    memory.sw(mbuf + 56, 64);
+                    memory.sw(mbuf + 60, releases);
+                    memory.sw(mbuf + 68, mbuf);
+                    memory.sw(mbuf + 72, mbuf);
+                    return {mbuf, payload};
+                };
+                assert.equal(call(intr, 0xCA04A2B9, line, slot, interrupt, command), 0);
+                assert.equal(call(intr, 0xFB8E22EC, line, slot), 0);
+                assert.equal(call(driver, 0x0542835F, filterRx, filterTx, consume), 0);
+                memory.sw(observed + 4, 0);
+                const rx = packet(2);
+                invoke(rxStub, rx);
+                assert.equal(memory.lwu(observed), rx);
+                assert.equal(memory.lwu(observed + 36), 1);
+                assert.equal(call(lib, 0xE440A7D8), rx);
+                call(lib, 0xF56FAC82, rx);
+                const taken = packet(1);
+                invoke(rxStub, taken);
+                assert.equal(memory.lwu(observed + 16), taken);
+                assert.equal(memory.lwu(observed + 52), 1);
+                assert.equal(call(lib, 0xE440A7D8), 0);
+                call(lib, 0xF56FAC82, taken);
+
+                memory.sw(observed + 4, -1);
+                const rxRejected = external(2, false);
+                invoke(rxStub, rxRejected.mbuf);
+                assert.equal(memory.lwu(observed), rxRejected.mbuf);
+                assert.equal(memory.lwu(releases), 1);
+                assert.equal(memory.lwu(releases + 4), rxRejected.payload);
+                assert.equal(memory.lwu(releases + 8), 1);
+                call(lib, 0x76BAD213, rxRejected.payload);
+
+                const acceptedTx = packet(1), txRejected = external(2, true);
+                call(driver, 0x16246B99, handle, acceptedTx);
+                call(driver, 0x16246B99, handle, txRejected.mbuf);
+                assert.equal(invoke(txStub), acceptedTx);
+                assert.equal(memory.lwu(observed + 8), txRejected.mbuf);
+                assert.equal(memory.lwu(observed + 44), 1);
+                assert.equal(memory.lwu(releases), 2);
+                assert.equal(memory.lwu(releases + 4), txRejected.payload);
+                call(lib, 0x76BAD213, txRejected.payload);
+                call(lib, 0xF56FAC82, acceptedTx);
+
+                const droppedTx = external(1, false);
+                assert.equal(call(driver, 0xFD8585E1, 100, 5000), 0);
+                call(driver, 0x16246B99, handle, droppedTx.mbuf);
+                assert.equal(invoke(txStub), 0);
+                assert.equal(memory.lwu(releases), 3);
+                assert.equal(memory.lwu(releases + 4), droppedTx.payload);
+                call(lib, 0x76BAD213, droppedTx.payload);
+                checkPool();
                 assert.equal(call(lib, 0x29ED84C5), 0);
+            } finally {
+                emulator.stop();
+            }
+        });
+
+        it(`restores transmit dequeue while a rejected packet releases external storage on ${backend}`, async () => {
+            const emulator = new Emulator();
+            emulator.cpuConfig.backend = backend;
+            emulator.start();
+            try {
+                const {context} = emulator;
+                let caller = context.threadManager.create('Network transmit release', 0, 0x20, 0x2000);
+                let signaler = context.threadManager.create('Network transmit release signaler', 0, 0x30, 0x2000);
+                caller.id = context.threadManager.threadUids.allocate(caller);
+                signaler.id = context.threadManager.threadUids.allocate(signaler);
+                context.symbolLookup = {getSymbolAt: () => null};
+                const interpreted = backend === 'interpreter';
+                let {memory, call} = syscallFixture(interpreted, context, caller.state);
+                let signal = syscallFixture(interpreted, context, signaler.state).call;
+                const lib = 'sceNetIfhandle_lib', driver = 'sceNetIfhandle_driver', kernel = 'ThreadManForUser';
+                const handle = 0x08930200, name = handle + 0x40, stats = name + 0x20, log = stats + 0x20;
+                const reject = log + 0x20, release = reject + 0x20, wait = release + 0x60;
+                memory.getPointerStream(name)!.writeStringz('TransmitRelease');
+                const semaphore = signal(kernel, 0xD6DA4BA1, name, 0, 0, 1);
+                const waitExport = context.moduleManager.getByName(kernel).getByNid(0x4E3A1105);
+                const waitSyscall = caller.state.syscallManager.register(waitExport);
+                const assembler = new MipsAssembler();
+                assembler.assembleToMemory(memory, reject, ['jr r31', 'li r2, -1']);
+                assembler.assembleToMemory(memory, wait, ['jr r31', 'syscall ' + waitSyscall]);
+                assembler.assembleToMemory(memory, release, [
+                    'lw r8, 0(r5)', 'addiu r8, r8, 1', 'sw r8, 0(r5)', 'sw r4, 4(r5)',
+                    'addiu r29, r29, -16', 'sw r31, 12(r29)', 'li r4, ' + semaphore, 'li r5, 1', 'li r6, 0',
+                    'jal ' + wait, 'nop', 'lw r31, 12(r29)', 'addiu r29, r29, 16', 'jr r31', 'li r2, 0x77',
+                ]);
+                assert.ok(call(lib, 0x0C391E9F, 0x2000) < 0x80000000);
+                assert.equal(call(driver, 0x0542835F, reject, reject, reject), 0);
+                const first = call(lib, 0x4CF15C43, 0, 3), next = call(lib, 0x4CF15C43, 0, 3);
+                const payload = call(lib, 0x15CFE3C0, 64);
+                assert.ok(first > 0 && next > 0 && payload > 0);
+                memory.sh(first + 18, 0x8003);
+                memory.sw(first + 8, payload);
+                memory.sw(first + 48, payload);
+                memory.sw(first + 52, release);
+                memory.sw(first + 56, 64);
+                memory.sw(first + 60, log);
+                memory.sw(first + 68, first);
+                memory.sw(first + 72, first);
+                call(driver, 0x16246B99, handle, next);
+                call(driver, 0x16246B99, handle, first);
+
+                const finish = () => {
+                    for (let step = 0; step < 20 && caller.state.PC !== CpuSpecialAddresses.EXIT_INTERRUPT && !caller.waitingPromise; step++) {
+                        CpuExecutor.executeAtPCAsync(caller.state);
+                    }
+                    return caller.state.V0 >>> 0;
+                };
+                call(driver, 0xE2F4F1C9, handle);
+                finish();
+                assert.ok(caller.waitingPromise);
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(memory.lwu(log + 4), payload);
+                assert.equal(memory.lwu(handle + 24), next);
+                await emulator.saveState();
+                assert.equal(signal(kernel, 0x3F53E640, semaphore, 1), 0);
+                assert.equal(finish(), next);
+                assert.equal(memory.lwu(handle + 24), 0);
+
+                await emulator.loadState();
+                caller = context.threadManager.threadUids.get(caller.id)!;
+                signaler = context.threadManager.threadUids.get(signaler.id)!;
+                ({memory} = syscallFixture(interpreted, context, caller.state));
+                signal = syscallFixture(interpreted, context, signaler.state).call;
+                assert.ok(caller.waitingPromise);
+                assert.equal(memory.lwu(handle + 24), next);
+                assert.equal(signal(kernel, 0x3F53E640, semaphore, 1), 0);
+                assert.equal(finish(), next);
+                assert.equal(memory.lwu(log), 1);
+                assert.equal(memory.lwu(handle + 24), 0);
+                assert.equal(signal(lib, 0x76BAD213, payload), 0);
+                assert.equal(signal(lib, 0xF56FAC82, next), 0);
+                assert.equal(signal(lib, 0x4C2886CB, stats), 0);
+                assert.equal(memory.lwu(stats + 8), 0x1fe0);
+                assert.equal(signal(lib, 0x29ED84C5), 0);
             } finally {
                 emulator.stop();
             }

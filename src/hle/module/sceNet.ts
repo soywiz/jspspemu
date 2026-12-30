@@ -350,11 +350,18 @@ export class sceNetIfhandle_driver {
         result: number,
     ) => {
         if (result >= 0) {
-            thread.state.V0 = driver.finishTransmitPacket(thread, packet, wake);
+            const next = driver.finishTransmitPacket(thread, packet, wake, true);
+            if (next !== undefined) thread.state.V0 = next;
             return;
         }
-        const freed = driver.releasePackets(thread, [packet]).preempt;
-        const next = driver.dequeueTransmitPacket(thread, handle, true, wake || freed);
+        const release = driver.releaseRejectedTransmit(thread, handle, packet, wake, true);
+        if (release) release.finish(release);
+    });
+
+    private static readonly resumeTransmitDequeue = registerStateCallback('netIfhandle.resumeTransmitDequeue', (
+        {driver, thread, handle}: {driver: sceNetIfhandle_driver; thread: Thread; handle: number}, release: MbufRelease,
+    ) => {
+        const next = driver.dequeueTransmitPacket(thread, handle, true, release.preempt);
         if (next !== undefined) thread.state.V0 = next;
     });
 
@@ -1458,9 +1465,11 @@ export class sceNetIfhandle_driver {
             const consumed = subtype === 1;
             const callback = consumed ? this.packetCallbacks?.consumeReceive :
                 subtype === 2 && length >= 48 ? this.packetCallbacks?.filterReceive : undefined;
-            if (callback && this.canInvokeGuestCallback(thread, callback)) {
-                return this.invokeGuestCallback(thread, callback, [packet],
-                    sceNetIfhandle_driver.finishReceiveFilter({driver: this, thread, packet, consumed}));
+            if (callback && this.isGuestCallbackAddress(callback)) {
+                const finish = sceNetIfhandle_driver.finishReceiveFilter({driver: this, thread, packet, consumed});
+                if (!thread.state.insideInterrupt) return this.invokeGuestCallback(thread, callback, [packet], finish);
+                finish(this.context.interruptManager.callGuestHandler(thread.state, callback, [packet]));
+                return;
             }
             this.sceNetMFreem(thread, packet);
             return;
@@ -1562,25 +1571,39 @@ export class sceNetIfhandle_driver {
             wake = this.setInterfaceEvent(thread, transmitEventBit) || wake;
             if (!packet || !memory.isValidRange(packet + messageTypeOffset, 2) ||
                 !(memory.lhu(packet + messageTypeOffset) & messageRequiresTransmitFilter)) {
-                return this.finishTransmitPacket(thread, packet, wake);
+                return this.finishTransmitPacket(thread, packet, wake, resuming);
             }
             const callback = this.packetCallbacks?.filterTransmit;
-            if (callback && this.canInvokeGuestCallback(thread, callback)) {
-                const finish = sceNetIfhandle_driver.finishTransmitFilter({driver: this, thread, handle, packet, wake});
-                if (!resuming) return this.invokeGuestCallback(thread, callback, [packet], finish);
-                thread.beginCallback(callback, [packet], finish);
-                return;
+            if (callback && this.isGuestCallbackAddress(callback)) {
+                if (!thread.state.insideInterrupt) {
+                    const finish = sceNetIfhandle_driver.finishTransmitFilter({driver: this, thread, handle, packet, wake});
+                    if (!resuming) return this.invokeGuestCallback(thread, callback, [packet], finish);
+                    thread.beginCallback(callback, [packet], finish);
+                    return;
+                }
+                const result = this.context.interruptManager.callGuestHandler(thread.state, callback, [packet]);
+                if (result >= 0) return this.finishTransmitPacket(thread, packet, wake, resuming);
             }
-            wake = this.releasePackets(thread, [packet]).preempt || wake;
+            const release = this.releaseRejectedTransmit(thread, handle, packet, wake, resuming);
+            if (!release) return;
+            wake = release.preempt;
         }
     }
 
-    private finishTransmitPacket(thread: Thread, packet: number, wake: boolean) {
+    private releaseRejectedTransmit(thread: Thread, handle: number, packet: number, wake: boolean, resuming: boolean) {
+        const release = this.newMbufRelease(packet, true, sceNetIfhandle_driver.resumeTransmitDequeue({driver: this, thread, handle}));
+        release.preempt = wake;
+        if (this.runMbufRelease(thread, release, resuming)) return release;
+    }
+
+    private finishTransmitPacket(thread: Thread, packet: number, wake: boolean, resuming: boolean) {
         if (packet && this.dropControl.shouldDropPacket()) {
-            wake = this.releasePackets(thread, [packet]).preempt || wake;
-            packet = 0;
+            const release = this.newMbufRelease(packet, true, sceNetIfhandle_driver.finishMbufReturn({thread, returnField: null}));
+            release.preempt = wake;
+            if (!this.runMbufRelease(thread, release, resuming)) return;
+            return release.preempt ? thread.rescheduleAfterWake(true) : 0;
         }
-        return wake && thread ? thread.rescheduleAfterWake(true, packet) : packet;
+        return wake ? thread.rescheduleAfterWake(true, packet) : packet;
     }
 
     private takeTransmitPacket(handle: number) {
