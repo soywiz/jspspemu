@@ -477,6 +477,76 @@ describe('Background save uploads', () => {
 });
 
 describe('Dropbox saves', () => {
+    it('serves a sequential game directory scan over the worker port from one paginated Dropbox tree', async () => {
+        const cloud = dropbox();
+        const folders = Array.from({length: 96}, (_, index) => 'PSP/SAVEDATA/TEST' + String(index).padStart(5, '0'));
+        const saveRoot = '/PSP/SAVEDATA';
+        cloud.metadata.set('/PSP', {'.tag': 'folder', path_display: '/PSP'});
+        cloud.metadata.set(saveRoot, {'.tag': 'folder', path_display: saveRoot});
+        for (const [index, folder] of folders.entries()) {
+            cloud.metadata.set('/' + folder, {'.tag': 'folder', path_display: '/' + folder});
+            if (index % 2 === 0) {
+                const name = '/' + folder + '/PARAM.SFO';
+                cloud.metadata.set(name, {'.tag': 'file', path_display: name, client_modified: '2026-01-01T00:00:00Z', size: 12});
+            }
+        }
+        let continuations = 0;
+        const remote = new DropboxSaves(async (method, args, bytes) => {
+            if (method === 'list_folder' && args.path === saveRoot && args.recursive) {
+                cloud.lists.push(saveRoot);
+                const entries = Array.from(cloud.metadata.values()).filter(entry => entry.path_display.startsWith(saveRoot + '/'));
+                return Response.json({entries: entries.slice(0, 40), has_more: true, cursor: 'savepage'});
+            }
+            if (method === 'list_folder/continue') {
+                assert.equal(args.cursor, 'savepage');
+                continuations++;
+                const entries = Array.from(cloud.metadata.values()).filter(entry => entry.path_display.startsWith(saveRoot + '/'));
+                return Response.json({entries: entries.slice(40), has_more: false});
+            }
+            return cloud.transfer(method, args, bytes);
+        });
+        const {port1, port2} = new MessageChannel();
+        try {
+            serveSaveMirror(port1, {list: remote.mountedListing(), read: key => remote.read(key), replace: async () => {}});
+            const card = new StorageVfs('test-paged-save-tree', memoryStickDirectories, workerSaveMirror(port2));
+            const root = await card.openDirectoryAsync('PSP/SAVEDATA');
+            assert.equal((await root.enumerateAsync()).length, folders.length);
+            root.close();
+            for (const [index, folder] of folders.entries()) {
+                const entry = await card.openDirectoryAsync(folder.toLowerCase());
+                assert.equal((await entry.enumerateAsync()).length, index % 2 === 0 ? 1 : 0);
+                entry.close();
+            }
+            assert.equal(cloud.lists.join(','), '/PSP,' + saveRoot);
+            assert.equal(continuations, 1);
+            assert.equal(cloud.downloads.length, 0);
+        } finally {
+            port1.close();
+            port2.close();
+        }
+    });
+
+    it('keeps state slots current and rechecks the savedata tree after an upload or a new mount', async () => {
+        const cloud = dropbox();
+        const remote = cloud.open();
+        const list = remote.mountedListing();
+        assert.equal(await list(dir), undefined);
+        await remote.write(dir, record(dir));
+        assert.equal((await list(dir.toLowerCase()))?.length, 0);
+
+        await remote.write(file, record(file, 8));
+        assert.equal((await list(dir))![0].size, 1);
+        await remote.write(file, undefined);
+        assert.equal((await list(dir))?.length, 0);
+
+        await cloud.open().write(file, record(file, 9));
+        assert.equal((await remote.mountedListing()(dir))![0].name, file);
+        await cloud.open().write(slot, record(slot, 3));
+        assert.equal((await list('PSP/SAVESTATES'))![0].size, 1);
+        await cloud.open().write(slot, record(slot, 3, 4));
+        assert.equal((await list('PSP/SAVESTATES'))![0].size, 2);
+    });
+
     it('uses the exact PSP folders, raw file bytes, and external changes on every listing', async () => {
         const {open, files, metadata, lists, uploads, downloads} = dropbox();
         const first = open();

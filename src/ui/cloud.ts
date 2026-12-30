@@ -270,6 +270,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         await ready;
         const saves = queue();
         if (!saves) return;
+        const list = saves.remote.mountedListing();
         const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
             if (saves !== uploads || warning === unavailable || session.account !== saves.owner) return fallback;
             try {
@@ -280,7 +281,7 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
             }
         };
         return {
-            list: (folder, recursive) => attempt(() => saves.remote.list(folder, recursive), undefined),
+            list: (folder, recursive) => attempt(() => list(folder, recursive), undefined),
             read: key => attempt(() => saves.remote.read(key), undefined),
             uploadOwner: async () => saves === uploads && session.account === saves.owner ? saves.owner : undefined,
             queued: () => {

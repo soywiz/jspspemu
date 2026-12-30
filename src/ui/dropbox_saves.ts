@@ -20,6 +20,29 @@ type Metadata = {
 function parent(name: string) { return name.substring(0, name.lastIndexOf('/')); }
 function invalid() { return new Error('Invalid Dropbox file metadata'); }
 
+const savedata = 'PSP/SAVEDATA';
+const savedataKey = savedata.toLowerCase();
+const listingLifetime = 5000;
+
+function isSavedata(name: string) {
+    const key = name.toLowerCase();
+    return key === savedataKey || key.startsWith(savedataKey + '/');
+}
+
+function indexSavedata(entries: SaveInfo[] | undefined) {
+    if (!entries) return;
+    const folders = new Map<string, SaveInfo[]>([[savedataKey, []]]);
+    for (const entry of entries) {
+        const key = entry.name.toLowerCase();
+        if (entry.directory && !folders.has(key)) folders.set(key, []);
+        const directory = parent(key);
+        const children = folders.get(directory);
+        if (children) children.push(entry);
+        else folders.set(directory, [entry]);
+    }
+    return {entries, folders};
+}
+
 function info(entry: Metadata): SaveInfo {
     const name = entry.path_display.slice(1);
     const directory = entry['.tag'] === 'folder';
@@ -30,9 +53,10 @@ function info(entry: Metadata): SaveInfo {
     return {name, directory, exists: true, date, size};
 }
 
-// The app folder is the Memory Stick root. No manifest, file cache or path
-// translation is needed, including for files added in the Dropbox client.
+// The app folder is the Memory Stick root. Files keep their PSP paths.
 export class DropboxSaves implements SaveMirror {
+    private savedataRevision = 0;
+
     constructor(private transfer: Transfer) {}
 
     private async request(method: Method, args: Record<string, unknown>, bytes?: Uint8Array) {
@@ -70,6 +94,28 @@ export class DropboxSaves implements SaveMirror {
         }
     }
 
+    mountedListing(): SaveMirror['list'] {
+        let snapshot: {revision: number; expires: number; tree: ReturnType<typeof indexSavedata>} | undefined;
+        let refreshing: Promise<void> | undefined;
+        return async (directory, recursive = false) => {
+            if (!isMirrorFolder(directory) || !isSavedata(directory)) return this.list(directory, recursive);
+            // Some games enumerate every save directory serially across the worker port.
+            while (!snapshot || snapshot.revision !== this.savedataRevision || snapshot.expires <= performance.now()) {
+                const revision = this.savedataRevision;
+                refreshing ??= this.list(savedata, true).then(entries => {
+                    snapshot = {revision, expires: performance.now() + listingLifetime, tree: indexSavedata(entries)};
+                }).finally(() => { refreshing = undefined; });
+                await refreshing;
+            }
+            const tree = snapshot.tree;
+            const key = directory.toLowerCase();
+            const children = tree?.folders.get(key);
+            if (!recursive || !children || !tree) return children;
+            if (key === savedataKey) return tree.entries;
+            return tree.entries.filter(entry => entry.name.toLowerCase().startsWith(key + '/'));
+        };
+    }
+
     async read(name: string): Promise<StorageRecord | undefined> {
         if (!isMirrorPath(name)) return;
         const response = await this.request('download', {path: '/' + name});
@@ -96,6 +142,15 @@ export class DropboxSaves implements SaveMirror {
 
     async write(name: string, record: StorageRecord | undefined, queuedAt = Infinity) {
         if (!isMirrorPath(name)) throw invalid();
+        try {
+            await this.writeRemote(name, record, queuedAt);
+        } finally {
+            // Invalidate before the uploader removes its local pending marker.
+            if (isSavedata(name)) this.savedataRevision++;
+        }
+    }
+
+    private async writeRemote(name: string, record: StorageRecord | undefined, queuedAt: number) {
         if (record?.directory) return this.mkdir(name);
         const remote = await this.metadata(name);
         if (remote && info(remote).date.getTime() > queuedAt) throw new SaveConflict();
