@@ -89,7 +89,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #player-game { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; text-shadow: 0 1px 4px #000; }
 #frame-rate { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .playing .system-bar > :not(.usb-peripheral) { transition: opacity .32s; }
-.playing.idle .system-bar:not(:focus-within, :has(> :not(:where(#frame-rate)):hover))
+.playing.idle:not(:has(.psp-system-dialog[open])) .system-bar:not(:focus-within, :has(> :not(:where(#frame-rate)):hover))
     > :not(:where(.usb-peripheral, :is(#fast-forward, #frame-rate)[aria-pressed=true])) { opacity: 0; pointer-events: none; }
 #frame-rate:is(:hover, :focus-visible) { background: #165488dd; }
 :is(#fast-forward, #frame-rate)[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
@@ -441,6 +441,11 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     background: radial-gradient(ellipse at 18% 50%, #53a1e63d, transparent 56%),
         linear-gradient(165deg, #194274f7, #0b1c3afa);
     text-shadow: 0 1px 3px #0007;
+}
+.playing .psp-system-dialog:has(.psp-save-view:not([hidden])) {
+    /* Reserve only the toolbar space that overlaps the centered game screen. */
+    top: max(0px, calc(max(8px, env(safe-area-inset-top)) + 42px - max(0px, (100cqh - 100cqw * 272 / 480) / 2)));
+    height: auto;
 }
 .psp-save-view:not([hidden]) + .psp-dialog-panel { display: none; }
 .psp-save-view {

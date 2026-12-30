@@ -51,6 +51,20 @@ export async function checkDialogs() {
         check(screen.contains(dialog), 'The PSP dialog must be part of the game screen');
         const overlayVisible = overlayButton.getClientRects().length > 0;
         if (overlayVisible) {
+            const player = overlayButton.closest('.playing')!;
+            const wasIdle = player.classList.contains('idle');
+            player.classList.add('idle');
+            try {
+                for (const id of ['home-button', 'show-states', 'quick-save']) {
+                    const button = document.getElementById(id)!;
+                    check(getComputedStyle(button).pointerEvents === 'auto', `Keep ${id} reachable while a PSP dialog is open`);
+                }
+                const heading = dialog.querySelector('.psp-save-view header')!;
+                check(overlayButton.getBoundingClientRect().bottom <= heading.getBoundingClientRect().top,
+                    'Keep the savedata heading clear of the player toolbar');
+            } finally {
+                player.classList.toggle('idle', wasIdle);
+            }
             overlayButton.focus();
             check(document.activeElement === overlayButton, 'The player menu must remain focusable');
         }
