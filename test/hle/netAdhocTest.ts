@@ -606,6 +606,8 @@ describe('PSP Ad Hoc sockets', () => {
                 };
                 const worker = () => threadManager.threads.elements.find(thread => thread.name === 'SceNetAdhocMatchingEvent')!;
                 const step = () => {
+                    // This fixture steps the worker with its scheduler paused.
+                    while (threadManager.clock.runDue()) { }
                     try { worker().runStep(); }
                     catch (error) { if (!CpuBreakException.is(error)) throw error; }
                 };
@@ -629,7 +631,10 @@ describe('PSP Ad Hoc sockets', () => {
                 assert.equal(matching(0x5E3D4B79, id, destination, 0, 0), 0);
                 deliver('Accept', Uint8Array.of(10, 11, 12, 13, 14, 15, 16));
                 stat(352, 648);
+                let timerDelivered = false;
+                threadManager.clock.schedule(0, () => { timerDelivered = true; });
                 drain();
+                assert.ok(timerDelivered);
                 assert.equal(memory.getPointerU32Array(results, 16).join(), '3,1,6,7');
                 assert.equal(memory.lwu(results + 28), 10);
                 stat(352, 672);
