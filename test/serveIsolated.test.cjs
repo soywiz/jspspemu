@@ -257,6 +257,43 @@ test('the desktop WebGPU fallback is 4× and the software display is native PSP 
     assert.deepEqual(dimensions('webgpu_canvas'), [480 * 4, 272 * 4]);
 });
 
+test('streams only selected images with CORS, HEAD and byte ranges', async t => {
+    const {createGameStreamServer} = require('../utils/serve_game_stream');
+    const dir = await mkdtemp(join(tmpdir(), 'jspspemu-stream-test-'));
+    const image = join(dir, 'game image.iso');
+    await writeFile(image, '0123456789');
+    await writeFile(join(dir, 'other.iso'), 'private');
+    const server = createGameStreamServer([image]).listen(0, '127.0.0.1');
+    t.after(async () => {
+        await new Promise(resolve => server.close(resolve));
+        await rm(dir, {recursive: true, force: true});
+    });
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const url = base + '/games/game%20image.iso';
+    const head = await fetch(url, {method: 'HEAD'});
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('content-length'), '10');
+    const preflight = await fetch(url, {method: 'OPTIONS', headers: {Origin: 'https://player.example',
+        'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'Range'}});
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-headers'), 'Range');
+    for (const [request, expected, content] of [
+        ['bytes=2-4', 'bytes 2-4/10', '234'], ['bytes=8-', 'bytes 8-9/10', '89'],
+        ['bytes=-2', 'bytes 8-9/10', '89'], ['bytes=8-99', 'bytes 8-9/10', '89'],
+    ]) {
+        const partial = await fetch(url, {headers: {Range: request, Origin: 'https://player.example'}});
+        assert.equal(partial.status, 206);
+        assert.equal(partial.headers.get('content-range'), expected);
+        assert.equal(partial.headers.get('access-control-allow-origin'), '*');
+        assert.equal(await partial.text(), content);
+    }
+    const invalid = await fetch(url, {headers: {Range: 'bytes=10-11'}});
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get('content-range'), 'bytes */10');
+    assert.equal((await fetch(base + '/games/other.iso')).status, 404);
+});
+
 test('serves the player and its workers with isolation on esbuild’s preferred port', async t => {
     const readPlayerBundle = () => readFile('dist/app.js').catch(error => {
         if (error.code !== 'ENOENT') throw error;
