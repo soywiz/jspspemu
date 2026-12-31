@@ -1,25 +1,30 @@
-import {DecodingTable, Instructions} from "./cpu_instructions";
+import {DecodingTable, Instructions, type InstructionType} from "./cpu_instructions";
 import {CpuState} from "./cpu_core";
-import {BitUtils, MathFloat} from "../../global/math";
-import {ANodeStm} from "./cpu_ast";
-import {Instruction} from "./cpu_instruction";
 
-const dummy = new CpuState(null as any, null as any, null as any) as any
+type InstructionHandler = (state: CpuState, value: number) => void;
 
-const switchCode = DecodingTable.createSwitch(Instructions.instance.instructionTypeList, iname => {
-    const iiname = `int_${iname}`
-    const qname = JSON.stringify(iiname)
-    if (dummy[iiname]) {
-        return `state[${qname}](); return;`
-    } else {
-        return `state.int_unknown(${qname}); return;`
-    }
-}, 'state.int_reserved(); return;');
+function handlerCall(name: string) {
+    const method = `int_${name}`;
+    const quoted = JSON.stringify(method);
+    return method in CpuState.prototype ? `state[${quoted}](); return;` : `state.int_unknown(${quoted}); return;`;
+}
 
-// noinspection UnnecessaryLocalVariableJS
-export const interpretCpuInstruction: (s: CpuState) => void = (0, eval)(`(function switchFunction(state) {
-    "use strict";
-    const value = state.fetchCpuInstruction(state.PC)
-    state.IDATA = value
-    ${switchCode}
-})`)
+const primaryOpcodes: InstructionType[][] = Array.from({length: 64}, () => []);
+for (const instruction of Instructions.instance.instructionTypeList) {
+    primaryOpcodes[instruction.vm.value >>> 26].push(instruction);
+}
+
+// Keep each opcode's decoder small so execution during Wasm compilation
+// does not have to warm up one large generated JavaScript function.
+const handlers = primaryOpcodes.map((group): InstructionHandler => {
+    if (!group.length) return state => state.int_reserved();
+    const code = group.length === 1 ? handlerCall(group[0].name) :
+        DecodingTable.createSwitch(group, handlerCall, 'state.int_reserved(); return;');
+    return new Function('state', 'value', `"use strict"; ${code}`) as InstructionHandler;
+});
+
+export function interpretCpuInstruction(state: CpuState) {
+    const value = state.fetchCpuInstruction(state.PC);
+    state.IDATA = value;
+    handlers[value >>> 26](state, value);
+}

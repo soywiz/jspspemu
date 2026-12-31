@@ -3,6 +3,7 @@
 import {MipsAssembler} from "../../src/core/cpu/cpu_assembler";
 import {getMemoryInstance, Memory, TestMemory} from "../../src/core/memory";
 import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
+import {Instructions} from "../../src/core/cpu/cpu_instructions";
 import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VCondition, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
@@ -19,6 +20,35 @@ describe("cpu_interpreter", () => {
     const state = new CpuState(mem, syscalls, cpuConfig)
     interpretCpuInstruction(state)
     assert.equal(state.getGPR(1), 1000)
+
+    it('dispatches the same instruction as the shared decoder for each primary opcode', () => {
+        const instructions = Instructions.instance;
+        const words: number[] = [];
+        let word = 0, handled = '';
+        const trace = {
+            PC: 0x08804000, IDATA: 0,
+            fetchCpuInstruction: () => word,
+            int_reserved: () => { handled = 'reserved'; },
+            int_unknown: (method: string) => { handled = method.slice(4); },
+        };
+        for (const {name, vm} of instructions.instructions) {
+            assert.equal(vm.mask >>> 26, 63, name);
+            Object.assign(trace, {[`int_${name}`]: () => { handled = name; }});
+            words.push(vm.value, vm.value | ~vm.mask);
+        }
+        let bits = 1;
+        for (let i = 0; i < 4096; i++) {
+            bits = Math.imul(bits, 1664525) + 1013904223 | 0;
+            words.push(bits);
+        }
+        for (word of words) {
+            handled = '';
+            interpretCpuInstruction(trace as unknown as CpuState);
+            const expected = instructions.decodeForExecution(word).name;
+            assert.equal(handled, expected, (word >>> 0).toString(16));
+            assert.equal(trace.IDATA, word);
+        }
+    });
 
     it('only allows host pauses outside interrupt and inline register scopes', () => {
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
