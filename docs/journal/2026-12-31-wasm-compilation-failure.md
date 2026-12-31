@@ -1,0 +1,23 @@
+# Preserve installed Wasm code after a compilation failure
+
+## Problem
+
+A failed local Wasm compilation disabled the whole block cache, including already installed code. The resulting interpreter fallback also left the Wasm failure counter unchanged. An individual compile failure could therefore slow all subsequent guest execution and still appear as zero compilation failures in diagnostics.
+
+## Change
+
+Keep dispatching installed code after compilation stops. Release queued work and uninstalled entry reservations. The interpreter handles uncached PCs and skips speculative region scanning while compilation is disabled. Normal guest instruction-cache invalidation still retracts installed code. Record a fatal code-generation failure once for the affected cache. The existing recovery from a compiler worker disconnect still tries local Wasm compilation first.
+
+Updated the CPU backend documentation to describe explicit Wasm, live backend switching, the compiler worker and binary resume profiles.
+
+## Verification
+
+The regression installs a block, forces the next local WebAssembly compilation to fail, and dispatches the original block again. The old implementation failed the second dispatch. The corrected behavior keeps the original block usable, interprets the missing block, records one Wasm failure and zero generated JavaScript regions, and invalidates the installed block on the normal cache path.
+
+The production build, all 1,804 unit tests and 15 server tests passed.
+
+## Execution metadata
+
+- Date `2026-12-31`
+- Provider OpenAI
+- Model `Unavailable (not exposed by runtime)`

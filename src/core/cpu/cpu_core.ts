@@ -3232,10 +3232,12 @@ export class InstructionCache {
         } catch {
             config.compilation.wasmFailures++;
         }
+        if (this.blocks) this.blocks.onCompilationDisabled = () => { config.compilation.wasmFailures++; };
         return this.blocks;
     }
 
     prepareWasmRegion(address: number, blocks: WasmBlockCache) {
+        if (!blocks.canCompile) return address + 4;
         this.pendingWasmCalls.delete(address);
         const owner = blocks.usesCompilerWorker ? blocks.visitPendingRegion(address) : undefined;
         const cached = this.compiledRegions.get(address);

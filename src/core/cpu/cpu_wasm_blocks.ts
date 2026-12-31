@@ -3090,7 +3090,7 @@ export class WasmBlockCache {
     private regionTimer?: ReturnType<typeof setTimeout>;
     private regionDeadline = Infinity;
     private compilingRegions = 0;
-    private disabled = false;
+    private compilationDisabled = false;
     private active?: CpuState;
     private remainingClockBudget = 0;
     // Resolve entry PCs to regions at save time.
@@ -3335,7 +3335,7 @@ export class WasmBlockCache {
     }
 
     add(info: FunctionInfo, words?: Int32Array) {
-        if (this.disabled || info.start < Memory.MAIN_OFFSET) return;
+        if (this.compilationDisabled || info.start < Memory.MAIN_OFFSET) return;
         if (words && this.usesCompilerWorker) {
             this.queueRegion(info, words);
             return;
@@ -3356,8 +3356,10 @@ export class WasmBlockCache {
         if (this.pending.length && !this.timer) this.timer = setTimeout(() => void this.flush(), 32);
     }
 
+    get canCompile() { return !this.compilationDisabled; }
+
     get usesCompilerWorker() {
-        return !this.disabled && this.compilerSettings !== undefined && this.compileRegions !== undefined;
+        return this.canCompile && this.compilerSettings !== undefined && this.compileRegions !== undefined;
     }
 
     get hasCompilerWork() {
@@ -3365,6 +3367,7 @@ export class WasmBlockCache {
     }
 
     onDemandRegions?: (regions: WasmCompileRegion[]) => boolean;
+    onCompilationDisabled?: () => void;
     resumeRegionCapture?: Set<number>;
 
     recentRegionStarts() {
@@ -3395,7 +3398,7 @@ export class WasmBlockCache {
     prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
                   remember: (region: WasmCompileRegion) => void, signal: AbortSignal) {
         const worker = this.compileRegions, settings = this.compilerSettings;
-        if (this.disabled || !worker || !settings) return;
+        if (this.compilationDisabled || !worker || !settings) return;
         const ready: {regions: WasmCompileRegion[]; modules: CompiledWasmModule[]}[] = [];
         let activated = false;
         const requests: WasmCompileRegion[][] = [];
@@ -3413,11 +3416,11 @@ export class WasmBlockCache {
         // compiler worker's queue ahead of regions the guest actually reaches.
         let next = 0;
         const compile = async () => {
-            while (next < requests.length && isCurrent() && !this.disabled) {
+            while (next < requests.length && isCurrent() && !this.compilationDisabled) {
                 const regions = requests[next++];
                 try {
                     const modules = await worker(settings, regions, {optional: true, signal});
-                    if (!isCurrent() || this.disabled) return;
+                    if (!isCurrent() || this.compilationDisabled) return;
                     if (activated) this.installResume(regions, modules, remember);
                     else ready.push({regions, modules});
                 } catch {
@@ -3428,7 +3431,7 @@ export class WasmBlockCache {
         for (let lane = 0; lane < Math.min(requests.length, maxConcurrentResumeBatches); lane++) void compile();
         return () => {
             activated = true;
-            if (isCurrent() && !this.disabled) {
+            if (isCurrent() && !this.compilationDisabled) {
                 for (const {regions, modules} of ready) this.installResume(regions, modules, remember);
             }
             ready.length = 0;
@@ -3506,11 +3509,11 @@ export class WasmBlockCache {
         this.regionDeadline = Infinity;
         let pending = this.pendingRegions;
         this.pendingRegions = [];
-        if (!pending.length || this.disabled) return;
+        if (!pending.length || this.compilationDisabled) return;
         const settings = this.compilerSettings!;
         this.compilingRegions++;
         try {
-            compile: while (pending.length && !this.disabled) {
+            compile: while (pending.length && !this.compilationDisabled) {
                 const reservations = new Map<number, WasmRegionReservation>();
                 const regions: WasmCompileRegion[] = [];
                 for (const {start, words, entries, reservation} of pending) {
@@ -3535,7 +3538,7 @@ export class WasmBlockCache {
                 if (worker !== this.compileRegions) modules = undefined;
                 const fromWorker = modules !== undefined;
                 modules ??= await new WasmRegionCompiler(settings).compile(regions);
-                if (this.disabled) return;
+                if (this.compilationDisabled) return;
                 const retry = new Set<number>();
                 for (const {module, entries} of modules) {
                     // A table element segment installs all entries at once.
@@ -3565,7 +3568,7 @@ export class WasmBlockCache {
                 pending = pending.map(region => ({...region, entries: region.entries.filter(pc => retry.has(pc))}));
             }
         } catch {
-            this.disabled = true;
+            this.disableCompilation();
         } finally {
             this.compilingRegions--;
             if (this.usesCompilerWorker && !this.compilingRegions && !this.pendingRegions.length) this.onCompilerIdle?.(this);
@@ -3576,7 +3579,7 @@ export class WasmBlockCache {
         if (this.pendingRegions.length) await this.flushRegions();
         if (this.timer !== undefined) clearTimeout(this.timer);
         this.timer = undefined;
-        if (!this.pending.length || this.disabled) return;
+        if (!this.pending.length || this.compilationDisabled) return;
         const current = (block: Block) => this.owners.get(block.pc) === block;
         let blocks = this.pending.filter(current);
         this.pending = [];
@@ -3584,7 +3587,7 @@ export class WasmBlockCache {
         try {
             while (blocks.length) {
                 const module = await WebAssembly.compile(moduleBytes(this.pages, !this.usesMemoryBus, this.emitter, blocks, this.link));
-                if (this.disabled) return;
+                if (this.compilationDisabled) return;
                 // Instantiation writes the whole table segment. A guest CACHE
                 // may have replaced just one region while compilation ran.
                 if (!blocks.every(current)) {
@@ -3600,9 +3603,25 @@ export class WasmBlockCache {
                 break;
             }
         } catch {
-            // The executor can keep using its non-Wasm path on a compilation failure.
-            this.disabled = true;
+            this.disableCompilation();
         }
+    }
+
+    private disableCompilation() {
+        if (this.compilationDisabled) return;
+        this.compilationDisabled = true;
+        if (this.timer !== undefined) clearTimeout(this.timer);
+        if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
+        this.timer = this.regionTimer = undefined;
+        this.regionDeadline = Infinity;
+        this.pending = [];
+        this.pendingSlots.clear();
+        this.pendingRegions = [];
+        // Module compilation has no effect on previously installed blocks.
+        for (const [pc, owner] of this.owners) {
+            if (typeof owner !== 'number') this.owners.delete(pc);
+        }
+        this.onCompilationDisabled?.();
     }
 
     private retainSlot(index: number) {
@@ -3704,7 +3723,7 @@ export class WasmBlockCache {
 
     execute(state: CpuState, cycleLimit: number | KernelClock = maxDispatchCycles): boolean {
         const pc = state.PC;
-        if (this.disabled || !pc || this.observesFetches !== state.icache.observesFetches) return false;
+        if (!pc || this.observesFetches !== state.icache.observesFetches) return false;
         const entryMatches = this.entries[slot(pc)] === pc;
         if (!entryMatches && !this.displaced.size) return false;
         const budget = typeof cycleLimit === 'number' ? cycleLimit : cycleLimit.boundedCyclesUntilDeadline(maxDispatchCycles);

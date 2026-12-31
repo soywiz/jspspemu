@@ -946,6 +946,42 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('keeps installed Wasm code after a local compilation failure', async () => {
+        const {state, memory} = setup([0x2402002a, 0x03e00008, 0]);
+        const next = entry + 0x400;
+        memory.sw(next, 0x2402000c);
+        memory.sw(next + 4, 0x03e00008);
+        memory.sw(next + 8, 0);
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+
+        state.icache.prepareWasmRegion(next, blocks);
+        const failed = Object_definePropertyTemporarilly(WebAssembly, 'compile', {
+            value: () => Promise.reject(new WebAssembly.CompileError('test compilation failure')),
+        }, () => blocks.flush());
+        await failed;
+        state.setPC(entry);
+        state.V0 = 0;
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 42);
+        state.setPC(next);
+        assert.equal(blocks.execute(state, 16), false);
+        assert.equal(blocks.hasPendingOrCompiledEntry(next), false);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.V0, 12);
+        assert.equal(state.config.compilation.wasmFailures, 1);
+        assert.equal(state.config.compilation.javascript.count, 0);
+
+        state.icache.invalidateLine(entry);
+        state.setPC(entry);
+        assert.equal(blocks.execute(state, 16), false);
+    });
+
     it('reuses an enclosing region while its internal entry is queued in the Wasm worker', async () => {
         const {state, memory} = setup([
             0x14800001, // bne a0, zero, entry + 8
