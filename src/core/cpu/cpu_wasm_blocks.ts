@@ -334,12 +334,19 @@ export type CompileWasmRegions = (settings: WasmCompilerSettings, regions: WasmC
                                   options?: WasmCompileOptions) => Promise<CompiledWasmModule[]>;
 
 export const wasmRegionsPerRequest = 24;
+const wasmRequestDelayMs = 4;
+const queuedRegionPollInterval = 32;
 const maxRegionModuleEntries = 256;
 const maxConcurrentResumeBatches = 24;
 const recentDispatchCapacity = 1 << 16;
 
+interface WasmRegionReservation {
+    owner: number;
+    visitsUntilPoll?: number;
+}
+
 interface PendingWasmRegion extends WasmCompileRegion {
-    reservation: {owner: number};
+    reservation: WasmRegionReservation;
 }
 
 function isRegionEntry({instructions, labels}: FunctionInfo, index: number) {
@@ -3065,7 +3072,7 @@ export class WasmBlockCache {
     private readonly displaced = new Map<number, (pc: number, budget: number) => [number, number]>();
     private readonly pendingSlots = new Set<number>();
     // Keep the pending block or region reservation until installation.
-    private readonly owners = new Map<number, number | {owner: number}>();
+    private readonly owners = new Map<number, number | WasmRegionReservation | Block>();
     private readonly emitter: BlockEmitter;
     private readonly imports: WebAssembly.Imports;
     private readonly registers: Int32Array;
@@ -3081,6 +3088,7 @@ export class WasmBlockCache {
     private readonly compilerSettings?: WasmCompilerSettings;
     private pendingRegions: PendingWasmRegion[] = [];
     private regionTimer?: ReturnType<typeof setTimeout>;
+    private regionDeadline = Infinity;
     private compilingRegions = 0;
     private disabled = false;
     private active?: CpuState;
@@ -3462,13 +3470,20 @@ export class WasmBlockCache {
         return this.owners.has(pc);
     }
 
-    pendingRegionOwner(pc: number) {
+    visitPendingRegion(pc: number) {
         const owner = this.owners.get(pc);
-        return typeof owner === 'object' && !('pc' in owner) ? owner.owner : undefined;
+        if (typeof owner !== 'object' || 'pc' in owner) return;
+        // The guest can keep revisiting this region before the host timer
+        // gets a turn. Submit the same batch once its wait has elapsed.
+        if (owner.visitsUntilPoll !== undefined && --owner.visitsUntilPoll === 0) {
+            owner.visitsUntilPoll = queuedRegionPollInterval;
+            if (performance.now() >= this.regionDeadline) void this.flushRegions();
+        }
+        return owner.owner;
     }
 
     private queueRegion(info: FunctionInfo, words: Int32Array) {
-        const reservation = {owner: info.start};
+        const reservation: WasmRegionReservation = {owner: info.start, visitsUntilPoll: queuedRegionPollInterval};
         const entries: number[] = [];
         for (let i = 0; i < info.instructions.length; i++) {
             const pc = info.instructions[i].PC;
@@ -3479,12 +3494,16 @@ export class WasmBlockCache {
         if (!entries.length) return;
         this.pendingRegions.push({start: info.start, words, entries, reservation});
         if (this.pendingRegions.length >= wasmRegionsPerRequest) void this.flushRegions();
-        else this.regionTimer ??= setTimeout(() => void this.flushRegions(), 4);
+        else if (this.regionTimer === undefined) {
+            this.regionDeadline = performance.now() + wasmRequestDelayMs;
+            this.regionTimer = setTimeout(() => void this.flushRegions(), wasmRequestDelayMs);
+        }
     }
 
     private async flushRegions() {
         if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
         this.regionTimer = undefined;
+        this.regionDeadline = Infinity;
         let pending = this.pendingRegions;
         this.pendingRegions = [];
         if (!pending.length || this.disabled) return;
@@ -3492,9 +3511,10 @@ export class WasmBlockCache {
         this.compilingRegions++;
         try {
             compile: while (pending.length && !this.disabled) {
-                const reservations = new Map<number, {owner: number}>();
+                const reservations = new Map<number, WasmRegionReservation>();
                 const regions: WasmCompileRegion[] = [];
                 for (const {start, words, entries, reservation} of pending) {
+                    reservation.visitsUntilPoll = undefined;
                     const current = entries.filter(pc => this.owners.get(pc) === reservation);
                     if (!current.length) continue;
                     regions.push({start, words, entries: current});
@@ -3628,6 +3648,7 @@ export class WasmBlockCache {
             this.pendingRegions = [];
             if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
             this.regionTimer = undefined;
+            this.regionDeadline = Infinity;
         }
         for (const [pc, value] of this.owners) {
             if (!removed || removed.has(typeof value === 'number' ? value : value.owner)) this.unlink(pc);

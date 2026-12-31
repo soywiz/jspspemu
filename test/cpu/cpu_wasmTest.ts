@@ -978,6 +978,56 @@ describe('shared worker CPU blocks', () => {
         assert.equal(requests[1][0].words[0], 0x24020007);
     });
 
+    it('sends an overdue Wasm batch when execution keeps visiting one of its queued regions', async () => {
+        const {state, memory} = setup([
+            0x14800001, // bne a0, zero, entry + 8
+            0,
+            0x2402002a, // addiu v0, zero, 42
+            0x03e00008, // jr ra
+            0,
+        ]);
+        const interior = entry + 8, unrelated = entry + 0x100;
+        memory.sw(unrelated, 0x03e00008);
+        memory.sw(unrelated + 4, 0);
+        const requests: WasmCompileRegion[][] = [];
+        const jobs: Promise<CompiledWasmModule[]>[] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => {
+            requests.push(regions);
+            const job = new WasmRegionCompiler(settings).compile(regions);
+            jobs.push(job);
+            return job;
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const revisit = (pc: number) => {
+            for (let i = 0; i < 32; i++) state.icache.prepareWasmRegion(pc, blocks);
+        };
+        let now = 0;
+        try {
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => now}, () => {
+                state.icache.prepareWasmRegion(entry, blocks);
+                revisit(interior);
+                assert.equal(requests.length, 0);
+
+                now = 5;
+                revisit(entry);
+                assert.equal(requests.length, 1);
+                assert.equal(requests[0].map(region => region.start).join(), String(entry));
+
+                state.icache.prepareWasmRegion(unrelated, blocks);
+                now = 10;
+                revisit(interior);
+                assert.equal(requests.length, 1);
+            });
+            await Promise.all(jobs);
+            assert.ok(blocks.execute(state, 16));
+            assert.equal(state.V0, 42);
+            assert.equal(state.config.compilation.javascript.count, 0);
+        } finally {
+            await blocks.flush();
+        }
+    });
+
     function createProfileDisplay(memory: Memory) {
         const clock = new KernelClock(() => {});
         const display = new PspDisplay(memory, new InterruptManager(), null!, null!, clock);

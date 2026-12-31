@@ -3236,11 +3236,11 @@ export class InstructionCache {
 
     prepareWasmRegion(address: number, blocks: WasmBlockCache) {
         this.pendingWasmCalls.delete(address);
+        const owner = blocks.usesCompilerWorker ? blocks.visitPendingRegion(address) : undefined;
         const cached = this.compiledRegions.get(address);
         if (cached) return cached.end;
-        if (blocks.usesCompilerWorker) {
-            const owner = blocks.pendingRegionOwner(address);
-            const region = owner === undefined ? undefined : this.compiledRegions.get(owner);
+        if (owner !== undefined) {
+            const region = this.compiledRegions.get(owner);
             // This entry already has a compiler request. Interpret live words
             // within the existing extent until that reservation is resolved.
             if (region) return region.end;
