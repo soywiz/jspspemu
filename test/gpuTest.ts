@@ -10043,7 +10043,7 @@ describe('gpu', () => {
         assert.equal(gpu.destroyed, 10);
     });
 
-    it('reuses the scaled GPU image until a palette change or resize and retires it after submission', () => {
+    it('reuses scaled palette variants and retires a resized image after submission', () => {
         const gpu = scaledTextureDevice();
         const params = new DrawParameters();
         const state = new GpuState();
@@ -10072,9 +10072,14 @@ describe('gpu', () => {
         assert.equal(gpu.destroyed, 0);
         assert.ok(textures.scaler.finish());
         textures.endFrame();
-        assert.equal(gpu.destroyed, 2);
+        assert.equal(gpu.destroyed, 1);
+        textures.startFrame();
+        pixels[16] = 0;
+        assert.equal(bind(2), first);
+        assert.equal(textures.scaler.finish(), undefined);
+        assert.equal(gpu.dispatches, 3);
         textures.dispose();
-        assert.equal(gpu.destroyed, 4);
+        assert.equal(gpu.destroyed, 5);
     });
 
     it('revalidates cached textures across a display restore and clears them for a fresh game', async () => {
@@ -10249,7 +10254,7 @@ describe('gpu', () => {
         }
     });
 
-    it('reuses alternating CLUT4 textures when only one palette entry changes', () => {
+    it('reuses alternating CLUT4 textures when one palette entry changes across submissions', () => {
         const uploaded: number[] = [];
         const device = {
             createTexture: ({size}: GPUTextureDescriptor) => {
@@ -10277,7 +10282,10 @@ describe('gpu', () => {
         };
         try {
             textures.startFrame();
-            const first = bind(0), second = bind(1), third = bind(2);
+            const first = bind(0);
+            textures.endFrame();
+            textures.startFrame();
+            const second = bind(1), third = bind(2);
             assert.notEqual(first, second);
             assert.notEqual(second, third);
             assert.equal(bind(0), first);
@@ -10289,6 +10297,12 @@ describe('gpu', () => {
             assert.equal(bind(0), first);
             assert.equal(bind(2), third);
             assert.equal(uploaded.join(), '1,2,3');
+
+            textures.endFrame();
+            textures.startFrame();
+            pixels[0] = 0x22;
+            assert.notEqual(bind(2), third);
+            assert.equal(uploaded.join(), '1,2,3,0');
         } finally {
             textures.dispose();
         }

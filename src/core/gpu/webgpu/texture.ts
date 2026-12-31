@@ -50,11 +50,14 @@ class Texture {
     }
 
     matches(sources: readonly (Uint8Array | null)[], palette: Uint8Array) {
-        return this.sources.length === sources.length && !!this.palette && ArrayBufferUtils.equalBytes(palette, this.palette) &&
-            sources.every((source, i) => {
-                const previous = this.sources[i];
-                return source && previous ? ArrayBufferUtils.equalBytes(source, previous) : source === previous;
-            });
+        return !!this.palette && ArrayBufferUtils.equalBytes(palette, this.palette) && this.matchesSources(sources);
+    }
+
+    matchesSources(sources: readonly (Uint8Array | null)[]) {
+        return this.sources.length === sources.length && sources.every((source, i) => {
+            const previous = this.sources[i];
+            return source && previous ? ArrayBufferUtils.equalBytes(source, previous) : source === previous;
+        });
     }
 
     updateFromState(textureState: TextureState, sources: readonly (Uint8Array | null)[], clutData: Uint8Array) {
@@ -259,7 +262,9 @@ export class TextureHandler {
                 texture.decodeKey === decodeKey && texture.matches(sources, clutData);
             if (!matches) {
                 const fingerprint = textureFingerprint(sources, clutData);
-                entry.keepVersions ||= !!texture.resource && texture.lastUsed === this.frame;
+                // A fixed index image can alternate palettes across GE submissions.
+                entry.keepVersions ||= !!texture.resource && (texture.lastUsed === this.frame ||
+                    (hasClut && texture.decodeKey === decodeKey && texture.matchesSources(sources)));
                 const key = this.versionKey(addressKey, decodeKey, fingerprint);
                 const version = entry.keepVersions && this.versions.get(key);
                 if (version && version.texture.matches(sources, clutData)) {
