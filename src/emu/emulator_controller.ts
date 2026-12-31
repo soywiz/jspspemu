@@ -4,7 +4,9 @@ import type {MicrophoneInput} from '../core/microphone';
 import type {GpsInput} from '../core/gps';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
 import { CpuBackend } from '../core/cpu/cpu_core';
+import type {GuestBreakpointHit} from '../core/cpu/guest_debugger';
 import type { DisplayFrameBuffer } from '../core/display';
+import type {PspCtrlButtons} from '../core/controller';
 import { CpuCompilationStats } from '../core/cpu/cpu_wasm';
 import { OptimizedDrawBufferTransfer } from '../core/gpu/gpu_vertex';
 import { ArrayBufferUtils, Microtask } from '../global/utils';
@@ -22,6 +24,10 @@ import { WorkerPspDrawDriver } from './gpu_worker_driver';
 import { EmulatorUI, SystemDialogs } from '../ui/emulator_ui';
 
 export class EmulatorController {
+    private shaderProfileActive = false;
+    set onGuestBreakpoint(listener: (hit: GuestBreakpointHit) => void) { this.emulator.onGuestBreakpoint = listener; }
+    debugBreakpoints(addresses?: number[]) { return this.emulator.debugBreakpoints(addresses); }
+    stepGuestInstruction() { this.emulator.stepGuestInstruction(); }
     setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) { this.driver.setPresentation(settings, size); }
     set onStateSlotsChanged(callback: () => void) { this.emulator.onStateSlotsChanged = callback; }
 
@@ -154,11 +160,13 @@ export class EmulatorController {
         Microtask.execute();
     }
 
-    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
+    async load(source: string | File, backend: CpuBackend, saves?: SaveMirror, sharedGame?: SharedGameLaunch,
+               resumeState?: ArrayBuffer, profileShaders = false) {
         this.stop();
         this.emulator.saveMirror = saves;
         this.canvasFrames = 0;
         await this.driver.reset();
+        if (profileShaders) await this.startShaderProfile();
         this.emulator.cpuConfig.backend = backend;
         this.emulator.cpuConfig.compilation = new CpuCompilationStats();
         if (typeof source === 'string') {
@@ -178,6 +186,7 @@ export class EmulatorController {
     sendGps(input: GpsInput) { this.emulator.gps.receive(input); }
 
     stop() {
+        if (this.shaderProfileActive) void this.stopShaderProfile().catch(() => {});
         this.debugOverlay.setGameActive(false);
         this.emulator.stop();
         this.setPaused(false);
@@ -190,6 +199,7 @@ export class EmulatorController {
     clearTouchControls() {
         this.touch.clear();
     }
+    setDebugButtons(buttons: PspCtrlButtons) { this.touch.debugButtons = buttons; }
 
     setLanguage(language: PspLanguages) { this.emulator.config.language = language; }
     setNickname(nickname: string) { this.emulator.setNickname(nickname); }
@@ -213,7 +223,21 @@ export class EmulatorController {
     get presentedFrames() { return this.driver.stats.presentedFrames + this.canvasFrames; }
     get generatedFrames() { return this.driver.stats.generatedFrames; }
     get displayActivity() { return this.emulator.display?.hostDisplayActivity; }
+    getGpuStats() {
+        const {onStats: _signal, ...counters} = this.driver.stats;
+        return counters;
+    }
+    async startShaderProfile() {
+        await this.driver.startShaderProfile();
+        this.shaderProfileActive = true;
+    }
+
+    async stopShaderProfile() {
+        this.shaderProfileActive = false;
+        return this.driver.stopShaderProfile();
+    }
     captureRestartState() { return this.emulator.captureRestartState(); }
+    restoreSnapshot(data: ArrayBuffer) { return this.emulator.restoreSnapshot(data); }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }
 }

@@ -4,22 +4,28 @@ import type {MicrophoneInput} from '../core/microphone';
 import type {GpsInput} from '../core/gps';
 import type {PspCtrlButtons, SceCtrlData} from '../core/controller';
 import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
+import type {GuestBreakpointHit, GuestDebugState} from '../core/cpu/guest_debugger';
 import type {PspLanguages} from '../hle/structs';
 import type {SharedGameLaunch} from './game_sharing';
 import type {SystemMessageOptions, SystemMessageResult} from './context';
 import type {GpuPlayerControl, GpuWorkerReply, GpuWorkerSettings} from './gpu_worker_protocol';
 import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
+import type {ConsoleLogLevel} from '../ui/developer_console';
 
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
-        nickname?: string; resumeState?: ArrayBuffer;
+        nickname?: string; resumeState?: ArrayBuffer; profileShaders?: boolean;
         adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean;
         canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer;
         ge: MessagePort | {canvas: OffscreenCanvas; settings: GpuWorkerSettings; presentation?: PresentationSettings}} |
     {kind: 'graphics'; id: number; control: GpuPlayerControl} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'captureRestartState' | 'refreshSlots'; id: number} |
+    {kind: 'restoreSnapshot'; id: number; snapshot: ArrayBuffer} |
+    {kind: 'debugBreakpoints'; id: number; addresses?: number[]} |
+    {kind: 'debugStep'; id: number} |
+    {kind: 'debugLogLevel'; level: ConsoleLogLevel} |
     {kind: 'audioDone'; token: number} |
     {kind: 'dialogDone'; token: number; answer: SystemMessageResult} |
     {kind: 'battery'; info: BatteryInfo} |
@@ -42,7 +48,8 @@ export type EmulatorWorkerReply =
     {kind: 'microphoneSamplesReceived'} |
     {kind: 'gpsRequest'; token?: number} |
     {kind: 'stateSlots'; slots: number[]} |
-    {kind: 'result'; id: number; slots: number[]; title?: string; discId?: string; extendedRam?: boolean; resumeState?: ArrayBuffer; error?: string} |
+    {kind: 'result'; id: number; slots: number[]; title?: string; discId?: string; extendedRam?: boolean; resumeState?: ArrayBuffer;
+        debugState?: GuestDebugState; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |
     {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean; guestMs: number} |
     {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |
@@ -50,6 +57,7 @@ export type EmulatorWorkerReply =
     {kind: 'gameIcon'; data: Uint8Array} |
     {kind: 'display'; webGpu: boolean} |
     {kind: 'standby'} |
+    {kind: 'breakpointHit'; hit: GuestBreakpointHit} |
     {kind: 'error'; message: string};
 
 export class WorkerInput {

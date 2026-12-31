@@ -1,6 +1,6 @@
 import { PspControllerContributor, PspCtrlButtons } from '../core/controller';
 
-const buttons = {
+export const touchButtons = {
     up: PspCtrlButtons.up, down: PspCtrlButtons.down,
     left: PspCtrlButtons.left, right: PspCtrlButtons.right,
     triangle: PspCtrlButtons.triangle, square: PspCtrlButtons.square,
@@ -13,6 +13,7 @@ export class Html5Touch extends PspControllerContributor {
     private contacts = new Map<number, PspCtrlButtons>();
     private held = PspCtrlButtons.none;
     private pending = PspCtrlButtons.none;
+    debugButtons = PspCtrlButtons.none;
     private stick: HTMLElement;
     private thumb: HTMLElement;
     private stickContact?: number;
@@ -52,13 +53,14 @@ export class Html5Touch extends PspControllerContributor {
 
     computeFrame() {
         // Keep taps which began and ended between two controller samples.
-        this.data.buttons = this.held | this.pending;
+        this.data.buttons = this.held | this.pending | this.debugButtons;
         this.pending = PspCtrlButtons.none;
     }
 
     clear = () => {
         this.contacts.clear();
         this.pending = this.data.buttons = PspCtrlButtons.none;
+        this.debugButtons = PspCtrlButtons.none;
         this.updateButtons();
         if (this.stickContact !== undefined) this.resetStick();
     };
@@ -100,11 +102,11 @@ export class Html5Touch extends PspControllerContributor {
             const dx = (x - rect.left) / rect.width - .5;
             const dy = (y - rect.top) / rect.height - .5;
             const threshold = Math.max(.11, Math.max(Math.abs(dx), Math.abs(dy)) * .45);
-            return (dx < -threshold ? buttons.left : dx > threshold ? buttons.right : 0) |
-                (dy < -threshold ? buttons.up : dy > threshold ? buttons.down : 0);
+            return (dx < -threshold ? touchButtons.left : dx > threshold ? touchButtons.right : 0) |
+                (dy < -threshold ? touchButtons.up : dy > threshold ? touchButtons.down : 0);
         }
         const key = target.closest<HTMLElement>('[data-psp-button]')?.dataset.pspButton;
-        return buttons[key as keyof typeof buttons] ?? PspCtrlButtons.none;
+        return touchButtons[key as keyof typeof touchButtons] ?? PspCtrlButtons.none;
     }
 
     private release = (event: PointerEvent) => {
@@ -148,7 +150,7 @@ export class Html5Touch extends PspControllerContributor {
         this.pending |= held & ~this.held;
         this.held = held;
         for (const button of this.controls) {
-            button.toggleAttribute('data-pressed', !!(held & buttons[button.dataset.pspButton as keyof typeof buttons]));
+            button.toggleAttribute('data-pressed', !!(held & touchButtons[button.dataset.pspButton as keyof typeof touchButtons]));
         }
     }
 }

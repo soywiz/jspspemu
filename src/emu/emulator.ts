@@ -47,6 +47,7 @@ import {MemoryManager} from "../hle/manager/memory";
 import {FileManager, Uri} from "../hle/manager/file";
 import {PspGpu} from "../core/gpu/gpu_core";
 import {CpuConfig, SyscallManager} from "../core/cpu/cpu_core";
+import {GuestDebugger, type GuestBreakpointHit} from "../core/cpu/guest_debugger";
 import {DataCacheOperation} from "../core/cpu_data_cache";
 import {MediaEngine} from "../core/media_engine";
 import {PspThreadAttributes, Thread, ThreadManager} from "../hle/manager/thread";
@@ -104,6 +105,22 @@ interface ExecutableBootOptions {
 }
 
 export class Emulator {
+    onGuestBreakpoint?: (hit: GuestBreakpointHit) => void;
+    private readonly guestDebugger = new GuestDebugger(hit => {
+        this.setPaused(true);
+        this.onGuestBreakpoint?.(hit);
+    });
+
+    debugBreakpoints(addresses?: number[]) {
+        const state = this.guestDebugger.breakpoints(addresses);
+        this.threadManager.instructionCache.guestDebugger = this.guestDebugger.active ? this.guestDebugger : undefined;
+        return state;
+    }
+
+    stepGuestInstruction() {
+        this.guestDebugger.step();
+        this.threadManager.instructionCache.guestDebugger = this.guestDebugger;
+    }
     private static readonly finishStartup = registerStateCallback('emulator.finishStartup',
         ({thread, init}: {thread: Thread; init: InitForKernel}) => {
             init.clearBootFileName();
@@ -191,6 +208,7 @@ export class Emulator {
     private playerPause?: {startedAt: number; resumeDispatch: () => void};
 
     setPaused(paused: boolean) {
+        if (!paused) this.guestDebugger.resume();
         this.pauseRequested = paused;
         this.updatePlayerPause();
     }
@@ -361,6 +379,8 @@ export class Emulator {
         this.checkStateSlot(slot);
         await this.restoreState(slot);
     }
+
+    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data); }
 
     private async restoreState(slot?: number, resumeState?: ArrayBuffer) {
         await this.runStateOperation(async () => {
@@ -539,6 +559,7 @@ export class Emulator {
     }
 
     stop() {
+        this.guestDebugger.clear();
         this.wasmResume?.abort();
         this.wasmResume = undefined;
         const sleep = this.powerSleep;
@@ -798,6 +819,7 @@ export class Emulator {
         this.callbackManager = new CallbackManager(this.interop, this.context.kernelObjects)
         this.threadManager = new ThreadManager(this.memory, this.interruptManager, this.callbackManager, this.memoryManager,
             this.syscallManager, this.cpuConfig, this.followHostTime || !!this.canvas)
+        if (this.guestDebugger.active) this.threadManager.instructionCache.guestDebugger = this.guestDebugger;
         this.context.mediaEngine = new MediaEngine(this.memory, this.syscallManager, this.threadManager.clock, this.audio);
         this.memory.wordMmio = this.context.mediaEngine;
         if (previous) {

@@ -6,7 +6,7 @@ const graphicsProfiles = [
     {scale: 1, upscaler: 'xbrz', fxaa: false},
     {scale: 4, upscaler: 'fsr', fxaa: true},
 ] as const;
-type Upscaler = 'off' | 'fsr' | 'anime4k' | 'xbrz';
+export type Upscaler = 'off' | 'fsr' | 'anime4k' | 'xbrz';
 const names = {fsr: 'FSR 1', anime4k: 'Anime4K', xbrz: 'xBRZ'};
 
 export function setupPresentation(screen: HTMLElement, changed: () => void) {
@@ -60,6 +60,14 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
 
     const resize = (scale: number) => renderer?.setPresentation(activeSettings(), {width: 480 * scale, height: 272 * scale});
     const syncButtons: (() => void)[] = [];
+    function setEffect(key: 'fxaa' | 'interpolation', enabled: boolean) {
+        if (key === 'fxaa' && automaticFsr !== undefined) return;
+        settings[key] = enabled;
+        localStorage.setItem('jspspemu.' + key, enabled ? 'on' : 'off');
+        for (const sync of syncButtons) sync();
+        renderer?.setPresentation(activeSettings());
+        changed();
+    }
     function measure() {
         const height = Math.round(screen.getBoundingClientRect().height * window.devicePixelRatio);
         if (!height || settings.height === height) return;
@@ -86,15 +94,14 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
         window.addEventListener('launcher-language', sync);
         button.onclick = () => {
             if (button.disabled) return;
-            settings[key] = !settings[key];
-            localStorage.setItem(preference, settings[key] ? 'on' : 'off');
-            sync();
-            renderer?.setPresentation(activeSettings());
-            changed();
+            setEffect(key, !settings[key]);
         };
     }
 
     return {
+        get settings() { return {...activeSettings(), upscaler: currentUpscaler()}; },
+        chooseUpscaler,
+        setEffect,
         attach(driver: NonNullable<typeof renderer>, scale: number) {
             measure();
             renderer = driver;

@@ -5,6 +5,7 @@ import type {DisplayFrameBuffer} from '../core/display';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import type {GpuStats} from '../core/gpu/gpu_stats';
 import type {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
+import type {ShaderProfile} from '../core/gpu/webgpu/shader_profiler';
 
 export const vramPageSize = 4096;
 const pages = Memory.EDRAM_SIZE / vramPageSize;
@@ -27,6 +28,7 @@ export type GpuWorkerControl =
     {kind: 'presentation'; settings: PresentationSettings; size?: PresentationRenderSize} |
     {kind: 'redraw'; settings: GpuWorkerSettings} |
     {kind: 'listStats'} |
+    {kind: 'shaderProfileStart' | 'shaderProfileStop'} |
     {kind: 'freezeLists'; frozen: boolean} |
     {kind: 'dumpLists'} |
     {kind: 'restore'; frame: DisplayFrameState | undefined; vram: Uint8Array; translation: number};
@@ -34,7 +36,8 @@ export type GpuWorkerControl =
 export type GpuWorkerRequest = (GpuWorkerControl & {id: number}) |
     {kind: 'draw'; sequence: number; transfer: BatchesTransfer; settings: GpuWorkerSettings; translation: number; display: DisplayFrameBuffer};
 
-export type GpuPlayerControl = Extract<GpuWorkerControl, {kind: 'presentation' | 'redraw' | 'listStats' | 'freezeLists' | 'dumpLists'}>;
+export type GpuPlayerControl = Extract<GpuWorkerControl, {kind: 'presentation' | 'redraw' | 'listStats' | 'freezeLists' | 'dumpLists' |
+    'shaderProfileStart' | 'shaderProfileStop'}>;
 
 export function configureGpuDriver(driver: Pick<WebGpuPspDrawDriver, 'getFramebufferSize' | 'setFramebufferSize' | 'antialiasing'>,
                                    settings: GpuWorkerSettings) {
@@ -54,6 +57,7 @@ export interface GpuWorkerReply {
     generated?: number;
     error?: string;
     stats?: GpuWorkerStats;
+    shaderProfile?: ShaderProfile;
 }
 
 export type AsyncAtomics = typeof Atomics & {

@@ -136,6 +136,10 @@ async function receive(request: GpuWorkerRequest) {
                     textureChecks: current.textureChecks, textureBytesChecked: current.textureBytesChecked}});
                 return;
             }
+            case 'shaderProfileStart': driver.startShaderProfile(); break;
+            case 'shaderProfileStop':
+                self.postMessage({id: request.id, shaderProfile: await driver.stopShaderProfile()});
+                return;
             case 'freezeLists':
                 if (listProcessor) listProcessor.gpu.freezing.value = request.frozen;
                 break;

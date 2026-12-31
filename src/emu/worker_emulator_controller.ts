@@ -6,8 +6,9 @@ import type {MicrophoneInput} from '../core/microphone';
 import type {GpsInput} from '../core/gps';
 import type {TextureScaling} from '../core/gpu/webgpu/texture_scaler';
 import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
-import {SceCtrlData} from '../core/controller';
+import {SceCtrlData, type PspCtrlButtons} from '../core/controller';
 import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
+import type {GuestBreakpointHit} from '../core/cpu/guest_debugger';
 import {GpuStats} from '../core/gpu/gpu_stats';
 import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
 import {allocateWorkerRam, Memory} from '../core/memory';
@@ -22,6 +23,7 @@ import {Html5Icons} from '../html5/Html5Icons';
 import {Html5Keyboard} from '../html5/Html5Keyboard';
 import {Html5Touch} from '../html5/Html5Touch';
 import {EmulatorUI, SystemDialogs} from '../ui/emulator_ui';
+import type {ConsoleLogLevel} from '../ui/developer_console';
 import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListMailbox} from './ge_list_protocol';
@@ -66,6 +68,7 @@ interface PlayerSession {
 }
 
 export class WorkerEmulatorController implements DebugRenderer {
+    onGuestBreakpoint?: (hit: GuestBreakpointHit) => void;
     readonly stats = new GpuStats();
     readonly onDraw = new Signal0();
     readonly supportsLazyReadback = true;
@@ -83,6 +86,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private readonly audio = new Html5Audio2();
     private language = Config.detectLanguage();
     private nickname?: string;
+    private debugLogLevel?: ConsoleLogLevel;
     private readonly cpuConfig = new CpuConfig();
     private readonly input = new SceCtrlData();
     private readonly gamepad = new Html5Gamepad();
@@ -237,6 +241,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 break;
             case 'gameIcon': Html5Icons.setPic0(message.data); break;
             case 'display': this.showScreen(message.webGpu); break;
+            case 'breakpointHit': this.onGuestBreakpoint?.(message.hit); break;
             case 'standby':
                 this.stop();
                 this.onStandby?.();
@@ -282,7 +287,8 @@ export class WorkerEmulatorController implements DebugRenderer {
 
     setGeWorkerMode(mode: GeWorkerMode) { this.geWorkerMode = mode; }
 
-    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
+    async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch,
+               resumeState?: ArrayBuffer, profileShaders = false) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
         const session: PlayerSession = {
@@ -290,6 +296,7 @@ export class WorkerEmulatorController implements DebugRenderer {
             audio: new Set(), dialogs: new Map(), cpuReplies: new Map(), geReplies: new Map(),
         };
         this.session = session;
+        if (this.debugLogLevel) this.sendCpu({kind: 'debugLogLevel', level: this.debugLogLevel});
         session.mailbox.setPageHidden(document.hidden);
         cpu.onmessage = ({data}: MessageEvent<EmulatorWorkerReply>) => this.receive(session, data);
         const handleErrors = (worker: Worker) => {
@@ -321,6 +328,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram, mainRamSize,
                     mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
                 this.geReady = true;
+                if (profileShaders) await this.startShaderProfile();
                 this.redrawLastTransfer();
                 if (this.presentation) this.setPresentation(this.presentation);
             }
@@ -348,6 +356,7 @@ export class WorkerEmulatorController implements DebugRenderer {
                 transfer.push(port2);
             }
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, sharedGame, resumeState,
+                profileShaders,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, nickname: this.nickname, canvas, ram,
                 mailbox: session.mailbox.buffer, input: session.input.buffer,
@@ -410,6 +419,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
 
     clearTouchControls() { this.touch.clear(); }
+    setDebugButtons(buttons: PspCtrlButtons) { this.touch.debugButtons = buttons; }
     setFastForward(enabled: boolean) { this.sendCpu({kind: 'fastForward', enabled}); }
     setPaused(paused: boolean) {
         this.audio.setPaused(paused);
@@ -433,6 +443,26 @@ export class WorkerEmulatorController implements DebugRenderer {
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     get generatedFrames() { return this.session?.mailbox.generatedFrames ?? 0; }
     get displayActivity() { return this.session?.mailbox.displayActivity; }
+    get activeExecution() {
+        const session = this.session;
+        if (session?.ge) return session.ge === session.cpu ? 'unified-worker' : 'split-workers';
+    }
+    async getGpuStats() {
+        const session = this.session;
+        if (session && this.geReady) return (await this.requestGraphics(session, {kind: 'listStats'})).stats;
+    }
+    async startShaderProfile() {
+        const session = this.session;
+        if (!session || !this.geReady) throw new Error('The WebGPU worker is not running.');
+        await this.requestGraphics(session, {kind: 'shaderProfileStart'});
+    }
+    async stopShaderProfile() {
+        const session = this.session;
+        if (!session || !this.geReady) throw new Error('The WebGPU worker is not running.');
+        const {shaderProfile} = await this.requestGraphics(session, {kind: 'shaderProfileStop'});
+        if (!shaderProfile) throw new Error('Shader profile is unavailable.');
+        return shaderProfile;
+    }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
     async refreshStateSlots() {
         const session = this.session;
@@ -445,6 +475,30 @@ export class WorkerEmulatorController implements DebugRenderer {
         const {resumeState} = await this.request(session.cpu, session.cpuReplies, {kind: 'captureRestartState'}, []);
         if (!resumeState) throw new Error('The emulator did not return a save state.');
         return resumeState;
+    }
+
+    async restoreSnapshot(data: ArrayBuffer) {
+        const session = this.session;
+        if (!session) throw new Error('Start a game before loading a snapshot.');
+        const snapshot = data.slice(0);
+        await this.request(session.cpu, session.cpuReplies, {kind: 'restoreSnapshot', snapshot}, [snapshot]);
+    }
+
+    setDebugLogLevel(level: ConsoleLogLevel) {
+        this.debugLogLevel = level;
+        this.sendCpu({kind: 'debugLogLevel', level});
+    }
+
+    async debugBreakpoints(addresses?: number[]) {
+        const session = this.session;
+        if (!session) throw new Error('Start a game before setting breakpoints.');
+        return (await this.request(session.cpu, session.cpuReplies, {kind: 'debugBreakpoints', addresses}, [])).debugState!;
+    }
+
+    async stepGuestInstruction() {
+        const session = this.session;
+        if (!session) throw new Error('Start a game before stepping.');
+        await this.request(session.cpu, session.cpuReplies, {kind: 'debugStep'}, []);
     }
 
     async saveState(slot = 1) { await this.changeState('save', slot); }

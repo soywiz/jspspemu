@@ -54,7 +54,7 @@ class ScreenPass {
             group = this.device.createBindGroup({layout: target.pipeline.getBindGroupLayout(0), entries});
             target.groups.set(input, group);
         }
-        const pass = encoder.beginRenderPass({colorAttachments: [
+        const pass = encoder.beginRenderPass({label: this.name + ' presentation', colorAttachments: [
             {view: output.createView(), loadOp: 'clear', storeOp: 'store'},
         ]});
         pass.setPipeline(target.pipeline);

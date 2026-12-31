@@ -3081,6 +3081,7 @@ export class InvalidatableCpuFunction {
 }
 
 export class InstructionCache {
+    guestDebugger?: import('./guest_debugger').GuestDebugger;
 	private static readonly maxQueuedWasmCalls = 64;
 	private static readonly wasmCallsPerBatch = 4;
 	functionGenerator: FunctionGenerator;

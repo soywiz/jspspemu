@@ -601,6 +601,7 @@ export class Commands {
         const base = shader && shaderVariants[shader].constants;
         const constants = linearMeshSampling ? {...base, linearMeshSampling} : base;
         return {
+            label: `${fragmentModule?.label || 'PSP GE'} / ${shader ?? 'general'}${linearMeshSampling ? ' / linear ' + linearMeshSampling : ''}`,
             layout: this.layout, vertex: {module: this.module, entryPoint: 'vertexMain', constants},
             fragment: {module: fragmentModule, entryPoint: 'fragmentMain', constants, targets: [{
                 format: 'rgba8unorm', writeMask, blend: color && {color, alpha: {}},

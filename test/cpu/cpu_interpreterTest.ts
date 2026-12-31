@@ -6,6 +6,7 @@ import {interpretCpuInstruction} from "../../src/core/cpu/cpu_interpreter";
 import {Instructions} from "../../src/core/cpu/cpu_instructions";
 import {CpuConfig, CpuSpecialAddresses, CpuState, createNativeFunction, SyscallManager, VCondition, VFPU_CTRL} from "../../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
+import {GuestDebugger} from "../../src/core/cpu/guest_debugger";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
@@ -20,6 +21,29 @@ describe("cpu_interpreter", () => {
     const state = new CpuState(mem, syscalls, cpuConfig)
     interpretCpuInstruction(state)
     assert.equal(state.getGPR(1), 1000)
+
+    for (const backend of ['interpreter', 'javascript', 'wasm'] as const) {
+        it('stops and steps through a guest breakpoint in a delay slot on ' + backend, () => {
+            const memory = new TestMemory(1024);
+            const config = new CpuConfig();
+            config.backend = backend;
+            const state = new CpuState(memory, new SyscallManager({}), config);
+            asm.assembleToMemory(memory, 4, ['beq r0, r0, target', 'addi r1, r0, 7', 'addi r1, r0, 9', 'target:', 'addi r1, r0, 11']);
+            state.PC = 4;
+            const pcs: number[] = [];
+            const debug = state.icache.guestDebugger = new GuestDebugger(hit => pcs.push(hit.pc));
+            debug.breakpoints([8]);
+            CpuExecutor.executeAtPC(state);
+            assert.equal(pcs.join(','), '8');
+            assert.equal(state.getGPR(1), 0);
+            assert.equal(debug.breakpoints().hit?.inDelaySlot, true);
+            debug.step();
+            debug.resume();
+            CpuExecutor.executeAtPC(state);
+            assert.equal(pcs.join(','), '8,16');
+            assert.equal(state.getGPR(1), 7);
+        });
+    }
 
     it('dispatches the same instruction as the shared decoder for each primary opcode', () => {
         const instructions = Instructions.instance;

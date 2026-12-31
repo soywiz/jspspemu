@@ -20,11 +20,14 @@ import { setupGamePreview } from './ui/game_preview';
 import { artworkFilter, artworkKey } from './ui/artwork_scaler';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
-import { setupPresentation } from './ui/presentation';
+import { setupPresentation, type Upscaler } from './ui/presentation';
 import { AutomaticGraphics } from './ui/automatic_graphics';
+import { captureConsoleScreenshot, samplePerformance, setConsoleLogLevel, type ConsoleLogLevel } from './ui/developer_console';
 import { Html5Camera } from './html5/Html5Camera';
 import { Html5Microphone } from './html5/Html5Microphone';
 import { Html5Geolocation } from './html5/Html5Geolocation';
+import {touchButtons} from './html5/Html5Touch';
+import {PspCtrlButtons} from './core/controller';
 import { inputBindings, inputBindingsKey, physicalKey } from './html5/input_bindings';
 import { bindingLabel, setupInputEditor } from './ui/input_editor';
 
@@ -146,6 +149,7 @@ let currentSharedGame: SharedGameLaunch | undefined;
 let launchSequence = 0;
 let changingState = false;
 let frameRateTimer: number | undefined;
+let debugLogLevel: ConsoleLogLevel | undefined;
 let gameSharingReceiver: AbortController | undefined;
 
 
@@ -155,15 +159,18 @@ const receiveGame = element<HTMLButtonElement>('receive-game');
 const powerSwitch = element<HTMLButtonElement>('power-switch');
 const closeGame = element<HTMLButtonElement>('close-game');
 const refreshPlayer = element<HTMLButtonElement>('refresh-player');
+async function fetchLatestPlayer() {
+    const latest = await fetch(new URL('./', document.baseURI), {
+        cache: 'reload', headers: {'X-jspspemu-Refresh': '1'},
+    });
+    if (!latest.ok || !(await latest.text()).includes('src="app.js')) throw new Error('Missing player');
+}
 refreshPlayer.onclick = async () => {
     if (playing || loading) return notice(t('Cierra el juego antes de actualizar.'), true);
     refreshPlayer.disabled = true;
     notice(t('Actualizando…'));
     try {
-        const latest = await fetch(new URL('./', document.baseURI), {
-            cache: 'reload', headers: {'X-jspspemu-Refresh': '1'},
-        });
-        if (!latest.ok || !(await latest.text()).includes('src="app.js')) throw new Error('Missing player');
+        await fetchLatestPlayer();
         if (playing || loading) return notice(t('Cierra el juego antes de actualizar.'), true);
         location.reload();
     } catch {
@@ -490,10 +497,15 @@ async function initializeController() {
         controller = await initializing;
         if (controller instanceof WorkerEmulatorController) {
             controller.onSessionFailed = () => { if (playing) returnToLauncher(); };
+            if (debugLogLevel) controller.setDebugLogLevel(debugLogLevel);
         }
         controller.onStandby = () => {
             message.hidden = true;
             returnToLauncher();
+        };
+        controller.onGuestBreakpoint = hit => {
+            if (playing) showHome(true);
+            console.info('JSPspEmu breakpoint', '0x' + hit.pc.toString(16), hit);
         };
         controller.onCameraRequest = request => camera.configure(request);
         controller.onMicrophoneRequest = token => microphone.configure(token);
@@ -637,7 +649,8 @@ function webUrl(value: string) {
     return url;
 }
 
-async function load(source: string | File, sharedReception?: AbortSignal, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
+async function load(source: string | File, sharedReception?: AbortSignal, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer,
+                    profileShaders = false) {
     if (loading || changingState) return;
     if (gameSharingReceiver?.signal !== sharedReception) gameSharingReceiver?.abort();
 
@@ -670,7 +683,8 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
         emulator.setNickname(consoleName);
         emulator.showDeveloperTools(developerPanel.open);
         if (emulator instanceof WorkerEmulatorController) emulator.setGeWorkerMode(selectGeWorkerMode(geWorker.value, null));
-        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame, resumeState);
+        const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame,
+            resumeState, profileShaders);
         if (sequence !== launchSequence) return;
         const name = url ? urlGameName(url) : (source as File).name;
         game.textContent = title || name;
@@ -1072,8 +1086,7 @@ demoSearch.addEventListener('keydown', event => {
 void loadSampleCatalog();
 function bindRestartSetting(select: HTMLSelectElement, key: string, applied?: () => void) {
     let active = select.value;
-    select.addEventListener('change', async () => {
-        const next = select.value;
+    const change = async (next: string) => {
         if (next === active) return;
         if (select.disabled || loading || changingState) {
             select.value = active;
@@ -1118,9 +1131,11 @@ function bindRestartSetting(select: HTMLSelectElement, key: string, applied?: ()
         localStorage.setItem(key, next);
         applied?.();
         syncSettings();
-    });
+    };
+    select.addEventListener('change', () => void change(select.value));
+    return change;
 }
-bindRestartSetting(backend, 'jspspemu.cpuBackend');
+const changeCpuBackend = bindRestartSetting(backend, 'jspspemu.cpuBackend');
 bindRestartSetting(geWorker, geWorkerKey, () => {
     const url = new URL(location.href);
     const override = url.searchParams.get('ge');
@@ -1245,6 +1260,150 @@ element('toggle-graphics-profile').onclick = () => {
     notice(presentation.profileLabel(scale));
 };
 applyRenderQuality();
+
+function consoleStatus() {
+    return {
+        build: {...build},
+        game: playing ? game.textContent : null,
+        loading, paused: playing && !launcher.hidden,
+        fastForward: fastForward.getAttribute('aria-pressed') === 'true',
+        cpuBackend: backend.value as CpuBackend,
+        execution: controller instanceof WorkerEmulatorController ? controller.activeExecution ?? execution : execution,
+        geWorker: geWorker.value,
+        graphics: {scale: renderScale(), automatic: automaticRendering(), ...presentation.settings},
+        presentedFrames: controller?.presentedFrames ?? 0, generatedFrames: controller?.generatedFrames ?? 0,
+        display: controller?.displayActivity,
+    };
+}
+
+function activeConsoleGame() {
+    if (!playing || !controller) throw new Error('Start a game first.');
+    return controller;
+}
+
+async function consoleStateOperation<T>(operation: (emulator: PlayerController) => Promise<T>) {
+    const emulator = activeConsoleGame();
+    if (changingState || loading) throw new Error('A state operation is already in progress.');
+    const sequence = launchSequence;
+    changingState = true;
+    updateStateControls();
+    try { return await operation(emulator); }
+    finally {
+        if (sequence === launchSequence) {
+            changingState = false;
+            updateStateControls();
+        }
+    }
+}
+
+async function consoleOpen(source: () => File | string | Promise<File>, profileShaders = false) {
+    if (loading || changingState) throw new Error('Wait for the current player operation to finish.');
+    if (!await load(await source(), undefined, undefined, undefined, profileShaders)) {
+        throw new Error(description.textContent || 'Could not open the game.');
+    }
+    return consoleStatus();
+}
+
+let pressingDebugButtons = false;
+const developerConsole = Object.freeze({
+    status: consoleStatus,
+    games() { return library.names(); },
+    open(name: string, options?: {profileShaders?: boolean}) {
+        return consoleOpen(() => library.open(name), options?.profileShaders);
+    },
+    openUrl(url: string, options?: {profileShaders?: boolean}) {
+        return consoleOpen(() => webUrl(url).href, options?.profileShaders);
+    },
+    async reload() {
+        if (loading || changingState) throw new Error('Wait for the current player operation to finish.');
+        await fetchLatestPlayer();
+        if (loading || changingState) throw new Error('Wait for the current player operation to finish.');
+        location.reload();
+    },
+    measure(durationMs?: number) {
+        return samplePerformance(() => {
+            if (!playing || !controller || !launcher.hidden || document.hidden) return;
+            return {session: launchSequence, presented: controller.presentedFrames, generated: controller.generatedFrames,
+                vblanks: controller.displayActivity?.vblanks ?? 0, flips: controller.displayActivity?.flips ?? 0};
+        }, durationMs);
+    },
+    pause() { activeConsoleGame(); showHome(true); },
+    resume() { activeConsoleGame(); showHome(false); },
+    fastForward(enabled: boolean) {
+        activeConsoleGame();
+        if (typeof enabled !== 'boolean') throw new TypeError('Fast-forward must be a boolean.');
+        setFastForward(enabled);
+    },
+    async press(button: keyof typeof touchButtons | (keyof typeof touchButtons)[], durationMs = 120) {
+        const emulator = activeConsoleGame();
+        const buttons = Array.isArray(button) ? button : [button];
+        if (!buttons.length || buttons.some(name => !Object.prototype.hasOwnProperty.call(touchButtons, name))) {
+            throw new RangeError('Choose one or more PSP buttons.');
+        }
+        if (!Number.isFinite(durationMs) || durationMs < 30 || durationMs > 30000) throw new RangeError('Invalid button hold time.');
+        if (pressingDebugButtons || !launcher.hidden || pspDialog.open) throw new Error('The game cannot accept debug input right now.');
+        pressingDebugButtons = true;
+        try {
+            emulator.setDebugButtons(buttons.reduce((mask, name) => mask | touchButtons[name], PspCtrlButtons.none));
+            await new Promise(resolve => setTimeout(resolve, durationMs));
+        } finally {
+            emulator.setDebugButtons(PspCtrlButtons.none);
+            pressingDebugButtons = false;
+        }
+    },
+    graphics(options: {scale?: number | 'auto'; upscaler?: Upscaler; fxaa?: boolean; interpolation?: boolean} = {}) {
+        const {scale, upscaler, fxaa, interpolation} = options;
+        if (scale !== undefined && scale !== 'auto' && ![1, 2, 3, 4].includes(scale)) throw new RangeError('Invalid render scale.');
+        if (upscaler !== undefined && !['off', 'fsr', 'anime4k', 'xbrz'].includes(upscaler)) throw new RangeError('Invalid upscaler.');
+        if (fxaa !== undefined && typeof fxaa !== 'boolean') throw new TypeError('FXAA must be a boolean.');
+        if (interpolation !== undefined && typeof interpolation !== 'boolean') throw new TypeError('Interpolation must be a boolean.');
+        if ((scale === 'auto' || (scale === undefined && automaticRendering())) && (upscaler !== undefined || fxaa !== undefined)) {
+            throw new Error('Choose a fixed scale to set the upscaler or FXAA manually.');
+        }
+        if (scale !== undefined) applyRenderScale(scale);
+        if (upscaler !== undefined) presentation.chooseUpscaler(upscaler);
+        if (fxaa !== undefined) presentation.setEffect('fxaa', fxaa);
+        if (interpolation !== undefined) presentation.setEffect('interpolation', interpolation);
+        return consoleStatus().graphics;
+    },
+    async cpu(backendValue: CpuBackend) {
+        if (!Array.from(backend.options).some(option => option.value === backendValue && !option.disabled)) {
+            throw new RangeError('This CPU backend is not available.');
+        }
+        if (loading || changingState) throw new Error('Wait for the current player operation to finish.');
+        backend.value = backendValue;
+        await changeCpuBackend(backendValue);
+        const status = consoleStatus();
+        if (status.cpuBackend !== backendValue) throw new Error('The CPU backend could not be changed.');
+        return status;
+    },
+    logs(level: ConsoleLogLevel) {
+        setConsoleLogLevel(level);
+        debugLogLevel = level;
+        if (controller instanceof WorkerEmulatorController) controller.setDebugLogLevel(level);
+    },
+    async gpu() { return activeConsoleGame().getGpuStats(); },
+    async startShaderProfile() { await activeConsoleGame().startShaderProfile(); },
+    async stopShaderProfile() { return activeConsoleGame().stopShaderProfile(); },
+    async breakpoints(addresses?: number[]) { return activeConsoleGame().debugBreakpoints(addresses); },
+    async step() {
+        await activeConsoleGame().stepGuestInstruction();
+        showHome(false);
+    },
+    snapshot() { return consoleStateOperation(emulator => emulator.captureRestartState()); },
+    async restore(snapshot: ArrayBuffer | Blob) {
+        const data = snapshot instanceof Blob ? await snapshot.arrayBuffer() : snapshot;
+        if (!(data instanceof ArrayBuffer) || !data.byteLength) throw new TypeError('Expected a nonempty snapshot buffer or file.');
+        await consoleStateOperation(emulator => emulator.restoreSnapshot(data));
+    },
+    async screenshot() {
+        if (!activeConsoleGame().presentedFrames) throw new Error('Wait for the first game frame.');
+        const webgpu = element<HTMLCanvasElement>('webgpu_canvas');
+        return captureConsoleScreenshot(webgpu.style.display === 'none' ? element<HTMLCanvasElement>('canvas') : webgpu);
+    },
+});
+Object.defineProperty(window, 'jspspemu', {value: developerConsole});
+
 player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;
     event.dataTransfer.dropEffect = 'copy';

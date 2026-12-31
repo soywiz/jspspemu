@@ -766,6 +766,7 @@ export class Framebuffer {
         }
         this.surface = this.scratch = this.createColorSurface();
         this.pass = {
+            label: 'GE geometry',
             colorAttachments: [this.surface.attachment],
             depthStencilAttachment: {view: this.depthSurface.view, depthLoadOp: 'load', depthStoreOp: 'store',
                 stencilLoadOp: 'load', stencilStoreOp: 'store'},

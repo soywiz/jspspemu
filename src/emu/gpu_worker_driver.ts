@@ -193,4 +193,11 @@ export class WorkerPspDrawDriver {
     }
     setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
     getFramebufferSize() { return {width: this.width, height: this.height}; }
+
+    async startShaderProfile() { await this.request({kind: 'shaderProfileStart'}); }
+    async stopShaderProfile() {
+        const {shaderProfile} = await this.request({kind: 'shaderProfileStop'});
+        if (!shaderProfile) throw new Error('Shader profile is unavailable.');
+        return shaderProfile;
+    }
 }

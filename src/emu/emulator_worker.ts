@@ -10,6 +10,7 @@ import {type AsyncStream, BufferedAsyncStream, FileAsyncStream, UrlAsyncStream} 
 import {Microtask} from '../global/utils';
 import {ButtonPreference} from '../hle/structs';
 import {EmulatorUI} from '../ui/emulator_ui';
+import {setConsoleLogLevel} from '../ui/developer_console';
 import type {SystemMessageOptions, SystemMessageResult} from './context';
 import {Emulator, saveStateSlots} from './emulator';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
@@ -28,7 +29,9 @@ let prepared: {stream: AsyncStream; url: string} | undefined;
 
 self.addEventListener('message', async (event: MessageEvent<EmulatorWorkerRequest>) => {
     const request = event.data;
-    if (request.kind === 'prepare') {
+    if (request.kind === 'debugLogLevel') {
+        setConsoleLogLevel(request.level);
+    } else if (request.kind === 'prepare') {
         // Keep the open stream here so URL launches probe and boot from one download.
         try {
             const source = request.source;
@@ -84,6 +87,7 @@ class WorkerRuntime {
         const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
         this.mailbox = new GeListMailbox(launch.mailbox, workerVramPages(memory));
         const emulator = this.emulator = new Emulator(memory);
+        emulator.onGuestBreakpoint = hit => reply({kind: 'breakpointHit', hit});
         emulator.onStandby = () => reply({kind: 'standby'});
         if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;
@@ -280,6 +284,7 @@ class WorkerRuntime {
             if (!(request.ge instanceof MessagePort)) {
                 const {canvas, settings, presentation} = request.ge;
                 this.driver = await WebGpuPspDrawDriver.create(canvas, this.emulator.gpuStats, this.emulator.memory, false, true);
+                if (request.profileShaders) this.driver.startShaderProfile();
                 configureGpuDriver(this.driver, settings);
                 if (presentation) this.driver.setPresentation(presentation);
             }
@@ -306,6 +311,12 @@ class WorkerRuntime {
                             reply({kind: 'graphics', result: {id, stats}});
                             return;
                         }
+                        case 'shaderProfileStart': driver.startShaderProfile(); break;
+                        case 'shaderProfileStop':
+                            void driver.stopShaderProfile().then(
+                                shaderProfile => reply({kind: 'graphics', result: {id, shaderProfile}}),
+                                error => reply({kind: 'graphics', result: {id, error: describeError(error)}}));
+                            return;
                         case 'freezeLists': this.emulator.gpu.freezing.value = control.frozen; break;
                         case 'dumpLists': this.emulator.gpu.dumpCommands(); break;
                     }
@@ -343,6 +354,22 @@ class WorkerRuntime {
             case 'captureRestartState':
                 void this.emulator.captureRestartState().then(data => this.result(request.id, undefined, undefined, data),
                     error => this.result(request.id, error));
+                break;
+            case 'restoreSnapshot':
+                void this.emulator.restoreSnapshot(request.snapshot).then(() => this.result(request.id),
+                    error => this.result(request.id, error));
+                break;
+            case 'debugBreakpoints':
+                try {
+                    reply({kind: 'result', id: request.id, slots: saveStateSlots.filter(slot => this.emulator.hasStateInSlot(slot)),
+                        debugState: this.emulator.debugBreakpoints(request.addresses)});
+                } catch (error) { this.result(request.id, error); }
+                break;
+            case 'debugStep':
+                try {
+                    this.emulator.stepGuestInstruction();
+                    this.result(request.id);
+                } catch (error) { this.result(request.id, error); }
                 break;
             case 'refreshSlots':
                 void this.emulator.refreshStateSlots().then(() => this.result(request.id), error => this.result(request.id, error));

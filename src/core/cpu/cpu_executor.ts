@@ -13,11 +13,13 @@ export class CpuExecutor {
         //const expectedRA = this.RA;
         //while (this.PC != this.RA) {
         try {
-            if (state.interpreted) {
+            const guestDebugger = state.icache.guestDebugger?.active ? state.icache.guestDebugger : undefined;
+            if (state.interpreted || guestDebugger) {
                 state.syncSequentialPC();
                 // noinspection InfiniteLoopJS
                 while (true) {
                     if (CpuExecutor.handleReturn(state)) continue;
+                    if (guestDebugger?.beforeInstruction(state)) return;
                     interpretCpuInstruction(state)
                     state.checkCycles(1);
                 }

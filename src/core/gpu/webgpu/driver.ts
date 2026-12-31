@@ -1,4 +1,5 @@
 import {GPUTextureUsage} from './flags';
+import {ShaderProfiler} from './shader_profiler';
 import "../../../emu/global";
 import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
@@ -450,6 +451,13 @@ export function throughDepthClear(rect: Rect, vertices: ArrayBufferView, format:
 }
 
 export class WebGpuPspDrawDriver {
+    private shaderProfiler?: ShaderProfiler;
+
+    startShaderProfile() { (this.shaderProfiler ??= new ShaderProfiler(this.device)).start(); }
+    stopShaderProfile() {
+        if (!this.shaderProfiler) throw new Error('Start shader profiling first.');
+        return this.shaderProfiler.stop();
+    }
     readonly onDraw = new Signal0();
     private readonly commands: Commands;
     private readonly textures: TextureHandler;
@@ -496,6 +504,7 @@ export class WebGpuPspDrawDriver {
         const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
         if (!context) throw new Error('Cannot initialize the WebGPU canvas.');
         const requiredFeatures = adapter.features.has(primitiveIndexFeature) ? [primitiveIndexFeature] : [];
+        if (adapter.features.has('timestamp-query')) requiredFeatures.push('timestamp-query');
         const device = await adapter.requestDevice({requiredFeatures});
         try {
             const format = navigator.gpu.getPreferredCanvasFormat();
