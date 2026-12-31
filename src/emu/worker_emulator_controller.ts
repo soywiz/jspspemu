@@ -432,6 +432,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     focusSystemDialog() { return this.dialogs.focus(); }
     get presentedFrames() { return this.session?.mailbox.presentedFrames ?? 0; }
     get generatedFrames() { return this.session?.mailbox.generatedFrames ?? 0; }
+    get displayActivity() { return this.session?.mailbox.displayActivity; }
     hasStateInSlot(slot: number) { return this.savedSlots.has(slot); }
     async refreshStateSlots() {
         const session = this.session;

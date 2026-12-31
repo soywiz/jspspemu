@@ -100,7 +100,9 @@ const console = logger.named('display')
 
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     // Host callbacks belong to the current launch and stay outside PSP save states.
-    private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => boolean | void>();
+    private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, {
+        present: () => boolean | void; vblanks: number; flips: number; previousAddress: number;
+    }>();
     private static readonly hostVblankObservers = new WeakMap<PspDisplay, Signal1<number>>();
     private static readonly hostCanvasFrames = new WeakMap<PspDisplay, {present: () => void, previous: Uint8Array, valid: boolean}>();
 	private context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
@@ -246,7 +248,11 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
     // A callback can report that the player presented a new image.
     setHostVblankCallback(callback: () => boolean | void) {
-        PspDisplay.hostVblankCallbacks.set(this, callback);
+        PspDisplay.hostVblankCallbacks.set(this, {present: callback, vblanks: 0, flips: 0, previousAddress: 0});
+    }
+
+    get hostDisplayActivity(): {vblanks: number; flips: number} | undefined {
+        return PspDisplay.hostVblankCallbacks.get(this);
     }
 
     observeHostVblank(callback: (frame: number) => void) {
@@ -372,7 +378,13 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.applyLatchedFrame();
         this.vblank.dispatch(this.vblankCount);
         PspDisplay.hostVblankObservers.get(this)?.dispatch(this.vblankCount);
-        if (PspDisplay.hostVblankCallbacks.get(this)?.()) this.clock?.paceFrame?.();
+        const host = PspDisplay.hostVblankCallbacks.get(this);
+        if (host) {
+            host.vblanks++;
+            if (this.address && host.previousAddress && this.address !== host.previousAddress) host.flips++;
+            host.previousAddress = this.address;
+            if (host.present()) this.clock?.paceFrame?.();
+        }
         this.update();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
         this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));

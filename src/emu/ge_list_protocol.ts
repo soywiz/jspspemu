@@ -79,7 +79,7 @@ export type GeRendererReply = GeListReply |
 
 const enum ReplyWord {
     Sequence, Result, Failed, PresentedFrames, DisplayMatches,
-    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Wake, DecodingStall, Count,
+    InterruptSequence, CallbackId, Token, Pc, Finish, Stall, CanvasFrames, EnqueuePending, GeneratedFrames, Visibility, Wake, DecodingStall, VBlanks, DisplayFlips, Count,
 }
 export const gePageSize = Memory.VRAM_PAGE_SIZE;
 const pageCount = Memory.EDRAM_SIZE / gePageSize;
@@ -137,6 +137,15 @@ export class GeListMailbox {
     get presentedFrames() { return this.frames + Atomics.load(this.words, ReplyWord.CanvasFrames); }
     get generatedFrames() { return Atomics.load(this.words, ReplyWord.GeneratedFrames); }
     addCanvasFrame() { Atomics.add(this.words, ReplyWord.CanvasFrames, 1); }
+    get displayActivity() {
+        return {vblanks: Atomics.load(this.words, ReplyWord.VBlanks), flips: Atomics.load(this.words, ReplyWord.DisplayFlips)};
+    }
+
+    publishDisplayActivity(vblanks: number, flips: number) {
+        Atomics.store(this.words, ReplyWord.DisplayFlips, flips);
+        Atomics.store(this.words, ReplyWord.VBlanks, vblanks);
+    }
+
     get displayMatches() { return Atomics.load(this.words, ReplyWord.DisplayMatches) !== 0; }
 
     publishFrame(frames: number, matches: boolean, generated = 0) {

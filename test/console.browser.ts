@@ -566,6 +566,38 @@ export function checkGraphicsProfileKey() {
     }
 }
 
+export function checkAutomaticRendering() {
+    const key = 'jspspemu.renderScale';
+    const oldMode = localStorage.getItem(key);
+    const oldFsr = localStorage.getItem('jspspemu.fsr');
+    const oldFxaa = localStorage.getItem('jspspemu.fxaa');
+    const scale = document.querySelector<HTMLSelectElement>('#render-scale')!;
+    const upscaler = document.querySelector<HTMLSelectElement>('#presentation-upscaler')!;
+    const fxaa = document.querySelector<HTMLButtonElement>('#toggle-fxaa')!;
+    const selectScale = (value: string) => {
+        document.querySelector<HTMLButtonElement>('#show-scale')!.click();
+        const index = Array.from(scale.options).findIndex(option => option.value === value);
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[index].click();
+    };
+    document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+    try {
+        selectScale('auto');
+        check(localStorage.getItem(key) === 'auto', 'Persist automatic rendering');
+        check(upscaler.value === 'fsr' && upscaler.disabled, 'Start at FSR and manage the upscaler');
+        check(fxaa.disabled && fxaa.getAttribute('aria-pressed') === 'true', 'Manage FXAA');
+        check(document.getElementById('scale-value')!.textContent!.includes('4×'), 'Start at 4×');
+        check(localStorage.getItem('jspspemu.fsr') === oldFsr && localStorage.getItem('jspspemu.fxaa') === oldFxaa,
+            'Keep manual filter preferences');
+        selectScale('2');
+        check(localStorage.getItem(key) === '2', 'Return to manual rendering');
+        check(!fxaa.disabled && !upscaler.disabled, 'Restore manual filter controls');
+        check(document.getElementById('scale-value')!.textContent === '2×', 'Apply the manual scale');
+    } finally {
+        selectScale(oldMode === 'auto' ? oldMode : /^[1234]$/.test(oldMode ?? '') ? oldMode! : '4');
+        if (oldMode === null) localStorage.removeItem(key);
+    }
+}
+
 export function checkLanguages() {
     const select = document.querySelector<HTMLSelectElement>('#language')!;
     const original = select.selectedIndex;

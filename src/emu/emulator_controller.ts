@@ -212,6 +212,7 @@ export class EmulatorController {
     refreshStateSlots() { return this.emulator.refreshStateSlots(); }
     get presentedFrames() { return this.driver.stats.presentedFrames + this.canvasFrames; }
     get generatedFrames() { return this.driver.stats.generatedFrames; }
+    get displayActivity() { return this.emulator.display?.hostDisplayActivity; }
     captureRestartState() { return this.emulator.captureRestartState(); }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }

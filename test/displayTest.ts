@@ -14,6 +14,7 @@ import type {Thread} from '../src/hle/manager/thread';
 import type {EmulatorContext} from '../src/emu/context';
 import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {isWebKit} from '../src/global/browser';
+import {AutomaticGraphics} from '../src/ui/automatic_graphics';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
@@ -207,6 +208,64 @@ describe('Browser player execution', () => {
         assert.ok(useUnifiedWorker(true, 'ULES00294', null));
         assert.ok(!useUnifiedWorker(false, 'ULES00294', null));
         assert.ok(!useUnifiedWorker(true, 'ULES00294', 'split'));
+    });
+});
+
+describe('Automatic graphics', () => {
+    function playback() {
+        const mode = new AutomaticGraphics();
+        let time = 0, presented = 0, vblanks = 0, flips = 0;
+        const sample = (guest: number, shown: number, requested = shown, elapsed = 1000) => {
+            time += elapsed;
+            presented += shown;
+            vblanks += guest;
+            flips += requested;
+            return mode.sample(time, presented, {vblanks, flips});
+        };
+        return {mode, sample};
+    }
+
+    it('lowers FSR before stepping through 2× and 1× when the guest stays slow', () => {
+        const {mode, sample} = playback();
+        sample(60, 30);
+        assert.equal(mode.quality.scale, 4);
+        assert.ok(mode.quality.fsr);
+        for (const scale of [4, 2, 1]) {
+            for (let second = 0; second < 4; second++) assert.ok(!sample(46, 23));
+            assert.ok(sample(46, 23));
+            assert.equal(mode.quality.scale, scale);
+            assert.ok(!mode.quality.fsr);
+        }
+        assert.ok(!sample(30, 15));
+        mode.reset();
+        assert.equal(mode.quality.scale, 4);
+        assert.ok(mode.quality.fsr);
+    });
+
+    it('keeps 30 FPS games at full quality and detects missed framebuffer swaps at full guest speed', () => {
+        const {mode, sample} = playback();
+        for (let second = 0; second < 12; second++) assert.ok(!sample(60, 30));
+        for (let second = 0; second < 2; second++) assert.ok(!sample(60, 38, 60));
+        assert.ok(!sample(60, 30));
+        for (let second = 0; second < 2; second++) assert.ok(!sample(60, 38, 60));
+        assert.ok(sample(60, 38, 60));
+        assert.equal(mode.quality.scale, 4);
+        assert.ok(!mode.quality.fsr);
+    });
+
+    it('discards samples while paused, after long timer gaps, or after a counter reset', () => {
+        const {mode, sample} = playback();
+        for (let second = 0; second < 3; second++) sample(60, 30);
+        assert.ok(!sample(40, 20));
+        assert.ok(!sample(40, 20));
+        mode.suspend();
+        assert.ok(!sample(0, 0, 0, 3000));
+        assert.ok(!sample(40, 20));
+        assert.ok(!sample(4, 2, 2, 7000));
+        assert.ok(!sample(-60, -20));
+        assert.ok(!sample(40, 20));
+        assert.ok(!sample(40, 20));
+        assert.ok(mode.quality.fsr);
     });
 });
 

@@ -21,6 +21,7 @@ import { artworkFilter, artworkKey } from './ui/artwork_scaler';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 import { setupPresentation } from './ui/presentation';
+import { AutomaticGraphics } from './ui/automatic_graphics';
 import { Html5Camera } from './html5/Html5Camera';
 import { Html5Microphone } from './html5/Html5Microphone';
 import { Html5Geolocation } from './html5/Html5Geolocation';
@@ -104,7 +105,12 @@ const touchPreference = localStorage.getItem('jspspemu.touch');
 let consoleName = loadConsoleName(localStorage);
 const coarsePointer = matchMedia('(pointer: coarse)').matches;
 const renderScaleKey = 'jspspemu.renderScale';
-const renderScale = () => playerRenderScale(localStorage.getItem(renderScaleKey), coarsePointer);
+const resolution = element<HTMLSelectElement>('render-scale');
+const automaticGraphics = new AutomaticGraphics();
+const automaticRendering = () => localStorage.getItem(renderScaleKey) === 'auto';
+const renderScale = () => automaticRendering() ? automaticGraphics.quality.scale :
+    playerRenderScale(localStorage.getItem(renderScaleKey), coarsePointer);
+document.addEventListener('visibilitychange', () => automaticGraphics.suspend());
 // Some Home Screen versions of Safari deduct the status bar from a viewport
 // that already starts underneath it. Limit the correction to full-width apps.
 if ((navigator as Navigator & {standalone?: boolean}).standalone) {
@@ -237,6 +243,7 @@ function wakeBar() {
 }
 function setFastForward(enabled: boolean) {
     if (fastForward.getAttribute('aria-pressed') === String(enabled)) return;
+    automaticGraphics.suspend();
     controller?.setFastForward(enabled);
     fastForward.setAttribute('aria-pressed', String(enabled));
 }
@@ -253,6 +260,7 @@ frameRate.onclick = () => {
     wakeBar();
 };
 function showHome(home: boolean) {
+    automaticGraphics.suspend();
     if (home || !playing) setFastForward(false);
     geolocation.setPaused(home);
     if (home) {
@@ -508,6 +516,7 @@ async function changeState(saving: boolean) {
     const launch = launchSequence;
     const slot = Number(stateSlot.value);
     changingState = true;
+    automaticGraphics.suspend();
     updateStateControls();
     states.close();
     notice(saving ? t('Guardando…') : t('Cargando…'));
@@ -547,6 +556,15 @@ function watchFrameRate(emulator?: PlayerController) {
         const count = presented - frames;
         const fps = Math.round(count * 1000 / (now - time));
         frameRate.hidden = document.hidden || (count === 0 && frameRate.hidden);
+        if (automaticRendering()) {
+            const activity = emulator.displayActivity;
+            if (!activity || document.hidden || !launcher.hidden || pspDialog.open || changingState ||
+                fastForward.getAttribute('aria-pressed') === 'true') {
+                automaticGraphics.suspend();
+            } else if (automaticGraphics.sample(now, presented, activity)) {
+                applyRenderQuality();
+            }
+        }
         const extra = emulator.generatedFrames;
         const added = Math.round((extra - generated) * 1000 / (now - time));
         frameRateValue.textContent = added > 0 ? `${fps} FPS + ${added} ${t('interpolados')}` : `${fps} FPS`;
@@ -602,6 +620,10 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
 
     try {
         const url = typeof source === 'string' ? webUrl(source) : undefined;
+        if (automaticRendering()) {
+            automaticGraphics.reset();
+            applyRenderQuality();
+        }
         const emulator = await initializeController();
         emulator.setLanguage(pspLanguage());
         emulator.setNickname(consoleName);
@@ -676,7 +698,7 @@ document.addEventListener('keydown', event => {
     }
     if (event.key === 'F9') {
         event.preventDefault();
-        if (!event.repeat) {
+        if (!event.repeat && !automaticRendering()) {
             const enabled = presentation.toggleFsr();
             notice('FSR 1 · ' + (enabled ? t('Más de 1080p, hasta 4K') : t('Desactivado')));
         }
@@ -684,7 +706,7 @@ document.addEventListener('keydown', event => {
     }
     if (event.key === 'F8') {
         event.preventDefault();
-        if (event.repeat) return;
+        if (event.repeat || automaticRendering()) return;
         element<HTMLButtonElement>('toggle-fxaa').click();
         notice('FXAA · ' + element('fxaa-state').textContent);
         return;
@@ -1066,7 +1088,9 @@ function syncSettings() {
     element('filter-value').textContent = filter === 'off' ? t('Desactivado') : filter === 'bicubic' ? t('Bicúbico') :
         filter === 'anime4k' ? 'Anime4K' : 'xBRZ';
     const scale = renderScale();
-    element('scale-value').textContent = scale + '×';
+    const automatic = automaticRendering();
+    resolution.value = automatic ? 'auto' : String(scale);
+    element('scale-value').textContent = automatic ? t('Automático') + ' · ' + scale + '×' : scale + '×';
     element('graphics-profile-value').textContent = presentation.profileLabel(scale);
     // Both renderers take their initial size from the canvas before it can be transferred.
     if (!controller && !initializing) {
@@ -1089,11 +1113,10 @@ function bindChoice(button: string, label: string, id: string, key?: string, fal
         element('choice-heading').textContent = t(label);
         choices.replaceChildren();
         const select = element<HTMLSelectElement>(id);
-        const values = select ? Array.from(select.options) : id === 'render-scale' ?
-            ['1', '2', '3', '4'].map(n => new Option(n + '×', n)) :
+        const values = select ? Array.from(select.options) :
             id === 'artwork-filter' ? [new Option('Anime4K', 'anime4k'), new Option('xBRZ', 'xbrz'), new Option(t('Original'), 'original')] :
             [new Option('Off', 'off'), new Option('Bicubic', 'bicubic'), new Option('xBRZ', 'xbrz'), new Option('Anime4K', 'anime4k')];
-        const selected = select?.value ?? (key === renderScaleKey ? String(renderScale()) : localStorage.getItem(key!) ?? fallback);
+        const selected = select?.value ?? localStorage.getItem(key!) ?? fallback;
         for (const option of values) {
             const item = document.createElement('button');
             item.className = 'button secondary';
@@ -1149,26 +1172,29 @@ window.addEventListener('storage', event => {
     const name = normalizeConsoleName(event.newValue);
     if (name) applyConsoleName(name);
 });
-bindChoice('show-scale', 'Escala de renderizado', 'render-scale', renderScaleKey);
+bindChoice('show-scale', 'Escala de renderizado', 'render-scale');
 bindChoice('show-upscaler', 'Upscaler', 'presentation-upscaler');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
 bindChoice('show-ge-worker', 'Worker gráfico', 'ge-worker');
 const presentation = setupPresentation(screen, syncSettings);
-function applyRenderScale(scale: number) {
-    localStorage.setItem(renderScaleKey, String(scale));
-    const resolution = element<HTMLSelectElement>('render-scale');
-    if (resolution) resolution.value = String(scale);
-    presentation.resize(scale);
+function applyRenderQuality() {
+    presentation.setAutomaticFsr(automaticRendering() ? automaticGraphics.quality.fsr : undefined, renderScale());
     syncSettings();
 }
+function applyRenderScale(scale: number | 'auto') {
+    localStorage.setItem(renderScaleKey, String(scale));
+    automaticGraphics.reset();
+    applyRenderQuality();
+}
+resolution.onchange = () => applyRenderScale(resolution.value === 'auto' ? 'auto' : Number(resolution.value));
 element('toggle-graphics-profile').onclick = () => {
     const scale = presentation.toggleProfile(renderScale());
     applyRenderScale(scale);
     notice(presentation.profileLabel(scale));
 };
-syncSettings();
+applyRenderQuality();
 player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;
     event.dataTransfer.dropEffect = 'copy';

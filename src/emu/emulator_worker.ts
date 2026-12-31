@@ -176,7 +176,11 @@ class WorkerRuntime {
         if (this.driver) this.preparing = this.driver.reset();
         else if (this.ge) this.preparing = this.ge.reset(gpu);
         else this.ge = new GeListClient(this.gePort!, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
-        display.setHostVblankCallback(() => this.present());
+        display.setHostVblankCallback(() => {
+            const activity = display.hostDisplayActivity!;
+            this.mailbox.publishDisplayActivity(activity.vblanks, activity.flips);
+            return this.present();
+        });
         display.setHostCanvasFrameCallback(() => this.mailbox.addCanvasFrame());
         this.preparing.then(() => {
             if (gpu !== this.emulator.gpu || this.failure) return;
