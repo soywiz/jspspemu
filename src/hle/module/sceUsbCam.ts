@@ -457,7 +457,7 @@ export class sceUsbCam {
         this.streaming = false;
         this.videoLength = 0;
         this.videoWaiters?.finishAll(0, 0x7f);
-        if (!this.stillRead) this.context.camera?.close();
+        if (!this.stillRead) this.updateCameraAfterCapture();
         return 0;
     }
 
@@ -841,10 +841,10 @@ export class sceUsbCam {
             this.stillRead = undefined;
             waiter.finish(result);
         }
-        this.releaseStillCamera();
+        this.updateCameraAfterCapture();
     }
 
-    private releaseStillCamera() {
+    private updateCameraAfterCapture() {
         if (this.active) this.restoreCamera();
         else this.context.camera?.close();
     }
@@ -879,7 +879,7 @@ export class sceUsbCam {
         this.stillRead.cancelDelay?.();
         this.stillRead = undefined;
         this.stillWaiters?.finishAll(notPending, 0x7f);
-        this.releaseStillCamera();
+        this.updateCameraAfterCapture();
         return 0;
     }
 

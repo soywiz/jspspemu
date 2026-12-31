@@ -1096,6 +1096,12 @@ describe('USB camera', () => {
         assert.equal(usb.sceUsbGetState(), 0x212);
         port.receive({token, connected: true});
         assert.equal(usb.sceUsbGetState(), 0x222);
+        port.receive({token, connected: false});
+        assert.equal(cam.sceUsbCamStopVideo(), 0);
+        assert.equal(token, old);
+        assert.equal(usb.sceUsbGetState(), 0x212);
+        port.receive({token, connected: true});
+        assert.equal(usb.sceUsbGetState(), 0x222);
         usb.sceUsbDeactivate(0x282);
         assert.equal(token, 0);
         assert.equal(usb.sceUsbGetState(), 0x112);
@@ -1138,10 +1144,18 @@ describe('USB camera', () => {
         assert.equal(memory.lbu(dest + 6), 16);
         assert.equal(cam.sceUsbCamGetReadVideoFrameSize(), 0);
         cam.sceUsbCamReadVideoFrame(dest, 8);
+        const streamingToken = token;
         cam.sceUsbCamStopVideo();
         assert.equal(cam.sceUsbCamPollReadVideoFrameEnd(), 0);
         assert.equal(port.frame, undefined);
+        assert.ok(token > streamingToken);
+        port.receive({token: streamingToken, connected: false});
+        assert.equal(port.connected, true);
+        port.receive({token, connected: true, jpeg: Uint8Array.of(255, 216, 255, 217)});
+        assert.equal(port.frame, undefined);
+        usb.sceUsbDeactivate(0x282);
         assert.equal(token, 0);
+        assert.equal(port.connected, false);
     }));
 
     it('clocks silent camera microphone reads in guest time with no host capture', () => withCamera((emulator, usb, cam) => {
