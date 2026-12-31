@@ -3715,8 +3715,13 @@ describe('gpu', () => {
         assert.equal(scales[6], 0);
         assert.equal(scales[13], 1);
         assert.equal(scales[18], 0);
-        const rotated = Array.from(words.subarray(7, 14));
-        assert.equal(Array.from(buffer.build(sprites.subarray(4 * format.size, 8 * format.size), format, 32, 32)).join(), rotated.join());
+        const upright = Array.from(words.subarray(0, 7)), rotated = Array.from(words.subarray(7, 14));
+        const rebuild = (index: number) => buffer.build(
+            sprites.subarray(index * 4 * format.size, (index + 1) * 4 * format.size), format, 32, 32);
+        assert.equal(Array.from(rebuild(1)).join(), rotated.join());
+        const degenerate = rebuild(2);
+        assert.equal(new Float32Array(degenerate.buffer, degenerate.byteOffset, degenerate.length)[4], 0);
+        assert.equal(Array.from(rebuild(0)).join(), upright.join());
     });
 
     it('sets up texture planes without sorting triangle vertices', () => {

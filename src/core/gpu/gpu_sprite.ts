@@ -1,4 +1,4 @@
-import {alignSpriteSpan, geTexturePlane, geTriangleSetup, truncateFloat24} from './gpu_math';
+import {alignSpriteSpan, GeTriangleSetup, truncateFloat24} from './gpu_math';
 import {NumericEnum, TextureProjectionMapMode, TextureState, VertexInfo, ViewPort} from './gpu_state';
 import {readVertexComponent as readComponent, readVertexNormal, skinVertex} from './gpu_vertex';
 
@@ -18,6 +18,11 @@ export const spriteTexturePlaneWords = 7;
 export class SpriteTexturePlaneBuffer {
     private words = new Int32Array(0);
     private scales = new Float32Array(0);
+    private readonly setup = new GeTriangleSetup();
+    private readonly corners = Array.from({length: 4}, () => ({x: 0, y: 0, s: 0, t: 0}));
+    // The expander stores the two guest endpoints before the other two corners.
+    private readonly triangles = [[1, 3, 2], [2, 0, 1], [0, 1, 2], [0, 2, 3]]
+        .map(indices => indices.map(index => this.corners[index]));
 
     build(input: Uint8Array, format: VertexInfo, width: number, height: number) {
         // Each group of four expanded corners uses the same affine texture plane.
@@ -29,25 +34,26 @@ export class SpriteTexturePlaneBuffer {
         }
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const textureScale = format.texture === NumericEnum.Byte ? 128 : 1;
+        const textureWidth = textureScale * width, textureHeight = textureScale * height;
+        const {corners, triangles, setup} = this;
         for (let first = 0, offset = 0; first < count; first += 4, offset += spriteTexturePlaneWords) {
-            const corners = [0, 1, 2, 3].map(corner => {
+            for (let corner = 0; corner < 4; corner++) {
                 const base = (first + corner) * format.size;
                 const position = base + format.positionOffset;
                 const texture = base + format.textureOffset;
-                return {
-                    x: Math.trunc(readComponent(view, position, format.position) * 16) / 16,
-                    y: Math.trunc(readComponent(view, position + format.positionSize, format.position) * 16) / 16,
-                    s: truncateFloat24(readComponent(view, texture, format.texture, true) / (textureScale * width)),
-                    t: truncateFloat24(readComponent(view, texture + format.textureSize, format.texture, true) / (textureScale * height)),
-                };
-            });
+                const point = corners[corner];
+                point.x = Math.trunc(readComponent(view, position, format.position) * 16) / 16;
+                point.y = Math.trunc(readComponent(view, position + format.positionSize, format.position) * 16) / 16;
+                point.s = truncateFloat24(readComponent(view, texture, format.texture, true) / textureWidth);
+                point.t = truncateFloat24(readComponent(view, texture + format.textureSize, format.texture, true) / textureHeight);
+            }
             const right = corners[0].x < corners[1].x, down = corners[0].y < corners[1].y;
             const rotated = right !== down;
-            // The expander stores the two guest endpoints, then the corners formed by swapping one axis.
-            const triangle = (right ? down ? [0, 2, 3] : [0, 1, 2] : down ? [2, 0, 1] : [1, 3, 2]).map(corner => corners[corner]);
-            const setup = geTriangleSetup(triangle);
-            const s = setup && geTexturePlane(setup, triangle.map(corner => corner.s));
-            const t = setup && geTexturePlane(setup, triangle.map(corner => corner.t));
+            const triangle = triangles[Number(right) * 2 + Number(down)];
+            const [a, b, c] = triangle;
+            const valid = setup.set(triangle);
+            const s = valid && setup.texturePlane(a.s, b.s, c.s);
+            const t = valid && setup.texturePlane(a.t, b.t, c.t);
             if (s && t) {
                 this.words[offset] = s.base;
                 this.words[offset + 1] = t.base;
