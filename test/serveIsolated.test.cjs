@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises');
+const { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -257,12 +257,26 @@ test('the desktop WebGPU fallback is 4× and the software display is native PSP 
     assert.deepEqual(dimensions('webgpu_canvas'), [480 * 4, 272 * 4]);
 });
 
-test('serves the player and its workers with isolation on esbuild’s preferred port', async () => {
+test('serves the player and its workers with isolation on esbuild’s preferred port', async t => {
+    const readPlayerBundle = () => readFile('dist/app.js').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return Buffer.alloc(0);
+    });
+    const localBundle = await readPlayerBundle();
+    const root = process.cwd();
+    const project = await mkdtemp(join(tmpdir(), 'jspspemu-serve-test-'));
+    t.after(() => rm(project, {recursive: true, force: true}));
+    await mkdir(join(project, 'dist'));
+    await Promise.all([
+        ...['src', 'node_modules'].map(path => symlink(join(root, path), join(project, path), 'junction')),
+        ...['dist/index.html', 'package.json', 'tsconfig.json'].map(path => copyFile(join(root, path), join(project, path))),
+    ]);
     const probe = await esbuild.context({ stdin: { contents: '' } });
     const { port } = await probe.serve({ host: '127.0.0.1' }).finally(() => probe.dispose());
     const address = `http://127.0.0.1:${port}/`;
     const revision = 'ab79'.repeat(10);
-    const server = spawn(process.execPath, ['utils/serve_isolated_web.js'], {
+    const server = spawn(process.execPath, [join(root, 'utils/serve_isolated_web.js')], {
+        cwd: project,
         env: { ...process.env, PORT: String(port), CF_PAGES_COMMIT_SHA: revision },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -291,4 +305,5 @@ test('serves the player and its workers with isolation on esbuild’s preferred 
         server.kill();
         await stopped;
     }
+    assert.ok((await readPlayerBundle()).equals(localBundle), 'Serving the test fixture changed the local player bundle');
 });
