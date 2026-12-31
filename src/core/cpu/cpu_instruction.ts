@@ -67,12 +67,20 @@ export class Instruction {
 
 export const enum Cop0ClockRegister { Count = 9, Compare = 11 }
 
+export function isScalarFpuCompare(word: number) {
+    return (word & 0xffe00030) === 0x46000030;
+}
+
 export class DecodedInstruction {
     constructor(public instruction: Instruction, public type: InstructionType) {
     }
 
     get PC() {
         return this.instruction.PC;
+    }
+
+    get isScalarFpuCompare() {
+        return isScalarFpuCompare(this.instruction.IDATA);
     }
 
     get accessesCpuCounter() {

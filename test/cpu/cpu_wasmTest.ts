@@ -1516,6 +1516,42 @@ describe('shared worker CPU blocks', () => {
         assert.equal(hostCalls, 0);
     });
 
+    it('reuses a saved no-op after a scalar compare only when the restored word matches', async () => {
+        const {state, memory} = setup([]);
+        const compare = 0x4602083c; // c.lt.s f1, f2
+        const stale = entry + 0x100;
+        const compiles: Promise<unknown>[] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => {
+            const result = new WasmRegionCompiler(settings).compile(regions);
+            compiles.push(result);
+            return result;
+        };
+        const hint = (start: number, entry: number, ...words: number[]) => ({start, words: Int32Array.of(...words), entries: [entry]});
+        // The zero is inside an overlapping region, with no separate entry of its own.
+        const apply = state.icache.prepareWasmResume([
+            [hint(entry, entry, compare)], [hint(stale, stale, compare)],
+            [hint(entry, entry + 8, compare, 0, 0x03e00008, 0)],
+            [hint(stale, stale + 8, compare, 0, 0x03e00008, 0)],
+        ], new AbortController().signal)!;
+        await Promise.all(compiles);
+
+        memory.sw(entry, compare);
+        memory.sw(entry + 8, 0x03e00008);
+        memory.sw(stale, compare);
+        memory.sw(stale + 4, 0x45030002); // Actual next instruction is bc1tl.
+        memory.sw(stale + 8, 0x03e00008);
+        apply();
+        const blocks = state.icache.blocks!;
+        state.fpr[1] = 1;
+        state.fpr[2] = 2;
+        assert.ok(blocks.execute(state, 2));
+        assert.equal(state.PC, entry + 8);
+        assert.equal(state.fcr31_cc, true);
+        assert.ok(state.canRunWasmBlocks);
+        assert.equal(blocks.hasPendingOrCompiledEntry(stale), false);
+    });
+
     it('can populate the Wasm table while a demand batch for a resumed entry is pending', async () => {
         const words = [0x2402002a, 0x03e00008, 0];
         const {state} = setup(words);
@@ -2378,6 +2414,55 @@ describe('shared worker CPU blocks', () => {
                 assert.equal(state.fcr31, 0x1042 | (Number(conditionBit) << 23));
                 assert.equal(state.getGPR(6), taken || !(condition & 2) ? state.fcr31 : -1);
             }
+        }
+    });
+
+    it('keeps a compare and its trailing no-op in Wasm across the region limit', async () => {
+        const words = new Array<number>(128).fill(0x24630001); // addiu v1, v1, 1
+        words[0] = 0x1480003f; // bne a0, zero, entry + 64 * 4
+        words[1] = 0;
+        words[127] = 0x4602083c; // c.lt.s f1, f2
+        words.push(0, 0x45030002, 0x24420001, 0, 0x03e00008, 0); // nop; bc1tl; addiu v0, v0, 1
+        for (const worker of [false, true]) {
+            const {state, memory, clock} = setup(words);
+            state.config.backend = 'wasm';
+            if (worker) state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+            const cache = state.icache;
+            const blocks = cache.prepareWasmBlocks()!;
+            const interior = entry + 64 * 4, hazardSlot = entry + 128 * 4, branch = hazardSlot + 4;
+            assert.equal(cache.prepareWasmRegion(entry, blocks), branch);
+            cache.prepareWasmRegion(branch, blocks);
+            await blocks.flush();
+            for (const condition of [false, true]) {
+                state.setPC(interior);
+                state.fcr31 = Number(!condition) << 23;
+                state.fpr[1] = condition ? 1 : 3;
+                state.fpr[2] = 2;
+                state.V0 = 0;
+                const before = clock.microseconds;
+                assert.ok(blocks.execute(state, 65));
+                assert.equal(state.PC, branch);
+                assert.equal(state.fcr31_cc, condition);
+                assert.equal(Math.round((clock.microseconds - before) * 222), 65);
+                assert.ok(blocks.execute(state, 2));
+                assert.equal(state.PC, branch + (condition ? 12 : 8));
+                assert.equal(state.V0, Number(condition));
+            }
+
+            // The extra word is in the next I-cache line. Rewriting it into
+            // an immediate COP1 branch must invalidate the preceding region.
+            memory.sw(hazardSlot, 0x45030002); // bc1tl
+            cache.invalidateLine(hazardSlot);
+            state.setPC(interior);
+            assert.equal(blocks.execute(state, 65), false);
+            assert.equal(cache.prepareWasmRegion(entry, blocks), hazardSlot);
+            await blocks.flush();
+            state.fcr31 = 0;
+            state.fpr[1] = 1;
+            assert.ok(blocks.execute(state, 65));
+            assert.equal(state.PC, hazardSlot);
+            interpretCpuInstruction(state);
+            assert.equal(state.PC, hazardSlot + 8); // The immediate branch still reads the old condition bit.
         }
     });
 

@@ -18,7 +18,7 @@ import {DataCacheOperation} from '../cpu_data_cache';
 import {ANodeStm, ANodeStmLabel, MipsAstBuilder} from "./cpu_ast";
 import {Instructions, reservedInstruction} from "./cpu_instructions";
 import {BranchFlagStm, InstructionAst} from "./cpu_codegen";
-import {Cop0ClockRegister, DecodedInstruction, Instruction} from "./cpu_instruction";
+import {Cop0ClockRegister, DecodedInstruction, Instruction, isScalarFpuCompare} from "./cpu_instruction";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuConstants, vfpuArithmeticBits, VfpuCompareOperation, vfpuDotBits, vfpuDotBitsFast, VfpuExponentOperation, vfpuFlushDenormal,
     vfpuHalfToFloatBits, vfpuIdentityMask, vfpuMathBits, VfpuMathOperation, vfpuMinMaxKey, vfpuPackBytes, VfpuPackOperation, vfpuPackVector, vfpuPrefixConstant,
     VfpuPrecision, vfpuAverageWeights, vfpuTrigBits, VfpuTrigOperation, isVfpuPrefixInstruction} from "./cpu_vfpu";
@@ -3271,19 +3271,35 @@ export class InstructionCache {
         const vmov = instructions.findByName('vmov');
         const prefixes = ['vpfxs', 'vpfxt', 'vpfxd'].map(name => instructions.findByName(name));
         const moves = new Map<number, number>();
+        const compareNops = new Map<number, boolean>();
+        const endsInCompare = (words: Int32Array) => isScalarFpuCompare(words[words.length - 1]) &&
+            (words.length === 1 || !instructions.decodeForExecution(words[words.length - 2]).hasDelayedBranch);
         for (const batch of batches) for (const {start, words} of batch) {
             if (words.length && vmov.match(words[0])) moves.set(start, words[0]);
+            if (endsInCompare(words)) compareNops.set(start + words.length * 4, false);
         }
-        // Old profiles may have captured the move in a separate region. Use
-        // its recorded word and let publication validate it with the prefix.
+        // Earlier profiles can end before the no-op but include it in another
+        // region. Use the recorded word and validate it with the restored code.
+        if (compareNops.size) {
+            for (const batch of batches) for (const {start, words} of batch) {
+                for (let i = 0; i < words.length; i++) {
+                    const pc = start + i * 4;
+                    if (words[i] === 0 && compareNops.has(pc)) compareNops.set(pc, true);
+                }
+            }
+        }
         const regions = batches.map(batch => batch.map(region => {
             const {start, words} = region;
-            const move = moves.get(start + words.length * 4);
-            if (move === undefined || words.length >= FunctionGenerator.maxInstructions ||
-                !prefixes.some(prefix => prefix.match(words[words.length - 1]))) return region;
+            if (words.length >= FunctionGenerator.maxInstructions) return region;
+            const end = start + words.length * 4;
+            const move = moves.get(end);
+            let tail: number | undefined;
+            if (compareNops.get(end) && endsInCompare(words)) tail = 0;
+            else if (move !== undefined && prefixes.some(prefix => prefix.match(words[words.length - 1]))) tail = move;
+            if (tail === undefined) return region;
             const extended = new Int32Array(words.length + 1);
             extended.set(words);
-            extended[words.length] = move;
+            extended[words.length] = tail;
             return {...region, words: extended};
         }));
         return blocks.prepareResume(regions, () => !signal.aborted && this.blocks === blocks, ({start, words}) => {
@@ -3370,7 +3386,8 @@ export class FunctionGenerator {
 	private instructionUsageCount: StringDictionary<number> = {};
 
     // Bound the cost of a cold entry, including a resume at an interior PC.
-    static readonly maxInstructions = 128;
+    private static readonly scanInstructions = 128;
+    static readonly maxInstructions = FunctionGenerator.scanInstructions + 1;
     private static readonly maxBackEdges = 2;
 
 	constructor(public memory: Memory, public syscallManager: SyscallManager, public instructionCache: InstructionCache) {
@@ -3447,7 +3464,7 @@ export class FunctionGenerator {
 		}
 	}
 	
-    getFunctionInfo(address: number, level: number, keepVfpuPrefixTail = false): FunctionInfo {
+    getFunctionInfo(address: number, level: number, keepWasmTail = false): FunctionInfo {
         if (address === 0) throw new ProgramExitException("Trying to execute 0x00000000");
         const instructions: DecodedInstruction[] = [];
         const labels: NumberDictionary<boolean> = {[address]: true};
@@ -3459,7 +3476,7 @@ export class FunctionGenerator {
         // Follow fallthrough and adjacent, reachable block entries. Never
         // compile the gap to a distant target.
         const branches: DecodedInstruction[] = [];
-        const limit = address + FunctionGenerator.maxInstructions * 4;
+        const limit = address + FunctionGenerator.scanInstructions * 4;
         let backEdges = 0;
         let continuation: number | undefined;
         let pc = address;
@@ -3491,7 +3508,7 @@ export class FunctionGenerator {
             // often suspend in a JR RA delay slot and resume at a new entry.
             if (type.isCall) {
                 const target = di.targetAddress;
-                if (type.name !== 'jal' || slot.type.isSyscall || instructions.length > FunctionGenerator.maxInstructions / 2 ||
+                if (type.name !== 'jal' || slot.type.isSyscall || instructions.length > FunctionGenerator.scanInstructions / 2 ||
                     target < Memory.MAIN_OFFSET || target >= Memory.MAIN_OFFSET + this.memory.mainRamSize ||
                     this.memory.fetchInstruction(target) === 0x03e00008) {
                     continuation ??= pc;
@@ -3512,7 +3529,7 @@ export class FunctionGenerator {
 
         if (continuation !== undefined) {
             let count = (continuation - address) / 4;
-            if (keepVfpuPrefixTail && isVfpuPrefixInstruction(instructions[count - 1].type.name)) {
+            if (keepWasmTail && isVfpuPrefixInstruction(instructions[count - 1].type.name)) {
                 // Include one consumer even if it already has an entry. Wasm
                 // can fold the prefix and hand off after the consumer.
                 const end = Math.min(count + 2, instructions.length);
@@ -3525,6 +3542,16 @@ export class FunctionGenerator {
             }
             instructions.length = count;
             pc = address + count * 4;
+        }
+        if (keepWasmTail && instructions[instructions.length - 1]?.isScalarFpuCompare &&
+            !instructions[instructions.length - 2]?.type.hasDelayedBranch && this.memory.isValidAddress(pc)) {
+            // A no-op consumes the scalar compare hazard. Keep it with the
+            // compare when a region limit or an existing entry splits the pair.
+            const next = this.decodeInstruction(pc);
+            if (!next.instruction.IDATA) {
+                instructions.push(next);
+                pc += 4;
+            }
         }
         // A direct target can be a delay slot. Only a nested branch at
         // the end needs its own region to fetch its missing delay slot.

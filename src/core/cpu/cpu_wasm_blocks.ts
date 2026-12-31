@@ -136,7 +136,6 @@ const floats: Record<string, Op> = {'add.s': Op.F32Add, 'sub.s': Op.F32Sub, 'mul
 const scalarRamMinLength = 8;
 const scalarRamRegisterLocals = 32;
 const isScalarRamOperation = (name: string) => name === 'lwc1' || name === 'swc1' || !!floats[name];
-const isScalarCompare = ({instruction}: DecodedInstruction) => (instruction.IDATA & 0xffe00030) === 0x46000030;
 const isCop1Branch = (di?: DecodedInstruction) => di !== undefined && (di.instruction.IDATA & 0xffe00000) === 0x45000000;
 const needsScalarCompareHandoff = (next?: DecodedInstruction) =>
     !next || next.type === reservedInstruction || isCop1Branch(next) || next.type.isSyscall || next.type.isBreak || next.type.name === 'eret';
@@ -2300,7 +2299,7 @@ class BlockEmitter {
             ], Op.F32Store),
             Op.End,
         ];
-        if (isScalarCompare(di)) {
+        if (di.isScalarFpuCompare) {
             return needsScalarCompareHandoff(next)
                 ? transfer(Transfer.WriteScalarComparison, di.PC, constant(di.instruction.IDATA))
                 : this.scalarComparison(di);
@@ -2674,7 +2673,16 @@ class BlockEmitter {
             const di = instructions[j];
             const offset = body.length;
             const next = instructions[j + 1];
-            const compareBeforeBranch = isCop1Branch(next) && isScalarCompare(di);
+            const scalarCompare = di.isScalarFpuCompare;
+            if (scalarCompare && next?.instruction.IDATA === 0) {
+                // Include the no-op in the block's budget even at the last slot.
+                body.push(...this.scalarComparison(di));
+                observe?.(offset, di.PC, 2);
+                count += 2;
+                j++;
+                continue;
+            }
+            const compareBeforeBranch = scalarCompare && isCop1Branch(next);
             if (di.type.hasDelayedBranch || compareBeforeBranch) {
                 const branch = compareBeforeBranch ? next : di;
                 const slot = instructions[j + (compareBeforeBranch ? 2 : 1)];
@@ -2719,7 +2727,7 @@ class BlockEmitter {
                     observe?.(offset, di.PC, compareBeforeBranch ? 2 : 1);
                     count += compareBeforeBranch ? 3 : 2;
                     stopsDispatch = syscall || hasBreakpoint || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
-                        (slot !== undefined && isScalarCompare(slot));
+                        !!slot?.isScalarFpuCompare;
                     break;
                 }
                 if (!compareBeforeBranch) break;
@@ -2844,7 +2852,7 @@ class BlockEmitter {
             observe?.(offset, di.PC, 1, di.type.name === 'cache');
             count++;
             if (di.type.isBreak || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
-                (isScalarCompare(di) && needsScalarCompareHandoff(next))) {
+                (scalarCompare && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
             }
