@@ -23,6 +23,10 @@ In uninstrumented timing passes, we extended only the WebKit deadline for each b
 
 The 1 ms deadline stayed in production. The warmed changes were within the variation between controls, and the longer deadline could leave other GE requests waiting. The roughly 135 ms first-use hitch remains. The iPhone was unavailable over USB, so these runs leave the previously observed physical-device slowdown and reload unresolved.
 
+## Normal-speed recheck
+
+Replayed the same 600 vblanks after the [Wasm compilation failure fix](2026-12-31-wasm-compilation-failure.md), with turbo off and the standard dispatch table. The first 1× and 2× replays averaged 57.64 and 57.81 FPS, with maximum vblank intervals of 154.84 and 133.76 ms. The repeats reached 59.73 and 59.75 FPS, with maximum intervals of 21.20 and 27.02 ms. Both repeats presented 598 frames in about ten seconds. These results cover desktop WebKit with a mobile viewport and the Apple GPU on the Mac.
+
 ## Execution metadata
 
 - Date `2026-12-31`
