@@ -10,7 +10,7 @@ import {PromiseFast} from '../global/utils';
 import {SceKernelErrors} from '../hle/SceKernelErrors';
 import type {GeInterface} from './context';
 import {gePageSize, type GeCommand, type GeListMailbox, type GeListRequest, type GeListWait,
-    type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
+    type GeRendererMessage, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 
 type GeListPort = Pick<MessagePort, 'onmessage' | 'onmessageerror' | 'postMessage' | 'close'>;
 const packedVramRangeThreshold = 32;
@@ -20,6 +20,7 @@ export class GeListClient implements GeInterface {
     private readonly webKit = isWebKit();
     private lastSent?: number;
     private sequence = 0;
+    private portOrder = 0;
     private canOverwriteVram = false;
     private readableStart = 0;
     private readableEnd = 0;
@@ -123,6 +124,7 @@ export class GeListClient implements GeInterface {
         this.stallList = undefined;
         this.canOverwriteVram = false;
         this.readableEnd = 0;
+        if (this.webKit && request.kind === 'command' && this.mailbox.trySendCommand(request, this.portOrder)) return;
         if ('vram' in request && Array.isArray(request.vram.writes) && request.vram.writes.length >= packedVramRangeThreshold) {
             const ranges = request.vram.writes;
             const writes = new Uint32Array(ranges.length * 2);
@@ -134,7 +136,9 @@ export class GeListClient implements GeInterface {
             request = {...request, vram: {...request.vram, writes}};
             transfer.push(writes.buffer);
         }
-        this.port.postMessage(request, transfer);
+        if (this.webKit) this.portOrder = (this.portOrder + 1) | 0;
+        const message: GeRendererMessage = this.webKit ? {...request, portOrder: this.portOrder} : request;
+        this.port.postMessage(message, transfer);
     }
 
     private vramChanges() {

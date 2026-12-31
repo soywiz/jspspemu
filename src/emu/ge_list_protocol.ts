@@ -73,6 +73,10 @@ export type GeRendererRequest = GeListRequest |
     {kind: 'captureDisplay'; sequence: number} |
     {kind: 'resetLists'; sequence: number; keepTextures?: boolean; discardVram?: boolean};
 
+export type GeRendererMessage = GeRendererRequest & {portOrder?: number};
+
+type GeCommandRequest = Extract<GeListRequest, {kind: 'command'}>;
+
 export type GeRendererReply = GeListReply |
     {kind: 'hostDrawDone' | 'displayRestored' | 'listsReset'; sequence: number} |
     {kind: 'displayCaptured'; sequence: number; frame: DisplayFrameState};
@@ -92,16 +96,26 @@ const stallWordMask = Memory.MASK >>> 2;
 const stallCountShift = 26;
 const maxStallWrites = 15;
 
+const enum CommandWord {
+    Enabled, Sequence, PreviousPortOrder, Kind, Translation, WriteCount,
+    StartOrId, StallAddress, Callback, Head, Sdk, ArgumentBytes, Count,
+}
+const enum SharedCommand { Enqueue = 1, Stall }
+const sharedCommandOffset = stallWritesOffset + maxStallWrites * 8;
+const maxSharedWrites = 16;
+const sharedCommandWords = CommandWord.Count + maxSharedWrites * 2;
+
 // Only the CPU worker blocks. The GE can keep decoding immediately after it
 // has published a synchronous result, before the CPU receives its next task.
 export class GeListMailbox {
     static create() {
-        return new GeListMailbox(new SharedArrayBuffer(stallWritesOffset + maxStallWrites * 8));
+        return new GeListMailbox(new SharedArrayBuffer(sharedCommandOffset + sharedCommandWords * 4));
     }
 
     private readonly words = new Int32Array(this.buffer, 0, ReplyWord.Count);
     readonly data = new Uint8Array(this.buffer, dataOffset, GpuState.contextSize);
     private readonly stallWrites = new Int32Array(this.buffer, stallWritesOffset, maxStallWrites * 2);
+    private readonly command = new Int32Array(this.buffer, sharedCommandOffset, sharedCommandWords);
 
     constructor(readonly buffer: SharedArrayBuffer,
                 readonly pendingVram = new Int32Array(buffer, dataOffset + GpuState.contextSize, pageCount)) {}
@@ -111,15 +125,68 @@ export class GeListMailbox {
         Atomics.notify(this.words, ReplyWord.Wake);
     }
 
-    async listenForRendererWakeups() {
+    async listenForRendererWakeups(onWake: () => void) {
         const atomics = Atomics as AsyncAtomics;
         if (!atomics.waitAsync) return;
-        // A shared wake lets an idle WebKit worker service its ordered port promptly.
         let generation = Atomics.load(this.words, ReplyWord.Wake);
+        Atomics.store(this.command, CommandWord.Enabled, 1);
         while (true) {
             await atomics.waitAsync(this.words, ReplyWord.Wake, generation, Infinity).value;
             generation = Atomics.load(this.words, ReplyWord.Wake);
+            if (Atomics.load(this.command, CommandWord.Sequence)) onWake();
         }
+    }
+
+    trySendCommand({command, sequence, vram}: GeCommandRequest, previousPortOrder: number) {
+        if (command.kind !== 'enqueue' && command.kind !== 'stall') return false;
+        const {writes} = vram;
+        const words = this.command;
+        if (sequence !== (sequence | 0) || !sequence || !Atomics.load(words, CommandWord.Enabled) || Atomics.load(words, CommandWord.Sequence) ||
+            !Array.isArray(writes) || writes.length > maxSharedWrites) return false;
+
+        words[CommandWord.PreviousPortOrder] = previousPortOrder;
+        words[CommandWord.Translation] = vram.translation;
+        words[CommandWord.WriteCount] = writes.length;
+        if (command.kind === 'enqueue') {
+            words[CommandWord.Kind] = SharedCommand.Enqueue;
+            words[CommandWord.StartOrId] = command.start;
+            words[CommandWord.StallAddress] = command.stall;
+            words[CommandWord.Callback] = command.callback;
+            words[CommandWord.Head] = +command.head;
+            words[CommandWord.Sdk] = command.sdk;
+            words[CommandWord.ArgumentBytes] = command.bytes;
+        } else {
+            words[CommandWord.Kind] = SharedCommand.Stall;
+            words[CommandWord.StartOrId] = command.id;
+            words[CommandWord.StallAddress] = command.address;
+        }
+        for (let index = 0; index < writes.length; index++) {
+            words[CommandWord.Count + index * 2] = writes[index].start;
+            words[CommandWord.Count + index * 2 + 1] = writes[index].end;
+        }
+        // Publish the sequence last. The CPU waits for the reply before sending another command.
+        Atomics.store(words, CommandWord.Sequence, sequence);
+        this.wakeRenderer();
+        return true;
+    }
+
+    takeCommand(completedPortOrder: number): GeCommandRequest | undefined {
+        const words = this.command;
+        const sequence = Atomics.load(words, CommandWord.Sequence);
+        if (!sequence || words[CommandWord.PreviousPortOrder] !== completedPortOrder) return;
+        const stall = words[CommandWord.StallAddress];
+        const startOrId = words[CommandWord.StartOrId];
+        const command: GeCommand = words[CommandWord.Kind] === SharedCommand.Enqueue ?
+            {kind: 'enqueue', start: startOrId >>> 0, stall: stall >>> 0, callback: words[CommandWord.Callback],
+                head: !!words[CommandWord.Head], sdk: words[CommandWord.Sdk] >>> 0, bytes: words[CommandWord.ArgumentBytes]} :
+            {kind: 'stall', id: startOrId, address: stall};
+        const writes: VramRange[] = [];
+        for (let index = 0; index < words[CommandWord.WriteCount]; index++) {
+            writes.push({start: words[CommandWord.Count + index * 2], end: words[CommandWord.Count + index * 2 + 1]});
+        }
+        const vram = {translation: words[CommandWord.Translation], writes};
+        Atomics.store(words, CommandWord.Sequence, 0);
+        return {kind: 'command', command, sequence, vram};
     }
 
     // The page is the only writer. Odd generations are hidden. Counting both

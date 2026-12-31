@@ -40,7 +40,7 @@ import {EmulatorContext} from "../src/emu/context";
 import {sceDisplay} from "../src/hle/module/sceDisplay";
 import {sceGe_user} from "../src/hle/module/sceGe_user";
 import {SceKernelErrors} from "../src/hle/SceKernelErrors";
-import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest} from "../src/emu/ge_list_protocol";
+import {gePageSize, GeListMailbox, type GeListReply, type GeListRequest, type GeRendererMessage} from "../src/emu/ge_list_protocol";
 import {readFileSync} from "fs";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {syscallFixture} from "./hle/syscallFixture";
@@ -1892,6 +1892,74 @@ describe('gpu', () => {
             assert.equal(shown.join(), String(frame.address));
         } finally {
             processor.close();
+        }
+    });
+
+    it('keeps WebKit mailbox commands behind earlier GE port requests', () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);
+        const messages: GeRendererMessage[] = [];
+        const port = {onmessage: null, onmessageerror: null, postMessage(request: GeRendererMessage) {
+            messages.push(request);
+            if (request.kind === 'command') worker.publish(request.sequence, 9);
+        }, close() {}};
+        const client = Object_definePropertyTemporarilly(globalThis, 'navigator',
+            {configurable: true, value: {userAgent: 'AppleWebKit/605.1.15 Safari/605.1.15'}},
+            () => new GeListClient(port, mailbox, gpu, memory, error => { throw error; }));
+        const address = 0x88800100;
+        const sdk = 0xf0000010;
+        try {
+            // The port carries the command until the renderer starts its atomic listener.
+            assert.equal(client.listEnqueue(address, address + 4, -1, null, true, sdk), 9);
+            assert.equal(messages[0]?.portOrder, 1);
+            Object_definePropertyTemporarilly(Atomics, 'waitAsync', {configurable: true,
+                value: () => ({async: true, value: new Promise(() => {})})}, () => {
+                void worker.listenForRendererWakeups(() => {});
+            });
+            client.vblank(display.getFrameBuffer(false));
+            assert.equal(messages[1]?.portOrder, 2);
+
+            const vramAddress = Memory.DEFAULT_FRAME_ADDRESS;
+            memory.sw(vramAddress, 7);
+            mailbox.wait = (sequence: number) => {
+                assert.equal(messages.length, 2);
+                assert.equal(worker.takeCommand(1), undefined);
+                const request = worker.takeCommand(2);
+                if (!request) throw new Error('Expected the shared GE command after vblank');
+                assert.equal(request.sequence, sequence);
+                assert.equal(request.vram.translation, memory.vramTranslation);
+                assert.equal(worker.takeCommand(2), undefined);
+                if (sequence === 2) {
+                    const {command} = request;
+                    if (command.kind !== 'enqueue') throw new Error('Expected an enqueue');
+                    assert.equal(command.start, address);
+                    assert.equal(command.stall, address + 4);
+                    assert.equal(command.callback, -1);
+                    assert.equal(command.head, true);
+                    assert.equal(command.sdk, sdk);
+                    assert.equal(command.bytes, 0);
+                    assert.equal(JSON.stringify(request.vram.writes), JSON.stringify([{start: vramAddress, end: vramAddress + 4}]));
+                    return 9;
+                }
+                const {command} = request;
+                if (command.kind !== 'stall') throw new Error('Expected a stall update');
+                assert.equal(command.id, 9);
+                assert.equal(command.address, (address + 8) | 0);
+                assert.equal(request.vram.writes.length, 0);
+                return 0;
+            };
+            assert.equal(client.listEnqueue(address, address + 4, -1, null, true, sdk), 9);
+            assert.equal(client.updateStallAddr(9, (address + 8) | 0), 0);
+            const writes = Array.from({length: 17}, (_, index) => {
+                const start = vramAddress + index * 64;
+                return {start, end: start + 4};
+            });
+            assert.equal(mailbox.trySendCommand({kind: 'command', sequence: 4, command: {kind: 'stall', id: 9, address: 0},
+                vram: {translation: 0, writes}}, 2), false);
+        } finally {
+            client.close();
         }
     });
 

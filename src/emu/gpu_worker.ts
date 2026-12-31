@@ -5,7 +5,7 @@ import {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
 import {createSharedMemory, Memory, workerVramPages} from '../core/memory';
 import {isWebKit} from '../global/browser';
 import {Microtask} from '../global/utils';
-import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
+import {GeListMailbox, type GeRendererMessage, type GeRendererReply} from './ge_list_protocol';
 import {GeListProcessor} from './ge_list_processor';
 import {configureGpuDriver, GeResult, GeWorkerMemory, type GpuWorkerRequest, type GpuWorkerStats} from './gpu_worker_protocol';
 
@@ -40,7 +40,6 @@ async function receive(request: GpuWorkerRequest) {
                 const {memory: ram} = createSharedMemory(request.ram, request.mainRamSize);
                 const mailbox = new GeListMailbox(request.mailbox, workerVramPages(ram));
                 const webKit = isWebKit();
-                if (webKit) void mailbox.listenForRendererWakeups();
                 const port = request.port;
                 const reply = (message: GeRendererReply) => port.postMessage(message);
                 driver = await WebGpuPspDrawDriver.create(request.canvas, stats, ram, false, true);
@@ -59,36 +58,55 @@ async function receive(request: GpuWorkerRequest) {
                 listProcessor = createLists();
                 stats.onStats.add(({onStats: _signal, ...counters}) => { listStats = counters; });
                 let pending = Promise.resolve();
-                port.onmessage = ({data}: MessageEvent<GeRendererRequest>) => {
-                    pending = pending.then(async () => {
-                        if (data.kind === 'restoreDisplay') {
-                            await driver.reset(true);
-                            driver.restoreFrame(data.frame);
-                            reply({kind: 'displayRestored', sequence: data.sequence});
-                        } else if (data.kind === 'captureDisplay') {
-                            const frame = driver.captureFrame();
-                            reply({kind: 'displayCaptured', sequence: data.sequence, frame});
-                        } else if (data.kind === 'resetLists') {
-                            listProcessor?.close();
-                            await driver.reset(data.keepTextures);
-                            if (data.discardVram) ram.discardPendingVramWrites();
-                            listProcessor = createLists();
-                            mailbox.pendingVram.fill(0);
-                            mailbox.publishFrame(stats.presentedFrames, false, stats.generatedFrames);
-                            reply({kind: 'listsReset', sequence: data.sequence});
-                        } else if (data.kind === 'hostDraw') {
-                            ram.setEdramTranslation(data.vram.translation);
-                            ram.invalidateVramRanges(data.vram.writes);
-                            present(data.frame);
-                            await driver.drawBatchesTransfer(data.transfer);
-                            ram.flushVramWrites();
-                            present(data.frame);
-                            reply({kind: 'hostDrawDone', sequence: data.sequence});
-                        } else {
-                            return listProcessor!.handle(data);
-                        }
-                    }).catch(error => reply({kind: 'error', message: String(error)}));
+                let completedPortOrder = 0;
+                const schedule = (operation: () => void | Promise<void>) => {
+                    pending = pending.then(operation).catch(error => reply({kind: 'error', message: String(error)}));
                 };
+                const drainCommand = () => {
+                    const command = mailbox.takeCommand(completedPortOrder);
+                    if (command) return listProcessor!.handle(command);
+                };
+                port.onmessage = ({data}: MessageEvent<GeRendererMessage>) => {
+                    schedule(async () => {
+                        try {
+                            if (data.kind === 'restoreDisplay') {
+                                await driver.reset(true);
+                                driver.restoreFrame(data.frame);
+                                reply({kind: 'displayRestored', sequence: data.sequence});
+                            } else if (data.kind === 'captureDisplay') {
+                                const frame = driver.captureFrame();
+                                reply({kind: 'displayCaptured', sequence: data.sequence, frame});
+                            } else if (data.kind === 'resetLists') {
+                                listProcessor?.close();
+                                await driver.reset(data.keepTextures);
+                                if (data.discardVram) ram.discardPendingVramWrites();
+                                listProcessor = createLists();
+                                mailbox.pendingVram.fill(0);
+                                mailbox.publishFrame(stats.presentedFrames, false, stats.generatedFrames);
+                                reply({kind: 'listsReset', sequence: data.sequence});
+                            } else if (data.kind === 'hostDraw') {
+                                ram.setEdramTranslation(data.vram.translation);
+                                ram.invalidateVramRanges(data.vram.writes);
+                                present(data.frame);
+                                await driver.drawBatchesTransfer(data.transfer);
+                                ram.flushVramWrites();
+                                present(data.frame);
+                                reply({kind: 'hostDrawDone', sequence: data.sequence});
+                            } else {
+                                const handled = listProcessor!.handle(data);
+                                if (data.portOrder === undefined) return handled;
+                                await handled;
+                            }
+                        } finally {
+                            if (data.portOrder !== undefined) {
+                                completedPortOrder = data.portOrder;
+                                // A command waiting on the port can run in the same turn.
+                                await drainCommand();
+                            }
+                        }
+                    });
+                };
+                if (webKit) void mailbox.listenForRendererWakeups(() => schedule(drainCommand));
                 break;
             }
             case 'draw': {
