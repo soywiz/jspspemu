@@ -17,7 +17,7 @@ import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeFlatRectangle, rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
-import {addViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addFloat24ViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -767,8 +767,8 @@ export class WebGpuPspDrawDriver {
         const reciprocalW = geReciprocal(w);
         const ndcX = truncateFloat24(geMatrixDot(matrix, 0, tx, ty, z, 1) * reciprocalW);
         const ndcY = truncateFloat24(geMatrixDot(matrix, 1, tx, ty, z, 1) * reciprocalW);
-        const screenX = addViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
-        const screenY = addViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
+        const screenX = addFloat24ViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
+        const screenY = addFloat24ViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
         return {x: Math.floor(screenX * 16) / 16 - offset.x, y: Math.floor(screenY * 16) / 16 - offset.y, reciprocalW};
     }
 
@@ -997,8 +997,8 @@ export class WebGpuPspDrawDriver {
                 } else {
                     const u = readVertexComponent(view, base + vertex.textureOffset, vertex.texture, true) / divisor;
                     const v = readVertexComponent(view, base + vertex.textureOffset + vertex.textureSize, vertex.texture, true) / divisor;
-                    s = vertex.transform2D ? u : addViewportCenter(truncateFloat24(u * scaleU), offsetU) * ratio;
-                    t = vertex.transform2D ? v : addViewportCenter(truncateFloat24(v * scaleV), offsetV);
+                    s = vertex.transform2D ? u : addFloat24ViewportCenter(truncateFloat24(u * scaleU), offsetU) * ratio;
+                    t = vertex.transform2D ? v : addFloat24ViewportCenter(truncateFloat24(v * scaleV), offsetV);
                 }
                 const w = point.reciprocalW;
                 const sample = {x: point.x, y: point.y,
@@ -1010,9 +1010,9 @@ export class WebGpuPspDrawDriver {
             }
             if (!setup.set(points)) return;
             const [a, b, c] = points;
-            const sPlane = setup.texturePlane(a.s, b.s, c.s);
-            const tPlane = setup.texturePlane(a.t, b.t, c.t);
-            const qPlane = setup.texturePlane(a.q, b.q, c.q);
+            const sPlane = setup.texturePlane(a.s, b.s, c.s, true);
+            const tPlane = setup.texturePlane(a.t, b.t, c.t, true);
+            const qPlane = setup.texturePlane(a.q, b.q, c.q, true);
             if (!sPlane || !tPlane || !qPlane) return;
             // Through-mode vertices carry texel coordinates. Normalize after setting up the planes.
             if (vertex.transform2D) {

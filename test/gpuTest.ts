@@ -22,7 +22,7 @@ import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReferen
 import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
-import {geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
+import {addFloat24ViewportCenter, addViewportCenter, geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, scaledQuadSampling, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
@@ -3474,6 +3474,40 @@ describe('gpu', () => {
             assert.equal(logarithms, 0);
             geInterpolationScale(3.5);
             assert.equal(logarithms, 1);
+        });
+    });
+
+    it('uses the normal GE float exponent without changing viewport or texture-plane precision', () => {
+        const setup = geTriangleSetup([{x: 2, y: 1}, {x: 9, y: 5}, {x: 1, y: 15}])!;
+        const normal = (exponent: number, mantissa: number) => MathFloat.reinterpretIntAsFloat((exponent << 23) | mantissa);
+        for (let exponent = 1; exponent < 255; exponent++) {
+            for (const mantissa of [0, 0x100, 0x3a7200, 0x7fff00]) {
+                const magnitude = normal(exponent, mantissa);
+                const offset = normal(Math.max(1, exponent - 1), 0x7fff00);
+                for (const value of [magnitude, -magnitude]) {
+                    assert.equal(addFloat24ViewportCenter(value, offset), addViewportCenter(value, offset));
+                    const expected = setup.texturePlane(value, offset, -offset);
+                    assert.equal(JSON.stringify(setup.texturePlane(value, offset, -offset, true)), JSON.stringify(expected));
+                }
+            }
+        }
+        for (const value of [0, -0, normal(0, 0x100), -normal(0, 0x7fff00), Infinity, -Infinity, NaN]) {
+            assert.ok(Object.is(addFloat24ViewportCenter(value, 0), addViewportCenter(value, 0)));
+            assert.ok(Object.is(addFloat24ViewportCenter(value, normal(0, 0x100)), addViewportCenter(value, normal(0, 0x100))));
+            assert.equal(JSON.stringify(setup.texturePlane(value, 0, 0, true)), JSON.stringify(setup.texturePlane(value, 0, 0)));
+        }
+        let logarithms = 0;
+        const log2 = Math.log2;
+        Object_definePropertyTemporarilly(Math, 'log2', {configurable: true, value: (value: number) => {
+            logarithms++;
+            return log2(value);
+        }}, () => {
+            addFloat24ViewportCenter(2.75, 4.5);
+            setup.texturePlane(2.75, -4.5, 0.125, true);
+            assert.equal(logarithms, 0);
+            setup.texturePlane(2.75, -4.5, 0.125);
+            addFloat24ViewportCenter(normal(0, 0x100), normal(0, 0x200));
+            assert.equal(logarithms, 2);
         });
     });
 

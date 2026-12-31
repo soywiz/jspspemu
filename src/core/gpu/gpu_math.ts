@@ -18,6 +18,19 @@ export function addViewportCenter(position: number, center: number) {
     return (Math.trunc(position * scale) + Math.trunc(center * scale)) / scale;
 }
 
+const viewportScales = Float64Array.from({length: 255}, (_, exponent) => 2 ** (142 - exponent));
+const texturePlaneScales = Float64Array.from({length: 255}, (_, exponent) => 2 ** (141 - exponent));
+
+// Both terms are GE floats. The exponent bits give the alignment grid for
+// normal values, and the general path handles zeros and exceptional inputs.
+export function addFloat24ViewportCenter(position: number, center: number) {
+    if (!position || !center) return position + center;
+    const exponent = biasedExponent(Math.max(Math.abs(position), Math.abs(center)));
+    if (!exponent || exponent === 255) return addViewportCenter(position, center);
+    const scale = viewportScales[exponent];
+    return (Math.trunc(position * scale) + Math.trunc(center * scale)) / scale;
+}
+
 export function alignSpriteSpan(output: Float32Array, first: number, second: number, scale: number, center: number,
                          offset: number, startBias: number) {
     const a = Math.floor((addViewportCenter(truncateFloat24(first) * scale, center) - offset) * 16);
@@ -254,10 +267,12 @@ export class GeTriangleSetup {
         return this.coefficients(values[0], values[1], values[2], triangleMargin);
     }
 
-    texturePlane(a: number, b: number, c: number) {
+    texturePlane(a: number, b: number, c: number, float24 = false) {
         // Each perspective component shares its largest vertex exponent across the triangle.
         const largest = Math.max(Math.abs(a), Math.abs(b), Math.abs(c));
-        const scale = largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
+        const exponent = float24 ? biasedExponent(largest) : 0;
+        const scale = exponent && exponent !== 255 ? texturePlaneScales[exponent] :
+            largest ? 2 ** (14 - Math.floor(Math.log2(largest))) : 1;
         const coefficients = this.coefficients(Math.trunc(a * scale), Math.trunc(b * scale), Math.trunc(c * scale), 64);
         if (coefficients) return {...coefficients, scale: 1 / scale};
     }
