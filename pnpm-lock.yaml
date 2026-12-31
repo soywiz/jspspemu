@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@ai-ecoverse/wasm-tls-engine':
+        specifier: 4.3.0-5
+        version: 4.3.0-5
       '@enaium/openh264-kmp':
         specifier: 1.0.1-fixed.2.7.0
         version: 1.0.1-fixed.2.7.0
@@ -59,6 +62,9 @@ importers:
         version: 1.66.1
 
 packages:
+
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-5':
+    resolution: {integrity: sha512-yykksm7ldIhdYswu/JmaHFhi99KETs4Nl0gcxiWfUMiMoYKTO+Uu4zda5GaWoPJa4sw/K07lmEocK6bomP/A8Q==}
 
   '@enaium/openh264-kmp@1.0.1-fixed.2.7.0':
     resolution: {integrity: sha512-ozCjLcVFW0NRmPQOW+E/K6rMgmICEPo+YD6X87CtQ6udc3MvQpZwksXuxqz/6gW01eGa4SJg8parxRX3JE5AVQ==}
@@ -446,6 +452,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@ai-ecoverse/wasm-tls-engine@4.3.0-5': {}
 
   '@enaium/openh264-kmp@1.0.1-fixed.2.7.0': {}
 
