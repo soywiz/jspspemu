@@ -11,6 +11,57 @@ function check(value: boolean, message: string) {
     if (!value) throw new Error(message);
 }
 
+// Run with a bundled demo playing and touch controls enabled.
+export async function checkTouchControlsWithPhysicalInput(mobile: boolean) {
+    const root = document.getElementById('touch-buttons')!;
+    const screen = document.getElementById('player-screen')!;
+    const player = document.getElementById('canvas_container')!;
+    const buttons = Array.from({length: 17}, () => ({pressed: false}));
+    const pad = {index: 0, connected: true, buttons, axes: [.6, 0]};
+    const previousPads = Object.getOwnPropertyDescriptor(navigator, 'getGamepads');
+    Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [pad]});
+    const sample = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const pointer = (pointerType: string) => screen.dispatchEvent(new PointerEvent('pointerdown', {pointerType, bubbles: true}));
+    const key = () => screen.dispatchEvent(new KeyboardEvent('keydown', {key: 'x', bubbles: true}));
+    const faceButton = root.querySelector('[data-psp-button=cross]')!;
+    const contact = (type: string) => faceButton.dispatchEvent(new PointerEvent(type,
+        {pointerType: 'touch', pointerId: 7, bubbles: true, cancelable: true}));
+    const visible = (shown: boolean, message: string) => {
+        check(root.hidden !== shown && player.classList.contains('has-touch-controls') === shown, message);
+    };
+    try {
+        await sample();
+        visible(true, 'A connected pad and analog movement leave the touch controls visible');
+        contact('pointerdown');
+        check(faceButton.hasAttribute('data-pressed'), 'A touch contact presses the virtual button');
+        buttons[2].pressed = true;
+        await sample();
+        visible(!mobile, 'A physical gamepad button hides touch controls on mobile only');
+        check(faceButton.hasAttribute('data-pressed') !== mobile, 'Hiding the touch controls releases held contacts');
+        contact('pointerup');
+        pointer('mouse');
+        visible(!mobile, 'A mouse click does not restore touch controls');
+        pointer('touch');
+        await sample();
+        visible(true, 'A touch restores the controls even with the previous button still held');
+        buttons[6].pressed = true;
+        await sample();
+        visible(!mobile, 'A newly pressed button can hide the controls again');
+        pointer('touch');
+        key();
+        visible(!mobile, 'Physical keyboard input hides touch controls on mobile only');
+        document.getElementById('toggle-touch')!.click();
+        pointer('touch');
+        visible(false, 'A touch respects the disabled preference');
+        document.getElementById('toggle-touch')!.click();
+        visible(true, 'Manually enabling touch controls shows them immediately');
+    } finally {
+        contact('pointerup');
+        if (previousPads) Object.defineProperty(navigator, 'getGamepads', previousPads);
+        else Reflect.deleteProperty(navigator, 'getGamepads');
+    }
+}
+
 // Run during gameplay, including with a narrow touch viewport.
 export function checkFastForward() {
     const button = document.querySelector<HTMLButtonElement>('.system-bar #fast-forward')!;

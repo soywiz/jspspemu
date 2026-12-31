@@ -131,6 +131,9 @@ if (navigator.maxTouchPoints > 0) {
     }
 }
 let touchEnabled = touchPreference === null ? matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0 : touchPreference === 'on';
+const autoHideTouchControls = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let usingPhysicalControls = false;
 let loading = false;
 let playing = false;
 type PlayerController = EmulatorController | WorkerEmulatorController;
@@ -221,7 +224,14 @@ setupLanguage(player, language => {
 const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
     if (playing) showHome(false);
     else menu.select(0);
-});
+}, autoHideTouchControls ? () => setPhysicalControls(true) : undefined);
+if (autoHideTouchControls) {
+    document.addEventListener('keydown', event => {
+        if (event.repeat || event.isComposing || (event.target instanceof HTMLElement &&
+            (event.target.isContentEditable || event.target.closest('input, textarea, select')))) return;
+        setPhysicalControls(true);
+    }, true);
+}
 const showWaves = paintWaves(document.querySelector('#waves')!, document.querySelector('#glints')!);
 setupGamePreview(library, launcher);
 element('games').addEventListener('pointermove', event => {
@@ -328,7 +338,10 @@ function returnToLauncher() {
     menu.highlight(choose, true);
 }
 player.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') wakeBar(); });
-player.addEventListener('pointerdown', e => { if (!touchControls.contains(e.target as Node)) wakeBar(); });
+player.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') setPhysicalControls(false);
+    if (!touchControls.contains(e.target as Node)) wakeBar();
+});
 function openPlayerDialog(modal: HTMLDialogElement) {
     controller?.setMenuOpen(true);
     controller?.clearTouchControls();
@@ -481,8 +494,14 @@ async function initializeController() {
     }
 }
 
+function setPhysicalControls(active: boolean) {
+    if (usingPhysicalControls === active) return;
+    usingPhysicalControls = active;
+    updateTouchControls();
+}
+
 function updateTouchControls() {
-    touchControls.hidden = !playing || !launcher.hidden || !touchEnabled;
+    touchControls.hidden = !playing || !launcher.hidden || !touchEnabled || usingPhysicalControls;
     player.classList.toggle('has-touch-controls', !touchControls.hidden);
     touchToggle.setAttribute('aria-pressed', String(touchEnabled));
     element('touch-state').textContent = touchEnabled ? t('Activados') : t('Desactivados');
@@ -1217,6 +1236,7 @@ document.addEventListener('drop', event => {
 
 touchToggle.addEventListener('click', () => {
     touchEnabled = !touchEnabled;
+    usingPhysicalControls = false;
     localStorage.setItem('jspspemu.touch', touchEnabled ? 'on' : 'off');
     updateTouchControls();
 });

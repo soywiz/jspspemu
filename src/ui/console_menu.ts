@@ -20,7 +20,7 @@ const keys = new Map<string, Command>([
     ['Enter', 'enter'], ['s', 'enter'], ['d', 'back'], ['Escape', 'back'], ['Delete', 'remove'],
 ]);
 
-export function setupMenu(home: () => void, back: () => void) {
+export function setupMenu(home: () => void, back: () => void, onGamepadButton?: () => void) {
     // A native dialog reports backdrop hits on the dialog itself, as it
     // does for padding. Wait for click so the tap cannot reach the page below.
     for (const modal of document.querySelectorAll<HTMLDialogElement>('dialog:not(#psp-system-dialog)')) {
@@ -201,8 +201,26 @@ export function setupMenu(home: () => void, back: () => void) {
 
     let held: Command | undefined;
     let repeat = 0;
+    let padIndex: number | undefined;
+    const pressedButtons: boolean[] = [];
     function poll(time: number) {
         const pad = navigator.getGamepads?.().find(p => p?.connected);
+        if (onGamepadButton) {
+            if (padIndex !== pad?.index) {
+                padIndex = pad?.index;
+                pressedButtons.length = 0;
+            }
+            if (pad) {
+                let newPress = false;
+                for (let i = 0; i < pad.buttons.length; i++) {
+                    const pressed = pad.buttons[i].pressed;
+                    if (pressed && !pressedButtons[i]) newPress = true;
+                    pressedButtons[i] = pressed;
+                }
+                pressedButtons.length = pad.buttons.length;
+                if (newPress && document.hasFocus()) onGamepadButton();
+            }
+        }
         const key = pad ? padCommand(pad) : undefined;
         if (key && (key !== held || time >= repeat)) {
             if (document.hasFocus()) command(key, true);
