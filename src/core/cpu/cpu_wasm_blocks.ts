@@ -3125,9 +3125,9 @@ export class WasmBlockCache {
     private timer?: ReturnType<typeof setTimeout>;
     private readonly compilerSettings?: WasmCompilerSettings;
     private pendingRegions: PendingWasmRegion[] = [];
+    private readonly activeRegionJobs = new Map<AbortController, PendingWasmRegion[]>();
     private regionTimer?: ReturnType<typeof setTimeout>;
     private regionDeadline = Infinity;
-    private compilingRegions = 0;
     private compilationDisabled = false;
     private active?: CpuState;
     private remainingClockBudget = 0;
@@ -3401,7 +3401,7 @@ export class WasmBlockCache {
     }
 
     get hasCompilerWork() {
-        return this.usesCompilerWorker && (this.compilingRegions > 0 || this.pendingRegions.length > 0);
+        return this.usesCompilerWorker && (this.activeRegionJobs.size > 0 || this.pendingRegions.length > 0);
     }
 
     onDemandRegions?: (regions: WasmCompileRegion[]) => boolean;
@@ -3549,7 +3549,9 @@ export class WasmBlockCache {
         this.pendingRegions = [];
         if (!pending.length || this.compilationDisabled) return;
         const settings = this.compilerSettings!;
-        this.compilingRegions++;
+        const controller = new AbortController();
+        const {signal} = controller;
+        this.activeRegionJobs.set(controller, pending);
         try {
             compile: while (pending.length && !this.compilationDisabled) {
                 const reservations = new Map<number, WasmRegionReservation>();
@@ -3567,16 +3569,20 @@ export class WasmBlockCache {
                 if (worker) {
                     try {
                         const cacheForResume = this.onDemandRegions?.(regions);
-                        modules = await worker(settings, regions, cacheForResume ? {cacheForResume} : undefined);
+                        modules = await worker(settings, regions, {signal, cacheForResume});
                     }
-                    catch { this.compileRegions = undefined; }
+                    catch {
+                        if (signal.aborted) return;
+                        this.compileRegions = undefined;
+                    }
                 }
+                if (signal.aborted) return;
                 // Another batch can discover a worker failure while this one
                 // is in flight. Compile its surviving entries locally too.
                 if (worker !== this.compileRegions) modules = undefined;
                 const fromWorker = modules !== undefined;
                 modules ??= await new WasmRegionCompiler(settings).compile(regions);
-                if (this.compilationDisabled) return;
+                if (signal.aborted || this.compilationDisabled) return;
                 const retry = new Set<number>();
                 for (const {module, entries} of modules) {
                     // A table element segment installs all entries at once.
@@ -3606,10 +3612,10 @@ export class WasmBlockCache {
                 pending = pending.map(region => ({...region, entries: region.entries.filter(pc => retry.has(pc))}));
             }
         } catch {
-            this.disableCompilation();
+            if (!signal.aborted) this.disableCompilation();
         } finally {
-            this.compilingRegions--;
-            if (this.usesCompilerWorker && !this.compilingRegions && !this.pendingRegions.length) this.onCompilerIdle?.(this);
+            this.activeRegionJobs.delete(controller);
+            if (this.usesCompilerWorker && !this.activeRegionJobs.size && !this.pendingRegions.length) this.onCompilerIdle?.(this);
         }
     }
 
@@ -3648,6 +3654,7 @@ export class WasmBlockCache {
     private disableCompilation() {
         if (this.compilationDisabled) return;
         this.compilationDisabled = true;
+        for (const controller of this.activeRegionJobs.keys()) controller.abort();
         if (this.timer !== undefined) clearTimeout(this.timer);
         if (this.regionTimer !== undefined) clearTimeout(this.regionTimer);
         this.timer = this.regionTimer = undefined;
@@ -3709,6 +3716,13 @@ export class WasmBlockCache {
         }
         for (const [pc, value] of this.owners) {
             if (!removed || removed.has(typeof value === 'number' ? value : value.owner)) this.unlink(pc);
+        }
+        // A restore can retain unchanged code. Let mixed jobs finish so
+        // their surviving reservations can still link or be retried.
+        for (const [controller, regions] of this.activeRegionJobs) {
+            if (!removed || !regions.some(({entries, reservation}) => entries.some(pc => this.owners.get(pc) === reservation))) {
+                controller.abort();
+            }
         }
     }
 

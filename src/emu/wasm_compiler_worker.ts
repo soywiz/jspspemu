@@ -10,7 +10,7 @@ const artifacts = new WasmResumeArtifacts(wasmCompilerArtifactVersion ?? wasmCom
 const reply = (message: WasmCompilerReply) => self.postMessage(message);
 
 self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest>) => {
-    const {id, build, settings, regions, cancelled, cacheForResume} = data;
+    const {id, build, settings, regions, cancelled, lookupResume, cacheForResume} = data;
     try {
         if (build !== wasmCompilerBuild) throw new Error('The Wasm compiler worker does not match the emulator build.');
         if (cancelled && Atomics.load(cancelled, 0)) {
@@ -25,7 +25,7 @@ self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest
         const activeCompiler = compiler;
         let modules: CompiledWasmModule[] | undefined;
         // Only resume jobs look up stored artifacts. Demand jobs never wait for IndexedDB.
-        const artifactKey = cancelled && artifacts.key(key, regions);
+        const artifactKey = lookupResume && cancelled && artifacts.key(key, regions);
         if (artifactKey && cancelled) {
             const cached = artifacts.read(artifactKey, regions);
             if (cached) {

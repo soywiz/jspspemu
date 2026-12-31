@@ -9,6 +9,7 @@ export interface WasmCompilerRequest {
     settings: WasmCompilerSettings;
     regions: WasmCompileRegion[];
     cancelled?: Int32Array<SharedArrayBuffer>;
+    lookupResume?: boolean;
     cacheForResume?: boolean;
 }
 
@@ -18,7 +19,7 @@ export type WasmCompilerReply =
 
 export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
     const pending = new Map<number, {resolve: (modules: CompiledWasmModule[]) => void;
-        reject: (error: Error) => void; optional: boolean}>();
+        reject: (error: Error) => void; optional: boolean; signal?: AbortSignal}>();
     const cancellations = new WeakMap<AbortSignal, Int32Array<SharedArrayBuffer>>();
     let id = 0;
     let failure: Error | undefined;
@@ -32,6 +33,11 @@ export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
     worker.onmessage = ({data}: MessageEvent<WasmCompilerReply>) => {
         const request = pending.get(data.id);
         if (!request) return;
+        if (request.signal?.aborted) {
+            pending.delete(data.id);
+            request.resolve([]);
+            return;
+        }
         if ('error' in data) {
             const error = new Error(data.error);
             if (request.optional) {
@@ -66,8 +72,10 @@ export function connectWasmCompiler(worker: Worker): CompileWasmRegions {
             cancellations.set(signal, flag);
             cancelled = flag;
         }
-        const request: WasmCompilerRequest = {id: ++id, build: wasmCompilerBuild, settings, regions, cancelled, cacheForResume};
-        pending.set(id, {resolve, reject, optional});
+        const request: WasmCompilerRequest = {
+            id: ++id, build: wasmCompilerBuild, settings, regions, cancelled, lookupResume: optional, cacheForResume,
+        };
+        pending.set(id, {resolve, reject, optional, signal});
         // Keep the CPU's copy of the instruction words for cache invalidation.
         try { worker.postMessage(request); }
         catch (error) { fail(error instanceof Error ? error : new Error(String(error))); }

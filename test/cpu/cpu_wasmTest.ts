@@ -1481,14 +1481,72 @@ describe('shared worker CPU blocks', () => {
         const cancelled = requests[0].cancelled!;
         assert.ok(cancelled);
         assert.equal(requests[1].cancelled, cancelled);
-        assert.equal(requests[2].cancelled, undefined);
+        const demandCancelled = requests[2].cancelled!;
+        assert.ok(demandCancelled && demandCancelled !== cancelled);
+        assert.ok(requests[0].lookupResume);
+        assert.ok(!requests[2].lookupResume);
         assert.equal(Atomics.load(cancelled, 0), 0);
 
         resume.abort();
         assert.equal(Atomics.load(cancelled, 0), 1);
+        assert.equal(Atomics.load(demandCancelled, 0), 0);
         for (const {id} of requests) worker.onmessage({data: {id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
         await demand;
         assert.equal(blocks.usesCompilerWorker, true);
+    });
+
+    it('cancels demand compilation for a discarded instruction cache and keeps the new cache on Wasm', async () => {
+        const words = [0x2402002a, 0x03e00008, 0];
+        const {state, memory} = setup(words);
+        const requests: WasmCompilerRequest[] = [];
+        const worker = {
+            onmessage: (_event: MessageEvent) => {},
+            postMessage: (request: WasmCompilerRequest) => requests.push(request),
+            terminate: () => { throw new Error('An obsolete request should not terminate the compiler'); },
+        };
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = connectWasmCompiler(worker as unknown as Worker);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const later = entry + 0x100;
+        words.forEach((word, index) => memory.sw(later + index * 4, word));
+
+        state.icache.prepareWasmRegion(entry, blocks);
+        const oldFirst = blocks.flush();
+        state.icache.prepareWasmRegion(later, blocks);
+        const oldSecond = blocks.flush();
+        assert.equal(requests.length, 2);
+        const stale = requests[0].cancelled!;
+        const other = requests[1].cancelled!;
+        assert.ok(stale && other && stale !== other);
+        assert.equal(Atomics.load(stale, 0), 0);
+
+        memory.sw(entry, 0x2402000c);
+        state.icache.invalidateChangedCode();
+        assert.equal(Atomics.load(stale, 0), 1);
+        assert.equal(Atomics.load(other, 0), 0);
+        state.icache.invalidateAll();
+        assert.equal(Atomics.load(other, 0), 1);
+
+        state.icache.prepareWasmRegion(entry, blocks);
+        const current = blocks.flush();
+        const replacement = requests[2];
+        assert.ok(replacement.cancelled && replacement.cancelled !== stale);
+        assert.equal(Atomics.load(replacement.cancelled!, 0), 0);
+        assert.ok(!replacement.lookupResume);
+
+        worker.onmessage({data: {id: requests[0].id, error: 'Obsolete demand compilation failed'}} as MessageEvent);
+        worker.onmessage({data: {id: requests[1].id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
+        await Promise.all([oldFirst, oldSecond]);
+        assert.ok(blocks.usesCompilerWorker);
+        assert.equal(blocks.execute(state, 16), false);
+
+        const modules = await new WasmRegionCompiler(replacement.settings).compile(replacement.regions);
+        worker.onmessage({data: {id: replacement.id, build: wasmCompilerBuild, modules}} as MessageEvent);
+        await current;
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 12);
+        assert.equal(blocks.hasCompilerWork, false);
+        assert.equal(state.config.compilation.javascript.count, 0);
     });
 
     it('marks captured demand batches for artifact storage without making them optional', async () => {
@@ -1509,7 +1567,7 @@ describe('shared worker CPU blocks', () => {
         const captured = blocks.flush();
         const capturedRequest = requests[0];
         assert.equal(capturedRequest.cacheForResume, true);
-        assert.equal(capturedRequest.cancelled, undefined);
+        assert.ok(!capturedRequest.lookupResume);
         worker.onmessage({data: {id: capturedRequest.id, build: wasmCompilerBuild, modules: []}} as MessageEvent);
         await captured;
 
