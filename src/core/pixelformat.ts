@@ -36,6 +36,8 @@ sizes[PixelFormat.RGBA_5551] = 2;
 sizes[PixelFormat.RGBA_5650] = 2;
 sizes[PixelFormat.RGBA_8888] = 4;
 
+const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+
 export class PixelConverter {
     static getSizeInBits(format: PixelFormat) {
         return sizes[format] * 8;
@@ -146,6 +148,11 @@ export class PixelConverter {
             }
         } else if (format === PixelFormat.PALETTE_T8) {
             for (let pixel = 0; pixel < to.length; pixel++) to[pixel] = color(from[pixel]);
+        } else if (format === PixelFormat.PALETTE_T32 && littleEndian && !(from.byteOffset & 3) && from.byteLength >= to.byteLength) {
+            const indices = new Uint32Array(from.buffer, from.byteOffset, to.length);
+            for (let pixel = 0; pixel < to.length; pixel++) {
+                to[pixel] = palette[(((indices[pixel] >>> shift) & mask) | start) + bank] | opaque;
+            }
         } else {
             const source = new DataView(from.buffer, from.byteOffset, from.byteLength);
             if (format === PixelFormat.PALETTE_T16) {
@@ -159,7 +166,8 @@ export class PixelConverter {
 
 	private static decode8888(from8: Uint8Array, to: Uint32Array, useAlpha: boolean = true) {
 		const from = ArrayBufferUtils.uint8ToUint32(from8);
-		for (let n = 0; n < to.length; n++) to[n] = this._decode8888(from[n], useAlpha)
+		const opaque = useAlpha ? 0 : 0xFF000000;
+		for (let n = 0; n < to.length; n++) to[n] = from[n] | opaque;
 		return to;
 	}
 

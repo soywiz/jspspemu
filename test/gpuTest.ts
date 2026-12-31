@@ -3313,6 +3313,33 @@ describe('gpu', () => {
         assert.equal(pixels.join(','), [0xFF112219, 0xFF11221b, 0xFF11221a].join(','));
     });
 
+    it('decodes aligned 32-bit CLUT indices without per-texel DataView reads', () => {
+        const palette = Uint32Array.from({length: 28}, (_, i) => 0x45112200 | i);
+        const aligned = new Uint8Array(20).subarray(4);
+        const unaligned = new Uint8Array(17).subarray(1);
+        const view = new DataView(aligned.buffer, aligned.byteOffset, aligned.byteLength);
+        [0x13000100, 0xF3000900, 0x7F000C00, 0x81000200].forEach((value, i) => view.setUint32(i * 4, value, true));
+        unaligned.set(aligned);
+
+        const read = DataView.prototype.getUint32;
+        let alignedReads = 0;
+        Object_definePropertyTemporarilly(DataView.prototype, 'getUint32', {configurable: true, value: function (
+            this: DataView, offset: number, littleEndian?: boolean,
+        ) {
+            if (this.buffer === aligned.buffer) alignedReads++;
+            return read.call(this, offset, littleEndian);
+        }}, () => {
+            for (const source of [aligned, unaligned]) {
+                const decode = (alpha: boolean) => PixelConverter.decode(PixelFormat.PALETTE_T32, source,
+                    new Uint32Array(4), alpha, palette, 8, 8, 7, 16).join(',');
+                assert.equal(decode(true), [0x45112219, 0x45112219, 0, 0x4511221A].join(','));
+                assert.equal(decode(false), [0xFF112219, 0xFF112219, 0xFF000000, 0xFF11221A].join(','));
+            }
+        });
+        const littleEndian = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+        assert.equal(alignedReads, littleEndian ? 0 : 8);
+    });
+
     it('generates midpoints for a steady 30 FPS stream and drops history on a stall or restore', () => {
         const cadence = new FrameCadence();
         assert.equal([0, 33, 65, 99].map(t => cadence.next(t)).join(), '0,0,16,17');
