@@ -168,6 +168,7 @@ interface ColorWrite {
     firstRow: number;
     endRow: number;
     nativeReady?: Promise<void>;
+    nativePixels?: Uint8Array;
     clutBands?: WeakMap<Uint8Array, Map<string, ResidentFramebufferTexture>>;
 }
 
@@ -2461,7 +2462,30 @@ export class Framebuffer {
         return staging;
     }
 
-    notePitchedDownload(transfer: VramTransfer) {
+    copyPitchedDownload(transfer: VramTransfer) {
+        this.notePitchedDownload(transfer);
+        const {src, srcPitch, dst, dstPitch, widthBytes, height} = transfer;
+        const end = src + (height - 1) * srcPitch + widthBytes;
+        for (const {start, target, pending, nativePixels} of this.colorWrites.values()) {
+            const rowBytes = target.width * target.bytes;
+            if (!nativePixels || target.stride * target.bytes !== srcPitch || rowBytes === srcPitch ||
+                src < start || end > pending.end || !this.memory.hasPendingVramWrite(start, pending)) continue;
+            const delta = src - start, column = delta % srcPitch;
+            if (column + widthBytes > rowBytes) continue;
+            // Publish the exact transfer to RAM and keep the original snapshot
+            // available to future drawing and CPU access to the framebuffer.
+            const output = this.memory.getPointerU8Array(dst, (height - 1) * dstPitch + widthBytes);
+            const offset = Math.floor(delta / srcPitch) * rowBytes + column;
+            for (let y = 0; y < height; y++) {
+                const row = offset + y * rowBytes;
+                output.set(nativePixels.subarray(row, row + widthBytes), y * dstPitch);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private notePitchedDownload(transfer: VramTransfer) {
         const previous = this.pitchedDownload;
         const frame = this.stats.presentedFrames;
         // Wait for a repeated transfer before staging its next snapshot.
@@ -2595,10 +2619,9 @@ export class Framebuffer {
         const rows = endRow - firstRow;
         const size = (rows - 1) * pitch + rowBytes;
         const nativeSize = rows * rowBytes;
-        let nativePixels: Uint8Array | undefined;
         const nativeReady = nativeColor?.mapAsync(GPUMapMode.READ, 0, nativeSize).then(() => {
             if (nativeColor.mapState !== 'mapped') return;
-            try { nativePixels = new Uint8Array(nativeColor.getMappedRange(0, nativeSize)).slice(); }
+            try { write.nativePixels = new Uint8Array(nativeColor.getMappedRange(0, nativeSize)).slice(); }
             finally { nativeColor.unmap(); }
         }, () => { /* The synchronous readback can still supply the pixels. */ });
         const copyToVram = snapshot.retain((destination, data) => {
@@ -2627,6 +2650,7 @@ export class Framebuffer {
         const paddingDirtyEnd = dirtyRowBytes ? address + this.endPaddingRow * pitch : undefined;
         const pending = this.memory.deferVramWrite(start, size, pitch, destination => {
             writes.delete(pending);
+            const nativePixels = write.nativePixels;
             if (destination && nativePixels) {
                 if (pitch === rowBytes) destination.set(nativePixels);
                 else for (let row = 0; row < rows; row++) {
@@ -2638,7 +2662,7 @@ export class Framebuffer {
         }, start, {supersedes, dirtyRowBytes, paddingDirtyEnd, writtenRowBytes: width * bytes,
             replaceOverlaps: !!this.restoreRGBA && !!snapshot.buffer &&
                 (width === stride || format === PixelFormat.RGBA_8888 || format === PixelFormat.RGBA_5650)});
-        const write = {target, start, pending, snapshot, firstRow, endRow, nativeReady};
+        const write: ColorWrite = {target, start, pending, snapshot, firstRow, endRow, nativeReady};
         if (snapshot.buffer && this.smallNativeColorSize(target, firstRow, endRow)) {
             pending.prepareRead = (_physical, length) => {
                 if (length !== 2) return;

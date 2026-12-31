@@ -144,9 +144,8 @@ describe('WebGPU framebuffer restore', () => {
             data[GpuOpCodes.TRXDBP] = destination & 0x00ffffff;
             data[GpuOpCodes.TRXDBW] = 0x080000 | (width / 2);
             data[GpuOpCodes.TRXSIZE] = ((height - 1) << 10) | (width / 2 - 1);
-            const renderer = {notePitchedDownload: (read: typeof transfer) => frame.notePitchedDownload(read)};
-            copyGeTransfer(memory, data, 1, renderer);
-            copyGeTransfer(memory, data, 1, renderer);
+            copyGeTransfer(memory, data, 1, frame);
+            copyGeTransfer(memory, data, 1, frame);
             for (let y = 0; y < rows; y++) memory.sh(address + (first + y) * pitch + drawWidth * 2, 0x6eed);
             frame.markColorRows(first * scale, rows * scale);
             const commands = device.createCommandEncoder();
@@ -156,7 +155,9 @@ describe('WebGPU framebuffer restore', () => {
             assert.ok(mapped instanceof Promise);
             await mapped;
 
-            assert.equal(copyGeTransfer(memory, data, 1, renderer), width * height * 2);
+            const write = frame['surface'].write!;
+            assert.equal(copyGeTransfer(memory, data, 1, frame), width * height * 2);
+            assert.ok(memory.hasPendingVramWrite(write.start, write.pending), 'The download should leave the source snapshot resident');
             for (let y = 0; y < height; y++) {
                 for (let x = 0; x < width; x++) {
                     const expected = y === 0 ? 0x001f : left + x < 50 ? 0x07e0 : 0xf800;
@@ -164,14 +165,20 @@ describe('WebGPU framebuffer restore', () => {
                 }
                 assert.equal(memory.lhu(address + (first + y) * pitch + drawWidth * 2), 0x6eed);
             }
+            memory.sh(destination + width * height * 2, 0xabcd);
+            memory.copyToVram(destination + width * height * 2, transfer.src + 2, 2);
+            assert.equal(copyGeTransfer(memory, data, 1, frame), width * height * 2);
+            assert.equal(memory.lhu(destination), 0x001f);
+            assert.equal(memory.lhu(destination + 2), 0xabcd);
+            assert.equal(memory.lhu(destination + width * height * 2), 0xabcd);
             assert.equal(memory.lhu(address + (first + rows - 1) * pitch + (drawWidth - 1) * 2), 0xf800);
             assert.equal(downloads, 0);
 
             frame.markColorRows(first * scale, rows * scale);
             const outside = device.createCommandEncoder();
             const partial = {...transfer, src: address + (first + rows - 1) * pitch};
-            frame.notePitchedDownload(partial);
-            frame.notePitchedDownload(partial);
+            assert.equal(frame.copyPitchedDownload(partial), false);
+            assert.equal(frame.copyPitchedDownload(partial), false);
             frame.stage(outside);
             device.queue.submit([outside.finish()]);
             assert.equal(frame.readback(), true);
