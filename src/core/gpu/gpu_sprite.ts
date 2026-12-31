@@ -13,22 +13,23 @@ interface SpriteViewport extends Pick<ViewPort, 'x' | 'y' | 'width' | 'height'> 
     offsetY: number;
 }
 
-export const spriteTexturePlaneStride = 7 * 4;
+export const spriteTexturePlaneWords = 7;
 
 export class SpriteTexturePlaneBuffer {
     private words = new Int32Array(0);
     private scales = new Float32Array(0);
 
     build(input: Uint8Array, format: VertexInfo, width: number, height: number) {
+        // Each group of four expanded corners uses the same affine texture plane.
         const count = input.length / format.size;
-        const length = count * (spriteTexturePlaneStride / 4);
+        const length = Math.ceil(count / 4) * spriteTexturePlaneWords;
         if (this.words.length < length) {
             this.words = new Int32Array(length);
             this.scales = new Float32Array(this.words.buffer);
         }
         const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
         const textureScale = format.texture === NumericEnum.Byte ? 128 : 1;
-        for (let first = 0, offset = 0; first < count; first += 4) {
+        for (let first = 0, offset = 0; first < count; first += 4, offset += spriteTexturePlaneWords) {
             const corners = [0, 1, 2, 3].map(corner => {
                 const base = (first + corner) * format.size;
                 const position = base + format.positionOffset;
@@ -47,18 +48,16 @@ export class SpriteTexturePlaneBuffer {
             const setup = geTriangleSetup(triangle);
             const s = setup && geTexturePlane(setup, triangle.map(corner => corner.s));
             const t = setup && geTexturePlane(setup, triangle.map(corner => corner.t));
-            for (let vertex = 0; vertex < 4; vertex++, offset += spriteTexturePlaneStride / 4) {
-                if (s && t) {
-                    this.words[offset] = s.base;
-                    this.words[offset + 1] = t.base;
-                    this.words[offset + 2] = rotated ? s.dy : s.dx;
-                    this.words[offset + 3] = rotated ? t.dx : t.dy;
-                    this.scales[offset + 4] = s.scale;
-                    this.scales[offset + 5] = t.scale;
-                    this.scales[offset + 6] = Number(rotated);
-                } else {
-                    this.scales[offset + 4] = 0;
-                }
+            if (s && t) {
+                this.words[offset] = s.base;
+                this.words[offset + 1] = t.base;
+                this.words[offset + 2] = rotated ? s.dy : s.dx;
+                this.words[offset + 3] = rotated ? t.dx : t.dy;
+                this.scales[offset + 4] = s.scale;
+                this.scales[offset + 5] = t.scale;
+                this.scales[offset + 6] = Number(rotated);
+            } else {
+                this.scales[offset + 4] = 0;
             }
         }
         return this.words.subarray(0, length);

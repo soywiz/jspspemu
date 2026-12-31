@@ -1,3 +1,4 @@
+import {spriteTexturePlaneWords} from '../gpu_sprite';
 import {parameterStruct} from './parameters';
 
 export enum Effect {
@@ -380,7 +381,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
     }
     if (has(AtlasQuads) && !has(Projected)) { out.spriteUV = atlasBounds(id); }
     if (has(SpritePlane)) {
-        let start = p.geometry.z + id * 7u;
+        let start = p.geometry.z + (id >> 2u) * ${spriteTexturePlaneWords}u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
         out.spriteBasis = vec4f(bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6])),0);
         if ((has(ScaledSprite) || has(MaskedSprite)) && out.spriteBasis.x != 0.0) {

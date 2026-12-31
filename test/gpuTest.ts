@@ -1,7 +1,7 @@
 ﻿
 
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
-import {ProjectedSpriteBuffer} from "../src/core/gpu/gpu_sprite";
+import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
@@ -3686,6 +3686,37 @@ describe('gpu', () => {
             addFloat24ViewportCenter(normal(0, 0x100), normal(0, 0x200));
             assert.equal(logarithms, 2);
         });
+    });
+
+    it('stores one texture plane per expanded through sprite', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | NumericEnum.Short;
+        const format = new VertexInfo().setState(state);
+        const sprites = new Uint8Array(12 * format.size);
+        const view = new DataView(sprites.buffer);
+        const corners = [
+            [0, 0, 1, 2], [8, 8, 9, 10], [8, 0, 9, 2], [0, 8, 1, 10],
+            [20, 16, 2, 3], [36, 8, 18, 11], [36, 16, 2, 11], [20, 8, 18, 3],
+            [48, 0, 0, 0], [48, 8, 16, 8], [48, 0, 16, 0], [48, 8, 0, 8],
+        ];
+        for (const [index, [x, y, u, v]] of corners.entries()) {
+            const start = index * format.size;
+            view.setInt16(start + format.positionOffset, x, true);
+            view.setInt16(start + format.positionOffset + 2, y, true);
+            view.setUint16(start + format.textureOffset, u, true);
+            view.setUint16(start + format.textureOffset + 2, v, true);
+        }
+        const buffer = new SpriteTexturePlaneBuffer();
+        const words = buffer.build(sprites, format, 32, 32);
+        assert.equal(words.length, 21);
+        const scales = new Float32Array(words.buffer, words.byteOffset, words.length);
+        assert.ok(scales[4] > 0 && scales[5] > 0);
+        assert.ok(scales[11] > 0 && scales[12] > 0);
+        assert.equal(scales[6], 0);
+        assert.equal(scales[13], 1);
+        assert.equal(scales[18], 0);
+        const rotated = Array.from(words.subarray(7, 14));
+        assert.equal(Array.from(buffer.build(sprites.subarray(4 * format.size, 8 * format.size), format, 32, 32)).join(), rotated.join());
     });
 
     it('sets up texture planes without sorting triangle vertices', () => {

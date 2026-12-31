@@ -14,7 +14,7 @@ import {mat4, MAT4_3_IDX} from "../../../global/math";
 import {BatchesTransfer, batchState, DisplayFrameState, getResidentTexture, maxTexturePlaneTriangles, OptimizedBatchTransfer, OptimizedDrawBufferTransfer, readVertexComponent,
     isDisjointScreenGrid, isFilteredMipStrip, readVertexNormal, SpriteExpander, writeTriangleIndices} from "../gpu_vertex";
 import {MorphVertexBuffer} from "../gpu_morph";
-import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneStride} from "../gpu_sprite";
+import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneWords} from "../gpu_sprite";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeFlatRectangle, rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
 import {addFloat24ViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
@@ -35,11 +35,10 @@ function spriteReconstructionRegion(input: Uint8Array, format: VertexInfo, plane
     if (format.texture !== NumericEnum.Short || texture.wrapU !== WrapMode.Clamp || texture.wrapV !== WrapMode.Clamp) return;
     const {sampledWidth: width, sampledHeight: height} = texture.mipmap;
     const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-    const planeWordsPerSprite = 4 * (spriteTexturePlaneStride / Int32Array.BYTES_PER_ELEMENT);
     let x = width, y = height, endX = 0, endY = 0;
     // Match the aligned sprite bounds in the vertex shader. With a valid
     // interpolation plane the fragment shader clamps every sample to the sprite.
-    for (let first = 0, plane = 0; first < input.length; first += 4 * format.size, plane += planeWordsPerSprite) {
+    for (let first = 0, plane = 0; first < input.length; first += 4 * format.size, plane += spriteTexturePlaneWords) {
         const second = first + format.size;
         const a = first + format.positionOffset, b = second + format.positionOffset;
         const ax = readVertexComponent(view, a, format.position);
