@@ -411,6 +411,28 @@ function migrateGeCallbacks(nodes: Node[]) {
     nodes[index] = {kind: 'map', anchor, entries};
 }
 
+function migrateGeTargetRegisters(nodes: Node[], bindings: StateBindings, bufferSizes: Map<number, number>) {
+    const gpuAnchor = '/"gpu"', key = 'trackedTargetRegisters';
+    const anchor = gpuAnchor + '/' + JSON.stringify(key);
+    const gpu = nodes.find(node => node.anchor === gpuAnchor);
+    if (gpu?.kind !== 'object') return;
+    const ref = gpu.properties.find(([name]) => name === key)?.[1];
+    const view = Array.isArray(ref) && typeof ref[0] === 'number' ? nodes[ref[0]] : undefined;
+    const live = bindings.objects.get(anchor);
+    if (view?.kind !== 'view' || view.anchor !== anchor || view.type !== 'Uint32Array' || view.offset !== 0 ||
+        view.length !== 12 || !(live instanceof Uint32Array) || live.length !== 15) return;
+    const bufferId = Array.isArray(view.buffer) ? view.buffer[0] : undefined;
+    check(typeof bufferId === 'number' && Number.isInteger(bufferId));
+    const buffer = nodes[bufferId];
+    check(buffer?.kind === 'buffer' && buffer.anchor === anchor + '/buffer' && buffer.size === 12 * Uint32Array.BYTES_PER_ELEMENT);
+    // The old cache did not track the viewport of tall targets. Recheck it
+    // on the next draw and keep reading the saved bytes at their old size.
+    view.length = live.length;
+    bufferSizes.set(bufferId, live.byteLength);
+    const sprite = gpu.properties.find(([name]) => name === 'trackedTargetSprite');
+    if (sprite) sprite[1] = -1;
+}
+
 // Earlier files captured the Wasm engine's backing objects with the guest
 // bytes. Retain the GPRs and memory, then let the current launch supply its
 // own instruction cache, register scratch and Wasm allocation.
@@ -482,6 +504,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
     migrateGeCallbacks(nodes);
     const {hostNodes, bufferSizes} = migrateCpuStorage(nodes, bindings);
+    migrateGeTargetRegisters(nodes, bindings, bufferSizes);
     const {exports: nativeExports, retiredProviders} = bindNativeExports(nodes, bindings);
     const objects: object[] = [];
     const actions: (() => void)[] = [];

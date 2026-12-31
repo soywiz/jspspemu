@@ -2,6 +2,7 @@ import {readFileSync} from "node:fs";
 import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
+import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
@@ -1577,6 +1578,41 @@ describe('save states', () => {
         decodeState(data, new StateBindings(current, {webgpuCanvas: canvas}), 'test').restore();
         assert.equal(current.webgpuCanvas, canvas);
         assert.ok(!('webglcanvas' in current));
+    });
+
+    it('restores saves with the smaller GE render target cache into the current renderer', async () => {
+        const previous = freshHleRuntime(), current = freshHleRuntime();
+        try {
+            const oldGpu = previous.context.gpu;
+            const game = 'ge-cache', height = (319 << 10) | 511;
+            const save = (length: number) => {
+                Object.defineProperty(oldGpu, 'trackedTargetRegisters', {value: new Uint32Array(length).fill(7)});
+                return encodeState(previous.context,
+                    new StateBindings(previous.context, previous.emulator['stateReferences']()), game, 0, false);
+            };
+            oldGpu.state.data[GpuOpCodes.REGION2] = height;
+            oldGpu['trackedTargetSprite'] = 1;
+
+            const gpu = current.context.gpu, registers = gpu['trackedTargetRegisters'];
+            registers.fill(0xffffffff);
+            decodeState(save(12), current.bindings, game).restore();
+            assert.equal(gpu.state.data[GpuOpCodes.REGION2], height);
+            assert.equal(gpu['trackedTargetRegisters'], registers);
+            assert.equal(registers.length, 15);
+            assert.equal(registers[11], 7);
+            assert.equal(registers[12] | registers[13] | registers[14], 0);
+            assert.equal(gpu['trackedTargetSprite'], -1);
+
+            decodeState(save(15), current.bindings, game).restore();
+            assert.equal(registers[14], 7);
+            assert.equal(gpu['trackedTargetSprite'], 1);
+
+            const error = await assert.catchExceptionAsync(() => decodeState(save(13), current.bindings, game));
+            assert.equal((error as Error).message, 'Invalid or incompatible save state.');
+        } finally {
+            current.emulator.stop();
+            previous.emulator.stop();
+        }
     });
 
     it('resumes a SAS VAG voice created after the runtime started', () => {
