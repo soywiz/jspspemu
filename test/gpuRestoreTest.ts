@@ -99,6 +99,63 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('uploads native RGB565 rows for draws and the saved scanout at 4×', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(), stats = new GpuStats();
+        const scale = 4, stride = drawWidth * 2, first = 8, rows = 12;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const state = new GpuState();
+        state.data[GpuOpCodes.FRAMEBUFPTR] = address - Memory.DEFAULT_FRAME_ADDRESS;
+        state.data[GpuOpCodes.FRAMEBUFWIDTH] = stride;
+        state.data[GpuOpCodes.PSM] = PixelFormat.RGBA_5650;
+        const scanout = device.createTexture({size: [drawWidth * scale, 272 * scale], format: 'rgba8unorm',
+            usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC});
+        const frame = new Framebuffer(device, {getCurrentTexture: () => scanout} as GPUCanvasContext, memory,
+            stats, scale, false, {} as LazyFramebufferReadback);
+        const read = device.createBuffer({size: 4 * 256, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        try {
+            const bytes = memory.readBytes(address, stride * 272 * 2);
+            const ram = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+            ram.fill(0x001f);
+            for (let y = first; y < first + rows; y++) {
+                ram.fill(0x07e0 + y - first, y * stride, y * stride + drawWidth);
+            }
+            const draws = device.createCommandEncoder();
+            frame.select(state, false, draws);
+            frame.ensureColorRows(first * scale, rows * scale, draws);
+            device.queue.submit([draws.finish()]);
+            assert.equal(stats.webgpuUploadBytes, drawWidth * rows * 2);
+
+            ram[first * stride] = 0xf800;
+            assert.ok(frame.restoreDisplay({address, bufferWidth: stride, pixelFormat: PixelFormat.RGBA_5650}));
+            assert.equal(stats.webgpuUploadBytes, drawWidth * rows * 2 + 480 * 272 * 2);
+            const output = device.createCommandEncoder();
+            const sources = [frame.color, scanout];
+            for (let i = 0; i < sources.length; i++) {
+                for (let row = 0; row < 2; row++) {
+                    output.copyTextureToBuffer({texture: sources[i], origin: [0, (first + row) * scale]},
+                        {buffer: read, offset: (i * 2 + row) * 256, bytesPerRow: 256}, [8, 1]);
+                }
+            }
+            device.queue.submit([output.finish()]);
+            await read.mapAsync(GPUMapMode.READ);
+            const pixels = new Uint32Array(read.getMappedRange());
+            for (let i = 0; i < sources.length; i++) for (let row = 0; row < 2; row++) {
+                for (let x = 0; x < 8; x++) {
+                    const expected = i === 1 && row === 0 && x < scale ? 0xf800 : 0x07e0 + row;
+                    assert.equal(pixels[(i * 2 + row) * 64 + x], PixelConverter.unpackToRGBA(PixelFormat.RGBA_5650, expected) >>> 0);
+                }
+            }
+        } finally {
+            read.destroy();
+            frame.dispose();
+            scanout.destroy();
+            device.destroy();
+        }
+    });
+
     it('maps native RGB565 for a pitched GE transfer into RAM and preserves the source row padding', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

@@ -19,6 +19,7 @@ const maxTransferReadback = 4096;
 const nativeColorReadHistory = 16;
 const nativeColorReadWindow = 5;
 const pitchedDownloadWindow = 2;
+const minNativeColorUpload = 8 * 1024;
 
 interface DepthTransferLayout {
     address: number;
@@ -870,7 +871,7 @@ export class Framebuffer {
     }
 
     private createColorSurface(target?: ColorTarget): ColorSurface {
-        const gpuRestore = this.restoreRGBA && target;
+        const gpuRestore = this.restoreRGBA && (target !== undefined || this.ratio > 1);
         const color = this.device.createTexture({size: [this.width,this.height], format: 'rgba8unorm',
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC |
                 GPUTextureUsage.RENDER_ATTACHMENT | (gpuRestore ? GPUTextureUsage.STORAGE_BINDING : 0)});
@@ -883,7 +884,7 @@ export class Framebuffer {
                 (gpuRestore ? GPUBufferUsage.STORAGE : 0),
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
-        const probes = gpuRestore && target.bytes === 4 ? new SnapshotRowProbeCache(this.device, this.stats, drawWidth) : undefined;
+        const probes = gpuRestore && target?.bytes === 4 ? new SnapshotRowProbeCache(this.device, this.stats, drawWidth) : undefined;
         // Offscreen effects can evict a surface between every CPU check.
         // Remember the location independently of its GPU attachments.
         if (probes && this.recentColorProbe?.address === target!.address) {
@@ -1760,16 +1761,7 @@ export class Framebuffer {
             !(rowBytes % 4) && !(target.width * this.ratio % 4) && uploadSize <= this.uploadPixels.byteLength) {
             const pitch = target.stride * target.bytes;
             const source = this.memory.readDisplay(target.address, target.size, pitch, rowBytes);
-            const data = new Uint8Array(this.uploadPixels.buffer, 0, uploadSize);
-            if (pitch === rowBytes) data.set(source);
-            else {
-                for (let row = 0; row < target.rows; row++) {
-                    const start = row * pitch;
-                    data.set(source.subarray(start, start + rowBytes), row * rowBytes);
-                }
-            }
-            this.device.queue.writeBuffer(this.prepareColorRestore().pixels, 0, data);
-            this.stats.webgpuUploadBytes += data.byteLength;
+            this.uploadNativeColorRows(source, pitch, rowBytes, target.rows, this.prepareColorRestore());
             this.dispatchColorRestore(target, encoder, 0, 0, target.width, target.rows);
             return;
         }
@@ -2104,16 +2096,29 @@ export class Framebuffer {
         return buffers;
     }
 
+    private uploadNativeColorRows(source: Uint8Array, pitch: number, rowBytes: number, rows: number, restore: ColorRestoreBuffers) {
+        const data = new Uint8Array(this.uploadPixels.buffer, 0, rows * rowBytes);
+        if (pitch === rowBytes) data.set(source);
+        else {
+            for (let row = 0; row < rows; row++) {
+                const start = row * pitch;
+                data.set(source.subarray(start, start + rowBytes), row * rowBytes);
+            }
+        }
+        this.device.queue.writeBuffer(restore.pixels, 0, data);
+        this.stats.webgpuUploadBytes += data.byteLength;
+    }
+
     private dispatchColorRestore(target: ColorTarget, encoder: GPUCommandEncoder, x: number, y: number, width: number, rows: number,
-                                 stencilOnly = false, restore = this.prepareColorRestore()) {
-        const {pixels, groups} = restore, pipeline = this.restoreRGBA!, stencil = this.surface.stencil;
-        let group = groups.get(this.surface);
+                                 stencilOnly = false, restore = this.prepareColorRestore(), surface = this.surface) {
+        const {pixels, groups} = restore, pipeline = this.restoreRGBA!, stencil = surface.stencil;
+        let group = groups.get(surface);
         if (!group) {
             group = this.device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-                {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: this.surface.attachment.view},
+                {binding: 5, resource: {buffer: pixels}}, {binding: 6, resource: surface.attachment.view},
                 {binding: 7, resource: {buffer: stencil ?? restore.unusedStencil}}, {binding: 8, resource: {buffer: restore.rows}},
             ]});
-            groups.set(this.surface, group);
+            groups.set(surface, group);
         }
         const height = rows * this.ratio;
         this.restoreRowData.set([x * this.ratio, y * this.ratio, width, height, target.format, +stencilOnly]);
@@ -2124,13 +2129,13 @@ export class Framebuffer {
         pass.dispatchWorkgroups(Math.ceil(width * this.ratio / 32), Math.ceil(height / 8));
         pass.end();
         if (target.bytes === 4 && this.ratio === 1 && width === drawWidth) {
-            encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: this.color, origin: [0, y]}, [this.width,height]);
+            encoder.copyBufferToTexture({buffer: pixels, bytesPerRow: this.width * 4}, {texture: surface.color, origin: [0, y]}, [this.width,height]);
         }
         if (stencil) {
             // A complete restore also writes native alpha into the color
             // texture. Packing can use it until a draw needs real stencil.
             if (this.allowDeferredStencil && !stencilOnly && !x && !y && width === target.width && rows === target.rows) {
-                this.depthSurface.deferredStencil = this.surface;
+                this.depthSurface.deferredStencil = surface;
             } else {
                 this.depthSurface.deferredStencil = undefined;
                 encoder.copyBufferToTexture({buffer: stencil, bytesPerRow: this.width},
@@ -2220,13 +2225,26 @@ export class Framebuffer {
 
     private uploadColorRows(target: ColorTarget, first: number, end: number, preview = false) {
         const {address, width, stride, format, bytes} = target;
-        const size = ((end - first - 1) * stride + width) * bytes;
-        const source = this.memory.readDisplay(address + first * stride * bytes, size, stride * bytes, width * bytes);
+        const rows = end - first, rowBytes = width * bytes, pitch = stride * bytes;
+        const size = (rows - 1) * pitch + rowBytes;
+        const source = this.memory.readDisplay(address + first * pitch, size, pitch, rowBytes);
+        const hostWidth = width * this.ratio, hostHeight = rows * this.ratio;
+        const nativeSize = rows * rowBytes;
+        if (format === PixelFormat.RGBA_5650 && this.restoreRGBA && this.allowLazyReadback && this.ratio > 1 &&
+            !(rowBytes % 4) && !(hostWidth % 4) && nativeSize >= minNativeColorUpload && nativeSize <= this.uploadPixels.byteLength) {
+            // Submit ahead of the pending draw encoder, just like the CPU upload.
+            // The early buffers cannot overwrite its inline restoration data.
+            const restore = this.prepareColorRestore(true);
+            this.uploadNativeColorRows(source, pitch, rowBytes, rows, restore);
+            const encoder = this.device.createCommandEncoder();
+            this.dispatchColorRestore(target, encoder, 0, first, width, rows, false, restore, preview ? this.scratch : this.surface);
+            this.device.queue.submit([encoder.finish()]);
+            return;
+        }
         const rgba = bytes === 4 ? new Uint32Array(source.buffer, source.byteOffset, size / 4) :
             PixelConverter.decode(format, source, this.uploadPixels.length >= size / 2
                 ? this.uploadPixels.subarray(0, size / 2) : new Uint32Array(size / 2));
         const stencil = !preview && PixelConverter.framebufferStencilBits(format);
-        const hostWidth = width * this.ratio, hostHeight = (end - first) * this.ratio;
         const pixels = hostWidth * hostHeight;
         if (!this.uploadColor || this.uploadColor.length < pixels) this.uploadColor = new Uint32Array(pixels);
         const color = this.uploadColor.subarray(0, pixels);
