@@ -232,6 +232,7 @@ const spriteEffects = spriteRequired | commonEffects | Effect.ScaledSprite;
 const litDepthMesh = Effect.Triangle | Effect.Lighting | Effect.Fog | Effect.Depth;
 const litTexturedMesh = litDepthMesh | Effect.Textured;
 const litTexturedStrip = litTexturedMesh | Effect.CullStrip | Effect.ClampDepth;
+const foggedTexturedStrip = Effect.Triangle | Effect.Textured | Effect.Fog | Effect.Depth | Effect.ClampDepth | Effect.CullStrip;
 const litDitheredMesh = litTexturedMesh | Effect.Dither;
 const litDitheredStrip = litTexturedStrip | Effect.Dither;
 const litDitheredMagnifiedMesh = litDitheredMesh | Effect.Magnify;
@@ -258,6 +259,7 @@ const shaderVariants = {
     litMagnifiedStrip: {id: 13, constants: {effectMask: 0, requiredEffects: litMagnifiedStrip}},
     throughSolidSprite: {id: 14, constants: {effectMask: 0, requiredEffects: solidThroughSpriteEffects}},
     throughLinearSprite: {id: 15, constants: {effectMask: 0, requiredEffects: linearThroughSpriteEffects, linearMeshSampling: 1}},
+    foggedTexturedStrip: {id: 16, constants: {effectMask: Effect.StripBias, requiredEffects: foggedTexturedStrip}},
 };
 
 type SpecializedEffectShader = Exclude<keyof typeof shaderVariants, 'mesh' | 'sprite' | 'texturePlanes'>;
@@ -274,6 +276,9 @@ const effectShadersAfterWarmup: Readonly<Partial<Record<number, SpecializedEffec
     [litMagnifiedStrip]: 'litMagnifiedStrip',
     [litUntexturedStrip]: 'litUntexturedStrip',
     [solidThroughSpriteEffects]: 'throughSolidSprite',
+    // Per-strip mip bias remains a uniform flag on the same pipeline.
+    [foggedTexturedStrip]: 'foggedTexturedStrip',
+    [foggedTexturedStrip | Effect.StripBias]: 'foggedTexturedStrip',
 };
 interface SpecializedPipeline {
     draws: number;

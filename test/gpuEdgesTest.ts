@@ -881,9 +881,12 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
-    for (const mixedMode of [false, true]) it(mixedMode
-        ? 'keeps automatic and constant mip selection distinct within one draw'
-        : 'samples two mip levels in one draw when adjacent strips have opposite level biases', async () => {
+    for (const mode of ['bias', 'mixed', 'webkit'] as const) it(mode === 'webkit'
+        ? 'preserves fog and mip bias in the specialized WebKit strip shader'
+        : mode === 'mixed' ? 'keeps automatic and constant mip selection distinct within one draw'
+            : 'samples two mip levels in one draw when adjacent strips have opposite level biases', async () => {
+        const mixedMode = mode === 'mixed';
+        const specialized = mode === 'webkit';
         const {state, memory, buffer} = atlas();
         const data = state.data;
         const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
@@ -892,6 +895,13 @@ describe('WebGPU scaled edges', () => {
         data[Op.ZTST] = TestFunctionEnum.Always;
         data[Op.VIEWPORTX1] = data[Op.VIEWPORTX2] = float24(32);
         data[Op.VIEWPORTY1] = data[Op.VIEWPORTY2] = float24(16);
+        if (specialized) {
+            data[Op.SHADEMODE] = 1;
+            data[Op.FOGENABLE] = 1;
+            data[Op.FCOL] = 0x20185a;
+            data[Op.FFAR] = float24(0.75);
+            data[Op.FDIST] = float24(1);
+        }
         data[Op.TEXSCALEU] = data[Op.TEXSCALEV] = float24(1);
         data[Op.TMODE] = 1 << 16;
         data[Op.TFLT] = 0x107;
@@ -906,18 +916,76 @@ describe('WebGPU scaled edges', () => {
             const vertices = Float32Array.of(0,0,left,-1,0, 1,0,left+1,-1,0, 0,1,left,1,0, 1,1,left+1,1,0);
             buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
         };
+        const batch = () => OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.TriangleStrip)]);
+        let withoutBias: ReturnType<typeof batch> | undefined;
+        if (specialized) {
+            strip(-1);
+            withoutBias = batch();
+        }
         strip(-1);
         buffer.endMipBiasRun(mixedMode ? 16 : -64);
         buffer.joinTriangleStrip();
         strip(0);
         // With identical bias, only the automatic strip uses the small UV derivative.
         data[Op.TBIAS] = mixedMode ? (16 << 16) | 1 : 64 << 16;
-        const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
-        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
-        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(960, 544), new GpuStats(), memory);
+        const transfer = batch();
+        const stats = new GpuStats();
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        if (specialized) Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(specialized ? new OffscreenCanvas(1920, 1088) : new OffscreenCanvas(960, 544),
+            stats, memory, false).finally(() => {
+            if (!specialized) return;
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
         try {
             driver.preciseBlending = false;
             const commands = driver['commands'], draw = commands.draw.bind(commands);
+            if (withoutBias) {
+                const device = driver['device'];
+                const requests: Promise<GPURenderPipeline>[] = [];
+                const compile = device.createRenderPipelineAsync.bind(device);
+                const popErrorScope = device.popErrorScope.bind(device);
+                const validations: Promise<GPUError | null>[] = [];
+                device.createRenderPipelineAsync = descriptor => {
+                    const pipeline = compile(descriptor);
+                    requests.push(pipeline);
+                    return pipeline;
+                };
+                device.popErrorScope = () => {
+                    const validation = popErrorScope();
+                    validations.push(validation);
+                    return validation;
+                };
+                const pipeline = commands['pipeline'].bind(commands);
+                let selected: GPURenderPipeline | undefined;
+                commands['pipeline'] = state => selected = pipeline(state);
+                await driver.drawBatchesTransfer(withoutBias);
+                const plain = await pixels(driver);
+                await driver.reset();
+                await driver.drawBatchesTransfer(transfer);
+                const control = await pixels(driver);
+                assert.notEqual(control(48, 32), control(176, 32));
+                assert.equal(requests.length, 0);
+                stats.presentedFrames = 30;
+                for (let i = 0; i < 40; i++) await driver.drawBatchesTransfer(transfer);
+                assert.equal(requests.length, 1);
+                const [compiled, error] = await Promise.all([requests[0], validations[0]]);
+                assert.equal(error, null);
+                for (const [source, expected] of [[transfer, control], [withoutBias, plain]] as const) {
+                    await driver.reset();
+                    // A reset preserves VRAM, including pixels outside the next strip.
+                    memory.memset(Memory.DEFAULT_FRAME_ADDRESS, 0, 512 * 272 * 4);
+                    await driver.drawBatchesTransfer(source);
+                    assert.equal(selected, compiled);
+                    const actual = await pixels(driver);
+                    for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) {
+                        assert.equal(actual(x, y), expected(x, y), `unexpected color at (${x}, ${y})`);
+                    }
+                }
+                assert.equal(requests.length, 1);
+                return;
+            }
             let draws = 0;
             commands.draw = (...args) => { draws++; draw(...args); };
             await driver.drawBatchesTransfer(transfer);
