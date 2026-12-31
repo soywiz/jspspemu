@@ -337,6 +337,7 @@ test('serves the player and its workers with isolation on esbuild’s preferred 
             assert.equal(response.status, 200);
             assert.equal(response.headers.get('cross-origin-opener-policy'), 'same-origin');
             assert.equal(response.headers.get('cross-origin-embedder-policy'), 'require-corp');
+            assert.equal(response.headers.get('cross-origin-resource-policy'), path === '' ? 'cross-origin' : null);
         }
     } finally {
         server.kill();

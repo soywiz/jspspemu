@@ -9,8 +9,10 @@ async function serve() {
     const server = http.createServer((request, response) => {
         const upstream = http.request({host, port: targetPort, path: request.url, method: request.method,
             headers: {...request.headers, host: `${host}:${targetPort}`}}, asset => {
-            response.writeHead(asset.statusCode, {...asset.headers,
-                'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp'});
+            const headers = {...asset.headers, 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp'};
+            const pathname = request.url?.split('?', 1)[0];
+            if (pathname === '/' || pathname === '/index.html') headers['Cross-Origin-Resource-Policy'] = 'cross-origin';
+            response.writeHead(asset.statusCode, headers);
             asset.pipe(response);
         });
         upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });

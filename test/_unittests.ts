@@ -102,6 +102,7 @@ import './cpu/cpu_interpreterTest';
 import './cpu/cpu_dynarecTest';
 import './cpu/cpu_wasmTest';
 import './displayTest';
+import './developerBridgeTest';
 import './audioOutputTest';
 import './libraryTest';
 import './codegen/reloopertest';

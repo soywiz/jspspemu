@@ -34,6 +34,14 @@ const versionWasmArtifacts = {
     },
 };
 
+const embedOrigins = (process.env.JSPSPEMU_EMBED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean).map(value => {
+    const url = new URL(value);
+    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.href !== url.origin + '/') {
+        throw new Error('JSPSPEMU_EMBED_ORIGINS requires exact HTTP or HTTPS origins.');
+    }
+    return url.origin;
+});
+
 // Keep the build identity in the bundle itself, including when launched offline.
 const options = {
     entryPoints: ['src/app.ts', 'src/emu/gpu_worker.ts', 'src/emu/emulator_worker.ts', compilerWorker,
@@ -42,6 +50,7 @@ const options = {
     plugins: [versionWasmArtifacts],
     define: {
         PLAYER_BUILD: JSON.stringify({revision: revision(), date: new Date().toISOString()}),
+        PLAYER_EMBED_ORIGINS: JSON.stringify(embedOrigins),
     },
 };
 

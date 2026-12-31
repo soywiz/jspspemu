@@ -46,3 +46,40 @@ node utils/serve_game_stream.js data/samples/cube.iso
 ```
 
 For testing on another device, use an HTTPS origin for the player and a reachable HTTPS URL for the image. Select the files you intend to serve when you start the helper.
+
+## Controlling an iframe
+
+The direct parent window can call the same methods with `postMessage`. Same-origin parents are enabled by default. To trust a cross-origin host, set `JSPSPEMU_EMBED_ORIGINS` to a comma-separated list of exact parent origins when building or running the development server. Each allowed parent can access the developer API, including the game library of the embedded context, snapshots and screenshots.
+
+```html
+<iframe id="psp" src="https://emulator.example/" allow="cross-origin-isolated"></iframe>
+```
+
+```js
+const frame = document.querySelector('#psp')
+const origin = new URL(frame.src).origin
+const pending = new Map()
+window.addEventListener('message', event => {
+  if (event.source !== frame.contentWindow || event.origin !== origin) return
+  const {channel, type, id, ok, result, error} = event.data ?? {}
+  if (channel !== 'jspspemu' || type !== 'response' || !pending.has(id)) return
+  const {resolve, reject} = pending.get(id)
+  pending.delete(id)
+  if (ok) resolve(result)
+  else reject(new Error(error))
+})
+function psp(method, ...args) {
+  const id = crypto.randomUUID()
+  return new Promise((resolve, reject) => {
+    pending.set(id, {resolve, reject})
+    frame.contentWindow.postMessage({channel: 'jspspemu', type: 'request', id, method, args}, origin)
+  })
+}
+frame.addEventListener('load', async () => {
+  console.log(await psp('games'))
+})
+```
+
+`snapshot` returns the transferred buffer and `screenshot` returns the PNG Blob. A parent can pass that buffer back as `psp('restore', snapshot)` and keeps its copy. Untrusted windows get no reply. A caller should time out requests when the iframe is unloaded, particularly after `reload`.
+
+The iframe's database is subject to the browser's storage partitioning. The player supplies the launcher resource policy for cross-origin embedding. For shared-memory workers, serve the parent with isolation headers and delegate the `cross-origin-isolated` permission to the player. For example, a parent's `Permissions-Policy` header can include `cross-origin-isolated=(self "https://emulator.example")`. [Cross-origin isolation requirements](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated)

@@ -23,6 +23,7 @@ import { setupDropbox } from './ui/cloud';
 import { setupPresentation, type Upscaler } from './ui/presentation';
 import { AutomaticGraphics } from './ui/automatic_graphics';
 import { captureConsoleScreenshot, samplePerformance, setConsoleLogLevel, type ConsoleLogLevel } from './ui/developer_console';
+import { installDeveloperBridge } from './ui/developer_bridge';
 import { Html5Camera } from './html5/Html5Camera';
 import { Html5Microphone } from './html5/Html5Microphone';
 import { Html5Geolocation } from './html5/Html5Geolocation';
@@ -35,6 +36,7 @@ globalReferenced();
 inputBindings.restore(localStorage.getItem(inputBindingsKey));
 
 declare const PLAYER_BUILD: {revision: string, date: string};
+declare const PLAYER_EMBED_ORIGINS: readonly string[];
 const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
 
 if (window.isSecureContext && 'serviceWorker' in navigator) {
@@ -1403,6 +1405,7 @@ const developerConsole = Object.freeze({
     },
 });
 Object.defineProperty(window, 'jspspemu', {value: developerConsole});
+installDeveloperBridge(developerConsole, typeof PLAYER_EMBED_ORIGINS === 'undefined' ? [] : PLAYER_EMBED_ORIGINS);
 
 player.addEventListener('dragover', event => {
     if (!event.dataTransfer?.types.includes('Files') || loading) return;
