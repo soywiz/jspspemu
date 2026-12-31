@@ -972,12 +972,27 @@ describe('shared worker CPU blocks', () => {
         assert.equal(requests[1][0].words[0], 0x24020007);
     });
 
+    function createProfileDisplay(memory: Memory) {
+        const clock = new KernelClock(() => {});
+        const display = new PspDisplay(memory, new InterruptManager(), null!, null!, clock);
+        display.register();
+        return {
+            display,
+            vblank(frame: number) {
+                const microseconds = Math.ceil(frame * PspDisplay.VERTICAL_SECONDS * 1_000_000);
+                clock.advanceMicroseconds(microseconds - clock.microseconds);
+                assert.ok(clock.runDue());
+                assert.equal(display.vblankCount, frame);
+            },
+        };
+    }
+
     it('keeps new Wasm resume batches even when they cover fewer words than the existing profile', async () => {
         const {state, memory} = setup([]);
         state.config.backend = 'wasm';
         state.config.compileWasmRegions = async () => [];
         const blocks = state.icache.prepareWasmBlocks()!;
-        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const {display, vblank} = createProfileDisplay(memory);
         const key = 'accumulated-resume-batches';
         const batch = (base: number, words: number[]) => Array.from({length: 24}, (_, index) => {
             const start = base + index * 32;
@@ -990,8 +1005,7 @@ describe('shared worker CPU blocks', () => {
         const record = (batches: WasmCompileRegion[][]) => {
             captureWasmResumeProfile(key, state.icache, display, new AbortController().signal);
             for (const regions of batches) assert.ok(blocks.onDemandRegions!(regions));
-            display.vblankCount += 3;
-            display.vblank.dispatch(display.vblankCount);
+            vblank(display.vblankCount + 3);
             return readWasmResumeProfile(key);
         };
         try {
@@ -1003,6 +1017,7 @@ describe('shared worker CPU blocks', () => {
             assert.equal(extended[4][0].words[3], 5);
             assert.equal((await record([first, extra, rewritten]))!.length, 5);
         } finally {
+            display.unregister();
             await clearWasmResumeProfile(key);
         }
     });
@@ -1016,14 +1031,10 @@ describe('shared worker CPU blocks', () => {
             return [];
         };
         const blocks = state.icache.prepareWasmBlocks()!;
-        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const {display, vblank} = createProfileDisplay(memory);
         const key = 'followup-resume-batches';
         const first = entry, next = first + 0x400;
         const region = (start: number) => ({start, words: Int32Array.of(0x2402002a), entries: [start]});
-        const vblank = (frame: number) => {
-            display.vblankCount = frame;
-            display.vblank.dispatch(frame);
-        };
         const capture = new AbortController(), replay = new AbortController();
         try {
             captureWasmFollowup(key, state.icache, display, capture.signal);
@@ -1055,7 +1066,7 @@ describe('shared worker CPU blocks', () => {
             vblank(312);
             assert.equal(requests.slice(128).join(), Array.from({length: 8}, (_, index) => next + index * 96).join());
             replay.abort();
-            assert.equal(display.vblank.length, 0);
+            vblank(313);
             assert.equal(blocks.onDemandRegions, undefined);
 
             await replaceWasmResumeProfile(key);
@@ -1064,6 +1075,7 @@ describe('shared worker CPU blocks', () => {
         } finally {
             capture.abort();
             replay.abort();
+            display.unregister();
             await clearWasmResumeProfile(key);
         }
     });
@@ -1077,12 +1089,8 @@ describe('shared worker CPU blocks', () => {
             return [];
         };
         const blocks = state.icache.prepareWasmBlocks()!;
-        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const {display, vblank} = createProfileDisplay(memory);
         const key = 'boot:early-executable';
-        const vblank = (frame: number) => {
-            display.vblankCount = frame;
-            display.vblank.dispatch(frame);
-        };
         const first = new AbortController(), reopened = new AbortController();
         try {
             captureWasmFollowup(key, state.icache, display, first.signal);
@@ -1105,12 +1113,14 @@ describe('shared worker CPU blocks', () => {
             vblank(33);
             assert.equal(submitted.join(), starts.join());
             reopened.abort();
-            assert.equal(display.vblank.length, 0);
+            vblank(41);
+            assert.equal(blocks.onDemandRegions, undefined);
             await clearWasmResumeProfile(key);
             assert.equal(await readWasmFollowupProfile(key, 8), undefined);
         } finally {
             first.abort();
             reopened.abort();
+            display.unregister();
             await clearWasmResumeProfile(key);
         }
     });
@@ -1126,7 +1136,7 @@ describe('shared worker CPU blocks', () => {
         state.icache.prepareWasmRegion(entry, blocks);
         state.icache.prepareWasmRegion(unused, blocks);
         await blocks.flush();
-        const display = new PspDisplay(memory, new InterruptManager(), null!, null!);
+        const {display, vblank} = createProfileDisplay(memory);
         const key = 'saved-wasm-profile';
         const signal = new AbortController().signal;
         try {
@@ -1134,8 +1144,7 @@ describe('shared worker CPU blocks', () => {
             assert.ok(blocks.execute(state, 16));
             const stored = replaceWasmResumeProfile(key, capture, signal);
             assert.equal(await readWasmResumeProfile(key), undefined);
-            display.vblankCount = 12;
-            display.vblank.dispatch(display.vblankCount);
+            vblank(12);
             await stored;
             assert.equal(JSON.stringify(await readWasmResumeProfile(key)),
                 JSON.stringify([[{start: entry, words: Int32Array.from(words), entries: [entry]}]]));
@@ -1149,6 +1158,7 @@ describe('shared worker CPU blocks', () => {
             assert.equal((await discarded).length, 0);
             assert.equal(blocks.resumeRegionCapture, undefined);
         } finally {
+            display.unregister();
             await clearWasmResumeProfile(key);
         }
     });

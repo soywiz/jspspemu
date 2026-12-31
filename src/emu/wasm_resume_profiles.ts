@@ -164,7 +164,7 @@ export function captureSavedWasmResumeProfile(cache: InstructionCache, display: 
             if (batch.length) batches.push(batch);
             resolve(batches);
         };
-        const vblank = display.vblank.add(frame => {
+        const vblank = display.observeHostVblank(frame => {
             if (frame >= boundary) finish();
         });
         signal.addEventListener('abort', finish, {once: true});
@@ -199,7 +199,7 @@ export function captureWasmResumeProfile(key: string, cache: InstructionCache, d
         batches.push(batch);
         return true;
     };
-    const vblank = display.vblank.add(frame => {
+    const vblank = display.observeHostVblank(frame => {
         if (frame >= boundary) finish();
     });
     blocks.onDemandRegions = capture;
@@ -234,7 +234,7 @@ export function captureWasmFollowup(key: string, cache: InstructionCache, displa
             batches.push(batch);
             return true;
         };
-        const vblank = display.vblank.add(frame => {
+        const vblank = display.observeHostVblank(frame => {
             const age = frame - startedAt;
             if (cache.blocks !== blocks) return stop();
             if (age >= end) {

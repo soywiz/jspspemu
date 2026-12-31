@@ -99,8 +99,9 @@ export class DummyPspDisplay extends BasePspDisplay implements IPspDisplay {
 const console = logger.named('display')
 
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
-    // The browser's display callback belongs to the current player, outside PSP save states.
+    // Host callbacks belong to the current launch and stay outside PSP save states.
     private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => void>();
+    private static readonly hostVblankObservers = new WeakMap<PspDisplay, Signal1<number>>();
     private static readonly hostCanvasFrames = new WeakMap<PspDisplay, {present: () => void, previous: Uint8Array, valid: boolean}>();
 	private context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 	vblank = new Signal1<number>();
@@ -247,6 +248,12 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         PspDisplay.hostVblankCallbacks.set(this, callback);
     }
 
+    observeHostVblank(callback: (frame: number) => void) {
+        let signal = PspDisplay.hostVblankObservers.get(this);
+        if (!signal) PspDisplay.hostVblankObservers.set(this, signal = new Signal1<number>());
+        return signal.add(callback);
+    }
+
     register() {
         // Create the line before save-state bindings can observe the first VBlank.
         this.interruptManager.get(PspInterrupts.PSP_VBLANK_INT);
@@ -363,6 +370,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.vblankWaiters = [];
         this.applyLatchedFrame();
         this.vblank.dispatch(this.vblankCount);
+        PspDisplay.hostVblankObservers.get(this)?.dispatch(this.vblankCount);
         PspDisplay.hostVblankCallbacks.get(this)?.();
         this.update();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);

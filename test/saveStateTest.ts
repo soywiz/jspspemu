@@ -1964,6 +1964,38 @@ describe('save states', () => {
         }
     });
 
+    it('writes another persistent slot while Wasm is profiling a restored game', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.cpuConfig.backend = 'wasm';
+        emulator.cpuConfig.compileWasmRegions = async () => [];
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        try {
+            const {context, memory} = emulator;
+            context.symbolLookup = {getSymbolAt: () => null};
+            context.gameId = 'WASM-RESAVE';
+            await emulator['preparePersistedState'](Uint8Array.of(0x57, 0x41, 0x53, 0x4d).buffer);
+            const blocks = context.threadManager.instructionCache.prepareWasmBlocks()!;
+            assert.ok(blocks.usesCompilerWorker);
+
+            const address = 0x08001000;
+            memory.sb(address, 42);
+            await emulator.saveState(3);
+            await emulator.loadState(3);
+            assert.ok(blocks.onDemandRegions);
+
+            memory.sb(address, 73);
+            await emulator.saveState(4);
+            assert.ok(emulator['persistentState']!.available.has(4));
+            memory.sb(address, 0);
+            await emulator.loadState(4);
+            assert.equal(memory.lbu(address), 73);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();
