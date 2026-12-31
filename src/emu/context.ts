@@ -113,11 +113,11 @@ export interface PspGameParameters {
 
 export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEnqueue' | 'dequeueList' |
     'saveContext' | 'restoreContext' | 'state' | 'getStack' | 'updateStallAddr' | 'updateCurrentStallAddr' |
-    'isHostOnlyDraw' | 'continueList' | 'breakLists'> &
+    'isHostOnlySync' | 'continueList' | 'breakLists'> &
     {
         drawSync(mode: Parameters<PspGpu['drawSync']>[0], canYield?: boolean): ReturnType<PspGpu['drawSync']>;
         finishRenderTargetWrites(immediate?: DisplayFrameBuffer): boolean;
-        listSync(...args: Parameters<PspGpu['listSync']>): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
+        listSync(...args: [...Parameters<PspGpu['listSync']>, canYield?: boolean]): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
         whenHostWaitNeedsGuest?(waiting: PromiseFast<number>): PromiseFast<void> | undefined;
         waitForSnapshotSync?(): Promise<void> | undefined;
     };

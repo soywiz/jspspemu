@@ -1797,7 +1797,7 @@ describe('gpu', () => {
                 assert.ok(id >= 0);
                 if (!stalled) assert.equal(client.updateStallAddr(id, start + 8), 0);
                 const draw = client.drawSync(SyncType.WaitForCompletion);
-                assert.ok(client.isHostOnlyDraw(draw));
+                assert.ok(client.isHostOnlySync(draw));
                 if (typeof draw === 'number') throw new Error('Expected the worker reply');
                 let needsGuest = false;
                 client.whenHostWaitNeedsGuest(draw)!.thenFast(() => { needsGuest = true; });
@@ -1834,7 +1834,7 @@ describe('gpu', () => {
         vblank.onEnter = () => submit();
         const sync = async (hostOnly: boolean) => {
             const result = client.drawSync(SyncType.WaitForCompletion);
-            assert.equal(client.isHostOnlyDraw(result), hostOnly);
+            assert.equal(client.isHostOnlySync(result), hostOnly);
             if (typeof result === 'number') throw new Error('Expected the worker reply');
             assert.ok(!result.settled);
             port.onmessage!.call(port as unknown as MessagePort, new MessageEvent('message',
@@ -1922,7 +1922,8 @@ describe('gpu', () => {
         }
     });
 
-    it('awaits scheduled draw peeks over the WebKit port and keeps inline peeks synchronous', async () => {
+    for (const kind of ['draw', 'list'] as const) for (const webKit of [true, false]) it(
+        `keeps ${kind} peeks ordered on ${webKit ? 'WebKit' : 'Chromium'}`, async () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create();
         const local = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
@@ -1936,22 +1937,35 @@ describe('gpu', () => {
             },
             close() {},
         };
-        const client = Object_definePropertyTemporarilly(globalThis, 'navigator',
-            {value: {userAgent: 'AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15'}},
+        const userAgent = webKit ? 'AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15' : 'Chrome/142.0';
+        const client = Object_definePropertyTemporarilly(globalThis, 'navigator', {value: {userAgent}},
             () => new GeListClient(port, mailbox, local, memory, error => { throw error; }));
+        const id = 19;
+        const peek = (canYield?: boolean) => kind === 'draw'
+            ? client.drawSync(SyncType.Peek, canYield) : client.listSync(id, SyncType.Peek, 0, canYield);
         try {
-            await Object_definePropertyTemporarilly(Atomics, 'wait', {value: () => { throw new Error('Blocking GE wait'); }}, () => {
-                const peek = client.drawSync(SyncType.Peek, true);
-                assert.ok(client.isHostOnlyDraw(peek));
-                assert.equal(requests[0].kind, 'wait');
+            if (webKit) {
+                const status = Object_definePropertyTemporarilly(Atomics, 'wait', {
+                    value: () => { throw new Error('Blocking GE wait'); },
+                }, () => peek(true));
+                assert.ok(client.isHostOnlySync(status));
+                const request = requests[0];
+                if (request.kind !== 'wait') throw new Error('Expected an ordered GE wait request');
+                assert.equal(request.wait.kind, kind === 'draw' ? 'drawSync' : 'listSync');
+                assert.equal(request.wait.mode, SyncType.Peek);
+                if (request.wait.kind === 'listSync') assert.equal(request.wait.id, id);
                 port.onmessage?.call(port as unknown as MessagePort, new MessageEvent('message', {
-                    data: {kind: 'waitDone', sequence: 1, result: DisplayListStatus.Drawing},
+                    data: {kind: 'waitDone', sequence: request.sequence, result: DisplayListStatus.Drawing},
                 }));
-                return Promise.resolve(peek).then(status => assert.equal(status, DisplayListStatus.Drawing));
-            });
-            assert.equal(client.drawSync(SyncType.Peek, false), DisplayListStatus.Stalling);
+                assert.equal(await status, DisplayListStatus.Drawing);
+            } else {
+                assert.equal(peek(true), DisplayListStatus.Stalling);
+                assert.equal(requests[0].kind, 'command');
+            }
+            assert.equal(peek(false), DisplayListStatus.Stalling);
             assert.equal(requests[1].kind, 'command');
-            assert.equal(await client.drawSync(SyncType.Peek), DisplayListStatus.Stalling);
+            assert.equal(peek(), DisplayListStatus.Stalling);
+            assert.equal(requests[2].kind, 'command');
         } finally {
             client.close();
         }
@@ -1982,7 +1996,7 @@ describe('gpu', () => {
             // Some callers submit the first slot directly instead of saving the return value.
             assert.ok(client.listEnqueue(start, 0, 0, null) >= 0);
             const completion = client.drawSync(SyncType.WaitForCompletion);
-            assert.ok(client.isHostOnlyDraw(completion));
+            assert.ok(client.isHostOnlySync(completion));
             assert.equal(await completion, 0);
             assert.equal(interrupts, 1);
         } finally {
@@ -7271,7 +7285,7 @@ describe('gpu', () => {
             const id = gpu.listEnqueue(start, 0, 0, Stream.INVALID);
             assert.ok(submitted);
             assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Drawing);
-            assert.ok(gpu.isHostOnlyDraw(gpu.drawSync(SyncType.WaitForCompletion)));
+            assert.ok(gpu.isHostOnlySync(gpu.drawSync(SyncType.WaitForCompletion)));
 
             gpu.sync();
             Microtask.execute();

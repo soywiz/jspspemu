@@ -124,7 +124,8 @@ export class sceGe_user {
     @nativeFunction(0xFEEC36F7, 630)
     @nativeFunction(0x4B9554EB, 660)
     @U32 sceGeListSync(@I32 displayListId: number, @I32 syncType: SyncType, @THREAD thread: Thread) {
-        const result = this.context.ge.listSync(displayListId, syncType, this.waitError(thread));
+        const result = this.context.ge.listSync(displayListId, syncType, this.waitError(thread),
+            this.canYieldForPeek(thread, syncType));
         return this.waitForSync(thread, 'sceGeListSync', result, Compensate.NO);
     }
 
@@ -140,15 +141,18 @@ export class sceGe_user {
             const error = this.waitError(thread);
             if (error) return error;
         }
-        const {state} = thread;
-        const canYield = syncType === SyncType.Peek && state.canPauseForHost && !!state.IC && thread.manager.dispatchEnabled;
-        const result = this.context.ge.drawSync(syncType, canYield);
+        const result = this.context.ge.drawSync(syncType, this.canYieldForPeek(thread, syncType));
         return this.waitForSync(thread, 'sceGeDrawSync', result, Compensate.YES);
 	}
 
+    private canYieldForPeek(thread: Thread, syncType: SyncType) {
+        const {state} = thread;
+        return syncType === SyncType.Peek && state.canPauseForHost && !!state.IC && thread.manager.dispatchEnabled;
+    }
+
     private waitForSync(thread: Thread, name: string, result: number | PromiseFast<number> | Signal1<number | Error>, compensate: Compensate) {
         if (typeof result === 'number') return result;
-        const hostOnly = this.context.ge.isHostOnlyDraw(result);
+        const hostOnly = this.context.ge.isHostOnlySync(result);
         const gpu = this.context.gpu;
         if (result instanceof PromiseFast) {
             const waiting = new WaitingThreadInfo(name, gpu, result, AcceptCallbacks.NO, compensate);

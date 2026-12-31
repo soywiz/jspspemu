@@ -1339,7 +1339,7 @@ export class PspGpu implements Component {
     private drawCompletion?: PromiseFast<number>;
     private hostOnlyDraw?: PromiseFast<number>;
 
-    isHostOnlyDraw(result: unknown) {
+    isHostOnlySync(result: unknown) {
         return (this.hostOnlyDraw !== undefined && result === this.hostOnlyDraw) ||
             (!this.freezing.value && this.remainingBoundingWork <= 0 && this.listRunner.isHostOnlyDraw(result));
     }

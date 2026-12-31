@@ -300,7 +300,12 @@ export class GeListClient implements GeInterface {
         return this.gpu.state.writeData(new Uint32Array(this.mailbox.data.buffer, this.mailbox.data.byteOffset, this.gpu.state.data.length));
     }
 
-    listSync(id: number, mode: SyncType, waitError = 0) {
+    listSync(id: number, mode: SyncType, waitError = 0, canYield = false) {
+        // Suspend guest dispatch until the ordered GE reply arrives while
+        // keeping the WebKit worker responsive to messages.
+        if (mode === SyncType.Peek && canYield && this.webKit) {
+            return this.wait({kind: 'listSync', id, mode, waitError}, true);
+        }
         if (mode !== SyncType.WaitForCompletion || waitError !== 0) {
             return this.command({kind: 'listStatus', id, mode, waitError});
         }
@@ -329,7 +334,7 @@ export class GeListClient implements GeInterface {
         return waiting;
     }
 
-    isHostOnlyDraw(waiting: unknown) { return waiting instanceof PromiseFast && this.hostWaits.has(waiting); }
+    isHostOnlySync(waiting: unknown) { return waiting instanceof PromiseFast && this.hostWaits.has(waiting); }
     whenHostWaitNeedsGuest(waiting: PromiseFast<number>) { return this.hostWaits.get(waiting); }
 
     vblank(frame: DisplayFrameBuffer) { this.send({kind: 'vblank', frame, vram: this.vramChanges()}); }
