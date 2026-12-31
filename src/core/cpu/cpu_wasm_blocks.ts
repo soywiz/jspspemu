@@ -389,6 +389,10 @@ class BlockEmitter {
     private readonly loads: number[][];
     private readonly floatLoads: number[][];
     private readonly ramLimit: number[];
+    private readonly accessTails: number[][][] = [];
+    // getVectorRegs reuses lane layouts. The emitted offsets belong to this emitter.
+    private readonly vectorReads = new WeakMap<readonly number[], readonly number[]>();
+    private readonly vectorWrites = new WeakMap<readonly number[], readonly number[]>();
     private readonly firstExtraLocal: number;
     private firstFloatLocal: number;
     private floatLocals = 2;
@@ -415,27 +419,35 @@ class BlockEmitter {
     }
 
     private readVector(lanes: readonly number[]) {
+        const cached = this.vectorReads.get(lanes);
+        if (cached) return cached;
         const offsets = this.offsets;
         const first = lanes[0];
+        let code: number[];
         if (isContiguousQuad(lanes)) {
-            return [...constant(0), ...simd(Simd.Load, 2, ...offsets[vfpuBase + first])];
+            code = [...constant(0), ...simd(Simd.Load, 2, ...offsets[vfpuBase + first])];
+        } else {
+            code = [...constant(0), ...simd(Simd.Load32Zero, 2, ...offsets[vfpuBase + first])];
+            for (let lane = 1; lane < lanes.length; lane++) {
+                code = [...constant(0), ...code, ...simd(Simd.Load32Lane, 2, ...offsets[vfpuBase + lanes[lane]], lane)];
+            }
         }
-        let code = [...constant(0), ...simd(Simd.Load32Zero, 2, ...offsets[vfpuBase + first])];
-        for (let lane = 1; lane < lanes.length; lane++) {
-            code = [...constant(0), ...code, ...simd(Simd.Load32Lane, 2, ...offsets[vfpuBase + lanes[lane]], lane)];
-        }
+        this.vectorReads.set(lanes, code);
         return code;
     }
 
     private writeVector(lanes: readonly number[]) {
+        const cached = this.vectorWrites.get(lanes);
+        if (cached) return cached;
         const offsets = this.offsets;
         const first = lanes[0];
-        if (isContiguousQuad(lanes)) {
-            return [...constant(0), ...get(vectorResult), ...simd(Simd.Store, 2, ...offsets[vfpuBase + first])];
-        }
-        return lanes.flatMap((reg, lane) => [
-            ...constant(0), ...get(vectorResult), ...simd(Simd.Store32Lane, 2, ...offsets[vfpuBase + reg], lane),
-        ]);
+        const code = isContiguousQuad(lanes)
+            ? [...constant(0), ...get(vectorResult), ...simd(Simd.Store, 2, ...offsets[vfpuBase + first])]
+            : lanes.flatMap((reg, lane) => [
+                ...constant(0), ...get(vectorResult), ...simd(Simd.Store32Lane, 2, ...offsets[vfpuBase + reg], lane),
+            ]);
+        this.vectorWrites.set(lanes, code);
+        return code;
     }
 
     // Coherent RAM aliases share the same backing. Keep the original bus
@@ -445,18 +457,33 @@ class BlockEmitter {
         const name = di.type.name;
         const index = rt + (name.endsWith('c1') ? 32 : 0);
         const load = !!loads[name];
-        const merge = name === 'lwl' || name === 'lwr';
-        const align = op === Op.Load || op === Op.Store ? 2 :
-            op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
+        const merge = name === 'lwl' || name === 'lwr' ? name : undefined;
+        const compact = compactWordStores && op === Op.Store;
 
         if (load && index) code.push(Op.Const, 0);
         code.push(...this.read(rs));
         if (imm16) code.push(...constant(imm16), Op.Add);
-        if (compactWordStores && op === Op.Store) {
-            // Reuse the dispatcher guard for isolated stores outside known loops.
-            code.push(...this.read(index), ...constant(Op.Store), Op.Call, 1);
-            return code;
+
+        // The base and immediate vary with each instruction. Once the guest
+        // address is on the stack, the guard and register access can be reused.
+        if (merge) code.push(...this.accessTail(op, index, load, compact, merge));
+        else {
+            const tails = this.accessTails[op] ??= [];
+            // The first 64 indices cover the GPRs and FPRs in the inline template.
+            const key = compact ? index + 64 : index;
+            code.push(...(tails[key] ??= this.accessTail(op, index, load, compact)));
         }
+        return code;
+    }
+
+    private accessTail(op: Op, index: number, load: boolean, compact: boolean, merge?: 'lwl' | 'lwr') {
+        if (compact) {
+            // Reuse the dispatcher guard for isolated stores outside known loops.
+            return [...this.read(index), ...constant(Op.Store), Op.Call, 1];
+        }
+        const align = op === Op.Load || op === Op.Store ? 2 :
+            op === Op.Load16S || op === Op.Load16U || op === Op.Store16 ? 1 : 0;
+        const code: number[] = [];
         if (this.shared) {
             code.push(Op.LocalTee, 2, ...this.ramLimit, Op.If, load ? i32 : voidType,
                 Op.LocalGet, 2, ...constant(Memory.MASK & (-1 << align)), Op.And);
@@ -472,11 +499,11 @@ class BlockEmitter {
             if (this.shared) code.push(Op.End);
             if (merge) {
                 // Use the original address to merge bytes from the aligned word.
-                const left = name === 'lwl', shift = left ? Op.Shl : Op.ShrU;
+                const left = merge === 'lwl', shift = left ? Op.Shl : Op.ShrU;
                 code.push(Op.LocalGet, 2);
                 if (left) code.push(...constant(3), Op.Xor);
                 code.push(...constant(3), Op.And, ...constant(3), Op.Shl, Op.LocalTee, 2, shift,
-                    ...this.read(rt), ...constant(-1), Op.LocalGet, 2, shift, ...constant(-1), Op.Xor, Op.And, Op.Or);
+                    ...this.read(index), ...constant(-1), Op.LocalGet, 2, shift, ...constant(-1), Op.Xor, Op.And, Op.Or);
             }
             if (index) code.push(Op.Store, 2, ...this.offsets[index]);
             else code.push(Op.Drop);

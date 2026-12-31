@@ -115,25 +115,27 @@ describe('shared worker CPU blocks', () => {
         const region = {start: entry, words, entries: [entry]};
         const loopingRegion = {...region, words: backward};
         const originalSettings = {...settings, compactWordStores: false};
-        const compactSettings = {...settings, compactWordStores: true};
-        const compile = async (value: WasmCompilerSettings, regions: WasmCompileRegion[]) => {
+        const compactCompiler = new WasmRegionCompiler({...settings, compactWordStores: true});
+        const compile = async (compiler: WasmRegionCompiler, regions: WasmCompileRegion[]) => {
             const binaries: WasmModuleBytes[] = [];
-            await new WasmRegionCompiler(value).compile(regions, binary => binaries.push(binary));
+            await compiler.compile(regions, binary => binaries.push(binary));
             assert.equal(binaries.length, 1);
             assert.equal(binaries[0].entries.join(), String(entry));
             return binaries[0].bytes;
         };
-        const uncompacted = await compile(originalSettings, [region]);
-        const uncompactLoop = await compile(originalSettings, [loopingRegion]);
+        const originalCompiler = new WasmRegionCompiler(originalSettings);
+        const uncompacted = await compile(originalCompiler, [region]);
+        const uncompactLoop = await compile(originalCompiler, [loopingRegion]);
         const arrayFrom = Array.from;
         const [compacted, compactLoop] = await Object_definePropertyTemporarilly(Array, 'from', {configurable: true, value: (...args: unknown[]) => {
             assert.ok(args[0] !== words && args[0] !== backward, 'Copied guest words with Array.from');
             return Reflect.apply(arrayFrom, Array, args);
-        }}, () => Promise.all([compile(compactSettings, [region]), compile(compactSettings, [loopingRegion])]));
+        }}, () => Promise.all([compile(compactCompiler, [region]), compile(compactCompiler, [loopingRegion])]));
         // A backward edge keeps the inline store, while a return-only
         // region uses the smaller call through the memory bus guard.
         assert.ok(compacted.length < uncompacted.length);
         assert.equal(compactLoop.join(), uncompactLoop.join());
+        assert.equal((await compile(compactCompiler, [region])).join(), compacted.join());
     });
 
     it('links dense region requests in modules of up to 256 entries', async () => {
