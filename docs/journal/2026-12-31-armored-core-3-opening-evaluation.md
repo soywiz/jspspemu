@@ -12,6 +12,12 @@ The first 600-vblank Chromium replay included a 764.30 ms interval ending at vbl
 
 The trace separates the warmed frame rate from first-use work in both engines. It does not isolate a cause for the longer one-off Chromium pause. The scope was the start of the evaluation, with remaining missions, audible output, multiplayer and installed Safari still untested. The title stays in `ingame`.
 
+## Follow-up profile
+
+Repeated the first 140 vblanks after restoring vblank 13,800 in fresh headless WebKit contexts. Two 4× xBRZ runs peaked at 102.90 ms and 104.34 ms. A 4× run with native texture filtering peaked at 103.18 ms. Each peak ended at vblank two. The 1× xBRZ run still reached 99.70 ms at vblank two and had a separate 244.20 ms interval at vblank four. Warm replays presented about 29.5 FPS with peaks below 20 ms. Lowering scale or disabling xBRZ did not remove the first recurring pause in this scene.
+
+In a separate CPU trace, two guest PCs (`0x089c7684` and `0x089c7004`) dominated the sampled warm interpreter entries. Both executed a no-op immediately after `c.lt.s` and before `bc1tl`, while the scalar compare hazard was pending. The branch targets were already compiled. Measure the effect of preserving that hazard inside a compiled region before changing this handoff. Its contribution to the cold pause remains unmeasured.
+
 ## Execution metadata
 
 - Date `2026-12-31`

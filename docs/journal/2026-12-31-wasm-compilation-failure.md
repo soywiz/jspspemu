@@ -16,6 +16,8 @@ The regression installs a block, forces the next local WebAssembly compilation t
 
 The production build, all 1,804 unit tests and 15 server tests passed. Six selected PSP cases passed in both Wasm and the interpreter, covering branch delay slots, instruction cache, LSU, VFPU, vblank wakeup and texture rendering. An initial interpreter selector used the wrong directory for the vblank test. The corrected selection passed all six cases. The build job and six CI integration shards also passed. [GitHub Actions run](https://github.com/soywiz/jspspemu/actions/runs/52992644504)
 
+A full local Wasm run passed 839 of 840 integration cases. The remaining paired networking test, `ptpsegments`, observed seven separate receive chunks and one coalesced chunk where the expectation required eight separate chunks. A rerun with just the host and client cases passed. The intermittent receive boundary is still unverified under full-suite load.
+
 ## Execution metadata
 
 - Date `2026-12-31`
