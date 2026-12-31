@@ -209,6 +209,7 @@ export class LazyFramebufferReadback {
     private readonly available: GPUBuffer[] = [];
     private readonly rows: GPUBuffer;
     private readonly rowData = new Uint32Array(4);
+    private refreshCanvas = false;
 
     static async create(device: GPUDevice, stats: GpuStats, width: number, height: number) {
         if (typeof OffscreenCanvas === 'undefined') return undefined;
@@ -254,13 +255,26 @@ export class LazyFramebufferReadback {
         const count = width * height / 2;
         const buffer = this.allocate(count * snapshotBytesPerPixel);
         this.available.push(buffer);
-        const colors = Uint32Array.from({length: 256}, (_, i) => (i << 24) | ((i ^ 0x55) << 16) | ((255 - i) << 8) | i);
-        const depths = Uint32Array.from({length: 256}, (_, i) => (i << 8) | (255 - i));
-        try {
+        const check = (mask: number) => {
+            const colors = Uint32Array.from({length: 256}, (_, index) => {
+                const i = index ^ mask;
+                return (i << 24) | ((i ^ 0x55) << 16) | ((255 - i) << 8) | i;
+            });
+            const depths = Uint32Array.from({length: 256}, (_, index) => {
+                const i = index ^ mask;
+                return (i << 8) | (255 - i);
+            });
             this.device.queue.writeBuffer(buffer, width * 4, colors);
             this.device.queue.writeBuffer(buffer, count * 4, depths);
             const data = this.download(buffer, {firstColorRow: 1, colorRows: 1, depthRows: 1, stencil: true, columns: colors.length});
             return colors.every((color, i) => color === data[width + i] && depths[i] === data[data.length / 2 + i]);
+        };
+        try {
+            if (check(0) && check(255)) return true;
+            // Some canvas implementations keep the first image until the
+            // drawing buffer is replaced, even after another GPU submission.
+            this.refreshCanvas = true;
+            return check(0) && check(255);
         } catch {
             return false;
         }
@@ -330,6 +344,7 @@ export class LazyFramebufferReadback {
     }
 
     private readRegion(buffer: GPUBuffer, x: number, y: number, columns: number, readRows: number) {
+        if (this.refreshCanvas) this.canvas.width = this.canvas.width;
         this.device.queue.writeBuffer(this.rows, 0, this.rowData);
         const encoder = this.device.createCommandEncoder();
         const pass = encoder.beginRenderPass({colorAttachments: [

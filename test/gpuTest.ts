@@ -7053,6 +7053,54 @@ describe('gpu', () => {
         assert.equal(reads.join(), '0,0,64,128');
     });
 
+    it('refreshes a canvas that returns an earlier image during consecutive framebuffer reads', () => {
+        const height = 544, columns = 256;
+        const rowsBuffer = {};
+        for (const staleDrawingBuffer of [false, true]) {
+            let colors = new Uint32Array(0), depths = new Uint32Array(0);
+            let resets = 0, presented = false;
+            let captured = new Uint8ClampedArray(0);
+            const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+                available: [], buffers: new Map(), rows: rowsBuffer, rowData: new Uint32Array(4),
+                canvas: {
+                    get width() { return drawWidth; },
+                    set width(_value: number) { resets++; presented = false; },
+                    height,
+                },
+                allocate() { return {}; },
+                context: {getCurrentTexture: () => ({createView() {}})},
+                device: {
+                    queue: {
+                        writeBuffer(buffer: object, offset: number, words: Uint32Array) {
+                            if (buffer === rowsBuffer) return;
+                            if (offset === drawWidth * 4) colors = words.slice();
+                            else depths = words.slice();
+                        },
+                        submit() {},
+                    },
+                    createCommandEncoder: () => ({finish() {}, beginRenderPass: () => ({
+                        setPipeline() {}, setBindGroup() {}, setViewport() {}, draw() {}, end() {},
+                    })}),
+                },
+                output: {
+                    drawImage() {
+                        if (staleDrawingBuffer && presented) return;
+                        const words = new Uint32Array(columns * 2);
+                        for (let x = 0; x < columns; x++) {
+                            words[x] = colors[x] | 0xff000000;
+                            words[columns + x] = (colors[x] >>> 24) | (depths[x] << 8) | 0xff000000;
+                        }
+                        captured = new Uint8ClampedArray(words.buffer);
+                        presented = true;
+                    },
+                    getImageData() { return {data: captured}; },
+                },
+            });
+            assert.ok(pool['verifyBytes']());
+            assert.equal(resets, staleDrawingBuffer ? 2 : 0);
+        }
+    });
+
     it('uses the canvas allocation for full-pitch color and matching depth rows only', () => {
         const buffer = {size: drawWidth * 272 * snapshotBytesPerPixel} as GPUBuffer;
         const pool: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
