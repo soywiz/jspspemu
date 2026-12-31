@@ -2777,6 +2777,43 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('keeps the first bilinear tap inside a 28-texel direct-color row', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.MAIN_OFFSET + 0x100;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7) | NumericEnum.Short;
+        data[Op.TWRAP] = 0x101;
+        data[Op.TEXBUFWIDTH0] = 0x08001c;
+        data[Op.TSIZE0] = 0x0405;
+        for (let y = 0; y < 16; y++) for (let x = 0; x < 28; x++) {
+            const green = x >= 15 && x < 23 && y >= 2 && y < 10;
+            memory.sw((address + (y * 28 + x) * 4) | 0x40000000, green ? 0xff00ff00 : 0xff0000ff);
+        }
+        const vertices = new DataView(new ArrayBuffer(4 * 16));
+        const corners = [[2, 10, 15, 10], [2, 2, 15, 2], [10, 10, 23, 10], [10, 2, 23, 2]];
+        for (const [index, [x, y, u, v]] of corners.entries()) {
+            const offset = index * 16;
+            vertices.setUint16(offset, u, true);
+            vertices.setUint16(offset + 2, v, true);
+            vertices.setFloat32(offset + 4, x, true);
+            vertices.setFloat32(offset + 8, y, true);
+        }
+        buffer.addVertices(new Uint8Array(vertices.buffer), 4, vertices.byteLength);
+        const batch = buffer.createBatch(state, PrimitiveType.TriangleStrip);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480, 272), new GpuStats(), memory);
+        try {
+            driver.setFramebufferSize(1920, 1088);
+            await driver.drawBatchesTransfer(transfer);
+            const color = await pixels(driver);
+            for (let y = 8; y < 40; y++) for (let x = 8; x < 40; x++) {
+                assert.equal(color(x, y) & 0x00ffffff, 0x0000ff00, `unexpected color at (${x}, ${y})`);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('keeps wrapped VRAM slices separate when scaling a through-mode strip', async () => {
         const {state, memory, buffer} = atlas();
         const data = state.data;

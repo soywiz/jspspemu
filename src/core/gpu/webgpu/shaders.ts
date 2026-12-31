@@ -656,8 +656,7 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
     }
     return vec4i(round(saturate(vec4f(sum.rgb / sum.a, sum.a)) * 255.0));
 }
-fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {${textureSampling === 'magnified-repeat' ? `
-    let base = uv * p.mipScales[0].xy;
+fn sampleTexture(uv: vec2f, base: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {${textureSampling === 'magnified-repeat' ? `
     let zoom = max(length(dpdx(base)), length(dpdy(base))) < 1.0;
     let rect = p.mipRects[0];
     let coord = select(base, base * 4.0, zoom);
@@ -672,7 +671,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
     let top = lerpTexels(loadTexel(first), loadTexel(vec2i(next.x, first.y)), f.x);
     let bottom = lerpTexels(loadTexel(vec2i(first.x, next.y)), loadTexel(next), f.x);
     return lerpTexels(top, bottom, f.y);` : `
-    let coord = uv * p.mipScales[0].xy;
+    let coord = base;
     let alwaysLinear = linearMeshSampling != 0u;
     let mip = linearMeshSampling == 2u || (!alwaysLinear && p.mip.x != 0);
     if (!mip && !has(Magnify) && (alwaysLinear || p.filterMode.x == p.filterMode.y)) {
@@ -705,7 +704,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
             }
             return sampleRect(coord * factor, vec4i(origin,size * i32(factor)), alwaysLinear || p.filterMode.y != 0);
         }
-        return sampleLevel(uv, 0, alwaysLinear || select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
+        return sampleRect(coord, p.mipRects[0], alwaysLinear || select(p.filterMode.y,p.filterMode.x,footprint > 1.0) != 0);
     }
     let mode = mipLevel & 3;
     var detail = mipLevel >> 2u;
@@ -948,11 +947,12 @@ ${additiveSprites ? additiveSpriteFragment : `@fragment fn fragmentMain(v: Varyi
                 gradient = max(slope.x,slope.y);
             }
         }
+        var texelCoord = uv * p.mipScales[0].xy;
         if (has(AtlasQuads) && !has(Projected) && v.spriteUV.z > 0.0) {
-            let size = p.mipScales[0].xy;
-            uv = clamp(uv * size, v.spriteUV.xy, v.spriteUV.zw) / size;
+            // Preserve the exact texel centers through the GE's fixed-point conversion.
+            texelCoord = clamp(texelCoord, v.spriteUV.xy, v.spriteUV.zw);
         }
-        var sample = sampleTexture(uv,lodQ,gradient,bounds,v.mipLevel);
+        var sample = sampleTexture(uv,texelCoord,lodQ,gradient,bounds,v.mipLevel);
         if (has(Magnify) && has(ScaledSprite) && p.filterMode.y == 0 && p.textureMode.y != 0 && p.alphaTest.x > 1) {
             // A nearest-filtered glyph can use alpha as a discrete mask. Even
             // a tiny reconstructed alpha would pass a greater-than-zero test.
