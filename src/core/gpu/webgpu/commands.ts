@@ -19,6 +19,7 @@ const maxRetainedUploads = 12;
 const maxOcclusionPipelines = 8;
 const maxLitMeshPipelines = 8;
 const litMeshWarmupDraws = 40;
+const extraLitMeshWarmupFrames = 30;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -236,6 +237,9 @@ const litDitheredStrip = litTexturedStrip | Effect.Dither;
 const litDitheredMagnifiedMesh = litDitheredMesh | Effect.Magnify;
 const litUntexturedMesh = litDepthMesh | Effect.ClampDepth;
 const litUntexturedStrip = litUntexturedMesh | Effect.CullStrip;
+const litMagnifiedMesh = litTexturedMesh | Effect.Magnify;
+const litMagnifiedClampedMesh = litMagnifiedMesh | Effect.ClampDepth;
+const litMagnifiedStrip = litTexturedStrip | Effect.Magnify;
 const shaderVariants = {
     mesh: {id: 1, constants: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired}},
     sprite: {id: 2, constants: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired}},
@@ -247,14 +251,25 @@ const shaderVariants = {
     litDitheredMesh: {id: 8, constants: {effectMask: 0, requiredEffects: litDitheredMesh}},
     litTexturedMesh: {id: 9, constants: {effectMask: 0, requiredEffects: litTexturedMesh}},
     litTexturedStrip: {id: 10, constants: {effectMask: 0, requiredEffects: litTexturedStrip}},
+    litMagnifiedMesh: {id: 11, constants: {effectMask: 0, requiredEffects: litMagnifiedMesh}},
+    litMagnifiedClampedMesh: {id: 12, constants: {effectMask: 0, requiredEffects: litMagnifiedClampedMesh}},
+    litMagnifiedStrip: {id: 13, constants: {effectMask: 0, requiredEffects: litMagnifiedStrip}},
 };
 
-type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip' | 'litTexturedMesh' | 'litTexturedStrip';
+type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip' | 'litTexturedMesh' | 'litTexturedStrip' |
+    'litMagnifiedMesh' | 'litMagnifiedClampedMesh' | 'litMagnifiedStrip' | 'litUntexturedStrip';
 const litMeshShaders: Readonly<Partial<Record<number, LitMeshShader>>> = {
     [litTexturedMesh]: 'litTexturedMesh',
     [litTexturedStrip]: 'litTexturedStrip',
     [litDitheredMesh]: 'litDitheredMesh',
     [litDitheredStrip]: 'litDitheredStrip',
+};
+// Let the existing families warm up before adding magnified meshes and untextured strips.
+const litMeshShadersAfterWarmup: Readonly<Partial<Record<number, LitMeshShader>>> = {
+    [litMagnifiedMesh]: 'litMagnifiedMesh',
+    [litMagnifiedClampedMesh]: 'litMagnifiedClampedMesh',
+    [litMagnifiedStrip]: 'litMagnifiedStrip',
+    [litUntexturedStrip]: 'litUntexturedStrip',
 };
 interface LitMeshPipeline {
     draws: number;
@@ -478,7 +493,9 @@ export class Commands {
 
     private litMeshPipeline(state: PipelineState, key: string | number) {
         if (this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
-        const shader = litMeshShaders[this.params.effects];
+        const effects = this.params.effects;
+        const shader = litMeshShaders[effects] ??
+            (this.stats.presentedFrames >= extraLitMeshWarmupFrames ? litMeshShadersAfterWarmup[effects] : undefined);
         if (!shader) return;
         let variants = this.litMeshPipelines.get(shader);
         if (!variants) this.litMeshPipelines.set(shader, variants = new Map());

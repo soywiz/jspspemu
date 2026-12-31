@@ -2710,8 +2710,9 @@ describe('gpu', () => {
             reject: (reason: Error) => void}[] = [];
         const module = {}, litModule = {};
         const frame = {ratio: 2};
+        const stats = new GpuStats();
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
-            params, frame, module, dynamicEffects: true, pipelines: new Map(), litMeshPipelines: new Map(),
+            params, frame, stats, module, dynamicEffects: true, pipelines: new Map(), litMeshPipelines: new Map(),
             device: {
                 createShaderModule: () => litModule,
                 createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
@@ -2765,6 +2766,30 @@ describe('gpu', () => {
             requests[index + 2].resolve(descriptor as unknown as GPURenderPipeline);
             await new Promise(resolve => setTimeout(resolve, 0));
             assert.equal(draw(effects), descriptor);
+        }
+
+        const magnified = textured | Effect.Magnify;
+        const magnifiedClamped = magnified | Effect.ClampDepth;
+        const magnifiedStrip = magnifiedClamped | Effect.CullStrip;
+        const untexturedStrip = texturedStrip & ~Effect.Textured;
+        const afterWarmup = [magnifiedStrip, magnifiedClamped, untexturedStrip, magnified];
+        stats.presentedFrames = 29;
+        for (const effects of afterWarmup) {
+            for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(effects), original);
+        }
+        assert.equal(requests.length, 4);
+
+        stats.presentedFrames++;
+        for (const [index, effects] of afterWarmup.entries()) {
+            for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(effects), original);
+            assert.equal(requests.length, index + 5);
+            const descriptor = requests[index + 4].descriptor;
+            assert.equal(descriptor.fragment!.constants!.requiredEffects, effects);
+            assert.equal(descriptor.fragment!.constants!.effectMask, 0);
+            requests[index + 4].resolve(descriptor as unknown as GPURenderPipeline);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.equal(draw(effects), descriptor);
+            assert.equal(draw(effects | Effect.Projection), original);
         }
     });
 
