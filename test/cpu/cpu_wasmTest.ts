@@ -63,28 +63,24 @@ describe('shared worker CPU blocks', () => {
         return {state, memory, clock};
     }
 
-    it('compiles representative encodings of every instruction implemented by the interpreter', async () => {
+    it('compiles representative interpreter instructions at entry points and in delay slots', async () => {
         const {state} = setup([0x03e00008, 0]);
         const instructions = Instructions.instance;
-        const encodings: {name: string; word: number}[] = [];
+        const encodings: {name: string; word: number; hasDelayedBranch: boolean}[] = [];
         for (const type of instructions.instructions) {
             if (!(`int_${type.name}` in state)) continue;
             const freeBits = ~type.vm.mask;
             const words = new Set<number>();
             // Vary registers and immediates, including the two VFPU size bits
             // when the instruction encoding leaves them available to operands.
-            for (const operands of [0, 0x126b1935, 0x0557ae5a]) for (const size of [0, 0x80, 0x8000, 0x8080]) {
+            for (const operands of [0, -1, 0x126b1935, 0x0557ae5a]) for (const size of [0, 0x80, 0x8000, 0x8080]) {
                 if ((size & freeBits) !== size) continue;
                 const word = (type.vm.value & ~(freeBits & 0x8080)) | (operands & freeBits & ~0x8080) | size;
                 if (instructions.decodeForExecution(word) === type) words.add(word);
             }
             assert.ok(words.size, `No representative encoding for ${type.name}`);
-            for (const word of words) encodings.push({name: type.name, word});
+            for (const word of words) encodings.push({name: type.name, word, hasDelayedBranch: type.hasDelayedBranch});
         }
-        const regions = encodings.map(({word}, i) => {
-            const start = entry + (i + 1) * 32;
-            return {start, words: Int32Array.of(word, 0x24420001, 0x03e00008, 0), entries: [start]};
-        });
         state.config.backend = 'wasm';
         let settings!: WasmCompilerSettings;
         state.config.compileWasmRegions = async value => { settings = value; return []; };
@@ -92,12 +88,27 @@ describe('shared worker CPU blocks', () => {
         state.icache.prepareWasmRegion(entry, blocks);
         await blocks.flush();
 
-        for (const mode of [settings, {...settings, simd: false},
-            {...settings, shared: false, scratch: 0, vramPagesOffset: 0, pages: 1}]) {
-            const modules = await new WasmRegionCompiler(mode).compile(regions);
-            const compiled = new Set(modules.flatMap(module => module.entries));
-            for (const [i, {name, word}] of encodings.entries()) {
-                assert.ok(compiled.has(regions[i].start), `Missing Wasm entry for ${name} 0x${(word >>> 0).toString(16)}`);
+        const modes = [
+            {name: 'shared', settings},
+            {name: 'shared without SIMD', settings: {...settings, simd: false}},
+            {name: 'observed memory bus', settings: {...settings, shared: false, observesFetches: true,
+                link: false, simd: false, scratch: 0, vramPagesOffset: 0, pages: 1}},
+        ];
+        for (const delaySlot of [false, true]) {
+            const samples = delaySlot ? encodings.filter(encoding => !encoding.hasDelayedBranch) : encodings;
+            const regions = samples.map(({word}, i) => {
+                const start = entry + (i + 1) * 32;
+                const words = delaySlot ? Int32Array.of(0x03e00008, word) : Int32Array.of(word, 0x24420001, 0x03e00008, 0);
+                return {start, words, entries: [start]};
+            });
+            const placement = delaySlot ? 'delay slot' : 'entry point';
+            for (const mode of modes) {
+                const modules = await new WasmRegionCompiler(mode.settings).compile(regions);
+                const compiled = new Set(modules.flatMap(module => module.entries));
+                for (const [i, {name, word}] of samples.entries()) {
+                    const instruction = `${name} 0x${(word >>> 0).toString(16)}`;
+                    assert.ok(compiled.has(regions[i].start), `Missing ${mode.name} Wasm entry for ${instruction} at ${placement}`);
+                }
             }
         }
     });
