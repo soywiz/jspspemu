@@ -4,7 +4,7 @@ import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
-import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
+import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
 import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
@@ -24,6 +24,7 @@ import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
 import {ThreadManForUser as ThreadTls} from "../src/hle/module/threadman/ThreadManForUser_tls";
 import {FileOpenFlags} from "../src/hle/vfs/vfs";
 import {MemoryVfs} from "../src/hle/vfs/vfs_memory";
+import {StorageVfs} from "../src/hle/vfs/vfs_storage";
 import {assert, describe, it} from "./@microtest";
 import {syscallFixture} from "./hle/syscallFixture";
 
@@ -1635,6 +1636,36 @@ describe('save states', () => {
         next.root.add!(8);
         assert.equal(next.root.readCounter(), 60);
         assert.equal(original.root.readCounter(), 52);
+    });
+
+    it('provides saved Wasm hints before restoring guest state and ignores a damaged hint', async () => {
+        const root = {value: 21};
+        const bindings = new StateBindings(root, {});
+        const storage = new StorageVfs('portable-wasm-hint-test');
+        const start = Memory.MAIN_OFFSET + 0x1000;
+        const profile = [[{start, words: Int32Array.of(0x24020007, 0x03e00008, 0), entries: [start]}]];
+        const saved = encodeState(root, bindings, 'PSP00001', 10, true, undefined, [], profile);
+        root.value = 63;
+        let offered = false;
+        await prepareStateResources(saved, 'PSP00001', storage, readProfile => {
+            offered = true;
+            assert.equal(root.value, 63);
+            assert.equal(JSON.stringify(readProfile()), JSON.stringify(profile));
+        });
+        assert.ok(offered);
+        decodeState(saved, bindings, 'PSP00001').restore();
+        assert.equal(root.value, 21);
+
+        const header = new DataView(saved).getUint32(0, true);
+        const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(saved, 4, header)));
+        const damaged = saved.slice(0);
+        new DataView(damaged).setInt32(damaged.byteLength - metadata.wasmResumeBytes, -1, true);
+        await prepareStateResources(damaged, 'PSP00001', storage, readProfile => {
+            assert.equal(readProfile(), undefined);
+        });
+        root.value = 63;
+        decodeState(damaged, bindings, 'PSP00001').restore();
+        assert.equal(root.value, 21);
     });
 
     it('rejects a checkpoint for a different game before restoring it', () => {

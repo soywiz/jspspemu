@@ -85,6 +85,7 @@ import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
 import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
@@ -282,10 +283,12 @@ export class Emulator {
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
                     const frame = this.captureDisplayFrame?.();
+                    const cache = this.threadManager.instructionCache;
                     try {
                         if (persistent) {
+                            if (this.cpuConfig.backend === 'wasm') recent = captureRecentWasmResumeProfile(cache);
                             data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
-                                this.moduleManager.initializedModules);
+                                this.moduleManager.initializedModules, recent);
                         }
                     } finally {
                         // Keep a fallback until the card write commits. Reuse the encoded bytes unless
@@ -298,11 +301,9 @@ export class Emulator {
                         }
                         captured = true;
                     }
-                    const cache = this.threadManager.instructionCache;
-                    if (data && this.cpuConfig.backend === 'wasm' && typeof indexedDB !== 'undefined' && cache.blocks?.usesCompilerWorker) {
+                    if (data && recent && typeof indexedDB !== 'undefined') {
                         this.wasmResume?.abort();
                         warmup = this.wasmResume = new AbortController();
-                        recent = captureRecentWasmResumeProfile(cache);
                         if (!this.pauseRequested) profile = captureSavedWasmResumeProfile(cache, this.display, warmup.signal);
                     }
                 }, this.prepareDisplaySave);
@@ -374,13 +375,18 @@ export class Emulator {
             const warmup = this.wasmResume = resumeKey ? new AbortController() : undefined;
             const cache = this.threadManager.instructionCache;
             let activateWarmup: (() => void) | undefined, memoryRestored = false;
-            if (resumeKey && warmup) {
-                void readWasmResumeProfile(resumeKey).then(batches => {
-                    if (!batches || warmup.signal.aborted) return;
-                    activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
-                    if (memoryRestored) activateWarmup?.();
+            const prepareWarmup = (batches: WasmCompileRegion[][] | undefined) => {
+                if (!warmup || warmup.signal.aborted || !batches?.length) return false;
+                activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
+                if (memoryRestored) activateWarmup?.();
+                return activateWarmup !== undefined;
+            };
+            const localWarmup = resumeKey ? readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => false) : undefined;
+            const preparePortableWarmup = warmup ? (readProfile: () => WasmCompileRegion[][] | undefined) => {
+                void Promise.resolve(localWarmup).then(started => {
+                    if (!started && !warmup.signal.aborted) prepareWarmup(readProfile());
                 }).catch(() => undefined);
-            }
+            } : undefined;
             let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
             let files: Awaited<ReturnType<typeof prepareStateResources>>['files'] | undefined, applied = false;
             try {
@@ -391,7 +397,7 @@ export class Emulator {
                         throw error;
                     }
                 }
-                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
+                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage, preparePortableWarmup) : undefined;
                 files = resources?.files;
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {

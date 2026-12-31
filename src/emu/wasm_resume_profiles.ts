@@ -8,6 +8,7 @@ const maxProfiles = 8;
 const maxBootProfiles = 4;
 const maxBatches = 256;
 const maxWords = 256 * 1024;
+const maxPortableResumeWords = 192 * 1024;
 const maxFollowupBatches = 128;
 const maxFollowupWords = 64 * 1024;
 const followupBoundaries = [32, 96, 160, 240];
@@ -47,6 +48,63 @@ function validate(batches: unknown, batchLimit = maxBatches, wordLimit = maxWord
         }
     }
     return batches;
+}
+
+// Preserve complete batches so the reader can reuse the same compiler artifacts.
+export function packWasmResumeProfile(batches: readonly WasmCompileRegion[][]) {
+    let size = 1, count = 0;
+    for (const batch of batches) {
+        const words = 1 + batch.reduce((total, {words, entries}) => total + 3 + words.length + entries.length, 0);
+        if (size + words > maxPortableResumeWords) break;
+        size += words;
+        count++;
+    }
+    if (!count) return;
+    const packed = new Int32Array(size);
+    packed[0] = count;
+    let position = 1;
+    for (const batch of batches.slice(0, count)) {
+        packed[position++] = batch.length;
+        for (const {start, words, entries} of batch) {
+            packed[position++] = start;
+            packed[position++] = words.length;
+            packed[position++] = entries.length;
+            packed.set(words, position);
+            position += words.length;
+            packed.set(entries, position);
+            position += entries.length;
+        }
+    }
+    return packed.buffer;
+}
+
+export function unpackWasmResumeProfile(data: ArrayBuffer, offset: number, size: number) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size <= 0 || size % 4 ||
+        size > maxPortableResumeWords * 4 || offset + size > data.byteLength) return;
+    // The state metadata can leave the binary data at an unaligned file offset.
+    const packed = new Int32Array(data.slice(offset, offset + size));
+    const count = packed[0];
+    if (count < 1 || count > maxBatches) return;
+    const batches: WasmCompileRegion[][] = [];
+    let position = 1;
+    for (let index = 0; index < count; index++) {
+        if (position >= packed.length) return;
+        const regions = packed[position++];
+        if (regions < 1 || regions > wasmRegionsPerRequest) return;
+        const batch: WasmCompileRegion[] = [];
+        for (let region = 0; region < regions; region++) {
+            if (position + 3 > packed.length) return;
+            const start = packed[position++], words = packed[position++], entries = packed[position++];
+            if (words < 1 || words > FunctionGenerator.maxInstructions || entries < 1 || entries > words ||
+                position + words + entries > packed.length) return;
+            const code = packed.subarray(position, position + words);
+            position += words;
+            batch.push({start, words: code, entries: Array.from(packed.subarray(position, position + entries))});
+            position += entries;
+        }
+        batches.push(batch);
+    }
+    if (position === packed.length) return validate(batches);
 }
 
 export async function readWasmResumeProfile(key: string) {
@@ -132,7 +190,7 @@ export async function clearWasmResumeProfile(key: string) {
     catch { }
 }
 
-export async function replaceWasmResumeProfile(key: string, capture?: Promise<WasmCompileRegion[][]>, signal?: AbortSignal,
+export async function replaceWasmResumeProfile(key: string, capture?: WasmCompileRegion[][] | Promise<WasmCompileRegion[][]>, signal?: AbortSignal,
                                                afterSave?: Promise<WasmCompileRegion[][]>) {
     await clearWasmResumeProfile(key);
     const batches = await capture;
@@ -163,7 +221,7 @@ function savedResumeBatches(cache: InstructionCache, blocks: WasmBlockCache, reg
 
 export function captureRecentWasmResumeProfile(cache: InstructionCache) {
     const blocks = cache.blocks;
-    if (blocks?.usesCompilerWorker) return Promise.resolve(savedResumeBatches(cache, blocks, blocks.recentRegionStarts()));
+    if (blocks?.usesCompilerWorker) return savedResumeBatches(cache, blocks, blocks.recentRegionStarts());
 }
 
 export function captureSavedWasmResumeProfile(cache: InstructionCache, display: PspDisplay, signal: AbortSignal) {
