@@ -100,7 +100,7 @@ const console = logger.named('display')
 
 export class PspDisplay extends BasePspDisplay implements IPspDisplay {
     // Host callbacks belong to the current launch and stay outside PSP save states.
-    private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => void>();
+    private static readonly hostVblankCallbacks = new WeakMap<PspDisplay, () => boolean | void>();
     private static readonly hostVblankObservers = new WeakMap<PspDisplay, Signal1<number>>();
     private static readonly hostCanvasFrames = new WeakMap<PspDisplay, {present: () => void, previous: Uint8Array, valid: boolean}>();
 	private context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
@@ -244,7 +244,8 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
 
 	}
 
-    setHostVblankCallback(callback: () => void) {
+    // A callback can report that the player presented a new image.
+    setHostVblankCallback(callback: () => boolean | void) {
         PspDisplay.hostVblankCallbacks.set(this, callback);
     }
 
@@ -371,7 +372,7 @@ export class PspDisplay extends BasePspDisplay implements IPspDisplay {
         this.applyLatchedFrame();
         this.vblank.dispatch(this.vblankCount);
         PspDisplay.hostVblankObservers.get(this)?.dispatch(this.vblankCount);
-        PspDisplay.hostVblankCallbacks.get(this)?.();
+        if (PspDisplay.hostVblankCallbacks.get(this)?.()) this.clock?.paceFrame?.();
         this.update();
         const ready = waiters.filter(waiter => waiter.target <= this.dispatchedVblank);
         this.vblankWaiters.push(...waiters.filter(waiter => waiter.target > this.dispatchedVblank));

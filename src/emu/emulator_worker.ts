@@ -71,6 +71,7 @@ class WorkerRuntime {
     private preparing = Promise.resolve();
     private rendering = false;
     private displayMatched?: boolean;
+    private presentedFrames = 0;
     private displayFrame?: DisplayFrameState;
     private token = 0;
     private readonly sounds = new Map<number, () => void>();
@@ -170,6 +171,7 @@ class WorkerRuntime {
         this.remote = false;
         this.graphicsReady = false;
         this.displayMatched = undefined;
+        this.presentedFrames = this.mailbox.presentedFrames;
         if (!controller.getContributors().includes(this.input)) controller.addContributor(this.input);
         if (this.driver) this.preparing = this.driver.reset();
         else if (this.ge) this.preparing = this.ge.reset(gpu);
@@ -196,7 +198,7 @@ class WorkerRuntime {
     }
 
     private present() {
-        if (!this.graphicsReady) return;
+        if (!this.graphicsReady) return false;
         this.attachGe();
         const {display, gpu} = this.emulator;
         if (this.remote) this.ge!.vblank(display.getFrameBuffer(false));
@@ -205,10 +207,15 @@ class WorkerRuntime {
             this.mailbox.publishFrame(this.driver.stats.presentedFrames, shown, this.driver.stats.generatedFrames);
         }
         const matched = this.mailbox.displayMatches;
-        if (matched === this.displayMatched) return;
-        this.displayMatched = matched;
-        display.setEnabledDisplay(!matched);
-        reply({kind: 'display', webGpu: matched});
+        if (matched !== this.displayMatched) {
+            this.displayMatched = matched;
+            display.setEnabledDisplay(!matched);
+            reply({kind: 'display', webGpu: matched});
+        }
+        const frames = this.mailbox.presentedFrames;
+        const presented = frames > this.presentedFrames;
+        this.presentedFrames = frames;
+        return presented;
     }
 
     private async prepareSave() {

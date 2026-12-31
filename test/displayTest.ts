@@ -337,6 +337,42 @@ describe('PSP scheduler clock', () => {
         }
     });
 
+    it('paces newly presented frames without pacing idle vblanks or fast-forward', () => {
+        let hostMs = 100;
+        let presented = false;
+        const clock = new KernelClock(() => {}, true);
+        const display = new PspDisplay(new TestMemory(1024), new InterruptManager(), null!, null!, clock);
+        display.setHostVblankCallback(() => presented);
+        display.register();
+        try {
+            Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => hostMs}, () => {
+                const vblank = () => {
+                    clock.advanceMicroseconds(17_000);
+                    assert.equal(clock.runDue(), true);
+                };
+
+                vblank();
+                vblank();
+                assert.equal(clock.waitForPlayback(hostMs), false);
+
+                presented = true;
+                vblank();
+                hostMs += 4;
+                vblank();
+                const guestTime = clock.microseconds;
+                assert.equal(clock.waitForPlayback(hostMs), true);
+                assert.equal(clock.microseconds, guestTime);
+
+                clock.setFastForward(true);
+                vblank();
+                assert.equal(clock.waitForPlayback(hostMs), false);
+            });
+        } finally {
+            display.unregister();
+            clock.stop();
+        }
+    });
+
     it('dispatches short guest timers within a bounded lead over the host clock', () => {
         const events: number[] = [];
         const clock = new KernelClock(() => clock.runDue(), true);
