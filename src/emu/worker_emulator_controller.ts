@@ -31,7 +31,22 @@ import type {SaveMirror} from '../hle/vfs/vfs_storage';
 import type {GpuPlayerControl, GpuWorkerReply} from './gpu_worker_protocol';
 
 type CpuResult = Extract<EmulatorWorkerReply, {kind: 'result'}>;
+type MicrophoneSamples = Extract<MicrophoneInput, {samples: Float32Array}>;
 interface Reply<T> {resolve: (reply: T) => void; reject: (error: Error) => void}
+
+const maxQueuedMicrophoneSeconds = 0.125;
+
+function appendMicrophoneSamples(queued: MicrophoneSamples | undefined, input: MicrophoneSamples): MicrophoneSamples {
+    const {samples, sampleRate, token} = input;
+    const capacity = Math.floor(sampleRate * maxQueuedMicrophoneSeconds);
+    if (samples.length > capacity) return {...input, samples: samples.slice(-capacity)};
+    if (!queued || queued.token !== token || queued.sampleRate !== sampleRate || samples.length === capacity) return input;
+    const kept = Math.min(queued.samples.length, capacity - samples.length);
+    const data = new Float32Array(kept + samples.length);
+    data.set(queued.samples.subarray(queued.samples.length - kept));
+    data.set(samples, kept);
+    return {token, sampleRate, samples: data};
+}
 
 interface PlayerSession {
     cpu: Worker;
@@ -41,6 +56,7 @@ interface PlayerSession {
     audio: Set<number>;
     cameraFramePending?: boolean;
     microphoneSamplesPending?: boolean;
+    queuedMicrophoneSamples?: MicrophoneSamples;
     saves?: MessagePort;
     closeAdhoc?: () => void;
     closeGameSharing?: () => void;
@@ -103,10 +119,14 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (!session) return;
         const message: EmulatorWorkerRequest = {kind: 'microphoneInput', input};
         if ('samples' in input) {
-            if (session.microphoneSamplesPending) return;
-            session.microphoneSamplesPending = true;
+            if (session.microphoneSamplesPending) {
+                session.queuedMicrophoneSamples = appendMicrophoneSamples(session.queuedMicrophoneSamples, input);
+                return;
+            }
             session.cpu.postMessage(message, [input.samples.buffer as ArrayBuffer]);
+            session.microphoneSamplesPending = true;
         } else {
+            session.queuedMicrophoneSamples = undefined;
             session.cpu.postMessage(message);
         }
     }
@@ -170,7 +190,13 @@ export class WorkerEmulatorController implements DebugRenderer {
             case 'cameraRequest': this.onCameraRequest?.(message.request); break;
             case 'cameraFrameReceived': session.cameraFramePending = false; break;
             case 'microphoneRequest': this.onMicrophoneRequest?.(message.token); break;
-            case 'microphoneSamplesReceived': session.microphoneSamplesPending = false; break;
+            case 'microphoneSamplesReceived': {
+                session.microphoneSamplesPending = false;
+                const queued = session.queuedMicrophoneSamples;
+                session.queuedMicrophoneSamples = undefined;
+                if (queued) this.sendMicrophone(queued);
+                break;
+            }
             case 'gpsRequest': this.onGpsRequest?.(message.token); break;
             case 'stateSlots':
                 this.savedSlots = new Set(message.slots);

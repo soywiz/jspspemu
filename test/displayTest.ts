@@ -3,6 +3,8 @@ import {InterruptManager, PspInterrupts} from '../src/core/interrupt';
 import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
+import type {EmulatorWorkerRequest} from '../src/emu/emulator_worker_protocol';
+import {WorkerEmulatorController} from '../src/emu/worker_emulator_controller';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
 import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution, useUnifiedWorker} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
@@ -15,6 +17,43 @@ import {isWebKit} from '../src/global/browser';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 
 describe('Browser player execution', () => {
+    it('sends microphone chunks in sequence after a delayed emulator worker reply', () => {
+        const messages: EmulatorWorkerRequest[] = [];
+        const session = {cpu: {postMessage: (message: EmulatorWorkerRequest, buffers?: Transferable[]) => {
+            messages.push(structuredClone(message, {transfer: buffers}));
+        }}} as Parameters<WorkerEmulatorController['receive']>[0];
+        const controller: WorkerEmulatorController = Object.assign(Object.create(WorkerEmulatorController.prototype), {session});
+        const acknowledge = () => controller['receive'](session, {kind: 'microphoneSamplesReceived'});
+        const write = (samples: number[], token = 7) => controller.sendMicrophone({token, sampleRate: 8000, samples: Float32Array.from(samples)});
+        const sentSamples = () => messages.flatMap(message => message.kind === 'microphoneInput' && 'samples' in message.input
+            ? [message.input.samples.join(',')] : []);
+
+        controller.sendMicrophone({token: 7, connected: true});
+        write([1, 2]);
+        write([3, 4]);
+        write([5]);
+        assert.equal(sentSamples().join(';'), '1,2');
+        acknowledge();
+        assert.equal(sentSamples().join(';'), '1,2;3,4,5');
+
+        write([6]);
+        controller.sendMicrophone({token: 7, connected: false});
+        controller.sendMicrophone({token: 8, connected: true});
+        write([7, 8], 8);
+        acknowledge();
+        assert.equal(sentSamples().join(';'), '1,2;3,4,5;7,8');
+
+        write(Array.from({length: 1600}, (_, i) => i), 8);
+        write([1600, 1601], 8);
+        acknowledge();
+        assert.equal(sentSamples().slice(-1)[0], Array.from({length: 1000}, (_, i) => i + 602).join(','));
+
+        write([2000], 8);
+        controller.sendMicrophone({token: 8, sampleRate: 16000, samples: Float32Array.of(2001)});
+        acknowledge();
+        assert.equal(sentSamples().slice(-1)[0], '2001');
+    });
+
     it('distinguishes WebKit from the compatibility token used by Chromium', () => {
         assert.ok(isWebKit('Mozilla/5.0 AppleWebKit/605.1.15 Version/27.2 Safari/605.1.15'));
         assert.ok(isWebKit('Mozilla/5.0 AppleWebKit/616.1.2 Mobile/15E148'));
