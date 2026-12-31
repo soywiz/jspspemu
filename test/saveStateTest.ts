@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
-import {WasmRegionCompiler} from "../src/core/cpu/cpu_wasm_blocks";
+import {WasmRegionCompiler, type WasmCompileRegion} from "../src/core/cpu/cpu_wasm_blocks";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {PrimitiveType} from "../src/core/gpu/gpu_state";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
@@ -21,6 +21,7 @@ import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {sceReg} from "../src/hle/module/sceReg";
 import {sceUmdUser} from "../src/hle/module/sceUmdUser";
 import {Uri} from "../src/hle/manager/file";
+import {indexedDbOpenAsync, type MyStorage} from "../src/hle/vfs/indexeddb";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {KernelWaitQueue} from "../src/hle/manager/waitqueue";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
@@ -2112,6 +2113,57 @@ describe('save states', () => {
         } finally {
             target.stop();
             source.stop();
+        }
+    });
+
+    it('starts embedded Wasm hints while the local resume profile is still being read', async () => {
+        const emulator = new Emulator(createMemory());
+        const address = 0x08801000, slot = 4;
+        const region = (start: number): WasmCompileRegion => ({
+            start, words: Int32Array.of(0x03e00008, 0), entries: [start],
+        });
+        const requested: number[] = [];
+        emulator.cpuConfig.backend = 'wasm';
+        emulator.cpuConfig.compileWasmRegions = async (_settings, regions, options) => {
+            if (options?.optional) requested.push(...regions.flatMap(region => region.entries));
+            return [];
+        };
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        const context = emulator.context;
+        context.gameId = 'WASM-PORTABLE';
+        context.symbolLookup = {getSymbolAt: () => null};
+        await emulator['preparePersistedState'](Uint8Array.of(0x50, 0x53, 0x50).buffer);
+        const persistent = emulator['persistentState']!;
+        const path = persistent.directory + emulator['stateFile'](persistent.game, slot);
+        const saved = encodeState(context, persistent.bindings, persistent.game, 0, false, undefined, [], [[region(address)]]);
+        await emulator['storageVfs'].replaceFilesAsync([{path, data: saved}]);
+        persistent.available.set(slot, path);
+
+        const storage = Object.getPrototypeOf(await indexedDbOpenAsync('resume-test', 1, ['items'])) as MyStorage;
+        const read = storage.getAsync;
+        let finishLocal!: (batches: WasmCompileRegion[][]) => void;
+        const local = new Promise<WasmCompileRegion[][]>(resolve => { finishLocal = resolve; });
+        let readingLocal = false;
+        storage.getAsync = function (key, pending) {
+            if (key !== `${persistent.game}:${slot}`) return read.call(this, key, pending);
+            readingLocal = true;
+            return local;
+        };
+        try {
+            await emulator.loadState(slot);
+            assert.ok(readingLocal);
+            assert.equal(requested.length, 1);
+            assert.equal(requested[0], address);
+
+            finishLocal([[region(address + 0x100)]]);
+            await waitAsync(0);
+            assert.equal(requested.length, 1);
+        } finally {
+            storage.getAsync = read;
+            finishLocal([]);
+            emulator.stop();
         }
     });
 

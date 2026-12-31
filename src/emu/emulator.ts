@@ -378,15 +378,15 @@ export class Emulator {
             const cache = this.threadManager.instructionCache;
             let activateWarmup: (() => void) | undefined, memoryRestored = false;
             const prepareWarmup = (batches: WasmCompileRegion[][] | undefined) => {
-                if (!warmup || warmup.signal.aborted || !batches?.length) return false;
+                if (activateWarmup || !warmup || warmup.signal.aborted || !batches?.length) return;
                 activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
                 if (memoryRestored) activateWarmup?.();
-                return activateWarmup !== undefined;
             };
-            const localWarmup = resumeKey ? readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => false) : undefined;
+            if (resumeKey) void readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => undefined);
             const preparePortableWarmup = warmup ? (readProfile: () => WasmCompileRegion[][] | undefined) => {
-                void Promise.resolve(localWarmup).then(started => {
-                    if (!started && !warmup.signal.aborted) prepareWarmup(readProfile());
+                // Use the available hints even if the local lookup is still pending.
+                void Promise.resolve().then(() => {
+                    if (!activateWarmup && !warmup.signal.aborted) prepareWarmup(readProfile());
                 }).catch(() => undefined);
             } : undefined;
             let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
