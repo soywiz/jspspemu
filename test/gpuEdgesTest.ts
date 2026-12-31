@@ -2761,7 +2761,7 @@ describe('WebGPU scaled edges', () => {
                 const color = await pixels(driver);
                 for (let y = 2 * scale; y < 18 * scale; y++) {
                     for (let x = 2 * scale; x < (y < 10 * scale ? 18 : 10) * scale; x++) {
-                        assert.equal(color(x, y) & 255, 0);
+                        assert.equal(color(x, y) & 255, 0, `unexpected red at (${x}, ${y}), scale ${scale}`);
                     }
                 }
                 if (scale > 1) {

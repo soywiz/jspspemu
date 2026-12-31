@@ -976,6 +976,9 @@ export class WebGpuPspDrawDriver {
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
+            // The expanded draw also omits repeated-index strip connectors.
+            if (connected && (triangleIndices[0] === triangleIndices[1] ||
+                triangleIndices[1] === triangleIndices[2] || triangleIndices[0] === triangleIndices[2])) continue;
             for (let corner = 0; corner < 3; corner++) {
                 const index = triangleIndices[corner];
                 const shared = sharedVertices?.get(index);
@@ -1043,7 +1046,7 @@ export class WebGpuPspDrawDriver {
             }
             planes.push({components, raster: {coverage, rightEdge: setup.rightEdge, expansion}});
         }
-        return planes;
+        return planes.length ? planes : undefined;
     }
 
     private pending?: Promise<void>;
