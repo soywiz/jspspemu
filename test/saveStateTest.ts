@@ -4,6 +4,7 @@ import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
 import {WasmRegionCompiler} from "../src/core/cpu/cpu_wasm_blocks";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
+import {PrimitiveType} from "../src/core/gpu/gpu_state";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
 import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
@@ -1579,6 +1580,34 @@ describe('save states', () => {
         decodeState(data, new StateBindings(current, {webgpuCanvas: canvas}), 'test').restore();
         assert.equal(current.webgpuCanvas, canvas);
         assert.ok(!('webglcanvas' in current));
+    });
+
+    it('tracks the first GE draw after loading a save from before the render target cache', () => {
+        const previous = freshHleRuntime(), current = freshHleRuntime();
+        try {
+            const oldGpu = previous.context.gpu;
+            for (const key of ['trackedTargetRegisters', 'trackedTargetSprite', 'trackedTargetTranslation']) {
+                Reflect.deleteProperty(oldGpu, key);
+            }
+            const base = Memory.DEFAULT_FRAME_ADDRESS + 0x44000;
+            const data = oldGpu.state.data;
+            data[GpuOpCodes.FRAMEBUFPTR] = base;
+            data[GpuOpCodes.FRAMEBUFWIDTH] = 512;
+            data[GpuOpCodes.REGION2] = data[GpuOpCodes.SCISSOR2] = (271 << 10) | 479;
+            const game = 'before-ge-target-cache';
+            const saved = encodeState(previous.context,
+                new StateBindings(previous.context, previous.emulator['stateReferences']()), game, 0, false);
+
+            const gpu = current.context.gpu;
+            decodeState(saved, current.bindings, game).restore();
+            assert.equal(gpu.readsRenderTarget(base, 2), false);
+            gpu.trackRenderTargets(gpu.state.data, PrimitiveType.Triangles);
+            assert.equal(gpu.readsRenderTarget(base, 2), true);
+            assert.equal(gpu.readsRenderTarget(base - 2, 2), false);
+        } finally {
+            current.emulator.stop();
+            previous.emulator.stop();
+        }
     });
 
     it('restores saves with the smaller GE render target cache into the current renderer', async () => {

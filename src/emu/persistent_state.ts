@@ -417,10 +417,23 @@ function migrateGeTargetRegisters(nodes: Node[], bindings: StateBindings, buffer
     const gpu = nodes.find(node => node.anchor === gpuAnchor);
     if (gpu?.kind !== 'object') return;
     const ref = gpu.properties.find(([name]) => name === key)?.[1];
-    const view = Array.isArray(ref) && typeof ref[0] === 'number' ? nodes[ref[0]] : undefined;
     const live = bindings.objects.get(anchor);
+    if (!(live instanceof Uint32Array)) return;
+    if (ref === undefined) {
+        // The oldest states predate the cache. Restore would otherwise delete
+        // the live fields and the first draw would try to write to a missing view.
+        const bufferId = nodes.length;
+        nodes.push(
+            {kind: 'buffer', anchor: anchor + '/buffer', size: live.byteLength, pages: []},
+            {kind: 'view', anchor, type: 'Uint32Array', buffer: [bufferId], offset: 0, length: live.length},
+        );
+        gpu.properties = gpu.properties.filter(([name]) => name !== 'trackedTargetSprite' && name !== 'trackedTargetTranslation');
+        gpu.properties.push([key, [bufferId + 1], 7], ['trackedTargetSprite', -1, 7], ['trackedTargetTranslation', -1, 7]);
+        return;
+    }
+    const view = Array.isArray(ref) && typeof ref[0] === 'number' ? nodes[ref[0]] : undefined;
     if (view?.kind !== 'view' || view.anchor !== anchor || view.type !== 'Uint32Array' || view.offset !== 0 ||
-        view.length !== 12 || !(live instanceof Uint32Array) || live.length !== 15) return;
+        view.length !== 12 || live.length !== 15) return;
     const bufferId = Array.isArray(view.buffer) ? view.buffer[0] : undefined;
     check(typeof bufferId === 'number' && Number.isInteger(bufferId));
     const buffer = nodes[bufferId];
