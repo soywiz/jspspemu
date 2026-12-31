@@ -53,6 +53,10 @@ export const enum Op {
 }
 
 export function unsignedLeb(value: number) {
+    value >>>= 0;
+    if (value < 0x80) return [value];
+    if (value < 0x4000) return [(value & 0x7f) | 0x80, value >>> 7];
+    if (value < 0x200000) return [(value & 0x7f) | 0x80, ((value >>> 7) & 0x7f) | 0x80, value >>> 14];
     const bytes: number[] = [];
     do {
         const byte = value & 0x7f;
@@ -63,6 +67,9 @@ export function unsignedLeb(value: number) {
 }
 
 export function constant(value: number) {
+    value |= 0;
+    if (value >= -0x40 && value < 0x40) return [Op.Const, value & 0x7f];
+    if (value >= -0x2000 && value < 0x2000) return [Op.Const, (value & 0x7f) | 0x80, (value >> 7) & 0x7f];
     const bytes = [Op.Const];
     while (true) {
         const byte = value & 0x7f;

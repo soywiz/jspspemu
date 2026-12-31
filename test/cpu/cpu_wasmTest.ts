@@ -6,7 +6,7 @@ import {Instructions} from '../../src/core/cpu/cpu_instructions';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation, vfpuTrigBits,
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
-import {field, section} from '../../src/core/cpu/cpu_wasm';
+import {constant, field, Op, section, unsignedLeb} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
     readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
@@ -17,6 +17,30 @@ import {CpuBreakException} from '../../src/global/utils';
 import {MathFloat} from '../../src/global/math';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
+
+describe('Wasm integer encoding', () => {
+    it('keeps canonical LEB128 bytes at each change in width', () => {
+        for (const [value, bytes] of [
+            [0, [0x00]], [0x7f, [0x7f]], [0x80, [0x80, 0x01]],
+            [0x3fff, [0xff, 0x7f]], [0x4000, [0x80, 0x80, 0x01]],
+            [0x1fffff, [0xff, 0xff, 0x7f]], [0x200000, [0x80, 0x80, 0x80, 0x01]],
+            [0x0fffffff, [0xff, 0xff, 0xff, 0x7f]], [0x10000000, [0x80, 0x80, 0x80, 0x80, 0x01]],
+            [0xffffffff, [0xff, 0xff, 0xff, 0xff, 0x0f]],
+        ] as const) {
+            assert.equal(unsignedLeb(value).join(), bytes.join());
+        }
+        for (const [value, bytes] of [
+            [-0x80000000, [0x80, 0x80, 0x80, 0x80, 0x78]],
+            [-0x2001, [0xff, 0xbf, 0x7f]], [-0x2000, [0x80, 0x40]],
+            [-0x41, [0xbf, 0x7f]], [-0x40, [0x40]], [-1, [0x7f]],
+            [0, [0x00]], [0x3f, [0x3f]], [0x40, [0xc0, 0x00]],
+            [0x1fff, [0xff, 0x3f]], [0x2000, [0x80, 0xc0, 0x00]],
+            [0x7fffffff, [0xff, 0xff, 0xff, 0xff, 0x07]],
+        ] as const) {
+            assert.equal(constant(value).join(), [Op.Const, ...bytes].join());
+        }
+    });
+});
 
 describe('shared worker CPU blocks', () => {
     const entry = Memory.MAIN_OFFSET + 0x4000;
@@ -71,6 +95,41 @@ describe('shared worker CPU blocks', () => {
                 assert.ok(compiled.has(regions[i].start), `Missing Wasm entry for ${name} 0x${(word >>> 0).toString(16)}`);
             }
         }
+    });
+
+    it('decodes an immutable compiler request without mapping its typed instruction words', async () => {
+        const {state} = setup([0x03e00008, 0]);
+        state.config.backend = 'wasm';
+        let settings!: WasmCompilerSettings;
+        state.config.compileWasmRegions = async value => { settings = value; return []; };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const words = Int32Array.of(0xacc20000, 0x03e00008, 0); // sw v0, 0(a2); jr ra; nop
+        const backward = Int32Array.of(0xacc20000, 0x1480fffe, 0); // sw; bne a0, zero, entry; nop
+        const region = {start: entry, words, entries: [entry]};
+        const loopingRegion = {...region, words: backward};
+        const originalSettings = {...settings, compactWordStores: false};
+        const compactSettings = {...settings, compactWordStores: true};
+        const compile = async (value: WasmCompilerSettings, regions: WasmCompileRegion[]) => {
+            const binaries: WasmModuleBytes[] = [];
+            await new WasmRegionCompiler(value).compile(regions, binary => binaries.push(binary));
+            assert.equal(binaries.length, 1);
+            assert.equal(binaries[0].entries.join(), String(entry));
+            return binaries[0].bytes;
+        };
+        const uncompacted = await compile(originalSettings, [region]);
+        const uncompactLoop = await compile(originalSettings, [loopingRegion]);
+        const arrayFrom = Array.from;
+        const [compacted, compactLoop] = await Object_definePropertyTemporarilly(Array, 'from', {configurable: true, value: (...args: unknown[]) => {
+            assert.ok(args[0] !== words && args[0] !== backward, 'Copied guest words with Array.from');
+            return Reflect.apply(arrayFrom, Array, args);
+        }}, () => Promise.all([compile(compactSettings, [region]), compile(compactSettings, [loopingRegion])]));
+        // A backward edge keeps the inline store, while a return-only
+        // region uses the smaller call through the memory bus guard.
+        assert.ok(compacted.length < uncompacted.length);
+        assert.equal(compactLoop.join(), uncompactLoop.join());
     });
 
     it('links dense region requests in modules of up to 256 entries', async () => {

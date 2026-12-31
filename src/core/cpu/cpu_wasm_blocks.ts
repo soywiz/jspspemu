@@ -2987,14 +2987,20 @@ export class WasmRegionCompiler {
             blocks = [];
             usedSlots.clear();
         };
+        const decoder = Instructions.instance;
         for (const {start, words, entries} of regions) {
-            const instructions = Array.from(words, (word, index) => {
-                const pc = start + index * 4;
-                return new DecodedInstruction(new Instruction(pc, word), Instructions.instance.decodeForExecution(word));
-            });
+            const instructions: DecodedInstruction[] = [];
             // Avoid an imported Wasm call on stores in a guest loop.
-            const compactWordStores = shared && !!compactStores && !instructions.some(di =>
-                (di.type.isBranch || di.isUnconditionalFixedJump) && di.targetAddress <= di.PC);
+            let compactWordStores = shared && !!compactStores;
+            for (let index = 0; index < words.length; index++) {
+                const word = words[index];
+                const pc = start + index * 4;
+                const di = new DecodedInstruction(new Instruction(pc, word), decoder.decodeForExecution(word));
+                instructions.push(di);
+                if (compactWordStores && (di.type.isBranch || di.isUnconditionalFixedJump) && di.targetAddress <= pc) {
+                    compactWordStores = false;
+                }
+            }
             for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
                 const entry = entries[entryIndex], nextEntry = entries[entryIndex + 1];
                 // Fall through to the next prepared entry instead of emitting
