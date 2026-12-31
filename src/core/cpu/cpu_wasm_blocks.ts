@@ -872,24 +872,28 @@ class BlockEmitter {
         const base = Memory.DEFAULT_FRAME_ADDRESS;
         const pageShift = Math.log2(Memory.VRAM_PAGE_SIZE);
         const offset = 2;
-        const scratchpadBase = unsignedLeb(guestMemoryBase + Memory.SCRATCHPAD_OFFSET);
-        const scratchpadRead = (op: Op, alignment: number) => [
-            ...get(1), ...constant(op), Op.Eq, Op.If, voidType,
-            ...get(offset), ...constant(-1 << alignment), Op.And, op, alignment, ...scratchpadBase, Op.Return, Op.End,
-        ];
+        const physicalReads = (address: number) => {
+            const base = unsignedLeb(guestMemoryBase + address);
+            const read = (op: Op, alignment: number) => [
+                ...get(1), ...constant(op), Op.Eq, Op.If, voidType,
+                ...get(offset), ...(alignment ? [...constant(-1 << alignment), Op.And] : []),
+                op, alignment, ...base, Op.Return, Op.End,
+            ];
+            return [...read(Op.Load, 2), ...read(Op.Load16S, 1), ...read(Op.Load16U, 1),
+                ...read(Op.Load8S, 0), ...read(Op.Load8U, 0)];
+        };
         return [
             1, 1, i32,
             ...this.scratchpadOffset(), Op.LocalTee, offset, ...constant(Memory.SCRATCHPAD_SIZE), Op.LtU, Op.If, voidType,
-            ...scratchpadRead(Op.Load, 2), ...scratchpadRead(Op.Load16S, 1), ...scratchpadRead(Op.Load16U, 1),
-            ...scratchpadRead(Op.Load8S, 0), ...scratchpadRead(Op.Load8U, 0), Op.End,
-            // The first bank is already physical. Keep the MMIO bit in the bounds check.
-            ...get(0), ...constant(ramBusMask & ~3), Op.And, ...constant(base), Op.Sub, Op.LocalTee, offset,
-            ...constant(Memory.EDRAM_SIZE), Op.LtU, ...this.read(useVramFastPath), Op.And,
-            ...get(1), ...constant(Op.Load), Op.Eq, Op.And, Op.If, voidType,
+            ...physicalReads(Memory.SCRATCHPAD_OFFSET), Op.End,
+            // The first bank is physical. Align after the live page check so
+            // byte and halfword loads retain their position within the word.
+            ...get(0), ...constant(ramBusMask), Op.And, ...constant(base), Op.Sub, Op.LocalTee, offset,
+            ...constant(Memory.EDRAM_SIZE), Op.LtU, ...this.read(useVramFastPath), Op.And, Op.If, voidType,
             ...get(offset), ...constant(pageShift), Op.ShrU, ...constant(2), Op.Shl,
             0xfe, 0x10, 2, ...unsignedLeb(this.vramPagesOffset), // i32.atomic.load
             Op.Eqz, Op.If, voidType,
-            ...get(offset), Op.Load, 2, ...unsignedLeb(guestMemoryBase + base), Op.Return,
+            ...physicalReads(base),
             Op.End, Op.End, ...get(0), ...get(1), Op.Call, 0, Op.End,
         ];
     }
