@@ -1,5 +1,6 @@
 import {GpuStats} from '../gpu_stats';
 import {GPUBufferUsage, GPUMapMode} from './flags';
+import type {ShaderProfiler} from './shader_profiler';
 
 type WritePixels = (destination: Uint8Array, pixels: Uint32Array) => void;
 
@@ -205,6 +206,7 @@ override width: u32;
 `;
 
 export class LazyFramebufferReadback {
+    shaderProfiler?: ShaderProfiler;
     private readonly buffers = new Map<GPUBuffer, GPUBindGroup>();
     private readonly available: GPUBuffer[] = [];
     private readonly rows: GPUBuffer;
@@ -347,7 +349,7 @@ export class LazyFramebufferReadback {
         if (this.refreshCanvas) this.canvas.width = this.canvas.width;
         this.device.queue.writeBuffer(this.rows, 0, this.rowData);
         const encoder = this.device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({colorAttachments: [
+        const pass = encoder.beginRenderPass({label: 'framebuffer readback encoding', colorAttachments: [
             {view: this.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store'},
         ]});
         pass.setPipeline(this.pipeline);
@@ -359,8 +361,11 @@ export class LazyFramebufferReadback {
 
         // Reading the WebGPU canvas waits for its drawing buffer. Encode the
         // stencil and depth as opaque RGB so canvas alpha cannot change a byte.
+        const start = this.shaderProfiler?.beginHostOperation();
         this.output.drawImage(this.canvas, x, y, columns, readRows, 0, 0, columns, readRows);
-        return this.output.getImageData(0, 0, columns, readRows).data;
+        const pixels = this.output.getImageData(0, 0, columns, readRows).data;
+        this.shaderProfiler?.endHostOperation('synchronous framebuffer readback', start);
+        return pixels;
     }
 
     private download(buffer: GPUBuffer, {firstColorRow, colorRows, depthRows, stencil, columns}: FramebufferReadbackRows) {

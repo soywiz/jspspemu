@@ -4321,6 +4321,49 @@ describe('gpu', () => {
         assert.equal(stats.presentedFrames, 1);
     });
 
+    it('profiles display submissions and synchronous framebuffer reads separately', async () => {
+        const stats = new GpuStats();
+        const target = {address: Memory.DEFAULT_FRAME_ADDRESS, stride: 512, size: 512 * 272 * 4, format: PixelFormat.RGBA_8888};
+        const surface = {target, color: {}, scanoutValid: true, scanoutDirty: true};
+        const context = {getCurrentTexture: () => ({createView() {}})};
+        const device = {
+            features: new Set<string>(), queue: {submit() {}, writeBuffer() {}},
+            createCommandEncoder: () => ({copyTextureToTexture() {}, finish() {}, beginRenderPass: () => ({
+                setPipeline() {}, setBindGroup() {}, setViewport() {}, draw() {}, end() {},
+            })}),
+        };
+        const frame = Object.assign(Object.create(Framebuffer.prototype), {
+            target, stats, memory: new TestMemory(1024), surface, context, device,
+            surfaces: new Map([[target.address, surface]]), displayAddresses: [],
+        });
+        const pixel = Uint8ClampedArray.of(12, 34, 56, 255);
+        const readback: LazyFramebufferReadback = Object.assign(Object.create(LazyFramebufferReadback.prototype), {
+            device, context, buffers: new Map(),
+            output: {drawImage() {}, getImageData: () => ({data: pixel})},
+        });
+        const driver: WebGpuPspDrawDriver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {device, frame, lazyReadback: readback});
+        const display = {address: target.address, bufferWidth: target.stride, pixelFormat: target.format};
+        const readPixel = () => readback['readRegion']({} as GPUBuffer, 0, 0, 1, 1);
+
+        assert.ok(driver.presentDisplay(display));
+        assert.equal(readPixel(), pixel);
+        driver.startShaderProfile();
+        assert.ok(driver.presentDisplay(display)); // An unchanged scanout needs no submission.
+        surface.scanoutDirty = true;
+        assert.ok(driver.presentDisplay(display));
+        assert.equal(readPixel(), pixel);
+        const profile = await driver.stopShaderProfile();
+        assert.equal(profile.gpuTimestamps, false);
+        assert.equal(profile.hostOperations['canvas presentation submission']?.count, 1);
+        assert.equal(profile.hostOperations['synchronous framebuffer readback']?.count, 1);
+
+        surface.scanoutDirty = true;
+        assert.ok(driver.presentDisplay(display));
+        assert.equal(readPixel(), pixel);
+        driver.startShaderProfile();
+        assert.equal(Object.keys((await driver.stopShaderProfile()).hostOperations).length, 0);
+    });
+
     it('keeps the LCD image when a second buffer starts at row 272 of a taller target', () => {
         const address = Memory.DEFAULT_FRAME_ADDRESS, pitch = 512 * 4;
         const memory = new TestMemory(address + Memory.EDRAM_SIZE);

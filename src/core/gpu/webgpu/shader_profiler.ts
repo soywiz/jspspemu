@@ -12,6 +12,7 @@ export interface ShaderProfile {
     compilation: Record<string, Timing>;
     pendingCompilation: number;
     gpuPasses: Record<string, Timing>;
+    hostOperations: Record<string, Timing>;
     skippedGpuSamples: number;
 }
 
@@ -37,13 +38,23 @@ function record(timings: Map<string, Timing>, label: string, elapsed: number) {
 
 export class ShaderProfiler {
     private capture?: () => Promise<ShaderProfile>;
+    private hostOperations?: Map<string, Timing>;
 
     constructor(private readonly device: GPUDevice) {}
+
+    beginHostOperation() {
+        return this.hostOperations ? performance.now() : undefined;
+    }
+
+    endHostOperation(label: string, start: number | undefined) {
+        if (this.hostOperations && start !== undefined) record(this.hostOperations, label, performance.now() - start);
+    }
 
     start() {
         if (this.capture) throw new Error('Shader profiling is already running.');
         const {device} = this, {queue} = device;
         const compilation = new Map<string, Timing>(), gpuPasses = new Map<string, Timing>();
+        const hostOperations = this.hostOperations = new Map<string, Timing>();
         const start = performance.now(), gpuTimestamps = device.features.has('timestamp-query');
         const pending = new Set<Promise<void>>();
         const commands = new WeakMap<GPUCommandBuffer, QuerySample>();
@@ -144,6 +155,7 @@ export class ShaderProfiler {
 
         this.capture = async () => {
             recording = false;
+            this.hostOperations = undefined;
             const elapsedMs = performance.now() - start;
             const compilationInFlight = pendingCompilation;
             device.createShaderModule = original.shader;
@@ -156,6 +168,7 @@ export class ShaderProfiler {
             await Promise.all(pending);
             return {elapsedMs, gpuTimestamps, compilation: Object.fromEntries(compilation),
                 pendingCompilation: compilationInFlight, gpuPasses: Object.fromEntries(gpuPasses),
+                hostOperations: Object.fromEntries(hostOperations),
                 skippedGpuSamples: skippedGpuSamples + samples.size};
         };
     }

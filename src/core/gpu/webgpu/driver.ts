@@ -453,7 +453,11 @@ export function throughDepthClear(rect: Rect, vertices: ArrayBufferView, format:
 export class WebGpuPspDrawDriver {
     private shaderProfiler?: ShaderProfiler;
 
-    startShaderProfile() { (this.shaderProfiler ??= new ShaderProfiler(this.device)).start(); }
+    startShaderProfile() {
+        const profiler = this.shaderProfiler ??= new ShaderProfiler(this.device);
+        profiler.start();
+        if (this.lazyReadback) this.lazyReadback.shaderProfiler = profiler;
+    }
     stopShaderProfile() {
         if (!this.shaderProfiler) throw new Error('Start shader profiling first.');
         return this.shaderProfiler.stop();
@@ -626,7 +630,7 @@ export class WebGpuPspDrawDriver {
         mat4.ortho(this.transformMatrix2d, 0, drawWidth, capacity, 0, 0, -0xFFFF);
     }
 
-    presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame); }
+    presentDisplay(frame: DisplayFrameBuffer) { return this.frame.presentDisplay(frame, this.shaderProfiler); }
     readFramebuffer() { return this.frame.readFramebuffer(); }
     readonly captureTexture = (texture: TextureState, endRow?: number, skipWrappedRow?: boolean, firstRow?: number) =>
         !this.disposed && this.enableLazyReadback ? this.frame.captureTexture(texture, endRow, skipWrappedRow, firstRow) : undefined;

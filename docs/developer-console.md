@@ -33,9 +33,12 @@ const frames = await jspspemu.measure(3000)
 const shaders = await jspspemu.stopShaderProfile()
 console.table(shaders.compilation)
 console.table(shaders.gpuPasses)
+console.table(shaders.hostOperations)
 ```
 
-Use `await jspspemu.open(name, {profileShaders: true})` or the same option on `openUrl` to start recording before the guest boots. Compilation measurements cover the duration of synchronous WebGPU calls or asynchronous pipeline promises. The renderer measures GPU execution for sampled render and compute passes when the adapter supports [timestamp queries](https://www.w3.org/TR/webgpu/#timestamp-query). A geometry pass can contain several shaders and draws. Counts, totals and maxima are in milliseconds. The reported totals cover the sampled passes.
+Use `await jspspemu.open(name, {profileShaders: true})` or the same option on `openUrl` to start recording before the guest boots. Compilation measurements cover the duration of synchronous WebGPU calls or asynchronous pipeline promises. The renderer measures GPU execution for sampled render and compute passes when the adapter supports timestamp queries. A geometry pass can contain several shaders and draws. GPU totals cover sampled passes. [WebGPU timestamp queries](https://www.w3.org/TR/webgpu/#timestamp-query)
+
+`hostOperations` reports the elapsed time to encode and submit a new WebGPU display image and the time spent in synchronous framebuffer canvas reads. Those reads can wait for earlier GPU work. Display submissions measure the time the worker spends preparing and submitting, while the actual GPU passes appear separately in `gpuPasses`. The browser's compositor is outside the measured interval. Each entry gives a sample count, total milliseconds and maximum milliseconds.
 
 ## Streaming
 

@@ -10,6 +10,7 @@ import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
 import {FramebufferSnapshot, LazyFramebufferReadback, SnapshotRowProbeCache, snapshotBytesPerPixel} from './readback';
 import type {PresentationFilter} from './presentation';
+import type {ShaderProfiler} from './shader_profiler';
 
 export const drawWidth = 512;
 export const lcdWidth = 480;
@@ -1004,7 +1005,7 @@ export class Framebuffer {
 
     // Keep the front buffer on the canvas while the GE draws the back buffer.
     // Present once the display latches its address, including swaps at vblank.
-    presentDisplay(frame: DisplayFrameBuffer) {
+    presentDisplay(frame: DisplayFrameBuffer, profiler?: ShaderProfiler) {
         const address = frame.address & Memory.MASK;
         if (Memory.isVramAddress(address) && this.displayAddresses[0] !== address) {
             if (this.displayAddresses.length === 2) this.displayAddresses.pop();
@@ -1023,9 +1024,11 @@ export class Framebuffer {
             source.scanoutValid = true;
         }
         if (source !== this.presented || source.scanoutDirty) {
+            const start = profiler?.beginHostOperation();
             const encoder = this.device.createCommandEncoder();
             this.copyToDisplay(encoder, source);
             this.device.queue.submit([encoder.finish()]);
+            profiler?.endHostOperation('canvas presentation submission', start);
             this.stats.presentedFrames++;
         }
         return true;
@@ -2306,7 +2309,7 @@ export class Framebuffer {
         let input = source.color;
         if (this.resolve) {
             input = this.filter?.resolveTarget(this.width / 2, drawHeight * this.ratio / 2) ?? texture;
-            const pass = encoder.beginRenderPass({colorAttachments: [
+            const pass = encoder.beginRenderPass({label: 'PSP display resolve', colorAttachments: [
                 {view: input.createView(), loadOp: 'clear', storeOp: 'store'},
             ]});
             pass.setPipeline(this.resolve);
