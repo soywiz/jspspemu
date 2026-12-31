@@ -71,7 +71,7 @@ export type GeRendererRequest = GeListRequest |
     {kind: 'hostDraw'; sequence: number; frame: DisplayFrameBuffer; transfer: BatchesTransfer; vram: GeVramChanges} |
     {kind: 'restoreDisplay'; sequence: number; frame: DisplayFrameState} |
     {kind: 'captureDisplay'; sequence: number} |
-    {kind: 'resetLists'; sequence: number; keepTextures: boolean};
+    {kind: 'resetLists'; sequence: number; keepTextures?: boolean; discardVram?: boolean};
 
 export type GeRendererReply = GeListReply |
     {kind: 'hostDrawDone' | 'displayRestored' | 'listsReset'; sequence: number} |

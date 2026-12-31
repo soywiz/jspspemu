@@ -71,6 +71,7 @@ async function receive(request: GpuWorkerRequest) {
                         } else if (data.kind === 'resetLists') {
                             listProcessor?.close();
                             await driver.reset(data.keepTextures);
+                            if (data.discardVram) ram.discardPendingVramWrites();
                             listProcessor = createLists();
                             mailbox.pendingVram.fill(0);
                             mailbox.publishFrame(stats.presentedFrames, false, stats.generatedFrames);

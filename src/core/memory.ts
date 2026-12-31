@@ -641,11 +641,16 @@ export abstract class Memory {
         }
     }
 
-    protected clearVramWrites() {
+    // Restore will replace the underlying bytes after the renderer has stopped.
+    discardPendingVramWrites() {
         this.#cleanGePage = -1;
         for (const write of this.pendingVramWrites.keys()) write.finish();
         this.pendingVramWrites.clear();
         this.hasRasterizedVramWrites = false;
+    }
+
+    protected clearVramWrites() {
+        this.discardPendingVramWrites();
         this.cpuVramWrites.length = 0;
         this.setEdramTranslation(0x400);
     }

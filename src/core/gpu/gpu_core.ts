@@ -1879,8 +1879,14 @@ export class PspGpu implements Component {
 		for (const batch of this.batches) batch.materializeTexture();
 	}
 
-	private clearBatches() {
+	releaseBatchTextures() {
+		vramTextureBatches.delete(this.batches);
+		ramTextureBatches.delete(this.batches);
 		for (const batch of this.batches) releaseResidentTexture(batch);
+	}
+
+	private clearBatches() {
+		this.releaseBatchTextures();
 		this.drawBuffer.reset();
 		this.batches = [];
 		this.colorTargets.clear();

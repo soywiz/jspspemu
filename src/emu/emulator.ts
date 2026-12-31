@@ -424,16 +424,17 @@ export class Emulator {
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
+                    const vram = this.memory.physicalViewRange(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
                     const checkpoint = saved ? {...saved, restore: () => saved.state.restore()} :
-                        decodeState(data!, persistent!.bindings, persistent!.game, files);
+                        decodeState(data!, persistent!.bindings, persistent!.game, files, vram);
                     const channels = this.audio.playingChannels.elements.slice();
-                    this.memory.flushVramWrites();
-                    this.gpu.materializeBatchTextures();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     const launchDirectory = this.fileManager.cwd.path;
                     const nickname = this.config.nickname;
                     context.http?.disconnectTls();
                     sceUtility.cancelGameSharing(context);
+                    this.gpu.releaseBatchTextures();
+                    this.memory.discardPendingVramWrites();
                     checkpoint.restore();
                     this.setNickname(nickname);
                     context.http?.disconnectTls();

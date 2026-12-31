@@ -2199,6 +2199,71 @@ describe('save states', () => {
         }
     });
 
+    it('loads portable states without reading the outgoing GPU state', async () => {
+        const emulator = new Emulator(createMemory());
+        emulator.persistSaveStates = true;
+        emulator.start();
+        emulator.setPaused(true);
+        try {
+            const {context, memory} = emulator;
+            context.gameId = 'VRAM-RESTORE';
+            context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x56, 0x52, 0x41, 0x4d).buffer);
+            const address = Memory.DEFAULT_FRAME_ADDRESS + 0x1000;
+            memory.sb(address, 31);
+            await emulator.saveState(3);
+            const data = await emulator['storageVfs'].readAllAsync(emulator['persistentState']!.available.get(3)!);
+            memory.sb(address, 42);
+            let reads = 0, releases = 0;
+            memory.deferVramWrite(address, 4, 4, destination => {
+                if (destination) {
+                    reads++;
+                    destination[0] = 50;
+                }
+                releases++;
+            });
+            let barriers = 0;
+            memory.setVramAccessHandler(() => { barriers++; });
+            let prepared = 0;
+            emulator.prepareDisplayRestore = async () => { prepared++; };
+
+            const damaged = data.slice(0, -1);
+            let rejected = false;
+            try {
+                await emulator.restoreSnapshot(damaged);
+            } catch {
+                rejected = true;
+            }
+            assert.ok(rejected);
+            assert.equal(prepared, 0);
+            assert.equal(releases, 0);
+            assert.equal(barriers, 0);
+
+            const resetError = new Error('Renderer reset failed');
+            emulator.prepareDisplayRestore = async () => { throw resetError; };
+            let failure: unknown;
+            try {
+                await emulator.restoreSnapshot(data);
+            } catch (error) {
+                failure = error;
+            }
+            assert.equal(failure, resetError);
+            assert.equal(releases, 0);
+            assert.equal(barriers, 0);
+
+            emulator.prepareDisplayRestore = async () => { prepared++; };
+            await emulator.restoreSnapshot(data);
+            assert.equal(prepared, 1);
+            assert.equal(releases, 1);
+            assert.equal(reads, 0);
+            assert.equal(barriers, 0);
+            memory.setVramAccessHandler();
+            assert.equal(memory.lbu(address), 31);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('saves and restores independent slots while preserving the original default slot', async () => {
         const emulator = new Emulator();
         emulator.start();

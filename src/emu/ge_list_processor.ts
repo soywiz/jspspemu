@@ -159,6 +159,7 @@ export class GeListProcessor {
     private snapshot?: {sequence: number; timer: ReturnType<typeof setTimeout>};
     private resumeStart?: number;
     private pendingRead?: Promise<void>;
+    private closed = false;
     private readonly vramPages: Uint8Array;
     private commandBuffer = new Uint32Array(0);
     readonly gpu: WorkerGpu;
@@ -177,6 +178,7 @@ export class GeListProcessor {
                 .catch(error => this.reportError(error)).finally(async () => {
                     // Finish the CPU read before the next list can reuse the destination.
                     if (this.pendingRead) await this.pendingRead;
+                    if (this.closed) return;
                     // Consume forward updates before the GE can fetch commands again.
                     this.gpu.closeDrawingStall();
                     this.gpu.flushStallWrites();
@@ -206,6 +208,7 @@ export class GeListProcessor {
     }
 
     close() {
+        this.closed = true;
         if (this.snapshot) {
             clearTimeout(this.snapshot.timer);
             this.snapshot = undefined;

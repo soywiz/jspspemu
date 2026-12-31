@@ -377,11 +377,11 @@ export class GeListClient implements GeInterface {
     captureDisplay() { return this.frameRequest({kind: 'captureDisplay', sequence: ++this.sequence}); }
     restoreDisplay(frame: DisplayFrameState) { return this.frameRequest({kind: 'restoreDisplay', sequence: ++this.sequence, frame}); }
 
-    async reset(gpu: PspGpu, keepTextures = false) {
+    async reset(gpu: PspGpu, options: {keepTextures?: boolean; discardVram?: boolean} = {}) {
         this.gpu.interrupts.setExternalSource();
         this.waiters.clear();
         this.work = this.flushed = this.vblankSubmission = 0;
-        await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence, keepTextures});
+        await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence, ...options});
         this.gpu = gpu;
         gpu.interrupts.setExternalSource(() => this.takeInterrupt());
     }

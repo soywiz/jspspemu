@@ -513,7 +513,8 @@ function migrateCpuStorage(nodes: Node[], bindings: StateBindings) {
     return {hostNodes, bufferSizes};
 }
 
-export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>) {
+export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>,
+                            requiredVram?: ReturnType<Memory['physicalViewRange']>) {
     const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
     migrateGeCallbacks(nodes);
     const {hostNodes, bufferSizes} = migrateCpuStorage(nodes, bindings);
@@ -535,6 +536,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
     });
     let cursor = start;
     let bufferBytes = 0;
+    let restoresVram = !requiredVram;
 
     function read(value: Value): any {
         if (!Array.isArray(value)) {
@@ -694,9 +696,10 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                     cursor += size;
                     return {offset, bytes};
                 });
+                // Shared worker memory can have unsaved host data after the guest bytes.
+                const size = bufferSizes.get(index) ?? node.size;
+                if (requiredVram && target === requiredVram.buffer && size >= requiredVram.end) restoresVram = true;
                 actions.push(() => {
-                    // Shared worker memory can have unsaved host data after the guest bytes.
-                    const size = bufferSizes.get(index) ?? node.size;
                     const buffer = new Uint8Array(target as ArrayBufferLike, 0, size);
                     buffer.fill(0);
                     for (const {offset, bytes} of pages) {
@@ -745,7 +748,7 @@ export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: st
                 break;
         }
     }
-    check(cursor === data.byteLength);
+    check(cursor === data.byteLength && restoresVram);
     return {time, vblankEnd, frame: read(display) as DisplayFrameState | undefined,
         restore: () => actions.forEach(apply => apply())};
 }

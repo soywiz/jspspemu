@@ -250,7 +250,7 @@ class WorkerRuntime {
         if (preserveVram && this.remote) await this.ge!.flushVram();
         this.remote = false;
         context.setGeBackend();
-        await this.ge!.reset(gpu, !preserveVram);
+        await this.ge!.reset(gpu, {keepTextures: !preserveVram, discardVram: !preserveVram});
         this.graphicsReady = true;
     }
 
