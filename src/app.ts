@@ -25,8 +25,11 @@ import { AutomaticGraphics } from './ui/automatic_graphics';
 import { Html5Camera } from './html5/Html5Camera';
 import { Html5Microphone } from './html5/Html5Microphone';
 import { Html5Geolocation } from './html5/Html5Geolocation';
+import { inputBindings, inputBindingsKey, physicalKey } from './html5/input_bindings';
+import { bindingLabel, setupInputEditor } from './ui/input_editor';
 
 globalReferenced();
+inputBindings.restore(localStorage.getItem(inputBindingsKey));
 
 declare const PLAYER_BUILD: {revision: string, date: string};
 const build = typeof PLAYER_BUILD === 'undefined' ? {revision: playerAssetUrl('app.js').searchParams.get('v') || 'dev', date: ''} : PLAYER_BUILD;
@@ -172,6 +175,9 @@ refreshPlayer.onclick = async () => {
 const homeTitle = document.title;
 const dialog = (id: string) => element<HTMLDialogElement>(id);
 const states = dialog('state-dialog');
+const controlsDialog = dialog('controls-dialog');
+const inputEditor = setupInputEditor(controlsDialog, updateStateControls);
+let heldQuickSave = false, heldQuickLoad = false;
 const library = new GameLibrary();
 const cameraButton = element<HTMLButtonElement>('usb-camera');
 const microphoneButton = element<HTMLButtonElement>('usb-microphone');
@@ -224,7 +230,18 @@ setupLanguage(player, language => {
 const menu = setupMenu(() => { if (playing) showHome(true); }, () => {
     if (playing) showHome(false);
     else menu.select(0);
-}, autoHideTouchControls ? () => setPhysicalControls(true) : undefined);
+}, autoHideTouchControls ? () => setPhysicalControls(true) : undefined, pad => {
+    const capturing = inputEditor.pollGamepad(pad);
+    const save = pad !== undefined && (inputBindings.gamepadInputs.get('quickSave')?.(pad) ?? 0) > .55;
+    const load = pad !== undefined && (inputBindings.gamepadInputs.get('quickLoad')?.(pad) ?? 0) > .55;
+    if ((save || load) && !capturing && document.hasFocus() && canUseGameShortcuts()) {
+        if (save && !heldQuickSave) quickSave.click();
+        else if (load && !heldQuickLoad) quickLoad.click();
+    }
+    heldQuickSave = save;
+    heldQuickLoad = load;
+    return capturing;
+});
 if (autoHideTouchControls) {
     document.addEventListener('keydown', event => {
         if (event.repeat || event.isComposing || (event.target instanceof HTMLElement &&
@@ -519,10 +536,20 @@ function updateStateControls() {
     loadStateButton.disabled = quickLoad.disabled = busy || !controller?.hasStateInSlot(Number(stateSlot.value));
     currentSlot.textContent = stateSlot.value;
     const slotLabel = t('Ranura de guardado') + ' ' + stateSlot.value;
-    for (const [button, action] of [[quickSave, 'Guardar estado'], [quickLoad, 'Cargar estado']] as const) {
+    for (const [button, picker, action, id] of [[quickSave, saveStateButton, 'Guardar estado', 'quickSave'],
+        [quickLoad, loadStateButton, 'Cargar estado', 'quickLoad']] as const) {
         const label = t(action) + ' · ' + slotLabel;
+        const key = inputBindings.get('keyboard', id), pad = inputBindings.get('gamepad', id);
+        const shortcuts = [key && bindingLabel('keyboard', key), pad && bindingLabel('gamepad', pad)].filter(Boolean);
+        for (const control of [button, picker]) {
+            if (key) control.setAttribute('aria-keyshortcuts', key.replace(/^(Key|Digit)(?=.$)/, ''));
+            else control.removeAttribute('aria-keyshortcuts');
+        }
+        const hint = picker.querySelector('kbd')!;
+        hint.hidden = !shortcuts.length;
+        hint.textContent = shortcuts.join(' / ');
         button.setAttribute('aria-label', label);
-        button.title = label + ' (' + button.getAttribute('aria-keyshortcuts') + ')';
+        button.title = label + (shortcuts.length ? ' (' + shortcuts.join(' / ') + ')' : '');
     }
     for (const option of stateSlot.options) {
         const saved = playing && controller?.hasStateInSlot(Number(option.value));
@@ -688,11 +715,23 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
 stateSlot.addEventListener('change', updateStateControls);
 for (const button of [saveStateButton, quickSave]) button.addEventListener('click', () => void changeState(true));
 for (const button of [loadStateButton, quickLoad]) button.addEventListener('click', () => void changeState(false));
+function canUseGameShortcuts() {
+    return playing && launcher.hidden && !document.querySelector('dialog:modal');
+}
 document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (!['F2', 'F3', 'F4', 'F6', 'F8', 'F9', 'F10'].includes(event.key) || document.querySelector('dialog:modal')) return;
+    if (document.querySelector('dialog:modal')) return;
     if (event.target instanceof HTMLElement && event.target !== stateSlot && !pspDialog.contains(event.target) &&
         (event.target.isContentEditable || event.target.closest('input, textarea, select'))) return;
+    const mapped = inputBindings.keyboardAction(physicalKey(event));
+    if (mapped === 'quickSave' || mapped === 'quickLoad' || mapped === 'home') {
+        if (!canUseGameShortcuts()) return;
+        event.preventDefault();
+        if (event.repeat) return;
+        if (mapped === 'home') showHome(true);
+        else (mapped === 'quickSave' ? quickSave : quickLoad).click();
+        return;
+    }
     if (event.key === 'F4') {
         event.preventDefault();
         if (event.repeat) return;
@@ -730,9 +769,6 @@ document.addEventListener('keydown', event => {
         notice('FXAA · ' + element('fxaa-state').textContent);
         return;
     }
-    if (!playing || !launcher.hidden) return;
-    event.preventDefault();
-    if (!event.repeat) void changeState(event.key === 'F2');
 });
 
 choose.addEventListener('click', () => fileInput.click());
@@ -1308,7 +1344,7 @@ document.addEventListener('keydown', event => {
 });
 updateFullscreen();
 
-element('show-controls').addEventListener('click', () => element<HTMLDialogElement>('controls-dialog').showModal());
+element('show-controls').addEventListener('click', () => controlsDialog.showModal());
 developerToggle.addEventListener('click', async () => {
     if (developerPanel.open) {
         developerPanel.close();

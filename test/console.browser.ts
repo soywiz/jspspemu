@@ -163,6 +163,89 @@ export async function checkQuickStates() {
     }
 }
 
+// Run with a bundled demo playing on an empty test Memory Stick.
+export async function checkInputRemapping(readButtons: () => number) {
+    const dialog = document.querySelector<HTMLDialogElement>('#controls-dialog')!;
+    const screen = document.getElementById('player-screen')!;
+    const status = document.getElementById('player-status')!;
+    const stateSlot = document.querySelector<HTMLSelectElement>('#save-state-slot')!;
+    const save = document.querySelector<HTMLButtonElement>('#quick-save')!;
+    const load = document.querySelector<HTMLButtonElement>('#quick-load')!;
+    const buttons = Array.from({length: 19}, () => ({pressed: false}));
+    const pad = {index: 0, connected: true, buttons, axes: [0, 0, 0, 0]};
+    const previousPads = Object.getOwnPropertyDescriptor(navigator, 'getGamepads');
+    Object.defineProperty(navigator, 'getGamepads', {configurable: true, value: () => [pad]});
+    const sample = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const cell = (device: string, action: string) => dialog.querySelector<HTMLButtonElement>(`[data-device=${device}][data-action=${action}]`)!;
+    const key = (target: HTMLElement, letter: string, type = 'keydown') => target.dispatchEvent(new KeyboardEvent(type, {
+        key: letter.toLowerCase(), code: `Key${letter}`, bubbles: true, cancelable: true,
+    }));
+    const setPad = async (index: number, pressed: boolean) => { buttons[index].pressed = pressed; await sample(); };
+    const selection = () => { stateSlot.value = '4'; stateSlot.dispatchEvent(new Event('change')); };
+    const complete = async () => {
+        const deadline = performance.now() + 15000;
+        while (save.disabled && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        check(!save.disabled && !load.disabled && status.dataset.state === 'ok' && !!status.textContent?.endsWith(' 4'),
+            'Complete the snapshot operation in the selected slot');
+        return status.textContent;
+    };
+    try {
+        document.getElementById('home-button')!.click();
+        document.getElementById('show-controls')!.click();
+        check(dialog.open && cell('keyboard', 'quickSave').textContent === 'F2', 'Open bindings with the current defaults');
+        cell('keyboard', 'cross').click();
+        key(dialog, 'Z');
+        check(cell('keyboard', 'cross').textContent === 'Z', 'Assign a keyboard button');
+        cell('keyboard', 'quickSave').click();
+        key(dialog, 'U');
+        cell('keyboard', 'quickLoad').click();
+        key(dialog, 'O');
+        check(save.getAttribute('aria-keyshortcuts') === 'U' && load.getAttribute('aria-keyshortcuts') === 'O', 'Update the quick snapshot tooltips');
+        for (const [action, index] of [['cross', 7], ['quickSave', 17], ['quickLoad', 18], ['home', 0]] as const) {
+            cell('gamepad', action).click();
+            await sample();
+            await setPad(index, true);
+            check(dialog.open && !!document.getElementById('binding-capture')!.hidden, 'Capture a gamepad button without activating the dialog');
+            await setPad(index, false);
+        }
+        dialog.close();
+        document.getElementById('resume')!.click();
+        selection();
+        check(load.disabled, 'Keep quick load unavailable for an empty slot');
+        screen.dispatchEvent(new KeyboardEvent('keydown', {key: 'F2', code: 'F2', bubbles: true, cancelable: true}));
+        check(!save.disabled, 'Release the old keyboard shortcut after remapping');
+        await setPad(0, true);
+        check(!document.getElementById('launcher')!.hidden, 'The remapped menu button opens the menu without activating Resume');
+        await setPad(0, false);
+        document.getElementById('resume')!.click();
+        key(screen, 'Z');
+        await sample();
+        check((readButtons() & Button.cross) !== 0, 'Send the remapped key to the PSP');
+        key(screen, 'Z', 'keyup');
+        await setPad(7, true);
+        check((readButtons() & Button.cross) !== 0 && (readButtons() & Button.volumeDown) === 0, 'Send the remapped gamepad button to the PSP');
+        await setPad(7, false);
+        key(screen, 'U');
+        check(save.disabled, 'Start saving immediately with the remapped keyboard shortcut');
+        const saved = await complete();
+        await setPad(18, true);
+        check(save.disabled || status.textContent !== saved, 'Start loading with the remapped gamepad shortcut');
+        const loaded = await complete();
+        check(saved !== loaded, 'Load the saved slot');
+        await setPad(18, false);
+        await setPad(17, true);
+        check(save.disabled || status.textContent !== loaded, 'Use gamepad quick save');
+        await setPad(17, false);
+        await complete();
+        key(screen, 'O');
+        check(save.disabled, 'Use keyboard quick load');
+        await complete();
+    } finally {
+        if (previousPads) Object.defineProperty(navigator, 'getGamepads', previousPads);
+        else Reflect.deleteProperty(navigator, 'getGamepads');
+    }
+}
+
 // Run during gameplay on a fresh isolated player.
 export async function checkCpuBackendResume(guestFrame: () => Promise<number>) {
     const backend = document.querySelector<HTMLSelectElement>('#cpu-backend')!;

@@ -1,6 +1,7 @@
 import {PspCtrlButtons} from "../core/controller";
 import type {SystemMessageOptions, SystemMessageResult, SystemProgressRow} from "../emu/context";
 import {Html5Gamepad} from "../html5/Html5Gamepad";
+import {inputBindings, physicalKey} from '../html5/input_bindings';
 import {PspLanguages} from "../hle/structs";
 import {normalizeOskText} from "../hle/osk";
 import {overwriteQuestion, SavedataView} from "./savedata_picker";
@@ -300,13 +301,14 @@ export class SystemDialogs {
         if (!this.active || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
         const key = event.key.toLowerCase();
         if (event.target === this.input && !['enter', 'escape', 'arrowdown'].includes(key)) return;
-        if (key === 'arrowleft') this.select(-1);
-        else if (key === 'arrowright') this.select(1);
-        else if (key === 'arrowup') this.select(-10);
-        else if (key === 'arrowdown') this.select(10);
-        else if (key === 'enter' || key === ' ' || key === (this.active.options.swapButtons ? 'd' : 's')) {
+        const action = inputBindings.keyboardAction(physicalKey(event));
+        if (key === 'arrowleft' || action === 'left' || action === 'analogLeft') this.select(-1);
+        else if (key === 'arrowright' || action === 'right' || action === 'analogRight') this.select(1);
+        else if (key === 'arrowup' || action === 'up' || action === 'analogUp') this.select(-10);
+        else if (key === 'arrowdown' || action === 'down' || action === 'analogDown') this.select(10);
+        else if (key === 'enter' || key === ' ' || action === 'start' || action === (this.active.options.swapButtons ? 'circle' : 'cross')) {
             if (!event.repeat) this.chooseFocused();
-        } else if (key === 'escape' || key === (this.active.options.swapButtons ? 's' : 'd')) {
+        } else if (key === 'escape' || action === (this.active.options.swapButtons ? 'cross' : 'circle')) {
             if (!event.repeat) this.cancel();
         } else return;
         event.preventDefault();

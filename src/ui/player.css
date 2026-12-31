@@ -673,7 +673,17 @@ dialog:not(.psp-system-dialog, .developer-panel) form[method=dialog]:not(.action
 #stick-entries svg { color: #ace6ff; }
 #stick-entries svg:last-child { font-size: .82em; }
 #stick-entries .folder svg:last-child { transform: rotate(180deg); }
-#controls-dialog .key-list { text-align: start; }
+#controls-dialog .bindings-scroll { max-height: 51dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#controls-dialog .bindings-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0 3px; font-size: .86em; }
+#controls-dialog th { font-weight: 550; }
+#controls-dialog thead th { position: sticky; top: 0; z-index: 1; background: #0a274f; padding: 8px 4px; }
+#controls-dialog th:first-child { width: 42%; text-align: start; padding-inline-start: .45em; }
+#controls-dialog td { padding-inline: 3px; }
+#controls-dialog .bindings-table .button { width: 100%; min-width: 0; min-height: 40px; padding: 4px; overflow-wrap: anywhere; }
+#controls-dialog .bindings-table [aria-pressed=true] { border-color: #b7eeff; background: #3279a6; }
+#controls-dialog #binding-capture { margin-block: .5em; }
+#controls-dialog #binding-prompt { margin-block: .3em; }
+#controls-dialog .other-shortcuts { padding: .8em; text-align: start; }
 @media (max-width:560px) {
     dialog:not(.psp-system-dialog, .developer-panel) { background: #07214bea; }
     #install .actions, #url-form, .share-field { flex-direction: column; align-items: stretch; }

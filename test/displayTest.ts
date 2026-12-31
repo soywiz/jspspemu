@@ -15,7 +15,40 @@ import type {EmulatorContext} from '../src/emu/context';
 import {sceDisplay} from '../src/hle/module/sceDisplay';
 import {isWebKit} from '../src/global/browser';
 import {AutomaticGraphics} from '../src/ui/automatic_graphics';
+import {InputBindings} from '../src/html5/input_bindings';
 import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
+
+describe('Physical input bindings', () => {
+    it('swaps conflicting assignments on one device and round-trips the custom controls', () => {
+        const bindings = new InputBindings();
+        assert.ok(bindings.assign('keyboard', 'cross', 'KeyD'));
+        assert.equal(bindings.keyboardAction('KeyD'), 'cross');
+        assert.equal(bindings.keyboardAction('KeyS'), 'circle');
+        assert.equal(bindings.get('gamepad', 'cross'), 'button:0');
+        assert.ok(bindings.assign('gamepad', 'quickSave', 'button:17'));
+        assert.ok(bindings.assign('keyboard', 'quickLoad', null));
+        assert.ok(!bindings.assign('keyboard', 'cross', 'Escape'));
+        const restored = new InputBindings();
+        restored.restore(bindings.serialize());
+        assert.equal(restored.get('gamepad', 'quickSave'), 'button:17');
+        assert.equal(restored.keyboardAction('KeyD'), 'cross');
+        assert.equal(restored.keyboardAction('KeyS'), 'circle');
+        assert.equal(restored.get('keyboard', 'quickLoad'), null);
+        restored.restore('corrupt');
+        assert.equal(restored.get('keyboard', 'quickLoad'), 'F3');
+    });
+
+    it('reads independently remapped gamepad axes and buttons', () => {
+        const bindings = new InputBindings();
+        const pad = {axes: [0, 0, -.3, 0], buttons: [{pressed: true}]} as unknown as Gamepad;
+        assert.ok(bindings.assign('gamepad', 'analogLeft', 'axis:2:-'));
+        assert.ok(bindings.assign('gamepad', 'quickLoad', 'button:0'));
+        assert.equal(bindings.gamepadInputs.get('quickLoad')!(pad), 1);
+        assert.equal(bindings.gamepadInputs.get('analogLeft')!(pad), .3);
+        assert.equal(bindings.gamepadInputs.get('analogRight')!(pad), 0);
+        assert.equal(bindings.gamepadInputs.get('cross'), undefined);
+    });
+});
 
 describe('Browser player execution', () => {
     it('sends microphone chunks in sequence after a delayed emulator worker reply', () => {

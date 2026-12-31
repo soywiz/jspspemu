@@ -1,4 +1,5 @@
 import {cue, setupMenuAudio} from './menu_audio';
+import {gamepadButtonPressed, inputBindings} from '../html5/input_bindings';
 
 // The menu uses the same standard gamepad mapping as the PSP input contributor.
 type Command = 'up' | 'down' | 'left' | 'right' | 'enter' | 'back' | 'home' | 'remove';
@@ -20,7 +21,8 @@ const keys = new Map<string, Command>([
     ['Enter', 'enter'], ['s', 'enter'], ['d', 'back'], ['Escape', 'back'], ['Delete', 'remove'],
 ]);
 
-export function setupMenu(home: () => void, back: () => void, onGamepadButton?: () => void) {
+export function setupMenu(home: () => void, back: () => void, onGamepadButton?: () => void,
+                          observeGamepad?: (pad?: Gamepad) => boolean) {
     // A native dialog reports backdrop hits on the dialog itself, as it
     // does for padding. Wait for click so the tap cannot reach the page below.
     for (const modal of document.querySelectorAll<HTMLDialogElement>('dialog:not(#psp-system-dialog)')) {
@@ -203,6 +205,8 @@ export function setupMenu(home: () => void, back: () => void, onGamepadButton?: 
     let repeat = 0;
     let padIndex: number | undefined;
     const pressedButtons: boolean[] = [];
+    let heldHome = false;
+    let homeOpened = false;
     function poll(time: number) {
         const pad = navigator.getGamepads?.().find(p => p?.connected);
         if (onGamepadButton) {
@@ -213,7 +217,7 @@ export function setupMenu(home: () => void, back: () => void, onGamepadButton?: 
             if (pad) {
                 let newPress = false;
                 for (let i = 0; i < pad.buttons.length; i++) {
-                    const pressed = pad.buttons[i].pressed;
+                    const pressed = gamepadButtonPressed(pad, i);
                     if (pressed && !pressedButtons[i]) newPress = true;
                     pressedButtons[i] = pressed;
                 }
@@ -221,7 +225,15 @@ export function setupMenu(home: () => void, back: () => void, onGamepadButton?: 
                 if (newPress && document.hasFocus()) onGamepadButton();
             }
         }
-        const key = pad ? padCommand(pad) : undefined;
+        const blocked = observeGamepad?.(pad ?? undefined);
+        const game = pad && launcher.hidden && !document.querySelector('dialog:modal');
+        const homePressed = !!pad && (inputBindings.gamepadInputs.get('home')?.(pad) ?? 0) > .55;
+        if (!homePressed) homeOpened = false;
+        if (game && homePressed && !heldHome && !blocked && document.hasFocus()) {
+            homeOpened = command('home', true);
+        }
+        heldHome = homePressed;
+        const key = blocked || game || homeOpened || !pad ? undefined : padCommand(pad);
         if (key && (key !== held || time >= repeat)) {
             if (document.hasFocus()) command(key, true);
             repeat = ['home', 'enter', 'back', 'remove'].includes(key) ? Infinity : time + (key === held ? 105 : 370);

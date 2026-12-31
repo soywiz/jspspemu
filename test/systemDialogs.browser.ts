@@ -4,10 +4,25 @@ import '../src/emu/global';
 import {SystemDialogs} from '../src/ui/emulator_ui';
 import {PspDateFormat} from '../src/hle/config';
 import {PspLanguages} from '../src/hle/structs';
+import {inputBindings} from '../src/html5/input_bindings';
 
 const dialog = document.querySelector<HTMLDialogElement>('#psp-system-dialog')!;
 const screen = document.querySelector<HTMLElement>('#player-screen')!;
 const dialogs = new SystemDialogs(dialog, () => {});
+
+export async function checkMappedDialogButtons() {
+    const saved = inputBindings.serialize();
+    try {
+        inputBindings.assign('keyboard', 'cross', 'KeyZ');
+        const answer = dialogs.show('Confirm?', {});
+        const press = (key: string) => dialog.dispatchEvent(new KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}));
+        if (!press('s') || !dialog.open) throw new Error('The previous cross binding accepted the dialog');
+        if (press('z') || await answer !== true) throw new Error('The remapped cross binding did not accept the dialog');
+    } finally {
+        dialogs.dismissAll();
+        inputBindings.restore(saved);
+    }
+}
 
 export function picker(icons: Uint8Array[] = []) {
     const entries = ['El bosque', 'La aldea', 'El castillo', 'El puerto', 'La torre'].map((name, i) => ({

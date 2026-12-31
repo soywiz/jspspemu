@@ -366,28 +366,33 @@
   </dialog>
 
   <dialog id="controls-dialog" aria-labelledby="controls-title">
-    <h2 id="controls-title">Controles</h2>
-    <dl class="key-list">
-      <dt>Cruceta</dt><dd><kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd></dd>
-      <dt>Stick analógico</dt><dd><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></dd>
-      <dt class="face-keys">
-        <svg class="psp-mark" role="img" aria-label="Triangle"><use href="#psp-triangle"/></svg>
-        <svg class="psp-mark" role="img" aria-label="Square"><use href="#psp-square"/></svg>
-        <svg class="psp-mark" role="img" aria-label="Cross"><use href="#psp-cross"/></svg>
-        <svg class="psp-mark" role="img" aria-label="Circle"><use href="#psp-circle"/></svg>
-      </dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dd>
-      <dt>L / R</dt><dd><kbd>Q</kbd> <kbd>E</kbd></dd>
-      <dt>Start / Select</dt><dd><kbd>Enter</kbd> <kbd>Space</kbd></dd>
-      <dt>Guardar estado</dt><dd><kbd>F2</kbd></dd>
-      <dt>Cargar estado</dt><dd><kbd>F3</kbd></dd>
-      <dt>Interpolación 2×</dt><dd><kbd>F4</kbd></dd>
-      <dt>Escala de renderizado</dt><dd><kbd>F6</kbd></dd>
-      <dt>FXAA</dt><dd><kbd>F8</kbd></dd>
-      <dt>AMD FSR 1</dt><dd><kbd>F9</kbd></dd>
-      <dt>Perfil gráfico</dt><dd><kbd>F10</kbd></dd>
-    </dl>
-    <p>Pulsa Esc o L3 para abrir el menú durante el juego.</p>
-    <form method="dialog"><a href="https://github.com/soywiz/jspspemu" class="button quiet">Proyecto en GitHub</a><button type="submit" class="button secondary">Volver</button></form>
+    <h2 id="controls-title">Asignación de botones</h2>
+    <div id="binding-capture" hidden>
+      <p id="binding-prompt" role="status" tabindex="-1"></p>
+      <button type="button" class="button secondary" id="binding-clear">Quitar asignación</button>
+      <button type="button" class="button secondary" id="binding-cancel">Cancelar</button>
+    </div>
+    <div class="bindings-scroll">
+      <table class="bindings-table">
+        <thead><tr><th scope="col">Acción</th><th scope="col">Teclado</th><th scope="col">Mando</th></tr></thead>
+        <tbody id="binding-rows"></tbody>
+      </table>
+      <details class="other-shortcuts">
+        <summary>Otros atajos</summary>
+        <dl class="key-list">
+          <dt>Menú</dt><dd><kbd>Esc</kbd></dd>
+          <dt>Interpolación 2×</dt><dd><kbd>F4</kbd></dd>
+          <dt>Escala de renderizado</dt><dd><kbd>F6</kbd></dd>
+          <dt>FXAA</dt><dd><kbd>F8</kbd></dd>
+          <dt>AMD FSR 1</dt><dd><kbd>F9</kbd></dd>
+          <dt>Perfil gráfico</dt><dd><kbd>F10</kbd></dd>
+        </dl>
+      </details>
+    </div>
+    <form method="dialog" class="actions">
+      <button type="button" class="button secondary" id="binding-reset">Restaurar valores iniciales</button>
+      <button type="submit" class="button secondary" autofocus>Volver</button>
+    </form>
   </dialog>
 
   <dialog id="share-dialog" aria-labelledby="share-title">
