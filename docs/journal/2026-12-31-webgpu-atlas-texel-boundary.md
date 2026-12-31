@@ -6,7 +6,7 @@ The level-zero sampler now consumes the clamped coordinate in texels. Mip select
 
 ## Verification
 
-The 28-wide regression requires green RGB across the full 4× panel. SwiftShader previously returned `0x00ef0f` at its first sample. The 16-wide and 28-wide tests passed after the change on headless WebKit, Chromium Metal and Chromium SwiftShader. The web build passed, along with 1,785 unit tests, 14 local server tests and all 150 cases in the focused Wasm integration run. The Vulkan CI case is checked separately because the baseline failed only there for the 16-wide case.
+The 28-wide regression requires green RGB across the full 4× panel. SwiftShader previously returned `0x00ef0f` at its first sample. The 16-wide and 28-wide tests passed after the change on headless WebKit, Chromium Metal and Chromium SwiftShader. The web build passed, along with 1,785 unit tests, 14 local server tests and all 150 cases in the focused Wasm integration run. The published revision `c4269d94` passed the 28-wide case on Linux Vulkan as well. The original 16-wide case still returned red 15 on that adapter. The [diagnostic run](https://github.com/soywiz/jspspemu/actions/runs/52947456746/job/163928475131) repeats the original test with the failing coordinates and scale in its assertion.
 
 ## Execution metadata
 
