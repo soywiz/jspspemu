@@ -345,8 +345,10 @@ export class Emulator {
                     const time = performance.now();
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
+                    const recent = this.cpuConfig.backend === 'wasm'
+                        ? captureRecentWasmResumeProfile(this.threadManager.instructionCache) : undefined;
                     data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd,
-                        this.captureDisplayFrame?.(), this.moduleManager.initializedModules);
+                        this.captureDisplayFrame?.(), this.moduleManager.initializedModules, recent);
                 }, this.prepareDisplaySave);
                 return data;
             } finally {
@@ -370,9 +372,9 @@ export class Emulator {
             if (slot !== undefined && !snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
             if (resumeState && !persistent) throw new Error('Save states are unavailable for this launch.');
             this.wasmResume?.abort();
-            const resumeKey = slot !== undefined && persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions
-                ? `${persistent.game}:${slot}` : undefined;
-            const warmup = this.wasmResume = resumeKey ? new AbortController() : undefined;
+            const canWarmup = persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions;
+            const resumeKey = canWarmup && slot !== undefined ? `${persistent.game}:${slot}` : undefined;
+            const warmup = this.wasmResume = canWarmup && (resumeKey || resumeState) ? new AbortController() : undefined;
             const cache = this.threadManager.instructionCache;
             let activateWarmup: (() => void) | undefined, memoryRestored = false;
             const prepareWarmup = (batches: WasmCompileRegion[][] | undefined) => {

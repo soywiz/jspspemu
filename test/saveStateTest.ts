@@ -2,6 +2,7 @@ import {readFileSync} from "node:fs";
 import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
+import {WasmRegionCompiler} from "../src/core/cpu/cpu_wasm_blocks";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
@@ -2028,6 +2029,60 @@ describe('save states', () => {
             assert.equal(memoryManager.userPartition.getTotalFreeMemory(), available - 4096);
         } finally {
             emulator.stop();
+        }
+    });
+
+    it('prepares recent Wasm code when restarting from an in-memory checkpoint', async () => {
+        const source = new Emulator(createMemory()), target = new Emulator(createMemory());
+        const address = 0x08801000, words = [0x24020007, 0x03e00008, 0];
+        const compilerJobs: Promise<unknown>[] = [], requestedEntries: number[] = [];
+        for (const emulator of [source, target]) {
+            emulator.cpuConfig.backend = 'wasm';
+            emulator.persistSaveStates = true;
+            emulator.cpuConfig.compileWasmRegions = (settings, regions, options) => {
+                const job = new WasmRegionCompiler(settings).compile(regions);
+                if (emulator === target && options?.optional) {
+                    for (const region of regions) requestedEntries.push(...region.entries);
+                    compilerJobs.push(job);
+                }
+                return job;
+            };
+            emulator.start();
+            emulator.setPaused(true);
+        }
+        try {
+            for (const emulator of [source, target]) {
+                emulator.context.symbolLookup = {getSymbolAt: () => null};
+                emulator.context.gameId = 'WASM-RESTART';
+                await emulator['preparePersistedState'](Uint8Array.of(0x52, 0x53, 0x54).buffer);
+            }
+            source['launchStateGame'] = source['persistentState']!.game;
+            words.forEach((word, index) => source.memory.sw(address + index * 4, word));
+            const cache = source.context.threadManager.instructionCache;
+            const blocks = cache.prepareWasmBlocks()!;
+            cache.prepareWasmRegion(address, blocks);
+            await blocks.flush();
+            const state = source.context.threadManager['rootCpuState'];
+            state.setPC(address);
+            state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+            assert.ok(blocks.execute(state, 16));
+            state.setPC(address);
+
+            const checkpoint = await source.captureRestartState();
+            await target['restoreState'](undefined, checkpoint);
+            assert.equal(requestedEntries.length, 1);
+            assert.equal(requestedEntries[0], address);
+            await Promise.all(compilerJobs);
+            assert.equal(source['persistentState']!.available.size, 0);
+            assert.equal(target['persistentState']!.available.size, 0);
+            const restored = target.context.threadManager['rootCpuState'];
+            restored.setGPR(2, 0);
+            assert.ok(target.context.threadManager.instructionCache.blocks!.execute(restored, 16));
+            assert.equal(restored.getGPR(2), 7);
+            assert.equal(target.cpuConfig.compilation.javascript.count, 0);
+        } finally {
+            target.stop();
+            source.stop();
         }
     });
 
