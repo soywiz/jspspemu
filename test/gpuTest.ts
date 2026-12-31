@@ -4808,7 +4808,8 @@ describe('gpu', () => {
         tall.stage(encoder);
         assert.equal(tall.readback(), true);
         assert.equal(snapshots[snapshots.length - 1].depthRows, 128);
-        assert.equal(packColumns[packColumns.length - 1], 16);
+        assert.equal(snapshots[snapshots.length - 1].columns, 128);
+        assert.equal(packColumns[packColumns.length - 1], 4);
         const beforeList = downloads;
         memory.lwu(base + 0x164000);
         assert.equal(memory.readGeWord(skyList >>> 2) >>> 0, maxZ >>> 0);
@@ -4836,7 +4837,7 @@ describe('gpu', () => {
         tall.stage(encoder);
         assert.equal(tall.readback(), true);
         assert.equal(snapshots[snapshots.length - 1].columns, 64);
-        assert.equal(packColumns[packColumns.length - 1], 8);
+        assert.equal(packColumns[packColumns.length - 1], 2);
         state.data[GpuOpCodes.FRAMEBUFPTR] = 0;
         tall.select(state, false, encoder);
         const beforeReturn = downloads;

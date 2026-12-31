@@ -431,6 +431,8 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
 }
 
 const packAlphaFromColor = 4;
+const packWorkgroupSize = 8;
+const packColumnsPerWorkgroup = 4 * packWorkgroupSize;
 
 export const transferShader = /* wgsl */ `
 @group(0) @binding(0) var color: texture_2d<f32>;
@@ -472,31 +474,53 @@ fn expand16(word: u32, format: u32) -> u32 {
     return rgb | ((rgb >> 5u) & 0x070007u) | ((rgb >> 6u) & 0x0300u) | 0xff000000u;
 }
 
-@compute @workgroup_size(8, 8)
+fn pack32(pos: vec2u) -> u32 {
+    let rgba = pack4x8unorm(textureLoad(color, pos, 0));
+    return (rgba & 0xffffffu) | (packAlpha(pos, rgba) << 24u);
+}
+
+fn packPair16(pos: vec2u, step: vec2u, format: u32, index: u32, plane: u32) {
+    let left = pack16(pos, format);
+    let right = pack16(pos + step, format);
+    pixels[2u * plane + index / 2u] = left | (right << 16u);
+    pixels[index] = expand16(left, format);
+    pixels[index + 1u] = expand16(right, format);
+}
+
+fn packDepth(pos: vec2u) -> u32 {
+    return u32(round(textureLoad(depth, pos, 0) * 65535.0));
+}
+
+// Each lane writes four adjacent native pixels. The snapshot planes keep
+// their 512-pixel row pitch, with two native 16-bit pixels per packed word.
+@compute @workgroup_size(${packWorkgroupSize}, ${packWorkgroupSize})
 fn pack(@builtin(global_invocation_id) id: vec3u) {
     let ratio = textureDimensions(color).x / 512u;
     let plane = 512u * (textureDimensions(color).y / ratio);
+    let step = vec2u(ratio, 0);
+    let column = id.x * 4u;
     let format = rows.w & 3u;
     if id.y < rows.y {
         let y = rows.x + id.y;
+        let pos = vec2u(column, y) * ratio + ratio / 2u;
+        let index = y * 512u + column;
         if format == ${PixelFormat.RGBA_8888}u {
-            let pos = vec2u(id.x, y) * ratio + ratio / 2u;
-            let rgba = pack4x8unorm(textureLoad(color, pos, 0));
-            pixels[y * 512u + id.x] = (rgba & 0xffffffu) | (packAlpha(pos, rgba) << 24u);
-        } else if id.x < 256u {
-            let pos = vec2u(id.x * 2u, y) * ratio + ratio / 2u;
-            let left = pack16(pos, format);
-            let right = pack16(pos + vec2u(ratio, 0), format);
-            let index = y * 256u + id.x;
-            pixels[2u * plane + index] = left | (right << 16u);
-            pixels[2u * index] = expand16(left, format);
-            pixels[2u * index + 1u] = expand16(right, format);
+            pixels[index] = pack32(pos);
+            pixels[index + 1u] = pack32(pos + step);
+            pixels[index + 2u] = pack32(pos + 2u * step);
+            pixels[index + 3u] = pack32(pos + 3u * step);
+        } else {
+            packPair16(pos, step, format, index, plane);
+            packPair16(pos + 2u * step, step, format, index + 2u, plane);
         }
     }
     if id.y < rows.z {
-        let pos = id.xy * ratio + ratio / 2u;
-        let index = id.y * 512u + id.x;
-        pixels[plane + index] = u32(round(textureLoad(depth, pos, 0) * 65535.0));
+        let pos = vec2u(column, id.y) * ratio + ratio / 2u;
+        let index = plane + id.y * 512u + column;
+        pixels[index] = packDepth(pos);
+        pixels[index + 1u] = packDepth(pos + step);
+        pixels[index + 2u] = packDepth(pos + 2u * step);
+        pixels[index + 3u] = packDepth(pos + 3u * step);
     }
 }
 
@@ -2416,7 +2440,10 @@ export class Framebuffer {
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.pack);
         pass.setBindGroup(0, this.packTo(deferred?.buffer ?? this.packed));
-        pass.dispatchWorkgroups(deferred ? Math.ceil(columns / 8) : drawWidth / 8, Math.ceil(Math.max(colorRows, packedDepthRows) / 8));
+        pass.dispatchWorkgroups(
+            Math.ceil((deferred ? columns : drawWidth) / packColumnsPerWorkgroup),
+            Math.ceil(Math.max(colorRows, packedDepthRows) / packWorkgroupSize),
+        );
         pass.end();
         if (!deferred) encoder.copyBufferToBuffer(this.packed, 0, this.mapped, 0, this.mapped.size);
         else {

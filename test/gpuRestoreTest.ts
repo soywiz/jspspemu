@@ -705,6 +705,80 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('packs four colour and depth pixels per thread without changing the snapshot layout', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        try {
+            const ratio = 4, rows = 8, plane = drawWidth * rows;
+            const size = {width: drawWidth * ratio, height: rows * ratio};
+            const inputCount = size.width * size.height;
+            const source = new Uint32Array(inputCount), alpha = new Uint8Array(inputCount);
+            for (let i = 0; i < inputCount; i++) {
+                source[i] = Math.imul(i + 1, 0x9e3779b9);
+                alpha[i] = (i * 13 + 19) & 255;
+            }
+            const color = device.createTexture({size, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+            const stencil = device.createTexture({size, format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+            const depth = device.createTexture({size, format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT});
+            device.queue.writeTexture({texture: color}, source, {bytesPerRow: size.width * 4}, size);
+            device.queue.writeTexture({texture: stencil}, alpha, {bytesPerRow: size.width}, size);
+            const depthView = depth.createView();
+            const clear = device.createCommandEncoder();
+            clear.beginRenderPass({colorAttachments: [], depthStencilAttachment: {
+                view: depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0.25,
+            }}).end();
+            device.queue.submit([clear.finish()]);
+
+            const sizeBytes = plane * snapshotBytesPerPixel;
+            const packed = device.createBuffer({size: sizeBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+            const read = device.createBuffer({size: sizeBytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            const parameters = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+            const module = device.createShaderModule({code: transferShader});
+            const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'pack'}});
+            const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
+                {binding: 0, resource: color.createView()}, {binding: 1, resource: depthView},
+                {binding: 2, resource: stencil.createView()}, {binding: 3, resource: {buffer: packed}},
+                {binding: 4, resource: {buffer: parameters}},
+            ]});
+            const sentinel = 0xbaadf00d;
+            const clean = new Uint32Array(sizeBytes / 4).fill(sentinel);
+            const cleanNative = new Uint16Array(clean.buffer, plane * 8);
+            for (const [format, alphaFromColor] of [[PixelFormat.RGBA_8888, false], [PixelFormat.RGBA_8888, true],
+                [PixelFormat.RGBA_5650, false], [PixelFormat.RGBA_5551, false], [PixelFormat.RGBA_4444, true]] as const) {
+                device.queue.writeBuffer(packed, 0, clean);
+                device.queue.writeBuffer(parameters, 0, Uint32Array.of(1, 3, 5, format | (alphaFromColor ? 4 : 0)));
+                const encoder = device.createCommandEncoder();
+                const pass = encoder.beginComputePass();
+                pass.setPipeline(pipeline);
+                pass.setBindGroup(0, group);
+                pass.dispatchWorkgroups(2, 1);
+                pass.end();
+                encoder.copyBufferToBuffer(packed, 0, read, 0, sizeBytes);
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const range = read.getMappedRange();
+                const actual = new Uint32Array(range);
+                const native = new Uint16Array(range, plane * 8);
+                for (let y = 0; y < rows; y++) for (let x = 0; x < drawWidth; x++) {
+                    const index = y * drawWidth + x;
+                    const sample = (y * ratio + 2) * size.width + x * ratio + 2;
+                    const colored = x < 64 && y >= 1 && y < 4;
+                    const stencilValue = alphaFromColor ? source[sample] >>> 24 : alpha[sample];
+                    const pixel = PixelConverter.packFramebufferColor(format, source[sample], 0, stencilValue);
+                    const expected = colored ? PixelConverter.unpackToRGBA(format, pixel) >>> 0 : sentinel;
+                    assert.equal(actual[index], expected, `colour ${format} at ${x},${y}`);
+                    assert.equal(actual[plane + index], x < 64 && y < 5 ? 16384 : sentinel, `depth at ${x},${y}`);
+                    const expectedNative = format !== PixelFormat.RGBA_8888 && colored ? pixel : cleanNative[index];
+                    assert.equal(native[index], expectedNative, `native ${format} at ${x},${y}`);
+                }
+                read.unmap();
+            }
+        } finally {
+            device.destroy();
+        }
+    });
+
     it('matches the CPU decoder for every 16-bit pixel and RGBA aliases', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
