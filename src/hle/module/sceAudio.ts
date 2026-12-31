@@ -67,6 +67,7 @@ export class sceAudio {
 		}
 		module.inputCapture = null;
 		module.inputCancel = undefined;
+		if (!module.inputUsb) module.lastAnalogCaptureEnd = thread.manager.clock.microseconds;
 		if (blocking) thread.completeWait(capture, count);
 		finish(count);
 		const next = module.waitingAnalogCapture;
@@ -86,6 +87,7 @@ export class sceAudio {
 		else {
 			module.analogInputBuffered = false;
 			module.inputSamples = 0;
+			module.lastAnalogCaptureEnd = undefined;
 		}
 		module.inputCapture = null;
 		module.inputCancel = undefined;
@@ -111,6 +113,7 @@ export class sceAudio {
 	private analogInputBuffered?: boolean;
 	private usbInputSamples?: number;
 	private analogInput?: AnalogInputCapture;
+	private lastAnalogCaptureEnd?: number;
 	private waitingAnalogCapture?: WaitingAnalogCapture;
 	private inputCapture: PromiseFast<number> | null = null;
 	private inputCancel?: () => void;
@@ -145,6 +148,7 @@ export class sceAudio {
 		this.usbInputSamples ??= this.getUsbInputLength();
 		this.analogInputBuffered = false;
 		this.inputSamples = 0;
+		this.lastAnalogCaptureEnd = undefined;
 		if (!this.inputUsb) {
 			this.inputCancel?.();
 			this.inputCancel = undefined;
@@ -656,6 +660,8 @@ export class sceAudio {
 			this.analogInputBuffered ??= this.hasAnalogInputBuffer;
 			this.usbInputSamples = 0;
 		} else {
+			const idle = thread.manager.clock.microseconds - (this.lastAnalogCaptureEnd ?? -Infinity);
+			this.context.microphone?.beginCapture(idle);
 			this.usbInputSamples ??= this.getUsbInputLength();
 			this.analogInputBuffered = true;
 			this.inputSamples = 0;

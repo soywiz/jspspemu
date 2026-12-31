@@ -75,6 +75,20 @@ export class MicrophonePort {
         this.queue.set(chunk.subarray(first), 0);
     }
 
+    beginCapture(idleMicroseconds: number) {
+        const jitterMicroseconds = 25000;
+        // A guest can queue the next DMA transfer as soon as the previous one completes.
+        if (idleMicroseconds <= jitterMicroseconds) return;
+        // Keep roughly one browser audio block for delivery jitter when the guest starts recording.
+        // An idle microphone can otherwise leave nearly a second of older speech in the queue.
+        const recentFrames = Math.ceil(this.sampleRate * jitterMicroseconds / 1000000);
+        const discard = this.length - recentFrames;
+        if (discard <= 0) return;
+        this.head = (this.head + discard) % this.queue.length;
+        this.length = recentFrames;
+        this.phase = 0;
+    }
+
     writePcm(output: Stream | null, count: number, frequency: number, adjustLevel?: (sample: number) => number, framesPerSample = 1) {
         const step = this.sampleRate / (frequency * framesPerSample);
         const capacity = this.queue.length;
