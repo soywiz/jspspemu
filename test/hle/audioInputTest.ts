@@ -494,6 +494,49 @@ describe('PSP audio input', () => {
         }
     });
 
+    it('rebuilds the analog microphone queue after an underrun without dropping the next packet', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const {memory, moduleManager, threadManager} = emulator.context;
+            const thread = threadManager.create('Audio input', 0, 0x20, 0x5000);
+            const audio = moduleManager.getByName('sceAudio').getInstance(sceAudio)!;
+            const {microphone} = emulator;
+            let token: number | undefined;
+            microphone.onRequest = request => { token = request; };
+            const params = thread.stackPartition.low;
+            const output = params + 64;
+            memory.memset(params, 0, 24);
+            assert.equal(audio.sceAudioInputInitEx(memory.getPointerStream(params, 24)), 0);
+            assert.equal(audio.sceAudioInput(7040, 11025, output, thread), 7040);
+            assert.ok(token !== undefined);
+            microphone.receive({token: token!, connected: true});
+
+            const receive = (count: number, value: number) => microphone.receive({token: token!, sampleRate: 48000,
+                samples: new Float32Array(count).fill(value)});
+            const poll = () => {
+                threadManager.clock.advanceMicroseconds(1500);
+                while (threadManager.clock.runDue()) {}
+                return audio.sceAudioGetInputLength();
+            };
+            receive(128, .25);
+            assert.equal(poll(), 16);
+            assert.equal(memory.lh(output), 8192);
+            assert.equal(poll(), 32);
+            assert.equal(memory.lh(output + 31 * 2), 0);
+
+            receive(512, -.25);
+            assert.equal(poll(), 48);
+            for (let sample = 32; sample < 48; sample++) assert.equal(memory.lh(output + sample * 2), 0);
+
+            receive(2048, .5);
+            assert.equal(poll(), 64);
+            for (let sample = 48; sample < 64; sample++) assert.equal(memory.lh(output + sample * 2), -8192);
+        } finally {
+            emulator.stop();
+        }
+    });
+
     it('records mono PCM on the PSP clock and discards buffered samples on disconnect', () => {
         const emulator = new Emulator();
         emulator.start();

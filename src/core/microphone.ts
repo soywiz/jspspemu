@@ -5,6 +5,7 @@ export type MicrophoneInput =
     {token: number, sampleRate: number, samples: Float32Array};
 
 type MicrophoneClient = 'audio' | 'camera';
+const analogRefillSeconds = 0.045;
 
 // Keep live PCM outside the PSP state. Bound the queue if guest capture falls behind.
 export class MicrophonePort {
@@ -18,6 +19,7 @@ export class MicrophonePort {
     private head = 0;
     private length = 0;
     private phase = 0;
+    private refillingAnalog = false;
     connected = false;
 
     offer(client: MicrophoneClient = 'audio') {
@@ -44,6 +46,7 @@ export class MicrophonePort {
     private clear() {
         this.connected = false;
         this.head = this.length = this.phase = 0;
+        this.refillingAnalog = false;
     }
 
     receive(input: MicrophoneInput) {
@@ -62,6 +65,7 @@ export class MicrophonePort {
             // Some games request more than half a second in a single guest read.
             this.queue = new Float32Array(sampleRate);
             this.head = this.length = this.phase = 0;
+            this.refillingAnalog = false;
         }
         const capacity = this.queue.length;
         const chunk = samples.subarray(Math.max(0, samples.length - capacity));
@@ -89,17 +93,22 @@ export class MicrophonePort {
         this.phase = 0;
     }
 
-    writePcm(output: Stream | null, count: number, frequency: number, adjustLevel?: (sample: number) => number, framesPerSample = 1) {
+    writePcm(output: Stream | null, count: number, frequency: number, adjustLevel?: (sample: number) => number,
+             framesPerSample = 1, analog = false) {
+        // Guest DMA still advances on time. After an underrun, retain about
+        // two browser worklet blocks so the next delivery stays contiguous.
+        const available = analog && this.refillingAnalog && this.length < Math.ceil(this.sampleRate * analogRefillSeconds)
+            ? 0 : this.length;
         const step = this.sampleRate / (frequency * framesPerSample);
         const capacity = this.queue.length;
         let phase = this.phase;
         let sample = 0;
-        for (; sample < count && phase < this.length; sample++) {
+        for (; sample < count && phase < available; sample++) {
             let sum = 0;
-            for (let frame = 0; frame < framesPerSample && phase < this.length; frame++, phase += step) {
+            for (let frame = 0; frame < framesPerSample && phase < available; frame++, phase += step) {
                 const index = Math.floor(phase);
                 const a = this.queue[(this.head + index) % capacity];
-                const b = this.queue[(this.head + Math.min(index + 1, this.length - 1)) % capacity];
+                const b = this.queue[(this.head + Math.min(index + 1, available - 1)) % capacity];
                 const interpolated = a + (b - a) * (phase - index);
                 const adjusted = adjustLevel ? adjustLevel(interpolated) : interpolated;
                 const value = Math.max(-1, Math.min(1, adjusted));
@@ -107,10 +116,11 @@ export class MicrophonePort {
             }
             output?.writeInt16(Math.floor(sum / framesPerSample));
         }
-        const consumed = Math.min(this.length, Math.floor(phase));
+        const consumed = Math.min(available, Math.floor(phase));
         if (consumed) this.head = (this.head + consumed) % capacity;
         this.length -= consumed;
         this.phase = this.length ? phase - consumed : 0;
+        if (analog) this.refillingAnalog = sample < count;
         if (output) for (; sample < count; sample++) output.writeInt16(0);
     }
 }

@@ -607,7 +607,8 @@ export class sceAudio {
 			// The analog driver averages consecutive 44.1 kHz PCM frames to make each guest sample.
 			const framesPerSample = analog ? nativeAudioRate / frequency : 1;
 			const adjustLevel = level && adjustAnalogInputLevel(level, frequency * framesPerSample);
-			microphone.writePcm(address ? memory.getPointerStream(address, count * 2) : null, count, frequency, adjustLevel, framesPerSample);
+			microphone.writePcm(address ? memory.getPointerStream(address, count * 2) : null,
+				count, frequency, adjustLevel, framesPerSample, analog);
 		} else if (address) {
 			memory.memset(address, 0, count * 2);
 		}
