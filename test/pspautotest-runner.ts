@@ -71,7 +71,7 @@ function normalizeAdhocPeerDeparture(output: string) {
     });
 }
 
-function normalizeSchedulingTrace(output: string) {
+export function normalizeSchedulingTrace(output: string) {
     // A timer interrupt can land before the checkpoint adds its trailing newline.
     const trace = output.replace(/(\S)(?=\[[rx]\])/g, '$1\n');
     const rounds = /^(\[x\] testSimpleScheduling \((1|500)\):\n)([\s\S]*?)\n\[r\]   Finished$/gm;
@@ -100,9 +100,13 @@ function normalizeSchedulingTrace(output: string) {
         }
         return `${heading}Started, waited and completed all three threads in timer order`;
     }).replace(/^(\[x\] testSimpleVblankScheduling:\n)([\s\S]*)$/m, (original, heading, body: string) => {
+        // The first waiter can wake after all three threads have started but
+        // before the caller prints Waiting. The probe then runs before waiter 1.
+        const earlyWake = /^(\[x\]   FFFFFF02 @3\n)(\[x\]   FFFFFF00 @2\n)(\[x\]   Waiting\n)(\[r\]   FFFFFF01 @2)$/m;
+        const ordered = body.replace(earlyWake, '$1$3$2$4');
         // The low priority probe may run between any two VBlank wakeups. Preserve the order of the actual waiters.
-        if (!body.includes('[r]   FFFFFF00 @2')) return original;
-        return heading + body.replace(/^\[[rx]\](   FFFFFF0[0-2] @[012])$/gm, '[vblank]$1');
+        if (ordered === body && !body.includes('[r]   FFFFFF00 @2')) return original;
+        return heading + ordered.replace(/^\[[rx]\](   FFFFFF0[0-2] @[012])$/gm, '[vblank]$1');
     });
 }
 

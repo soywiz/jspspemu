@@ -6,6 +6,7 @@ import {LoggerLevel, loggerPolicies} from "../src/global/utils";
 loggerPolicies.minLogLevel = LoggerLevel.WARN
 
 import './@microtest';
+import './pspautotest-runnerTest';
 import './pspautotest-shardTest';
 import './adhocInternetTest';
 
