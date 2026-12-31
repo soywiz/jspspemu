@@ -362,6 +362,49 @@ describe('savedata writes', () => {
         assert.equal(read.sliceFrom(0x34).readUInt32(), 0x3fd);
     });
 
+    it('reports a temporarily unreadable remote save as an access error and permits a retry', async () => {
+        const directory = 'PSP/SAVEDATA/TEST99901REMOTE';
+        const date = new Date();
+        const sfo = new Uint8Array(Psf.encode({TITLE: {value: 'Test save'}}));
+        const file = (name: string, content: Uint8Array) => ({name: directory + '/' + name, content, date,
+            exists: true, size: content.length});
+        const metadata = file('PARAM.SFO', sfo);
+        const payload = file('DATA.BIN', Uint8Array.of(42));
+        let metadataStatus: 'offline' | 'invalid' | 'missing' | 'ready' = 'offline';
+        const {context, request, run} = savedataFixture('savedata-offline-read', {
+            uploadOwner: async () => 'phone',
+            list: async folder => folder === directory ? [metadata, payload] :
+                [{name: directory, date, exists: true, directory: true, size: 0}],
+            read: async name => {
+                if (name === payload.name) return payload;
+                assert.equal(name, metadata.name);
+                if (metadataStatus === 'offline') throw new Error('Dropbox download returned 503');
+                if (metadataStatus === 'invalid') return file('PARAM.SFO', Uint8Array.of(0));
+                if (metadataStatus === 'ready') return metadata;
+            },
+            replace: async () => { throw new Error('Reading must leave the cloud save untouched'); },
+        });
+        const modes = [
+            [0, SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR, SceKernelErrors.ERROR_SAVEDATA_LOAD_DATA_BROKEN], // AUTOLOAD
+            [2, SceKernelErrors.ERROR_SAVEDATA_LOAD_ACCESS_ERROR, SceKernelErrors.ERROR_SAVEDATA_LOAD_DATA_BROKEN], // LOAD
+            [15, SceKernelErrors.ERROR_SAVEDATA_RW_ACCESS_ERROR, SceKernelErrors.ERROR_SAVEDATA_RW_DATA_BROKEN], // READSECURE
+        ];
+        for (const [mode, accessError, broken] of modes) {
+            const output = context.memory.getPointerStream(0x10000, 1)!;
+            output.slice().writeUInt8(0x7f);
+            metadataStatus = 'offline';
+            assert.equal(await run(request(mode, 'REMOTE')), accessError);
+            assert.equal(output.slice().readUInt8(), 0x7f);
+            metadataStatus = 'invalid';
+            assert.equal(await run(request(mode, 'REMOTE')), broken);
+            metadataStatus = 'missing';
+            assert.equal(await run(request(mode, 'REMOTE')), broken);
+            metadataStatus = 'ready';
+            assert.equal(await run(request(mode, 'REMOTE')), 0);
+            assert.equal(output.slice().readUInt8(), 42);
+        }
+    });
+
     it('rejects a short savedata payload buffer and permits a retry with room for the full file', async () => {
         const {context, request, run} = savedataFixture('savedata-payload-capacity');
         const address = 0x10000;

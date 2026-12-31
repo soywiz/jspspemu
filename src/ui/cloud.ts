@@ -284,24 +284,29 @@ export function setupDropbox(confirmAction: (title: string, text: string) => Pro
         await ready;
         const saves = queue();
         if (!saves) return;
+        const isCurrent = () => saves === uploads && session.account === saves.owner;
         const list = saves.remote.mountedListing(error => {
-            if (saves === uploads && session.account === saves.owner) failed(error);
+            if (isCurrent()) failed(error);
         });
-        const attempt = async <T>(operation: () => Promise<T>, fallback: T): Promise<T> => {
-            if (saves !== uploads || session.account !== saves.owner) return fallback;
+        const attempt = async <T>(operation: () => Promise<T>): Promise<T | undefined> => {
+            if (!isCurrent()) return;
             try {
                 const result = await operation();
-                return saves === uploads && session.account === saves.owner ? result : fallback;
+                return isCurrent() ? result : undefined;
             } catch (error) {
                 if (saves === uploads) failed(error);
-                return fallback;
+                throw error;
             }
         };
         return {
-            list: (folder, recursive) => attempt(() => list(folder, recursive), undefined),
             // Directory listings can still use their cached tree when Dropbox is unreachable.
-            read: key => warning === unavailable ? Promise.resolve(undefined) : attempt(() => saves.remote.read(key), undefined),
-            uploadOwner: async () => saves === uploads && session.account === saves.owner ? saves.owner : undefined,
+            list: (folder, recursive) => attempt(() => list(folder, recursive)).catch(() => undefined),
+            async read(key) {
+                // Missing files resolve to undefined. A failed transfer must reach the guest as an I/O error.
+                if (isCurrent() && warning === unavailable) throw new Error(t(unavailable));
+                return attempt(() => saves.remote.read(key));
+            },
+            uploadOwner: async () => isCurrent() ? saves.owner : undefined,
             queued: () => {
                 if (saves !== uploads) return;
                 if (!syncing && !warning) notice(t(uploading));

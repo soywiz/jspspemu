@@ -1810,8 +1810,12 @@ export class sceUtility {
             return error instanceof FileNotFoundError ? noData : accessError;
         }
 
+        // A temporary read error can otherwise prompt the game to replace a valid save.
+        const sfoBytes = await this.readSaveFile(directory + '/PARAM.SFO').catch(error =>
+            error instanceof FileNotFoundError ? broken : accessError);
+        if (typeof sfoBytes === 'number') return sfoBytes;
         let psf: Psf;
-        try { psf = Psf.fromStream(Stream.fromArrayBuffer(await this.readSaveFile(directory + '/PARAM.SFO'))); }
+        try { psf = Psf.fromStream(Stream.fromArrayBuffer(sfoBytes)); }
         catch { return broken; }
         try {
             let data = fileName ? new Uint8Array(await this.readSaveFile(directory + '/' + fileName)) : new Uint8Array();
