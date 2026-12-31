@@ -23,6 +23,8 @@ Each run advanced 110 guest vblanks from the same deck checkpoint, presented 108
 
 The hardware filter and projection changes stayed experimental. Their warm throughput overlapped the control. Using only the general pipeline reduced warm throughput, so the existing lit mesh specializations remain enabled.
 
+A separate turbo replay of the unmodified player presented 108 frames in the same 110-vblank window. The warm rates were 41.30 FPS at 4× and 53.21 FPS at 2×, within or below the earlier normal-mode samples. Removing the normal pacing limit did not recover 60 FPS in this fight. There was one warm turbo sample per scale.
+
 ## Execution metadata
 
 - Date — 2026-12-31
