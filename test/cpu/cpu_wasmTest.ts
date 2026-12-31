@@ -2710,6 +2710,12 @@ describe('shared worker CPU blocks', () => {
             state.getFunction(pc).execute(state);
             await state.icache.blocks!.flush();
         }
+        const {entryTags} = state.icache.blocks as unknown as {entryTags: Uint16Array};
+        assert.equal(entryTags?.byteLength, 2 * 1024 * 1024);
+        for (const badPc of [other + 1, (other | 0x80000000) >>> 0]) {
+            state.setPC(badPc);
+            assert.equal(state.icache.blocks!.execute(state, 2), false);
+        }
         const run = (pc: number, result: number) => {
             state.setPC(pc);
             state.setGPR(2, 0);

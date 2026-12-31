@@ -42,8 +42,12 @@ const logarithmTablesSize = logarithmTableOffset + logarithmSegments.byteLength 
 const enum TableMathOperation { Reciprocal, ReciprocalSqrt, Sqrt, Exp2, Log2 }
 const logarithmVectorSizeShift = 28;
 const vramWriteGroupSize = 32 * 4;
-const slots = 1 << 20;
+const slotBits = 20;
+const slots = 1 << slotBits;
 const slot = (pc: number) => (pc >>> 2) & (slots - 1);
+// The slot supplies the middle 20 address bits. Pack the remaining bits
+// into a 16-bit tag and reserve zero for an empty table slot.
+const pcTag = (pc: number) => (((pc >>> slotBits) & ~3) | (pc & 3)) + 1;
 const maxDispatchCycles = 32768;
 const ramBusMask = Memory.MASK | 0x10000000;
 const eretOpcode = 0x42000018;
@@ -3104,7 +3108,7 @@ export class WasmBlockCache {
     private static readonly inUse = new WeakSet<ArrayBufferLike>();
     private readonly link = supportsWasmTailCalls();
     private readonly table = new WebAssembly.Table({initial: slots, element: 'anyfunc'});
-    private readonly entries = new Uint32Array(slots);
+    private readonly entryTags = new Uint16Array(slots);
     // Code 4 MiB apart shares a table slot. Retain the displaced function
     // by full PC so the next dispatch can promote it without recompiling.
     private readonly displaced = new Map<number, (pc: number, budget: number) => [number, number]>();
@@ -3501,7 +3505,7 @@ export class WasmBlockCache {
                 const region = owners.get(pc)!;
                 installed.add(region);
                 this.owners.set(pc, region.start);
-                this.entries[slot(pc)] = pc;
+                this.entryTags[slot(pc)] = pcTag(pc);
             }
         }
         for (const region of installed) remember(region);
@@ -3602,7 +3606,7 @@ export class WasmBlockCache {
                     }
                     for (const pc of entries) {
                         this.owners.set(pc, reservations.get(pc)!.owner);
-                        this.entries[slot(pc)] = pc;
+                        this.entryTags[slot(pc)] = pcTag(pc);
                     }
                 }
                 for (const [pc, token] of reservations) {
@@ -3642,7 +3646,7 @@ export class WasmBlockCache {
                 new WebAssembly.Instance(module, this.imports);
                 for (const {pc, owner} of blocks) {
                     this.owners.set(pc, owner);
-                    this.entries[slot(pc)] = pc;
+                    this.entryTags[slot(pc)] = pcTag(pc);
                 }
                 break;
             }
@@ -3670,8 +3674,15 @@ export class WasmBlockCache {
     }
 
     private retainSlot(index: number) {
-        const pc = this.entries[index];
+        const tag = this.entryTags[index];
+        if (!tag) return;
+        const bits = tag - 1;
+        const pc = (((bits & ~3) << slotBits) | (index << 2) | (bits & 3)) >>> 0;
         if (pc) this.displaced.set(pc, this.table.get(index));
+    }
+
+    private matchesEntry(pc: number, index: number) {
+        return pc === (pc >>> 0) && this.entryTags[index] === pcTag(pc);
     }
 
     private promote(pc: number) {
@@ -3681,16 +3692,17 @@ export class WasmBlockCache {
         this.retainSlot(index);
         this.displaced.delete(pc);
         this.table.set(index, block);
-        this.entries[index] = pc;
+        this.entryTags[index] = pcTag(pc);
         return true;
     }
 
     private unlink(pc: number) {
         this.owners.delete(pc);
         this.displaced.delete(pc);
-        if (this.entries[slot(pc)] !== pc) return;
-        this.entries[slot(pc)] = 0;
-        this.table.set(slot(pc), null);
+        const index = slot(pc);
+        if (!this.matchesEntry(pc, index)) return;
+        this.entryTags[index] = 0;
+        this.table.set(index, null);
     }
 
     invalidateRegion(start: number, end: number) {
@@ -3776,7 +3788,7 @@ export class WasmBlockCache {
     execute(state: CpuState, cycleLimit: number | KernelClock = maxDispatchCycles): boolean {
         const pc = state.PC;
         if (!pc || this.observesFetches !== state.icache.observesFetches) return false;
-        const entryMatches = this.entries[slot(pc)] === pc;
+        const entryMatches = this.matchesEntry(pc, slot(pc));
         if (!entryMatches && !this.displaced.size) return false;
         const budget = typeof cycleLimit === 'number' ? cycleLimit : cycleLimit.boundedCyclesUntilDeadline(maxDispatchCycles);
         if (budget < 1 || (!entryMatches && !this.promote(pc))) return false;
