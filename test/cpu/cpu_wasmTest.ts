@@ -8,7 +8,7 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {constant, field, Op, section, unsignedLeb} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
-import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
+import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
     readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
@@ -1162,6 +1162,47 @@ describe('shared worker CPU blocks', () => {
             assert.equal((await discarded).length, 0);
             assert.equal(blocks.resumeRegionCapture, undefined);
         } finally {
+            display.unregister();
+            await clearWasmResumeProfile(key);
+        }
+    });
+
+    it('can seed a paused save profile from preceding Wasm execution without another VBlank', async () => {
+        const words = [0x24020007, 0x03e00008, 0];
+        const {state, memory} = setup(words);
+        const unused = entry + 0x100;
+        words.forEach((word, i) => memory.sw(unused + i * 4, word));
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(unused, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 16));
+
+        const {display, vblank} = createProfileDisplay(memory);
+        const key = 'recent-wasm-profile';
+        const abort = new AbortController();
+        try {
+            const recent = captureRecentWasmResumeProfile(state.icache);
+            await replaceWasmResumeProfile(key, recent, abort.signal);
+            const expected = (pc: number) => [{start: pc, words: Int32Array.from(words), entries: [pc]}];
+            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(entry)]));
+            assert.equal(blocks.resumeRegionCapture, undefined);
+
+            const afterSave = captureSavedWasmResumeProfile(state.icache, display, abort.signal);
+            await replaceWasmResumeProfile(key, recent, abort.signal, afterSave);
+            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(entry)]));
+            state.setPC(unused);
+            assert.ok(blocks.execute(state, 16));
+            vblank(12);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(unused), expected(entry)]));
+
+            blocks.clearRecentDispatches();
+            assert.equal((await captureRecentWasmResumeProfile(state.icache))?.length, 0);
+        } finally {
+            abort.abort();
             display.unregister();
             await clearWasmResumeProfile(key);
         }

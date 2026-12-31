@@ -1,5 +1,5 @@
 import {FunctionGenerator, type InstructionCache} from '../core/cpu/cpu_core';
-import {wasmRegionsPerRequest, type WasmCompileRegion} from '../core/cpu/cpu_wasm_blocks';
+import {wasmRegionsPerRequest, type WasmBlockCache, type WasmCompileRegion} from '../core/cpu/cpu_wasm_blocks';
 import type {PspDisplay} from '../core/display';
 import {Memory} from '../core/memory';
 import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
@@ -98,7 +98,7 @@ export async function readWasmFollowupProfile(key: string, start: number) {
     catch { return undefined; }
 }
 
-async function write(key: string, batches: WasmCompileRegion[][], signal?: AbortSignal, start?: number) {
+async function write(key: string, batches: WasmCompileRegion[][], signal?: AbortSignal, start?: number, prioritize = false) {
     try {
         const storage = await open();
         if (signal?.aborted) return;
@@ -107,7 +107,9 @@ async function write(key: string, batches: WasmCompileRegion[][], signal?: Abort
         await storage.updateAsync<WasmCompileRegion[][] | undefined>(start === undefined ? key : followupKey(key, start), value => {
             if (signal?.aborted) return value;
             const previous = validate(value, batchLimit, wordLimit);
-            return previous ? extendProfile(previous, batches, batchLimit, wordLimit) : batches;
+            if (!previous) return batches;
+            return prioritize ? extendProfile(batches, previous, batchLimit, wordLimit) :
+                extendProfile(previous, batches, batchLimit, wordLimit);
         });
         if (signal?.aborted) return;
         let removed: string[] = [];
@@ -130,10 +132,38 @@ export async function clearWasmResumeProfile(key: string) {
     catch { }
 }
 
-export async function replaceWasmResumeProfile(key: string, capture?: Promise<WasmCompileRegion[][]>, signal?: AbortSignal) {
+export async function replaceWasmResumeProfile(key: string, capture?: Promise<WasmCompileRegion[][]>, signal?: AbortSignal,
+                                               afterSave?: Promise<WasmCompileRegion[][]>) {
     await clearWasmResumeProfile(key);
     const batches = await capture;
     if (batches?.length && !signal?.aborted) await write(key, batches, signal);
+    // The recent history is useful even if the following VBlanks never arrive.
+    void afterSave?.then(next => {
+        if (next.length && !signal?.aborted) return write(key, next, signal, undefined, true);
+    }, () => undefined);
+}
+
+function savedResumeBatches(cache: InstructionCache, blocks: WasmBlockCache, regions: Iterable<number>) {
+    const batches: WasmCompileRegion[][] = [];
+    let batch: WasmCompileRegion[] = [], words = 0;
+    for (const start of regions) {
+        const region = cache.getWasmResumeRegion(start, blocks);
+        if (!region) continue;
+        words += region.words.length;
+        if (words > maxWords) break;
+        batch.push(region);
+        if (batch.length < wasmRegionsPerRequest) continue;
+        batches.push(batch);
+        batch = [];
+        if (batches.length === maxBatches) break;
+    }
+    if (batch.length) batches.push(batch);
+    return batches;
+}
+
+export function captureRecentWasmResumeProfile(cache: InstructionCache) {
+    const blocks = cache.blocks;
+    if (blocks?.usesCompilerWorker) return Promise.resolve(savedResumeBatches(cache, blocks, blocks.recentRegionStarts()));
 }
 
 export function captureSavedWasmResumeProfile(cache: InstructionCache, display: PspDisplay, signal: AbortSignal) {
@@ -148,21 +178,7 @@ export function captureSavedWasmResumeProfile(cache: InstructionCache, display: 
             vblank.cancel();
             signal.removeEventListener('abort', finish);
             if (signal.aborted) return resolve([]);
-            const batches: WasmCompileRegion[][] = [];
-            let batch: WasmCompileRegion[] = [], words = 0;
-            for (const start of regions) {
-                const region = cache.getWasmResumeRegion(start, blocks);
-                if (!region) continue;
-                words += region.words.length;
-                if (words > maxWords) break;
-                batch.push(region);
-                if (batch.length < wasmRegionsPerRequest) continue;
-                batches.push(batch);
-                batch = [];
-                if (batches.length === maxBatches) break;
-            }
-            if (batch.length) batches.push(batch);
-            resolve(batches);
+            resolve(savedResumeBatches(cache, blocks, regions));
         };
         const vblank = display.observeHostVblank(frame => {
             if (frame >= boundary) finish();

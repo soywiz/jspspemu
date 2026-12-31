@@ -807,7 +807,10 @@ export class ThreadManager implements Component {
 
     get instructionCache() { return this.rootCpuState.icache; }
 
-    revalidateCodeAfterRestore() { this.instructionCache.invalidateChangedCode(); }
+    revalidateCodeAfterRestore() {
+        this.instructionCache.invalidateChangedCode();
+        this.instructionCache.blocks?.clearRecentDispatches();
+    }
 
     invalidateGuestCode(low: number, high: number) { this.instructionCache.invalidateRange(low, high); }
 

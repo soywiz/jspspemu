@@ -84,7 +84,7 @@ import {decodeState, encodeState, legacyStateBackends, prepareStateResources, St
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
@@ -274,6 +274,7 @@ export class Emulator {
             let data: ArrayBuffer | undefined;
             let captured = false;
             let warmup: AbortController | undefined;
+            let recent: ReturnType<typeof captureRecentWasmResumeProfile>;
             let profile: ReturnType<typeof captureSavedWasmResumeProfile>;
             try {
                 await this.atStateBoundary(vblankEnd => {
@@ -301,7 +302,8 @@ export class Emulator {
                     if (data && this.cpuConfig.backend === 'wasm' && typeof indexedDB !== 'undefined' && cache.blocks?.usesCompilerWorker) {
                         this.wasmResume?.abort();
                         warmup = this.wasmResume = new AbortController();
-                        profile = captureSavedWasmResumeProfile(cache, this.display, warmup.signal);
+                        recent = captureRecentWasmResumeProfile(cache);
+                        if (!this.pauseRequested) profile = captureSavedWasmResumeProfile(cache, this.display, warmup.signal);
                     }
                 }, this.prepareDisplaySave);
                 if (persistent && data) {
@@ -309,7 +311,8 @@ export class Emulator {
                     await storage.replaceFilesAsync([{path, data}]);
                     if (!warmup && this.persistentState === persistent) this.wasmResume?.abort();
                     if (typeof indexedDB !== 'undefined') {
-                        void replaceWasmResumeProfile(`${persistent.game}:${slot}`, profile, warmup?.signal);
+                        const localProfile = replaceWasmResumeProfile(`${persistent.game}:${slot}`, recent, warmup?.signal, profile);
+                        if (recent) await localProfile;
                     }
                     persistent.available.set(slot, path);
                     if (this.persistentState === persistent) this.savedStates.delete(slot);
