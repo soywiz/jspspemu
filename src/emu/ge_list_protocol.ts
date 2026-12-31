@@ -268,11 +268,11 @@ export class GeListMailbox {
         Atomics.notify(this.words, ReplyWord.Sequence);
     }
 
-    wait(sequence: number, immediate = false) {
+    wait(sequence: number, immediate = false, spinLimit = 4096) {
         let completed = Atomics.load(this.words, ReplyWord.Sequence);
         if (immediate) {
             // During a burst the GE is already running on the other worker.
-            for (let n = 0; n < 4096 && completed < sequence; n++) completed = Atomics.load(this.words, ReplyWord.Sequence);
+            for (let n = 0; n < spinLimit && completed < sequence; n++) completed = Atomics.load(this.words, ReplyWord.Sequence);
         }
         while (completed < sequence) {
             const visibility = Atomics.load(this.words, ReplyWord.Visibility);

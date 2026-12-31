@@ -1894,6 +1894,43 @@ describe('gpu', () => {
         }
     });
 
+    it('parks WebKit earlier while waiting for an accepted shared stall', () => {
+        for (const [userAgent, spinReads] of [['AppleWebKit/605.1.15 Safari/605.1.15', 1024], ['Chrome/142.0', 4096]] as const) {
+            const {memory} = createSharedMemory(undefined, 0x1000);
+            const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+            const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);
+            const start = Memory.MAIN_OFFSET;
+            let requests = 0;
+            const port = {onmessage: null, onmessageerror: null, postMessage(request: GeListRequest) {
+                assert.equal(request.kind, 'command');
+                requests++;
+                worker.offerStall(2);
+                worker.publish(1, 0);
+            }, close() {}};
+            const client = Object_definePropertyTemporarilly(globalThis, 'navigator', {configurable: true, value: {userAgent}},
+                () => new GeListClient(port, mailbox, gpu, memory, error => { throw error; }));
+            try {
+                assert.equal(client.updateStallAddr(0, start), 0);
+                const load = Atomics.load;
+                let polls = 0, waits = 0;
+                Object_definePropertyTemporarilly(Atomics, 'load', {value: (words: Int32Array, index: number) => {
+                    if (words === mailbox['words'] && index === 0 && !waits) polls++;
+                    return load(words, index);
+                }}, () => Object_definePropertyTemporarilly(Atomics, 'wait', {value: () => {
+                    waits++;
+                    assert.equal(worker.takeStall(), start + 4);
+                    worker.publish(2, 0);
+                    return 'ok';
+                }}, () => assert.equal(client.updateStallAddr(0, start + 4), 0)));
+                assert.equal(polls, spinReads + 1);
+                assert.equal(waits, 1);
+                assert.equal(requests, 1);
+            } finally {
+                client.close();
+            }
+        }
+    });
+
     it('wakes an idle WebKit GE through shared memory without reposting commands', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const display = new DummyPspDisplay();

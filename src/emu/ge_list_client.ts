@@ -149,7 +149,10 @@ export class GeListClient implements GeInterface {
         // there are CPU writes for the GE to observe.
         if (sharedStall && !this.memory.hasPendingCpuVramWrites) {
             if (this.webKit && this.mailbox.tryAdvanceDecodingStall(command.address)) return 0;
-            if (this.mailbox.tryStall(sequence, command.address)) return this.mailbox.wait(sequence, true);
+            if (this.mailbox.tryStall(sequence, command.address)) {
+                // Long spins on WebKit can slow the GE worker that owes the reply.
+                return this.mailbox.wait(sequence, true, this.webKit ? 1024 : undefined);
+            }
             if (this.mailbox.tryAdvanceStall(command.address)) return 0;
         }
         const vram = this.vramChanges();
