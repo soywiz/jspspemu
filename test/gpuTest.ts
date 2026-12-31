@@ -2704,7 +2704,7 @@ describe('gpu', () => {
         assert.equal(pipeline(), withoutMipmaps);
     });
 
-    it('specializes frequent WebKit lit meshes asynchronously at 4x', async () => {
+    it('specializes frequent WebKit lit meshes and through sprites asynchronously at 4x', async () => {
         const params = new DrawParameters();
         const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
             reject: (reason: Error) => void}[] = [];
@@ -2712,7 +2712,7 @@ describe('gpu', () => {
         const frame = {ratio: 2};
         const stats = new GpuStats();
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
-            params, frame, stats, module, dynamicEffects: true, pipelines: new Map(), litMeshPipelines: new Map(),
+            params, frame, stats, module, dynamicEffects: true, pipelines: new Map(), specializedPipelines: new Map(),
             device: {
                 createShaderModule: (descriptor: GPUShaderModuleDescriptor) =>
                     descriptor.label === 'PSP GE lit xBRZ repeat' ? repeatModule : litModule,
@@ -2821,6 +2821,50 @@ describe('gpu', () => {
         params.float('mipScales', 256, 128, 0, 2);
         assert.equal(draw(magnifiedStrip), generalStrip);
         assert.equal(requests.length, 9);
+
+        const solidSprite = Effect.Through | Effect.Sprite | Effect.ClampDepth;
+        const linearSprite = solidSprite | Effect.Textured | Effect.SpritePlane;
+        stats.presentedFrames = 29;
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(solidSprite), original);
+        assert.equal(requests.length, 9);
+
+        stats.presentedFrames++;
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(solidSprite), original);
+        assert.equal(requests.length, 10);
+        const solid = requests[9].descriptor;
+        assert.equal(solid.fragment!.constants!.requiredEffects, solidSprite);
+        assert.equal(solid.fragment!.constants!.effectMask, 0);
+        requests[9].resolve(solid as unknown as GPURenderPipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(draw(solidSprite), solid);
+        assert.equal(draw(solidSprite | Effect.Depth), original);
+
+        params.int('mip', 1);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(linearSprite), original);
+        assert.equal(requests.length, 10);
+        params.int('mip', 0);
+        params.int('filterMode', 1, 0);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(linearSprite), original);
+        assert.equal(requests.length, 10);
+        params.int('filterMode', 1, 1);
+        params.float('bias', 0, 0, 0.125, 0);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(linearSprite), original);
+        assert.equal(requests.length, 10);
+        params.float('bias', 0, 0, 0, 0);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(linearSprite), original);
+        assert.equal(requests.length, 11);
+        const linear = requests[10].descriptor;
+        for (const stage of [linear.vertex, linear.fragment!]) {
+            assert.equal(stage.constants!.linearMeshSampling, 1);
+            assert.equal(stage.constants!.requiredEffects, linearSprite);
+            assert.equal(stage.constants!.effectMask, 0);
+        }
+        requests[10].resolve(linear as unknown as GPURenderPipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(draw(linearSprite), linear);
+        assert.equal(draw(linearSprite | Effect.Magnify), original);
+        params.int('filterMode', 0, 0);
+        assert.equal(draw(linearSprite), original);
     });
 
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {

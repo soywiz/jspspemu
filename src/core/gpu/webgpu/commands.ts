@@ -17,9 +17,9 @@ const maxReusableUploadSize = 4 * 1024 * 1024;
 const maxRetainedUploadBytes = 32 * 1024 * 1024;
 const maxRetainedUploads = 12;
 const maxOcclusionPipelines = 8;
-const maxLitMeshPipelines = 8;
-const litMeshWarmupDraws = 40;
-const extraLitMeshWarmupFrames = 30;
+const maxSpecializedPipelines = 8;
+const specializedPipelineWarmupDraws = 40;
+const additionalEffectWarmupFrames = 30;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -240,6 +240,8 @@ const litUntexturedStrip = litUntexturedMesh | Effect.CullStrip;
 const litMagnifiedMesh = litTexturedMesh | Effect.Magnify;
 const litMagnifiedClampedMesh = litMagnifiedMesh | Effect.ClampDepth;
 const litMagnifiedStrip = litTexturedStrip | Effect.Magnify;
+const solidThroughSpriteEffects = Effect.Through | Effect.Sprite | Effect.ClampDepth;
+const linearThroughSpriteEffects = spriteRequired | Effect.ClampDepth;
 const shaderVariants = {
     mesh: {id: 1, constants: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired}},
     sprite: {id: 2, constants: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired}},
@@ -254,24 +256,26 @@ const shaderVariants = {
     litMagnifiedMesh: {id: 11, constants: {effectMask: 0, requiredEffects: litMagnifiedMesh}},
     litMagnifiedClampedMesh: {id: 12, constants: {effectMask: 0, requiredEffects: litMagnifiedClampedMesh}},
     litMagnifiedStrip: {id: 13, constants: {effectMask: 0, requiredEffects: litMagnifiedStrip}},
+    throughSolidSprite: {id: 14, constants: {effectMask: 0, requiredEffects: solidThroughSpriteEffects}},
+    throughLinearSprite: {id: 15, constants: {effectMask: 0, requiredEffects: linearThroughSpriteEffects, linearMeshSampling: 1}},
 };
 
-type LitMeshShader = 'litDitheredMesh' | 'litDitheredStrip' | 'litTexturedMesh' | 'litTexturedStrip' |
-    'litMagnifiedMesh' | 'litMagnifiedClampedMesh' | 'litMagnifiedStrip' | 'litUntexturedStrip';
-const litMeshShaders: Readonly<Partial<Record<number, LitMeshShader>>> = {
+type SpecializedEffectShader = Exclude<keyof typeof shaderVariants, 'mesh' | 'sprite' | 'texturePlanes'>;
+const litMeshShaders: Readonly<Partial<Record<number, SpecializedEffectShader>>> = {
     [litTexturedMesh]: 'litTexturedMesh',
     [litTexturedStrip]: 'litTexturedStrip',
     [litDitheredMesh]: 'litDitheredMesh',
     [litDitheredStrip]: 'litDitheredStrip',
 };
-// Let the existing families warm up before adding magnified meshes and untextured strips.
-const litMeshShadersAfterWarmup: Readonly<Partial<Record<number, LitMeshShader>>> = {
+// Let the first shader families warm up before adding more effects.
+const effectShadersAfterWarmup: Readonly<Partial<Record<number, SpecializedEffectShader>>> = {
     [litMagnifiedMesh]: 'litMagnifiedMesh',
     [litMagnifiedClampedMesh]: 'litMagnifiedClampedMesh',
     [litMagnifiedStrip]: 'litMagnifiedStrip',
     [litUntexturedStrip]: 'litUntexturedStrip',
+    [solidThroughSpriteEffects]: 'throughSolidSprite',
 };
-interface LitMeshPipeline {
+interface SpecializedPipeline {
     draws: number;
     requested?: boolean;
     pipeline?: GPURenderPipeline;
@@ -386,11 +390,11 @@ export class Commands {
     private readonly pipelines = new Map<string | number, GPURenderPipeline>();
     private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
     private compilingLinearMesh = false;
-    private readonly litMeshPipelines = new Map<LitMeshShader, Map<string | number, LitMeshPipeline>>();
-    private repeatingMagnifiedMeshPipelines?: Map<LitMeshShader, Map<string | number, LitMeshPipeline>>;
-    private litMeshModule?: GPUShaderModule;
+    private readonly specializedPipelines = new Map<SpecializedEffectShader, Map<string | number, SpecializedPipeline>>();
+    private repeatingMagnifiedMeshPipelines?: Map<SpecializedEffectShader, Map<string | number, SpecializedPipeline>>;
+    private specializedModule?: GPUShaderModule;
     private repeatingMagnifiedMeshModule?: GPUShaderModule;
-    private compilingLitMesh = false;
+    private compilingSpecializedPipeline = false;
     private readonly occlusionPipelines = new Map<string | number, GPURenderPipeline | null>();
     private occlusionModule?: GPUShaderModule;
     private compilingOcclusion = false;
@@ -475,7 +479,7 @@ export class Commands {
             pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
             this.pipelines.set(key, pipeline);
         }
-        if (this.dynamicEffects) return this.litMeshPipeline(state, key) ?? pipeline;
+        if (this.dynamicEffects) return this.specializedEffectPipeline(state, key) ?? pipeline;
         if (state.shader !== 'mesh' || typeof this.device.createRenderPipelineAsync !== 'function') return pipeline;
         const sampling = this.params.linearMeshSampling();
         if (!sampling) return pipeline;
@@ -493,30 +497,34 @@ export class Commands {
         return pipeline;
     }
 
-    private litMeshPipeline(state: PipelineState, key: string | number) {
+    private specializedEffectPipeline(state: PipelineState, key: string | number) {
         if (this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
         const effects = this.params.effects;
-        const shader = litMeshShaders[effects] ??
-            (this.stats.presentedFrames >= extraLitMeshWarmupFrames ? litMeshShadersAfterWarmup[effects] : undefined);
+        let shader = litMeshShaders[effects];
+        if (!shader && this.stats.presentedFrames >= additionalEffectWarmupFrames) {
+            shader = effectShadersAfterWarmup[effects];
+            // This sprite uses one linearly filtered level and no edge bias.
+            if (effects === linearThroughSpriteEffects && this.params.linearMeshSampling() === 1) shader = 'throughLinearSprite';
+        }
         if (!shader) return;
         const repeatingMagnified = (effects & Effect.Magnify) !== 0 && this.params.usesRepeatingXbrz4();
-        const families = repeatingMagnified ? this.repeatingMagnifiedMeshPipelines ??= new Map() : this.litMeshPipelines;
+        const families = repeatingMagnified ? this.repeatingMagnifiedMeshPipelines ??= new Map() : this.specializedPipelines;
         let variants = families.get(shader);
         if (!variants) families.set(shader, variants = new Map());
         let variant = variants.get(key);
         if (!variant) {
-            if (variants.size >= maxLitMeshPipelines) return;
+            if (variants.size >= maxSpecializedPipelines) return;
             variants.set(key, variant = {draws: 0});
         }
         if (variant.pipeline) return variant.pipeline;
-        if (variant.requested || ++variant.draws < litMeshWarmupDraws || this.compilingLitMesh) return;
+        if (variant.requested || ++variant.draws < specializedPipelineWarmupDraws || this.compilingSpecializedPipeline) return;
 
         // The general shader stays live while a repeatedly drawn material compiles.
         variant.requested = true;
-        this.compilingLitMesh = true;
+        this.compilingSpecializedPipeline = true;
         this.device.pushErrorScope('validation');
-        const module = this.litMeshModule ??= this.device.createShaderModule({
-            label: 'PSP GE lit mesh', code: geShader(this.canBufferTexturePlanes),
+        const module = this.specializedModule ??= this.device.createShaderModule({
+            label: 'PSP GE specialized effects', code: geShader(this.canBufferTexturePlanes),
         });
         const fragment = repeatingMagnified ? this.repeatingMagnifiedMeshModule ??= this.device.createShaderModule({
             label: 'PSP GE lit xBRZ repeat', code: geShader(this.canBufferTexturePlanes, false, false, 'magnified-repeat'),
@@ -528,7 +536,7 @@ export class Commands {
         void Promise.all([compiled, validation]).then(
             ([pipeline, error]) => { if (!error) variant.pipeline = pipeline; },
             () => {},
-        ).finally(() => { this.compilingLitMesh = false; });
+        ).finally(() => { this.compilingSpecializedPipeline = false; });
     }
 
     private occlusionPipeline(state: PipelineState, rect: Rect) {

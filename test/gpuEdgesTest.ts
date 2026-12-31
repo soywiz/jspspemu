@@ -974,6 +974,94 @@ describe('WebGPU scaled edges', () => {
         await compareShader(scene, 'sprite');
     });
 
+    it('matches the dynamic shader for specialized WebKit through sprites at 4x', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        data[Op.VERTEXTYPE] |= ColorEnum.Color8888 << 2;
+        data[Op.FRAMEBUFWIDTH] = 0x040100;
+        data[Op.CLIPENABLE] = 1;
+        data[Op.MAXZ] = 65535;
+        data[Op.ALPHA] = 0x32;
+        data[Op.TFUNC] = 0x100;
+        const sprite = (textured: boolean, left: number, right: number, color: number) => {
+            data[Op.TEXTUREMAPENABLE] = data[Op.ALPHABLENDENABLE] = +textured;
+            const format = new VertexInfo().setState(state);
+            const bytes = new Uint8Array(2 * format.size);
+            const view = new DataView(bytes.buffer);
+            for (const [index, [x, y, u, v]] of [[left, 0, 1, 1], [right, 24, 13, 13]].entries()) {
+                const base = index * format.size;
+                view.setFloat32(base + format.textureOffset, u, true);
+                view.setFloat32(base + format.textureOffset + 4, v, true);
+                view.setUint32(base + format.colorOffset, color, true);
+                view.setFloat32(base + format.positionOffset, x, true);
+                view.setFloat32(base + format.positionOffset + 4, y, true);
+            }
+            buffer.addSpriteVertices(bytes, 2, format);
+            return buffer.createBatch(state, PrimitiveType.Sprites);
+        };
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [
+            sprite(false, 0, 48, 0xff45231f), sprite(true, 4, 45, 0x80ffffff),
+        ]);
+        const stats = new GpuStats();
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), stats, memory, false).finally(() => {
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
+        try {
+            driver.preciseBlending = false;
+            driver.textureScaling = 'off';
+            const device = driver['device'];
+            const compile = device.createRenderPipelineAsync.bind(device);
+            const requests: Promise<GPURenderPipeline>[] = [];
+            device.createRenderPipelineAsync = descriptor => {
+                const pipeline = compile(descriptor);
+                requests.push(pipeline);
+                return pipeline;
+            };
+            const popErrorScope = device.popErrorScope.bind(device);
+            const validations: Promise<GPUError | null>[] = [];
+            device.popErrorScope = () => {
+                const validation = popErrorScope();
+                validations.push(validation);
+                return validation;
+            };
+            const waitForPipeline = async (index: number) => {
+                const [compiled, error] = await Promise.all([requests[index], validations[index]]);
+                assert.equal(error, null);
+                await Promise.resolve();
+                return compiled;
+            };
+            const commands = driver['commands'];
+            const pipeline = commands['pipeline'].bind(commands);
+            const selected = new Set<GPURenderPipeline>();
+            commands['pipeline'] = state => {
+                const result = pipeline(state);
+                selected.add(result);
+                return result;
+            };
+            await driver.drawBatchesTransfer(transfer);
+            const control = await pixels(driver);
+            assert.notEqual(control(8, 24), control(115, 24));
+            stats.presentedFrames = 30;
+            for (let draw = 0; draw < 40; draw++) await driver.drawBatchesTransfer(transfer);
+            assert.equal(requests.length, 1);
+            const solid = await waitForPipeline(0);
+            await driver.drawBatchesTransfer(transfer);
+            assert.equal(requests.length, 2);
+            const textured = await waitForPipeline(1);
+            await driver.reset();
+            selected.clear();
+            await driver.drawBatchesTransfer(transfer);
+            assert.ok(selected.has(solid) && selected.has(textured));
+            const specialized = await pixels(driver);
+            for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(specialized(x, y), control(x, y));
+        } finally {
+            driver.dispose();
+        }
+    });
+
     async function compareShader({state, memory, buffer}: ReturnType<typeof atlas>, variant: 'mesh' | 'sprite', mipmapped = false) {
         const prim = variant === 'mesh' ? PrimitiveType.TriangleStrip : PrimitiveType.Sprites;
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, prim)]);
