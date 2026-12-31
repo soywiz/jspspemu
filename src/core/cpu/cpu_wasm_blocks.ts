@@ -2926,6 +2926,10 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
         length += size.length + bodyLength;
         return size;
     });
+    const elements = unsignedLeb(blocks.length);
+    for (let index = 0; index < blocks.length; index++) {
+        elements.push(0, ...constant(slot(blocks[index].pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index));
+    }
     const header = [
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
@@ -2939,8 +2943,7 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
         ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2, 2] : [3, 4, 1, 1, 4, 1])]),
-        ...(emitsBlocks ? section(9, [...unsignedLeb(blocks.length), ...blocks.flatMap(({pc}, index) =>
-            [0, ...constant(slot(pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index)])]) :
+        ...(emitsBlocks ? section(9, elements) :
             section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, vramStoreFunction] : []),
                 ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
                 ...field('scalarArithmetic'), 0, shared ? 8 : 7,

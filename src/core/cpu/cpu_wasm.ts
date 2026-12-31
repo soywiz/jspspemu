@@ -69,17 +69,14 @@ export function unsignedLeb(value: number) {
 export function constant(value: number) {
     value |= 0;
     if (value >= -0x40 && value < 0x40) return [Op.Const, value & 0x7f];
-    if (value >= -0x2000 && value < 0x2000) return [Op.Const, (value & 0x7f) | 0x80, (value >> 7) & 0x7f];
-    const bytes = [Op.Const];
-    while (true) {
-        const byte = value & 0x7f;
-        value >>= 7;
-        if ((value === 0 && !(byte & 0x40)) || (value === -1 && (byte & 0x40))) {
-            bytes.push(byte);
-            return bytes;
-        }
-        bytes.push(byte | 0x80);
-    }
+    const first = (value & 0x7f) | 0x80;
+    const second = (value >> 7) & 0x7f;
+    if (value >= -0x2000 && value < 0x2000) return [Op.Const, first, second];
+    const third = (value >> 14) & 0x7f;
+    if (value >= -0x100000 && value < 0x100000) return [Op.Const, first, second | 0x80, third];
+    const fourth = (value >> 21) & 0x7f;
+    if (value >= -0x8000000 && value < 0x8000000) return [Op.Const, first, second | 0x80, third | 0x80, fourth];
+    return [Op.Const, first, second | 0x80, third | 0x80, fourth | 0x80, (value >> 28) & 0x7f];
 }
 
 const register = (index: number) => index ? [...constant(0), Op.Load, 2, index * 4] : constant(0);
