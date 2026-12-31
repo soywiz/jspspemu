@@ -4,7 +4,7 @@ import {TestMemory} from '../src/core/memory';
 import {PspController, PspControllerContributor, PspCtrlButtons, SceCtrlData} from '../src/core/controller';
 import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
-import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution} from '../src/emu/player_execution';
+import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution, useUnifiedWorker} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -143,6 +143,17 @@ describe('Browser player execution', () => {
 
     it('still supports the original renderer-only benchmark link', () => {
         assert.equal(selectPlayerExecution(true, null, 'worker'), 'renderer-worker');
+    });
+
+    it('co-locates Type-0 disc 1 on WebKit and follows explicit worker layout choices', () => {
+        assert.ok(useUnifiedWorker(true, 'NPJH50443', null));
+        assert.ok(!useUnifiedWorker(false, 'NPJH50443', null));
+        assert.ok(!useUnifiedWorker(true, 'ULES00785', null));
+        assert.ok(!useUnifiedWorker(true, undefined, null));
+        assert.ok(!useUnifiedWorker(true, 'NPJH50443', 'split'));
+        assert.ok(useUnifiedWorker(false, undefined, 'unified'));
+        assert.equal(selectPlayerExecution(true, null, 'unified'), 'unified-worker');
+        assert.equal(selectPlayerExecution(true, 'off', 'unified'), 'main');
     });
 });
 

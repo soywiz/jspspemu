@@ -11,6 +11,7 @@ import {CpuConfig, type CpuBackend} from '../core/cpu/cpu_core';
 import {GpuStats} from '../core/gpu/gpu_stats';
 import {defaultFastBlend16Bit} from '../core/gpu/webgpu/commands';
 import {allocateWorkerRam, Memory} from '../core/memory';
+import {isWebKit} from '../global/browser';
 import {Signal0} from '../global/utils';
 import type {PspLanguages} from '../hle/structs';
 import {Config} from '../hle/config';
@@ -24,17 +25,17 @@ import {EmulatorUI, SystemDialogs} from '../ui/emulator_ui';
 import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListMailbox} from './ge_list_protocol';
-import {playerAssetUrl} from './player_execution';
+import {playerAssetUrl, useUnifiedWorker} from './player_execution';
 import {serveSaveMirror} from './save_mirror_port';
 import type {SaveMirror} from '../hle/vfs/vfs_storage';
-import {type GpuWorkerControl, type GpuWorkerReply} from './gpu_worker_protocol';
+import type {GpuPlayerControl, GpuWorkerReply} from './gpu_worker_protocol';
 
 type CpuResult = Extract<EmulatorWorkerReply, {kind: 'result'}>;
 interface Reply<T> {resolve: (reply: T) => void; reject: (error: Error) => void}
 
 interface PlayerSession {
     cpu: Worker;
-    ge: Worker;
+    ge?: Worker;
     input: WorkerInput;
     mailbox: GeListMailbox;
     audio: Set<number>;
@@ -119,7 +120,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private statsTimer?: number;
 
     constructor(private canvas: HTMLCanvasElement, private webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
-                debugTools: HTMLElement, systemDialog: HTMLDialogElement) {
+                debugTools: HTMLElement, systemDialog: HTMLDialogElement, private readonly gePreference: string | null = null) {
         this.width = webgpuCanvas.width;
         this.height = webgpuCanvas.height;
         this.touch = new Html5Touch(touchControls);
@@ -165,6 +166,7 @@ export class WorkerEmulatorController implements DebugRenderer {
     private receive(session: PlayerSession, message: EmulatorWorkerReply) {
         if (this.session !== session) return;
         switch (message.kind) {
+            case 'graphics': this.complete(session.geReplies, message.result); break;
             case 'cameraRequest': this.onCameraRequest?.(message.request); break;
             case 'cameraFrameReceived': session.cameraFramePending = false; break;
             case 'microphoneRequest': this.onMicrophoneRequest?.(message.token); break;
@@ -254,20 +256,18 @@ export class WorkerEmulatorController implements DebugRenderer {
     async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
-        const ge = new Worker(playerAssetUrl('gpu_worker.js'));
         const session: PlayerSession = {
-            cpu, ge, input: WorkerInput.create(), mailbox: GeListMailbox.create(),
+            cpu, input: WorkerInput.create(), mailbox: GeListMailbox.create(),
             audio: new Set(), dialogs: new Map(), cpuReplies: new Map(), geReplies: new Map(),
         };
         this.session = session;
         session.mailbox.setPageHidden(document.hidden);
         cpu.onmessage = ({data}: MessageEvent<EmulatorWorkerReply>) => this.receive(session, data);
-        ge.onmessage = ({data}: MessageEvent<GpuWorkerReply>) => this.complete(session.geReplies, data);
-        for (const worker of [cpu, ge]) {
+        const handleErrors = (worker: Worker) => {
             worker.onerror = event => this.fail(session, new Error(event.message || 'The emulator worker stopped.'));
             worker.onmessageerror = () => this.fail(session, new Error('Could not read the emulator worker reply.'));
-        }
-        const channel = new MessageChannel();
+        };
+        handleErrors(cpu);
         this.webgpuCanvas.width = this.width;
         this.webgpuCanvas.height = this.height;
         this.showScreen(false);
@@ -277,16 +277,25 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.touch.register();
         this.sampleInput();
         try {
-            const {extendedRam} = await this.request(cpu, session.cpuReplies, {kind: 'prepare', source}, []);
+            const {extendedRam, discId} = await this.request(cpu, session.cpuReplies, {kind: 'prepare', source}, []);
+            const unified = useUnifiedWorker(isWebKit(), discId, this.gePreference);
+            const channel = unified ? undefined : new MessageChannel();
+            const ge = session.ge = unified ? cpu : new Worker(playerAssetUrl('gpu_worker.js'));
+            if (channel) {
+                ge.onmessage = ({data}: MessageEvent<GpuWorkerReply>) => this.complete(session.geReplies, data);
+                handleErrors(ge);
+            }
             const mainRamSize = extendedRam ? Memory.EXTENDED_RAM_SIZE : Memory.STANDARD_RAM_SIZE;
             const useWasmRam = backend === 'wasm' || (backend === 'javascript' && this.cpuConfig.vfpuPrecision === 'fast');
             const ram = allocateWorkerRam(useWasmRam, mainRamSize);
-            await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram, mainRamSize,
-                mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
-            this.geReady = true;
-            this.redrawLastTransfer();
-            if (this.presentation) this.setPresentation(this.presentation);
-            const transfer: Transferable[] = [canvas, channel.port1];
+            if (channel) {
+                await this.request(ge, session.geReplies, {kind: 'initLists', canvas: webgpu, ram, mainRamSize,
+                    mailbox: session.mailbox.buffer, port: channel.port2}, [webgpu, channel.port2]);
+                this.geReady = true;
+                this.redrawLastTransfer();
+                if (this.presentation) this.setPresentation(this.presentation);
+            }
+            const transfer: Transferable[] = [canvas, channel?.port1 ?? webgpu];
             let saves: MessagePort | undefined;
             if (mirror) {
                 const {port1, port2} = new MessageChannel();
@@ -312,7 +321,13 @@ export class WorkerEmulatorController implements DebugRenderer {
             const result = await this.request(cpu, session.cpuReplies, {kind: 'start', mainRamSize, backend, saves, adhoc, gameSharing, sharedGame, resumeState,
                 precision: this.cpuConfig.vfpuPrecision, emulateDataCache: this.cpuConfig.emulateDataCache,
                 language: this.language, nickname: this.nickname, canvas, ram,
-                mailbox: session.mailbox.buffer, input: session.input.buffer, ge: channel.port1}, transfer);
+                mailbox: session.mailbox.buffer, input: session.input.buffer,
+                ge: channel?.port1 ?? {canvas: webgpu, settings: this.graphicsSettings(), presentation: this.presentation}}, transfer);
+            if (unified) {
+                this.geReady = true;
+                this.redrawLastTransfer();
+                if (this.presentation) this.setPresentation(this.presentation);
+            }
             this.overlay.setGameActive(true);
             if (result.title) document.title = `${result.title} - JSPspEmu`;
             return result.title;
@@ -334,7 +349,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         session.closeAdhoc?.();
         session.closeGameSharing?.();
         session.saves?.close();
-        session.ge.terminate();
+        if (session.ge !== session.cpu) session.ge?.terminate();
         for (const replies of [session.cpuReplies, session.geReplies]) {
             for (const reply of replies.values()) reply.reject(error);
             replies.clear();
@@ -355,7 +370,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         window.clearInterval(this.statsTimer);
         if (visible) this.statsTimer = window.setInterval(() => {
             const session = this.session;
-            if (session) void this.request(session.ge, session.geReplies, {kind: 'listStats'}, []).then(result => {
+            if (session && this.geReady) void this.requestGraphics(session, {kind: 'listStats'}).then(result => {
                 if (this.session === session && result.stats) {
                     Object.assign(this.stats, result.stats);
                     this.stats.onStats.dispatch(this.stats);
@@ -411,9 +426,13 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
 
     private sendCpu(message: Exclude<EmulatorWorkerRequest, {id: number}>) { this.session?.cpu.postMessage(message); }
-    private sendSettings(message: GpuWorkerControl) {
+    private requestGraphics(session: PlayerSession, control: GpuPlayerControl) {
+        const ge = session.ge!;
+        return this.request(ge, session.geReplies, ge === session.cpu ? {kind: 'graphics', control} : control, []);
+    }
+    private sendSettings(message: GpuPlayerControl) {
         const session = this.session;
-        if (session) void this.request(session.ge, session.geReplies, message, []).catch(error => this.fail(session, error));
+        if (session && this.geReady) void this.requestGraphics(session, message).catch(error => this.fail(session, error));
     }
 
     setPresentation(settings: PresentationSettings, size?: PresentationRenderSize) {
@@ -423,13 +442,14 @@ export class WorkerEmulatorController implements DebugRenderer {
     }
     setFramebufferSize(width: number, height: number) { this.width = width; this.height = height; }
     getFramebufferSize() { return {width: this.width, height: this.height}; }
-    redrawLastTransfer() {
-        this.sendSettings({kind: 'redraw', settings: {
+    private graphicsSettings() {
+        return {
             width: this.width, height: this.height, drawRatio: this.drawRatio,
             enableColors: this.enableColors, antialiasing: this.antialiasing, enableTextures: this.enableTextures,
             enableSkinning: this.enableSkinning, enableBilinear: this.enableBilinear,
             textureScaling: this.textureScaling,
             preciseBlending: this.preciseBlending, fastBlend16Bit: this.fastBlend16Bit, enableLazyReadback: this.enableLazyReadback,
-        }});
+        };
     }
+    redrawLastTransfer() { this.sendSettings({kind: 'redraw', settings: this.graphicsSettings()}); }
 }

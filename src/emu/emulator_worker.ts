@@ -2,9 +2,10 @@ import './global';
 import {NetManager} from '../hle/manager/net';
 import {workerAdhoc} from './adhoc_port';
 import {PspControllerContributor} from '../core/controller';
-import {OptimizedDrawBufferTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
+import {OptimizedDrawBufferTransfer, type BatchesTransfer, type DisplayFrameState} from '../core/gpu/gpu_vertex';
+import {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
 import {createSharedMemory, workerVramPages} from '../core/memory';
-import {requiresExtendedRam} from '../format/game_info';
+import {readGameExecutionInfo} from '../format/game_info';
 import {type AsyncStream, BufferedAsyncStream, FileAsyncStream, UrlAsyncStream} from '../global/stream';
 import {Microtask} from '../global/utils';
 import {ButtonPreference} from '../hle/structs';
@@ -14,6 +15,7 @@ import {Emulator, saveStateSlots} from './emulator';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListClient} from './ge_list_client';
 import {GeListMailbox} from './ge_list_protocol';
+import {configureGpuDriver} from './gpu_worker_protocol';
 import {playerAssetUrl} from './player_execution';
 import {workerSaveMirror} from './save_mirror_port';
 import {connectWasmCompiler} from './wasm_compiler_client';
@@ -32,9 +34,9 @@ self.addEventListener('message', async (event: MessageEvent<EmulatorWorkerReques
             const source = request.source;
             const stream = typeof source === 'string' ? await UrlAsyncStream.fromUrlAsync(source)
                 : new BufferedAsyncStream(new FileAsyncStream(source));
-            const extendedRam = await requiresExtendedRam(stream);
+            const execution = await readGameExecutionInfo(stream);
             prepared = {stream, url: typeof source === 'string' ? source : '.'};
-            reply({kind: 'result', id: request.id, slots: [], extendedRam});
+            reply({kind: 'result', id: request.id, slots: [], ...execution});
         } catch (error) {
             reply({kind: 'result', id: request.id, slots: [], error: describeError(error)});
         }
@@ -60,7 +62,8 @@ class SharedInputContributor extends PspControllerContributor {
 class WorkerRuntime {
     readonly emulator: Emulator;
     private readonly mailbox: GeListMailbox;
-    private readonly gePort: MessagePort;
+    private readonly gePort?: MessagePort;
+    private driver?: WebGpuPspDrawDriver;
     private readonly input: SharedInputContributor;
     private ge?: GeListClient;
     private remote = false;
@@ -75,7 +78,7 @@ class WorkerRuntime {
     private failure?: Error;
 
     constructor(launch: Extract<EmulatorWorkerRequest, {kind: 'start'}>) {
-        this.gePort = launch.ge;
+        this.gePort = launch.ge instanceof MessagePort ? launch.ge : undefined;
         this.input = new SharedInputContributor(new WorkerInput(launch.input));
         const {memory} = createSharedMemory(launch.ram, launch.mainRamSize);
         this.mailbox = new GeListMailbox(launch.mailbox, workerVramPages(memory));
@@ -84,7 +87,7 @@ class WorkerRuntime {
         if (launch.saves) emulator.saveMirror = workerSaveMirror(launch.saves);
         emulator.canvas = launch.canvas;
         // Preserve the host references in saves created by the main-thread player.
-        emulator.webgpu_canvas = new OffscreenCanvas(0, 0);
+        emulator.webgpu_canvas = launch.ge instanceof MessagePort ? new OffscreenCanvas(0, 0) : launch.ge.canvas;
         emulator.config.language = launch.language;
         if (launch.nickname !== undefined) emulator.setNickname(launch.nickname);
         emulator.cpuConfig.backend = launch.backend;
@@ -107,26 +110,38 @@ class WorkerRuntime {
         emulator.gps.onRequest = token => reply({kind: 'gpsRequest', token});
         emulator.onRuntimeStarted = () => this.startGraphics();
         emulator.onStateSlotsChanged = () => reply({kind: 'stateSlots', slots: saveStateSlots.filter(slot => emulator.hasStateInSlot(slot))});
-        emulator.captureDisplayFrame = () => this.displayFrame;
+        emulator.captureDisplayFrame = () => this.driver && this.mailbox.frames ? this.driver.captureFrame() : this.displayFrame;
         emulator.prepareDisplaySave = () => this.prepareSave();
         emulator.prepareDisplayRestore = preserveVram => this.prepareRestore(preserveVram);
         emulator.restoreDisplayFrame = async frame => {
-            if (frame) await this.ge?.restoreDisplay(frame);
+            if (frame) {
+                if (this.driver) this.driver.restoreFrame(frame);
+                else await this.ge?.restoreDisplay(frame);
+            }
             // Reattach while the restored guest is paused and its GE can still be idle.
             this.attachGe();
         };
         emulator.onDrawBatches.add(async (buffer, batches) => {
             const gpu = emulator.gpu;
             const display = emulator.display;
+            const driver = this.driver;
+            let localTransfer: BatchesTransfer | undefined;
             this.rendering = true;
             try {
-                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
-                await this.preparing;
+                if (driver) buffer.setRenderer(driver);
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, !!driver);
+                if (driver) localTransfer = transfer;
+                if (!driver || !this.graphicsReady) await this.preparing;
                 if (!this.graphicsReady || gpu !== emulator.gpu) return;
-                await this.ge!.drawHostBatches(display.getFrameBuffer(false), transfer);
+                if (driver) {
+                    if (this.mailbox.frames && !gpu.freezing.value) this.present();
+                    localTransfer = undefined;
+                    await driver.drawBatchesTransfer(transfer);
+                } else await this.ge!.drawHostBatches(display.getFrameBuffer(false), transfer);
             } catch (error) {
                 this.fail(error);
             } finally {
+                if (localTransfer) OptimizedDrawBufferTransfer.release(localTransfer);
                 this.rendering = false;
                 gpu.sync();
                 if (gpu === emulator.gpu) this.present();
@@ -156,8 +171,9 @@ class WorkerRuntime {
         this.graphicsReady = false;
         this.displayMatched = undefined;
         if (!controller.getContributors().includes(this.input)) controller.addContributor(this.input);
-        if (this.ge) this.preparing = this.ge.reset(gpu);
-        else this.ge = new GeListClient(this.gePort, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
+        if (this.driver) this.preparing = this.driver.reset();
+        else if (this.ge) this.preparing = this.ge.reset(gpu);
+        else this.ge = new GeListClient(this.gePort!, this.mailbox, gpu, this.emulator.memory, error => this.fail(error));
         display.setHostVblankCallback(() => this.present());
         display.setHostCanvasFrameCallback(() => this.mailbox.addCanvasFrame());
         this.preparing.then(() => {
@@ -182,8 +198,12 @@ class WorkerRuntime {
     private present() {
         if (!this.graphicsReady) return;
         this.attachGe();
-        const {display} = this.emulator;
+        const {display, gpu} = this.emulator;
         if (this.remote) this.ge!.vblank(display.getFrameBuffer(false));
+        else if (this.driver && !gpu.freezing.value) {
+            const shown = this.driver.presentDisplay(display.getFrameBuffer(false));
+            this.mailbox.publishFrame(this.driver.stats.presentedFrames, shown, this.driver.stats.generatedFrames);
+        }
         const matched = this.mailbox.displayMatches;
         if (matched === this.displayMatched) return;
         this.displayMatched = matched;
@@ -192,6 +212,7 @@ class WorkerRuntime {
     }
 
     private async prepareSave() {
+        if (this.driver) return true;
         const ge = this.ge!;
         if (this.remote) {
             const state = await ge.captureIdleState();
@@ -206,6 +227,11 @@ class WorkerRuntime {
     private async prepareRestore(preserveVram = false) {
         const {context, gpu} = this.emulator;
         this.graphicsReady = false;
+        if (this.driver) {
+            await this.driver.reset(preserveVram);
+            this.graphicsReady = true;
+            return;
+        }
         if (preserveVram && this.remote) await this.ge!.flushVram();
         this.remote = false;
         context.setGeBackend();
@@ -240,6 +266,12 @@ class WorkerRuntime {
 
     async start(request: Extract<EmulatorWorkerRequest, {kind: 'start'}>, stream: AsyncStream, url: string) {
         try {
+            if (!(request.ge instanceof MessagePort)) {
+                const {canvas, settings, presentation} = request.ge;
+                this.driver = await WebGpuPspDrawDriver.create(canvas, this.emulator.gpuStats, this.emulator.memory, false, true);
+                configureGpuDriver(this.driver, settings);
+                if (presentation) this.driver.setPresentation(presentation);
+            }
             await this.emulator.loadAndExecuteAsync(stream, url, undefined, undefined, request.sharedGame, request.resumeState);
             if (this.failure) throw this.failure;
             this.result(request.id, undefined, this.emulator.context.gameTitle);
@@ -250,6 +282,28 @@ class WorkerRuntime {
 
     handle(request: Exclude<EmulatorWorkerRequest, {kind: 'prepare' | 'start'}>) {
         switch (request.kind) {
+            case 'graphics': {
+                const {id, control} = request;
+                const driver = this.driver;
+                try {
+                    if (!driver) throw new Error('The local graphics device is not ready.');
+                    switch (control.kind) {
+                        case 'redraw': configureGpuDriver(driver, control.settings); driver.redrawLastTransfer(); break;
+                        case 'presentation': driver.setPresentation(control.settings, control.size); break;
+                        case 'listStats': {
+                            const {onStats: _signal, ...stats} = driver.stats;
+                            reply({kind: 'graphics', result: {id, stats}});
+                            return;
+                        }
+                        case 'freezeLists': this.emulator.gpu.freezing.value = control.frozen; break;
+                        case 'dumpLists': this.emulator.gpu.dumpCommands(); break;
+                    }
+                    reply({kind: 'graphics', result: {id}});
+                } catch (error) {
+                    reply({kind: 'graphics', result: {id, error: describeError(error)}});
+                }
+                break;
+            }
             case 'audioDone':
                 this.sounds.get(request.token)?.();
                 this.sounds.delete(request.token);

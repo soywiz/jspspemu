@@ -21,5 +21,12 @@ export function playerServiceWorkerUrl(buildDate: string, base?: string, script?
 
 export function selectPlayerExecution(workersAvailable: boolean, preference: string | null, legacyGe: string | null) {
     if (!workersAvailable || preference === 'off') return 'main';
+    if (legacyGe === 'unified') return 'unified-worker';
     return legacyGe === 'worker' ? 'renderer-worker' : 'split-workers';
+}
+
+export function useUnifiedWorker(webKit: boolean, discId: string | undefined, preference: string | null) {
+    if (preference === 'unified' || preference === 'split') return preference === 'unified';
+    // Type-0's first disc repeatedly waits for the GE as it builds a list.
+    return webKit && discId === 'NPJH50443';
 }

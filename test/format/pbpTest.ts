@@ -2,8 +2,9 @@
 
 import {downloadFileAsync} from "../../src/global/async";
 import {MemoryAsyncStream, Stream} from "../../src/global/stream";
-import {readGameInfo, readGamePreview} from "../../src/format/game_info";
+import {readGameExecutionInfo, readGameInfo, readGamePreview} from "../../src/format/game_info";
 import {Pbp} from "../../src/format/pbp";
+import {Psf} from "../../src/format/psf";
 import {assert, before, after, it, describe} from "../@microtest";
 
 export function ref() { } // Workaround to allow typescript to include this module
@@ -55,6 +56,25 @@ describe('pbp', () => {
         const info = await readGameInfo(new MemoryAsyncStream(bad));
         assert.ok(!!info.title);
         assert.equal(info.icon, undefined);
+    });
+
+    it('reads the boot disc ID together with the existing RAM requirement', async () => {
+        for (const [discId, memsize, extended] of [['NPJH50443', 0, false], ['NPJB40001', 0, true], ['ULES00785', 1, true]] as const) {
+            const sfo = new Uint8Array(Psf.encode({DISC_ID: {value: discId}, MEMSIZE: {value: memsize}}));
+            const headerSize = 40;
+            const pbp = new ArrayBuffer(headerSize + sfo.byteLength);
+            const header = new DataView(pbp);
+            header.setUint32(0, 0x50425000, true);
+            header.setUint32(8, headerSize, true);
+            for (let offset = 12; offset < headerSize; offset += 4) header.setUint32(offset, pbp.byteLength, true);
+            new Uint8Array(pbp).set(sfo, headerSize);
+            const execution = await readGameExecutionInfo(new MemoryAsyncStream(pbp));
+            assert.equal(execution.discId, discId);
+            assert.equal(execution.extendedRam, extended);
+        }
+        const unknown = await readGameExecutionInfo(new MemoryAsyncStream(new ArrayBuffer(16)));
+        assert.equal(unknown.discId, undefined);
+        assert.equal(unknown.extendedRam, false);
     });
 
 	it('should load fine', async () => {

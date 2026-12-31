@@ -15,18 +15,23 @@ export interface GameInfo {
 const maxSfo = 256 * 1024;
 const maxIcon = 1024 * 1024;
 
-// Choose the layout before allocating partitions or sharing memory with the GE.
-export async function requiresExtendedRam(source: AsyncStream) {
+export async function readGameExecutionInfo(source: AsyncStream): Promise<{extendedRam: boolean; discId?: string}> {
     try {
         const params = await (await resources(source))?.(PbpNames.ParamSfo, maxSfo);
-        if (!params) return false;
+        if (!params) return {extendedRam: false};
         const fields = Psf.fromStream(Stream.fromArrayBuffer(params)).entriesByName;
+        const discId = typeof fields.DISC_ID === 'string' ? fields.DISC_ID : undefined;
         // The PS3 HD edition of Monster Hunter Portable 3rd omits MEMSIZE.
-        return fields.MEMSIZE === 1 || fields.DISC_ID === 'NPJB40001';
+        return {discId, extendedRam: fields.MEMSIZE === 1 || discId === 'NPJB40001'};
     } catch {
         // Leave format and read errors to the regular loader.
-        return false;
+        return {extendedRam: false};
     }
+}
+
+// Choose the layout before allocating partitions or sharing memory with the GE.
+export async function requiresExtendedRam(source: AsyncStream) {
+    return (await readGameExecutionInfo(source)).extendedRam;
 }
 
 function png(image?: ArrayBuffer) {

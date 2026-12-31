@@ -7,7 +7,7 @@ import {isWebKit} from '../global/browser';
 import {Microtask} from '../global/utils';
 import {GeListMailbox, type GeRendererReply, type GeRendererRequest} from './ge_list_protocol';
 import {GeListProcessor} from './ge_list_processor';
-import {GeResult, GeWorkerMemory, GpuWorkerRequest, GpuWorkerSettings, type GpuWorkerStats} from './gpu_worker_protocol';
+import {configureGpuDriver, GeResult, GeWorkerMemory, type GpuWorkerRequest, type GpuWorkerStats} from './gpu_worker_protocol';
 
 class WorkerVram extends Memory {
     private readonly bytes = new ArrayBuffer(Memory.EDRAM_SIZE);
@@ -27,16 +27,6 @@ let shared: GeWorkerMemory;
 let listProcessor: GeListProcessor | undefined;
 let listStats: GpuWorkerStats | undefined;
 let queue = Promise.resolve();
-
-function configure(settings: GpuWorkerSettings) {
-    const {width, height, ...options} = settings;
-    const previous = driver.getFramebufferSize();
-    const antialiasing = driver.antialiasing;
-    Object.assign(driver, options);
-    if (previous.width !== width || previous.height !== height || antialiasing !== driver.antialiasing) {
-        driver.setFramebufferSize(width, height);
-    }
-}
 
 async function receive(request: GpuWorkerRequest) {
     try {
@@ -103,7 +93,7 @@ async function receive(request: GpuWorkerRequest) {
             case 'draw': {
                 memory.setEdramTranslation(request.translation);
                 shared.applyInput(memory);
-                configure(request.settings);
+                configureGpuDriver(driver, request.settings);
                 driver.presentDisplay(request.display);
                 stats.textureChecks = stats.textureBytesChecked = 0;
                 await driver.drawBatchesTransfer(request.transfer);
@@ -136,7 +126,7 @@ async function receive(request: GpuWorkerRequest) {
                 driver.setPresentation(request.settings, request.size);
                 break;
             case 'redraw':
-                configure(request.settings);
+                configureGpuDriver(driver, request.settings);
                 driver.redrawLastTransfer();
                 break;
             case 'listStats': {

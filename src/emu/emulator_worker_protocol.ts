@@ -7,12 +7,17 @@ import type {CpuBackend, CpuConfig} from '../core/cpu/cpu_core';
 import type {PspLanguages} from '../hle/structs';
 import type {SharedGameLaunch} from './game_sharing';
 import type {SystemMessageOptions, SystemMessageResult} from './context';
+import type {GpuPlayerControl, GpuWorkerReply, GpuWorkerSettings} from './gpu_worker_protocol';
+import type {PresentationSettings} from '../core/gpu/webgpu/presentation';
 
 export type EmulatorWorkerRequest =
     {kind: 'prepare'; id: number; source: string | File} |
     {kind: 'start'; id: number; mainRamSize: number; backend: CpuBackend; precision: CpuConfig['vfpuPrecision']; language: PspLanguages;
         nickname?: string; resumeState?: ArrayBuffer;
-        adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean; canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer; ge: MessagePort} |
+        adhoc?: MessagePort; gameSharing?: MessagePort; sharedGame?: SharedGameLaunch; saves?: MessagePort; emulateDataCache: boolean;
+        canvas: OffscreenCanvas; ram: SharedArrayBuffer | WebAssembly.Memory; mailbox: SharedArrayBuffer; input: SharedArrayBuffer;
+        ge: MessagePort | {canvas: OffscreenCanvas; settings: GpuWorkerSettings; presentation?: PresentationSettings}} |
+    {kind: 'graphics'; id: number; control: GpuPlayerControl} |
     {kind: 'save' | 'load'; id: number; slot: number} |
     {kind: 'captureRestartState' | 'refreshSlots'; id: number} |
     {kind: 'audioDone'; token: number} |
@@ -30,13 +35,14 @@ export type EmulatorWorkerRequest =
     {kind: 'precision'; precision: CpuConfig['vfpuPrecision']};
 
 export type EmulatorWorkerReply =
+    {kind: 'graphics'; result: GpuWorkerReply} |
     {kind: 'cameraRequest'; request?: CameraRequest} |
     {kind: 'cameraFrameReceived'} |
     {kind: 'microphoneRequest'; token?: number} |
     {kind: 'microphoneSamplesReceived'} |
     {kind: 'gpsRequest'; token?: number} |
     {kind: 'stateSlots'; slots: number[]} |
-    {kind: 'result'; id: number; slots: number[]; title?: string; extendedRam?: boolean; resumeState?: ArrayBuffer; error?: string} |
+    {kind: 'result'; id: number; slots: number[]; title?: string; discId?: string; extendedRam?: boolean; resumeState?: ArrayBuffer; error?: string} |
     {kind: 'audioStart' | 'audioStop'; channel: number} |
     {kind: 'audio'; token: number; channel: number; channels: number; data: Int16Array; left: number; right: number; rate: number; realtime: boolean; guestMs: number} |
     {kind: 'dialog'; token: number; message: string; options: Omit<SystemMessageOptions, 'signal'>} |

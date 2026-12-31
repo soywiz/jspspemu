@@ -4,6 +4,7 @@ import {Memory} from '../core/memory';
 import type {DisplayFrameBuffer} from '../core/display';
 import type {BatchesTransfer, DisplayFrameState} from '../core/gpu/gpu_vertex';
 import type {GpuStats} from '../core/gpu/gpu_stats';
+import type {WebGpuPspDrawDriver} from '../core/gpu/webgpu/driver';
 
 export const vramPageSize = 4096;
 const pages = Memory.EDRAM_SIZE / vramPageSize;
@@ -32,6 +33,19 @@ export type GpuWorkerControl =
 
 export type GpuWorkerRequest = (GpuWorkerControl & {id: number}) |
     {kind: 'draw'; sequence: number; transfer: BatchesTransfer; settings: GpuWorkerSettings; translation: number; display: DisplayFrameBuffer};
+
+export type GpuPlayerControl = Extract<GpuWorkerControl, {kind: 'presentation' | 'redraw' | 'listStats' | 'freezeLists' | 'dumpLists'}>;
+
+export function configureGpuDriver(driver: Pick<WebGpuPspDrawDriver, 'getFramebufferSize' | 'setFramebufferSize' | 'antialiasing'>,
+                                   settings: GpuWorkerSettings) {
+    const {width, height, ...options} = settings;
+    const previous = driver.getFramebufferSize();
+    const antialiasing = driver.antialiasing;
+    Object.assign(driver, options);
+    if (previous.width !== width || previous.height !== height || antialiasing !== driver.antialiasing) {
+        driver.setFramebufferSize(width, height);
+    }
+}
 
 export interface GpuWorkerReply {
     id: number;

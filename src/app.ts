@@ -426,13 +426,14 @@ applyAdhoc.onclick = async () => {
 const workersKey = 'jspspemu.workers';
 const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
     typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
-const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey),
-    new URLSearchParams(location.search).get('ge'));
+const gePreference = new URLSearchParams(location.search).get('ge');
+const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey), gePreference);
 workers.checked = execution !== 'main';
 workers.disabled = !workersAvailable;
 workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :
-    execution === 'split-workers' ? 'CPU and GE run in separate workers.' :
-    execution === 'renderer-worker' ? 'WebGPU rendering runs in a worker.' : 'CPU and GE run on the main thread.';
+    execution === 'split-workers' ? 'CPU and GE run in workers.' :
+    execution === 'renderer-worker' ? 'WebGPU rendering runs in a worker.' :
+    execution === 'unified-worker' ? 'CPU and GE run in the same worker.' : 'CPU and GE run on the main thread.';
 workers.addEventListener('change', () => {
     if (workers.checked) localStorage.removeItem(workersKey);
     else localStorage.setItem(workersKey, 'off');
@@ -448,7 +449,8 @@ async function initializeController() {
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
             touchControls, element('debug-overlay'), pspDialog,
         ] as const;
-        initializing ??= execution === 'split-workers' ? Promise.resolve(new WorkerEmulatorController(...args)) :
+        initializing ??= execution === 'split-workers' || execution === 'unified-worker'
+            ? Promise.resolve(new WorkerEmulatorController(...args, gePreference)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
         if (controller instanceof WorkerEmulatorController) {
