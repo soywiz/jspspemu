@@ -19,6 +19,8 @@ In a warm WebKit 4× trace, 190 host GE list status queries in the nonblocking P
 
 A separate WebGPU timestamp probe sampled every eighth command encoder. Across the two warm runs, the sampled GE draw passes totaled 658–661 ms at 4× and 318–334 ms at 2×. The sampled snapshot compute passes totaled 13–14 ms at 4× and 18–20 ms at 2×. The instrumented runs dropped to 37–37.5 and 48 FPS respectively. The queries add queue work, and the measurements cover sampled passes only. The draw passes explain considerably more of the scale-dependent cost than the compute work that packs VRAM snapshots.
 
+A second timestamp run also recorded each pass’s GE target and draw count. At 4×, about 592 of 641 sampled draw milliseconds came from the main scene at VRAM address `0x04044000`. Its median pass was 11.82 ms at 4× and 5.94 ms at 2×, and it typically contained hundreds of draw batches. The one-batch passes at `0x040D4000` had a median of 0.27 ms at 4× and 0.16 ms at 2×. Most scene passes had more batches with the lit, textured and depth-writing `0x308D0` state than with any other single state. This identifies the expensive render pass without assigning all of its time to one shader.
+
 This uses a different checkpoint from the [earlier depth profile](2026-12-28-logan-depth-wait-profile.md). That run established a GPU depth dependency later in the fight. The new run does not isolate a single depth read or shader as the cause of the 4× limit.
 
 ## Trials
