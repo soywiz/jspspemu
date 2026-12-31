@@ -7601,6 +7601,67 @@ describe('gpu', () => {
         }
     });
 
+    it('keeps draws together when a VRAM list follows a short translated depth target', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const base = Memory.DEFAULT_FRAME_ADDRESS, listAddress = base + 0x1680c0;
+        const op = GpuOpCodes, command = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const draw = command(op.PRIM, (PrimitiveType.Triangles << 16) | 3);
+        const commands = [
+            command(op.BASE, 0x80000),
+            command(op.VERTEXTYPE, (NumericEnum.Short << 7) | (1 << 23)),
+            command(op.VADDR, 0x200),
+            command(op.FRAMEBUFPTR, 0x154000), command(op.FRAMEBUFWIDTH, 128),
+            command(op.ZBUFPTR, 0x15c000), command(op.ZBUFWIDTH, 128),
+            command(op.ZTESTENABLE, 1),
+            command(op.REGION2, (127 << 10) | 127), command(op.SCISSOR2, (127 << 10) | 127),
+            draw, command(op.SCISSOR1, 1), draw,
+            command(op.FINISH), command(op.END),
+        ];
+        commands.forEach((value, i) => memory.sw(listAddress + i * 4, value));
+        const submissions: number[] = [];
+        gpu.onDrawBatches.add((_vertices, batches) => {
+            submissions.push(batches.length);
+            gpu.sync();
+        });
+        try {
+            const list = gpu.listEnqueue(listAddress, 0, 0, null);
+            Microtask.execute();
+            assert.equal(gpu.listSync(list, SyncType.Peek), DisplayListStatus.Completed);
+            assert.equal(submissions.join(','), '2');
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('keeps depth hazards inside the inclusive region and scissor in translated VRAM', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const data = new GpuState().data, op = GpuOpCodes;
+        const depth = Memory.DEFAULT_FRAME_ADDRESS + 0x15c000;
+        const mirror = depth + Memory.EDRAM_SIZE * 3;
+        const rowBytes = 128 * 2;
+        data[op.ZBUFPTR] = 0x15c000;
+        data[op.ZBUFWIDTH] = 128;
+        data[op.ZTESTENABLE] = 1;
+        data[op.REGION2] = (383 << 10) | 127;
+        data[op.SCISSOR2] = (127 << 10) | 127;
+        try {
+            gpu.trackRenderTargets(data, PrimitiveType.Triangles);
+            const lastWord = memory.mapVramAddress(mirror + 128 * rowBytes - 2);
+            assert.equal(gpu.readsRenderTarget(lastWord, 2), true);
+            assert.equal(gpu.readsRenderTarget(depth + 0xc000, 4), false);
+
+            data[op.SCISSOR2] = (399 << 10) | 127;
+            gpu.trackRenderTargets(data, PrimitiveType.Triangles);
+            const tallWord = memory.mapVramAddress(mirror + 384 * rowBytes - 2);
+            assert.equal(gpu.readsRenderTarget(tallWord, 2), true);
+            assert.equal(gpu.readsRenderTarget(depth + 384 * rowBytes + 0x4000, 4), false);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('applies a GE buffer copy after earlier draws to the destination', () => {
         const memory = createMemory(0x1000);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());

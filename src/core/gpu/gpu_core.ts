@@ -1776,7 +1776,12 @@ export class PspGpu implements Component {
 		if (depthStride && writesDepth) {
 			const offset = data[Op.ZBUFPTR] & (Memory.EDRAM_SIZE - 16);
 			const virtualAddress = base + 3 * Memory.EDRAM_SIZE + offset;
-			const depth = this.memory.vramMappedRange(virtualAddress, Math.min(depthStride * 2 * 272, Memory.EDRAM_SIZE - offset));
+			// Depth staging stops at the inclusive draw bottom. Keep the whole
+			// translated span of those rows and allow for taller render targets.
+			const regionHeight = param10(data[Op.REGION2], 10) + 1;
+			const height = regionHeight > 272 && regionHeight <= 512 ? regionHeight : 272;
+			const rows = Math.min(height, drawingEnd(data, 10) + 1);
+			const depth = this.memory.vramMappedRange(virtualAddress, Math.min(depthStride * 2 * rows, Memory.EDRAM_SIZE - offset));
 			this.trackRenderTarget(depth.start, depth.start + depth.size);
 		}
 	}
