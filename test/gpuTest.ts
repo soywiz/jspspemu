@@ -18,6 +18,7 @@ import {presentationSize} from "../src/core/gpu/webgpu/presentation";
 import {FrameCadence} from "../src/core/gpu/webgpu/interpolation";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Effect} from "../src/core/gpu/webgpu/shaders";
+import {ShaderProfiler} from "../src/core/gpu/webgpu/shader_profiler";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
@@ -3534,6 +3535,43 @@ describe('gpu', () => {
         deferred = true;
         await driver.finishSubmission(8 * 1024 * 1024);
         assert.equal(fences.length, 3);
+    });
+
+    it('profiles a waited queue fence separately from a mapped framebuffer readback', async () => {
+        const device = {
+            features: new Set<string>(),
+            queue: {onSubmittedWorkDone: async () => {}},
+        } as unknown as GPUDevice;
+        const profiler = new ShaderProfiler(device);
+        let readback: true | Promise<false> = true;
+        const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
+            frame: {readback: () => readback}, device, shaderProfiler: profiler,
+            unfencedSubmissions: 0, unfencedUploadBytes: 0,
+        }) as {finishSubmission(uploadBytes: number): Promise<void> | undefined};
+
+        profiler.start();
+        assert.equal(driver.finishSubmission(8 * 1024 * 1024), undefined);
+        await driver.finishSubmission(8 * 1024 * 1024);
+        readback = Promise.resolve(false);
+        await driver.finishSubmission(0);
+        const {hostOperations} = await profiler.stop();
+        assert.equal(hostOperations['GE queue wait'].count, 1);
+        assert.equal(hostOperations['framebuffer map wait'].count, 1);
+    });
+
+    it('does not attribute a GPU wait from a stopped capture to its replacement', async () => {
+        const device = {features: new Set<string>(), queue: {}} as unknown as GPUDevice;
+        const profiler = new ShaderProfiler(device);
+        let finish!: () => void;
+        const pending = new Promise<void>(resolve => { finish = resolve; });
+        assert.equal(profiler.measureWait('GE queue wait', pending), pending);
+        profiler.start();
+        const measured = profiler.measureWait('GE queue wait', pending);
+        await profiler.stop();
+        profiler.start();
+        finish();
+        await measured;
+        assert.equal((await profiler.stop()).hostOperations['GE queue wait'], undefined);
     });
 
     it('lets small resident passes share a fence until presentation, 32 submits or 8 MiB', async () => {

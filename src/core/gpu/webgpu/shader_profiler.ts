@@ -6,6 +6,11 @@ interface Timing {
     maxMs: number;
 }
 
+interface HostOperation {
+    start: number;
+    timings: Map<string, Timing>;
+}
+
 export interface ShaderProfile {
     elapsedMs: number;
     gpuTimestamps: boolean;
@@ -42,12 +47,20 @@ export class ShaderProfiler {
 
     constructor(private readonly device: GPUDevice) {}
 
-    beginHostOperation() {
-        return this.hostOperations ? performance.now() : undefined;
+    beginHostOperation(): HostOperation | undefined {
+        const timings = this.hostOperations;
+        if (timings) return {start: performance.now(), timings};
     }
 
-    endHostOperation(label: string, start: number | undefined) {
-        if (this.hostOperations && start !== undefined) record(this.hostOperations, label, performance.now() - start);
+    endHostOperation(label: string, operation?: HostOperation) {
+        if (operation && operation.timings === this.hostOperations) {
+            record(operation.timings, label, performance.now() - operation.start);
+        }
+    }
+
+    measureWait<T>(label: string, pending: Promise<T>) {
+        const operation = this.beginHostOperation();
+        return operation ? pending.finally(() => this.endHostOperation(label, operation)) : pending;
     }
 
     start() {

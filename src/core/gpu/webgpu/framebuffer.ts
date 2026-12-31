@@ -1026,7 +1026,7 @@ export class Framebuffer {
         if (source !== this.presented || source.scanoutDirty) {
             const start = profiler?.beginHostOperation();
             const encoder = this.device.createCommandEncoder();
-            this.copyToDisplay(encoder, source);
+            this.copyToDisplay(encoder, source, profiler);
             this.device.queue.submit([encoder.finish()]);
             profiler?.endHostOperation('canvas presentation submission', start);
             this.stats.presentedFrames++;
@@ -2298,14 +2298,16 @@ export class Framebuffer {
         this.device.queue.submit([encoder.finish()]);
     }
 
-    private copyToDisplay(encoder: GPUCommandEncoder, source: ColorSurface) {
+    private copyToDisplay(encoder: GPUCommandEncoder, source: ColorSurface, profiler?: ShaderProfiler) {
         this.presented = source;
         source.scanoutDirty = false;
-        this.blitDisplay(encoder, source, true);
+        this.blitDisplay(encoder, source, true, profiler);
     }
 
-    private blitDisplay(encoder: GPUCommandEncoder, source: ColorSurface, advance: boolean) {
+    private blitDisplay(encoder: GPUCommandEncoder, source: ColorSurface, advance: boolean, profiler?: ShaderProfiler) {
+        const start = profiler?.beginHostOperation();
         const texture = this.context.getCurrentTexture();
+        profiler?.endHostOperation('canvas texture acquisition', start);
         let input = source.color;
         if (this.resolve) {
             input = this.filter?.resolveTarget(this.width / 2, drawHeight * this.ratio / 2) ?? texture;

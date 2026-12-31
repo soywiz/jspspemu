@@ -1096,6 +1096,9 @@ export class WebGpuPspDrawDriver {
     }
 
     private async render(transfer: BatchesTransfer, sync: boolean, next?: GpuState) {
+        const profiler = this.shaderProfiler;
+        const encoding = 'GE geometry encoding and submission';
+        let encodeStart = profiler?.beginHostOperation();
         if (this.frame.ratio !== this.getScaleRatio()) this.resize();
         this.frame.allowLazyReadback = this.enableLazyReadback;
         this.frame.allowEarlyColorRestore = sync && !this.preciseBlending;
@@ -1127,7 +1130,11 @@ export class WebGpuPspDrawDriver {
                 if (submit) {
                     this.commands.submit(false, true);
                     const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
-                    if (pending) await pending;
+                    if (pending) {
+                        profiler?.endHostOperation(encoding, encodeStart);
+                        await pending;
+                        encodeStart = profiler?.beginHostOperation();
+                    }
                     submittedUploadBytes = this.stats.webgpuUploadBytes;
                     if (this.disposed) return;
                 }
@@ -1146,6 +1153,7 @@ export class WebGpuPspDrawDriver {
         }
         this.commands.submit(!sync || this.presentOnSubmit, sync && count > 0);
         this.textures.endFrame();
+        profiler?.endHostOperation(encoding, encodeStart);
         if (sync && count > 0) {
             const pending = this.finishSubmission(this.stats.webgpuUploadBytes - submittedUploadBytes);
             if (pending) await pending;
@@ -1158,7 +1166,8 @@ export class WebGpuPspDrawDriver {
     private finishSubmission(uploadBytes: number) {
         const readback = this.frame.readback();
         if (readback !== true) {
-            return readback.then(() => {
+            const mapped = this.shaderProfiler?.measureWait('framebuffer map wait', readback) ?? readback;
+            return mapped.then(() => {
                 // The mapped readback already waited for the queue.
                 this.submissionFence = undefined;
                 this.unfencedSubmissions = this.unfencedUploadBytes = 0;
@@ -1181,7 +1190,7 @@ export class WebGpuPspDrawDriver {
             this.failure ??= new Error(String(error));
         });
         this.unfencedSubmissions = this.unfencedUploadBytes = 0;
-        return previous;
+        if (previous) return this.shaderProfiler?.measureWait('GE queue wait', previous) ?? previous;
     }
 
     private drawOptimized(data: ArrayBuffer, batches: OptimizedBatchTransfer[], verticesData: Uint8Array, indices: Uint32Array<ArrayBuffer>, slot: number, pageX?: number) {
