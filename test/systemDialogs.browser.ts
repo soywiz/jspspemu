@@ -30,8 +30,7 @@ export async function checkDialogs() {
         const buttons = dialog.querySelectorAll<HTMLButtonElement>('.psp-save-icons button');
         const center = buttons[1].getBoundingClientRect().top;
         const below = buttons[2].getBoundingClientRect().top;
-        const overlayButton = document.querySelector<HTMLButtonElement>('#home-button')!;
-        check(!dialog.matches(':modal'), 'The PSP dialog must leave the player overlay interactive');
+        check(!dialog.matches(':modal'), 'Keep the PSP dialog in the game viewport');
         press('ArrowDown');
         check(document.activeElement === buttons[2], 'Selection must change immediately');
         const shine = dialog.getAnimations({subtree: true}).find(animation =>
@@ -49,25 +48,6 @@ export async function checkDialogs() {
             check(opacity() === 0, 'The slot sheen must disappear between sweeps');
         }
         check(screen.contains(dialog), 'The PSP dialog must be part of the game screen');
-        const overlayVisible = overlayButton.getClientRects().length > 0;
-        if (overlayVisible) {
-            const player = overlayButton.closest('.playing')!;
-            const wasIdle = player.classList.contains('idle');
-            player.classList.add('idle');
-            try {
-                for (const id of ['home-button', 'show-states', 'quick-save']) {
-                    const button = document.getElementById(id)!;
-                    check(getComputedStyle(button).pointerEvents === 'auto', `Keep ${id} reachable while a PSP dialog is open`);
-                }
-                const heading = dialog.querySelector('.psp-save-view header')!;
-                check(overlayButton.getBoundingClientRect().bottom <= heading.getBoundingClientRect().top,
-                    'Keep the savedata heading clear of the player toolbar');
-            } finally {
-                player.classList.toggle('idle', wasIdle);
-            }
-            overlayButton.focus();
-            check(document.activeElement === overlayButton, 'The player menu must remain focusable');
-        }
         const slide = buttons[2].getAnimations().find(a => a instanceof CSSTransition && a.transitionProperty === 'transform');
         check(!!slide === motion, 'Thumbnail motion must follow the browser preference');
         if (slide) {
@@ -106,6 +86,61 @@ export async function checkDialogs() {
         }
     } finally {
         dialogs.dismissAll();
+    }
+}
+
+export async function checkGameplayOverlayDuringDialogs() {
+    const player = document.querySelector<HTMLElement>('.player')!;
+    const menu = document.querySelector<HTMLButtonElement>('#home-button')!;
+    const fps = document.querySelector<HTMLButtonElement>('#frame-rate')!;
+    const turbo = document.querySelector<HTMLButtonElement>('#fast-forward')!;
+    const touch = document.querySelector<HTMLElement>('#touch-buttons')!;
+    const statePicker = document.querySelector<HTMLDialogElement>('#state-dialog')!;
+    const previousClassName = player.className;
+    const wasHidden = [fps.hidden, touch.hidden];
+    const wasPressed = [fps.getAttribute('aria-pressed'), turbo.getAttribute('aria-pressed')];
+    const buttons = [fps, turbo];
+    const visible = (element: HTMLElement) => getComputedStyle(element).visibility === 'visible' && element.getClientRects().length > 0;
+    const check = (condition: boolean, message: string) => { if (!condition) throw new Error(message); };
+    try {
+        player.className = 'player playing';
+        fps.hidden = touch.hidden = false;
+        for (const button of buttons) button.setAttribute('aria-pressed', 'false');
+        check(visible(menu) && visible(touch), 'Show gameplay controls before opening a dialog');
+        const pending = dialogs.show('Continue?', {yesNo: true});
+        check(dialog.open && visible(dialog), 'Show the PSP confirmation');
+        check(!visible(menu) && !visible(touch), 'Hide the game toolbar and touch controls during the PSP dialog');
+        check(!visible(fps) && !visible(turbo), 'Hide the unpinned FPS and inactive turbo controls');
+        menu.focus();
+        check(document.activeElement !== menu, 'Exclude hidden toolbar controls from keyboard focus');
+
+        fps.setAttribute('aria-pressed', 'true');
+        player.classList.add('idle');
+        check(visible(fps) && !visible(turbo), 'Keep only the pinned FPS indicator visible while turbo is off');
+        fps.setAttribute('aria-pressed', 'false');
+        turbo.setAttribute('aria-pressed', 'true');
+        check(!visible(fps) && visible(turbo), 'Keep only the active turbo indicator visible when FPS is unpinned');
+        fps.setAttribute('aria-pressed', 'true');
+        check(visible(fps) && visible(turbo) && !visible(menu), 'Keep the two active indicators visible while idle');
+
+        dialog.querySelector<HTMLButtonElement>('[data-answer="yes"]')!.click();
+        check(await pending === true && !dialog.open, 'The PSP dialog remains operable');
+        statePicker.showModal();
+        check(visible(fps) && visible(turbo) && !visible(menu) && !visible(touch), 'Apply the same visibility rules in the native save-state picker');
+        statePicker.close();
+        player.classList.remove('idle');
+        check(visible(menu) && visible(touch) && visible(fps) && visible(turbo), 'Restore the gameplay overlay after the final dialog closes');
+        check(fps.getAttribute('aria-pressed') === 'true' && turbo.getAttribute('aria-pressed') === 'true', 'Keep the underlying indicator states across dialogs');
+    } finally {
+        if (statePicker.open) statePicker.close();
+        dialogs.dismissAll();
+        player.className = previousClassName;
+        [fps.hidden, touch.hidden] = wasHidden;
+        for (let index = 0; index < buttons.length; index++) {
+            const previous = wasPressed[index];
+            if (previous === null) buttons[index].removeAttribute('aria-pressed');
+            else buttons[index].setAttribute('aria-pressed', previous);
+        }
     }
 }
 

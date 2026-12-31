@@ -89,8 +89,10 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 #player-game { margin-right: auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; text-shadow: 0 1px 4px #000; }
 #frame-rate { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .playing .system-bar > :not(.usb-peripheral) { transition: opacity .32s; }
-.playing.idle:not(:has(.psp-system-dialog[open])) .system-bar:not(:focus-within, :has(> :not(:where(#frame-rate)):hover))
+.playing.idle .system-bar:not(:focus-within, :has(> :not(:where(#frame-rate)):hover))
     > :not(:where(.usb-peripheral, :is(#fast-forward, #frame-rate)[aria-pressed=true])) { opacity: 0; pointer-events: none; }
+.playing:has(dialog[open]) :is(.touch-controls, #player-status,
+    .system-bar > :not(:where(:is(#fast-forward, #frame-rate)[aria-pressed=true]))) { visibility: hidden; }
 #frame-rate:is(:hover, :focus-visible) { background: #165488dd; }
 :is(#fast-forward, #frame-rate)[aria-pressed=true] { color: var(--accent-text); background: var(--accent); }
 .player:not(.playing) .usb-peripheral { display: none; }
@@ -226,7 +228,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round;
 .touch-controls { --size: clamp(36px, min(10.5cqh, 7cqw), 74px);
     position: absolute; inset: max(47px, env(safe-area-inset-top)) max(3%,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(3%,env(safe-area-inset-left));
     display: flex; justify-content: space-between; pointer-events: none; touch-action: none; }
-.player-stage:has(.psp-system-dialog[open]) .touch-controls { visibility: hidden; }
 .touch-side { display: flex; flex-direction: column; justify-content: space-between; align-items: center; width: calc(3 * var(--size)); }
 .touch-controls button, .touch-stick { pointer-events: auto; touch-action: none; display: grid; place-items: center; width: var(--size); height: var(--size);
     background: #06112c66; border: 1.5px solid #ffffff94; border-radius: 50%; text-shadow: 0 1px 3px #000b; color: #fffffff2; font-size: calc(.55 * var(--size)); line-height: 1; }
@@ -442,8 +443,8 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
         linear-gradient(165deg, #194274f7, #0b1c3afa);
     text-shadow: 0 1px 3px #0007;
 }
-.playing .psp-system-dialog:has(.psp-save-view:not([hidden])) {
-    /* Reserve only the toolbar space that overlaps the centered game screen. */
+.playing:has(.system-bar > :is(#fast-forward, #frame-rate)[aria-pressed=true]) .psp-system-dialog:has(.psp-save-view:not([hidden])) {
+    /* Leave room where the active indicators overlap the game screen. */
     top: max(0px, calc(max(8px, env(safe-area-inset-top)) + 42px - max(0px, (100cqh - 100cqw * 272 / 480) / 2)));
     height: auto;
 }
