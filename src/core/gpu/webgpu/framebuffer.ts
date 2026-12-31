@@ -5,6 +5,7 @@ import {GpuState, lcdHeight, renderHeight, TextureState, WrapMode} from '../gpu_
 import {GpuStats} from '../gpu_stats';
 import {batchState, getResidentTexture, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
 import {SmallDepthBuffer, type DepthRectangle} from '../gpu_patch_raster';
+import {isWebKit} from '../../../global/browser';
 import type {VramTransfer} from '../gpu_transfer';
 import type {DisplayFrameBuffer} from '../../display';
 import type {Rect} from './commands';
@@ -17,6 +18,7 @@ export const lcdWidth = 480;
 export const drawHeight = lcdHeight;
 export const depthFormat = 'depth24plus-stencil8';
 const maxTransferReadback = 4096;
+const minBulkColorRows = 32;
 const nativeColorReadHistory = 16;
 const nativeColorReadWindow = 5;
 const pitchedDownloadWindow = 2;
@@ -675,6 +677,8 @@ export class Framebuffer {
     private readonly clutPipelines: GPUComputePipeline[] = [];
     private stripReadback?: GPUBuffer;
     private transferReadback?: GPUBuffer;
+    private readonly preferNativeBulkColor = isWebKit();
+    private bulkColorReadback?: GPUBuffer;
     private recentTransferRead?: {widthBytes: number; height: number; frame: number};
     private readonly recentNativeColorReads = new Map<number, number>();
     private readonly nativeColorReadbacks: GPUBuffer[] = [];
@@ -2500,6 +2504,30 @@ export class Framebuffer {
         return staging;
     }
 
+    private async mapNativeColorRows(snapshot: FramebufferSnapshot, firstRow: number, rows: number) {
+        const source = snapshot.buffer;
+        if (!source || this.disposed || (this.bulkColorReadback && this.bulkColorReadback.mapState !== 'unmapped')) return;
+        const pitch = drawWidth * 2;
+        if (!this.bulkColorReadback) {
+            this.bulkColorReadback = this.device.createBuffer({size: pitch * this.capacity,
+                usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+            this.stats.webgpuBufferCount++;
+        }
+        const staging = this.bulkColorReadback;
+        const size = pitch * rows;
+        const nativeBase = drawWidth * this.capacity * 8;
+        snapshot.keep();
+        try {
+            const encoder = this.device.createCommandEncoder();
+            encoder.copyBufferToBuffer(source, nativeBase + firstRow * pitch, staging, 0, size);
+            this.device.queue.submit([encoder.finish()]);
+            await staging.mapAsync(GPUMapMode.READ, 0, size);
+            if (staging.mapState !== 'mapped') return;
+            try { return new Uint8Array(staging.getMappedRange(0, size)).slice(); }
+            finally { staging.unmap(); }
+        } finally { snapshot.release(); }
+    }
+
     preparePitchedDownload(transfer: VramTransfer) {
         this.requestedPitchedDownload = {transfer, frame: this.stats.presentedFrames};
     }
@@ -2721,6 +2749,17 @@ export class Framebuffer {
                     this.recentNativeColorReads.delete(this.recentNativeColorReads.keys().next().value!);
                 }
                 return nativeReady;
+            };
+        } else if (this.preferNativeBulkColor && snapshot.buffer && format === PixelFormat.RGBA_5650 &&
+            width === drawWidth && stride === width && rows >= minBulkColorRows) {
+            // A bulk GE barrier can await the packed rows without converting
+            // the WebGPU drawing buffer through a second canvas.
+            let bulkReady: Promise<void> | undefined;
+            pending.prepareRead = (_physical, length) => {
+                if (length < pitch * minBulkColorRows || write.nativePixels) return;
+                return bulkReady ??= this.mapNativeColorRows(snapshot, firstRow, rows).then(pixels => {
+                    write.nativePixels = pixels;
+                }, () => { /* Keep the synchronous snapshot path on mapping failure. */ });
             };
         } else if (snapshot.buffer && bytes === 4) {
             const probes = this.surface?.probes;
@@ -2973,6 +3012,10 @@ export class Framebuffer {
         }
         if (this.transferReadback) {
             this.transferReadback.destroy();
+            this.stats.webgpuBufferCount--;
+        }
+        if (this.bulkColorReadback) {
+            this.bulkColorReadback.destroy();
             this.stats.webgpuBufferCount--;
         }
         for (const buffer of this.nativeColorReadbacks) buffer.destroy();

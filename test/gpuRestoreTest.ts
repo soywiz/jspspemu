@@ -1,4 +1,4 @@
-import {assert, describe, it} from './@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from './@microtest';
 import {create as createMemory, Memory, TestMemory} from '../src/core/memory';
 import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GpuOpCodes} from '../src/core/gpu/gpu_opcodes';
@@ -478,6 +478,48 @@ describe('WebGPU framebuffer restore', () => {
             memory.reset();
             read.destroy();
             frame.dispose();
+            device.destroy();
+        }
+    });
+
+    it('maps a wide RGB565 read in WebKit without downloading the canvas', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory();
+        const frame = Object_definePropertyTemporarilly(navigator, 'userAgent',
+            {configurable: true, value: 'AppleWebKit/605.1.15'},
+            () => new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 1, false));
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const first = 3, rows = 64, pitch = drawWidth * 2;
+        const start = address + first * pitch, size = rows * pitch;
+        const cpuWrite = start + pitch + 20;
+        const pixels = Uint16Array.from({length: rows * drawWidth}, (_, i) => (i * 13 + 0x1265) & 0xffff);
+        const buffer = device.createBuffer({size: frame.capacity * drawWidth * snapshotBytesPerPixel,
+            usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+        let releases = 0;
+        try {
+            const nativeOffset = frame.capacity * drawWidth * 8 + first * pitch;
+            device.queue.writeBuffer(buffer, nativeOffset, pixels);
+            const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected canvas download'); },
+                () => { releases++; }, buffer);
+            frame['storeColor']({address, stride: drawWidth, width: drawWidth, rows: first + rows,
+                format: PixelFormat.RGBA_5650, bytes: 2}, snapshot, first, first + rows);
+            snapshot.release();
+            memory.invalidateVramRanges([{start: cpuWrite, end: cpuWrite + 2}]);
+            memory.sh(cpuWrite, 0x1357);
+            assert.equal(memory.prepareVramRead(start, 2), undefined);
+            const ready = memory.prepareVramRead(start, size);
+            assert.ok(ready);
+            await ready;
+            pixels[(cpuWrite - start) / 2] = 0x1357;
+            const actual = memory.getPointerU16Array(start, size);
+            assert.equal(pixels.findIndex((value, i) => value !== actual[i]), -1);
+            assert.equal(releases, 1);
+        } finally {
+            memory.reset();
+            frame.dispose();
+            buffer.destroy();
             device.destroy();
         }
     });
