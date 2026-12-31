@@ -2,7 +2,7 @@
 
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, renderHeight, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {rasterizeThroughTriangles, SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
@@ -19,7 +19,7 @@ import {FrameCadence} from "../src/core/gpu/webgpu/interpolation";
 import {DrawParameters} from "../src/core/gpu/webgpu/parameters";
 import {Effect} from "../src/core/gpu/webgpu/shaders";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
-import {drawWidth, Framebuffer, groupScreenTiles, renderHeight, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
+import {drawWidth, Framebuffer, groupScreenTiles, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
 import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
 import {addFloat24ViewportCenter, addViewportCenter, geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
@@ -4421,19 +4421,19 @@ describe('gpu', () => {
         state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
         state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
         state.data[GpuOpCodes.REGION2] = state.data[GpuOpCodes.SCISSOR2] = 262 | (299 << 10);
-        assert.equal(renderHeight(state), 272);
+        assert.equal(renderHeight(state.data), 272);
         state.data[GpuOpCodes.REGION2] = 330 | (328 << 10);
-        assert.equal(renderHeight(state), 272);
+        assert.equal(renderHeight(state.data), 272);
         // Through-mode sprites ignore the viewport. Full-width offscreen
         // targets and explicitly tall viewports also need the extra rows.
         state.data[GpuOpCodes.VERTEXTYPE] = 1 << 23;
-        assert.equal(renderHeight(state), 329);
+        assert.equal(renderHeight(state.data), 329);
         state.data[GpuOpCodes.VERTEXTYPE] = 0;
         state.data[GpuOpCodes.VIEWPORTY1] = float24(-165);
-        assert.equal(renderHeight(state), 329);
+        assert.equal(renderHeight(state.data), 329);
         state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
         state.data[GpuOpCodes.REGION2] = 511 | (319 << 10);
-        assert.equal(renderHeight(state), 320);
+        assert.equal(renderHeight(state.data), 320);
     });
 
     it('restores the saved scanout without replaying offscreen passes into the display', () => {
@@ -7657,6 +7657,75 @@ describe('gpu', () => {
             const tallWord = memory.mapVramAddress(mirror + 384 * rowBytes - 2);
             assert.equal(gpu.readsRenderTarget(tallWord, 2), true);
             assert.equal(gpu.readsRenderTarget(depth + 384 * rowBytes + 0x4000, 4), false);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('submits pending color writes before fetching a GE command below the LCD', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const ram = Memory.MAIN_OFFSET + 0x100;
+        const vram = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+        const commandAddress = vram + 300 * 512 * 4;
+        const op = GpuOpCodes, command = (code: GpuOpCodes, value = 0) => (code << 24) | value;
+        const extent = (319 << 10) | 511;
+        const commands = [
+            command(op.BASE, 0x080000), command(op.VERTEXTYPE, (NumericEnum.Short << 7) | (1 << 23)),
+            command(op.VADDR, 0x200), command(op.FRAMEBUFPTR, vram & 0xffffff), command(op.FRAMEBUFWIDTH, 512),
+            command(op.PSM, PixelFormat.RGBA_8888), command(op.REGION2, extent), command(op.SCISSOR2, extent),
+            command(op.PRIM, (PrimitiveType.Triangles << 16) | 3), command(op.TFLUSH),
+            command(op.BASE, 0x040000), command(op.JUMP, commandAddress & 0xffffff),
+        ];
+        const write = (address: number, value: number) => memory.sw(address | 0x40000000, value);
+        commands.forEach((value, i) => write(ram + i * 4, value));
+        [0, 299, 0, 6, 299, 0, 0, 307, 0].forEach((value, i) => memory.sh((ram + 0x100 + i * 2) | 0x40000000, value));
+        write(commandAddress, command(op.NOP));
+        write(commandAddress + 4, command(op.END));
+        gpu.onDrawBatches.add(() => {
+            write(commandAddress, command(op.BASE, 0x080000));
+            gpu.sync();
+        });
+        try {
+            const list = gpu.listEnqueue(ram, 0, 0, null);
+            Microtask.execute();
+            assert.equal(gpu.listSync(list, SyncType.Peek), DisplayListStatus.Completed);
+            assert.equal(gpu.state.data[op.BASE], 0x080000);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('updates tall color ranges when the viewport or through mode changes', () => {
+        const gpu = new PspGpu(createMemory(0x1000), new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const {data} = new GpuState(), op = GpuOpCodes;
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0x88000;
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        const target = () => gpu.trackRenderTargets(data, PrimitiveType.Triangles);
+        const bottomWord = base + (319 * 512 + 399) * 2;
+        data[op.FRAMEBUFPTR] = base;
+        data[op.FRAMEBUFWIDTH] = 512;
+        data[op.PSM] = PixelFormat.RGBA_5650;
+        data[op.REGION2] = data[op.SCISSOR2] = (319 << 10) | 399;
+        data[op.VIEWPORTX1] = float24(240);
+        data[op.VIEWPORTY1] = float24(-136);
+        try {
+            target();
+            assert.equal(gpu.readsRenderTarget(bottomWord, 2), false);
+
+            data[op.VIEWPORTX1] = float24(200);
+            target();
+            assert.equal(gpu.readsRenderTarget(bottomWord, 2), true);
+            assert.equal(gpu.readsRenderTarget(bottomWord + 2, 2), false);
+            assert.equal(gpu.readsRenderTarget(base + 320 * 512 * 2, 2), false);
+
+            gpu.unregister();
+            data[op.VIEWPORTX1] = float24(240);
+            target();
+            assert.equal(gpu.readsRenderTarget(bottomWord, 2), false);
+            data[op.VERTEXTYPE] = 1 << 23;
+            target();
+            assert.equal(gpu.readsRenderTarget(bottomWord, 2), true);
         } finally {
             gpu.unregister();
         }

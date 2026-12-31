@@ -2,7 +2,7 @@ import {GPUTextureUsage} from './flags';
 import "../../../emu/global";
 import {GpuState, Color, ColorEnum, NumericEnum, VertexInfo, PrimitiveType,
     GuBlendingEquation, ShadingModelEnum, StencilOperationEnum, TestFunctionEnum, TextureLevelMode,
-    TextureEffect, TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, TextureState, WrapMode} from '../gpu_state';
+    TextureEffect, TextureMapMode, TextureProjectionMapMode, GuBlendingFactor, renderHeight, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import {isProjectedStripReduction, type VramTransfer} from '../gpu_transfer';
 import {geColorPlane, immediateColorFogOffset, immediateVertexStride} from '../gpu_immediate';
@@ -22,7 +22,7 @@ import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
 import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBlend, pipelineState, PipelineState, Rect, rgbWriteMask, stencilReference} from './commands';
-import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHeight, ResidentFramebufferTexture} from './framebuffer';
+import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, ResidentFramebufferTexture} from './framebuffer';
 import {PresentationFilter, presentationSize, type PresentationRenderSize, type PresentationSettings} from './presentation';
 import {Effect, primitiveIndexFeature, texturePlaneWords} from './shaders';
 import {joinUvStrips} from './strips';
@@ -1108,7 +1108,7 @@ export class WebGpuPspDrawDriver {
             if (sync) {
                 const writesDepth = state.clearing ? !!(state.clearFlags & Clear.Depth) :
                     state.depthTest.enabled && !state.depthTest.mask;
-                const rows = renderHeight(state);
+                const rows = renderHeight(state.data);
                 const grow = rows > this.frame.capacity;
                 const submit = i && (grow || this.frame.changesTarget(state, writesDepth, pageX));
                 if (submit) {

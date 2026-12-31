@@ -756,6 +756,23 @@ export function drawingEnd(data: Uint32Array, shift: 0 | 10) {
     return Math.min(region ? param10(region, shift) : 1023, scissor ? param10(data[Op.SCISSOR2], shift) : 1023);
 }
 
+export const lcdHeight = 272;
+
+// REGION2 is inclusive. A scissor may cover only a small portion of this
+// target or extend a pixel past it. Keep the LCD size as the default.
+export function renderHeight(data: Uint32Array) {
+    const region = data[Op.REGION2];
+    const x2 = param10(region, 0), y2 = param10(region, 10);
+    const stride = data[Op.FRAMEBUFWIDTH] & 0x7fc;
+    if (y2 < lcdHeight || y2 >= 512 || x2 >= stride) return lcdHeight;
+    // A clipped projected effect only grows past the LCD viewport if the
+    // region spans its width. Through-mode coordinates ignore the viewport.
+    const width = Math.abs(float1(data[Op.VIEWPORTX1]) * 2);
+    if (!parambool(data[Op.VERTEXTYPE], 23) && x2 + 1 < width && width <= stride &&
+        Math.abs(float1(data[Op.VIEWPORTY1]) * 2) === lcdHeight) return lcdHeight;
+    return y2 + 1;
+}
+
 export class ClipPlane {
 	constructor(private data: Uint32Array) { }
 	

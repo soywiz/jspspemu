@@ -1,7 +1,7 @@
 import {GPUTextureUsage, GPUBufferUsage, GPUMapMode} from './flags';
 import {Memory, type VramRange} from '../../memory';
 import {PixelConverter, PixelFormat} from '../../pixelformat';
-import {GpuState, TextureState, WrapMode} from '../gpu_state';
+import {GpuState, lcdHeight, renderHeight, TextureState, WrapMode} from '../gpu_state';
 import {GpuStats} from '../gpu_stats';
 import {batchState, getResidentTexture, type BatchesTransfer, type ResidentTextureSource} from '../gpu_vertex';
 import {SmallDepthBuffer, type DepthRectangle} from '../gpu_patch_raster';
@@ -13,7 +13,7 @@ import type {PresentationFilter} from './presentation';
 
 export const drawWidth = 512;
 export const lcdWidth = 480;
-export const drawHeight = 272;
+export const drawHeight = lcdHeight;
 export const depthFormat = 'depth24plus-stencil8';
 const maxTransferReadback = 4096;
 const nativeColorReadHistory = 16;
@@ -32,20 +32,6 @@ interface DepthTransferLayout {
     holes: VramRange[];
 }
 
-// REGION2 is inclusive. A scissor may cover only a small portion of this
-// target or extend a pixel past it. Keep the LCD size as the default.
-export function renderHeight(state: GpuState) {
-    const {x2, y2} = state.region;
-    const stride = state.frameBuffer.width & 0x7fc;
-    if (y2 < drawHeight || y2 >= 512 || x2 >= stride) return drawHeight;
-    // A projected subregion can extend beyond the LCD during a clipped
-    // effect. Only grow past that viewport if the region spans its width.
-    const width = Math.abs(state.viewport.width * 2);
-    if (!state.vertex.transform2D && x2 + 1 < width && width <= stride &&
-        Math.abs(state.viewport.height * 2) === drawHeight) return drawHeight;
-    return y2 + 1;
-}
-
 function colorTarget(state: GpuState, pageX?: number) {
     const format = state.drawPixelFormat;
     if (format > PixelFormat.RGBA_8888) return;
@@ -53,7 +39,7 @@ function colorTarget(state: GpuState, pageX?: number) {
     const stride = state.frameBuffer.width & 0x7fc;
     const offset = (state.frameBuffer.lowAddress & (Memory.EDRAM_SIZE - 16)) + (pageX ?? 0) * bytes;
     const width = pageX === undefined ? Math.min(drawWidth, stride) : Math.min(lcdWidth, stride - pageX);
-    let rows = renderHeight(state);
+    let rows = renderHeight(state.data);
     // Narrow stencil effects can keep the LCD viewport. A full-width
     // drawing region bounds the target even as individual scissors shrink.
     if (stride < drawWidth && format !== PixelFormat.RGBA_5650) {

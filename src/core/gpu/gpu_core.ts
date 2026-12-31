@@ -4,7 +4,7 @@ import { GpuStats } from './gpu_stats';
 import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
-import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd } from './gpu_state';
+import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd, lcdHeight, renderHeight } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
 import { continuesDepthStrips, copyGeTransfer, copyVramStrip, DepthStrips, geUploadRange, isTileReduction, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
@@ -1587,7 +1587,7 @@ export class PspGpu implements Component {
 	private readonly colorTargets = new Map<number, number | {end: number; pitch: number; rowBytes: number}>();
 	private targetStart = Memory.DEFAULT_FRAME_ADDRESS;
 	private targetEnd = Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE;
-    private readonly trackedTargetRegisters = new Uint32Array(12);
+    private readonly trackedTargetRegisters = new Uint32Array(15);
     private trackedTargetSprite = -1;
     private trackedTargetTranslation = -1;
 
@@ -1731,13 +1731,16 @@ export class PspGpu implements Component {
             const last = this.trackedTargetRegisters;
             const sprite = Number(primitive === PrimitiveType.Sprites);
             const translation = this.memory.vramTranslation;
+            const tall = param10(data[Op.REGION2], 10) >= lcdHeight;
             if (this.trackedTargetSprite === sprite && this.trackedTargetTranslation === translation &&
                 last[0] === data[Op.FRAMEBUFWIDTH] && last[1] === data[Op.FRAMEBUFPTR] &&
                 last[2] === data[Op.PSM] && last[3] === data[Op.SCISSOR1] &&
                 last[4] === data[Op.SCISSOR2] && last[5] === data[Op.REGION2] &&
                 last[6] === data[Op.CLIPENABLE] && last[7] === data[Op.ZBUFWIDTH] &&
                 last[8] === data[Op.ZBUFPTR] && last[9] === data[Op.ZTESTENABLE] &&
-                last[10] === data[Op.ZMSK] && last[11] === data[Op.CLEAR]) return;
+                last[10] === data[Op.ZMSK] && last[11] === data[Op.CLEAR] &&
+                (!tall || (last[12] === (data[Op.VERTEXTYPE] & (1 << 23)) &&
+                    last[13] === data[Op.VIEWPORTX1] && last[14] === data[Op.VIEWPORTY1]))) return;
 
             last[0] = data[Op.FRAMEBUFWIDTH];
             last[1] = data[Op.FRAMEBUFPTR];
@@ -1751,6 +1754,11 @@ export class PspGpu implements Component {
             last[9] = data[Op.ZTESTENABLE];
             last[10] = data[Op.ZMSK];
             last[11] = data[Op.CLEAR];
+            if (tall) {
+                last[12] = data[Op.VERTEXTYPE] & (1 << 23);
+                last[13] = data[Op.VIEWPORTX1];
+                last[14] = data[Op.VIEWPORTY1];
+            }
             this.trackedTargetSprite = sprite;
             this.trackedTargetTranslation = translation;
         }
@@ -1759,12 +1767,13 @@ export class PspGpu implements Component {
 		const format = data[Op.PSM] & 0xf;
 		if (stride && format <= PixelFormat.RGBA_8888) {
 			const address = base + (data[Op.FRAMEBUFPTR] & (Memory.EDRAM_SIZE - 16));
+            const height = renderHeight(data);
             const bounded = destination && destination.right <= stride;
 			// Narrow sprites can wrap past the framebuffer pitch and touch later rows.
 			const scissored = primitive !== PrimitiveType.Sprites || stride >= 512 || bounded;
 			const top = scissored ? (data[Op.SCISSOR1] >>> 10) & 1023 : 0;
-			const bottom = scissored ? Math.min(272, drawingEnd(data, 10) + 1,
-                bounded ? destination.bottom + 1 : 272) : 272;
+			const bottom = scissored ? Math.min(height, drawingEnd(data, 10) + 1,
+                bounded ? destination.bottom + 1 : height) : height;
 			const pitch = PixelConverter.getSizeInBytes(format, stride);
 			const right = scissored ? Math.min(stride, drawingEnd(data, 0) + 1) : stride;
 			this.trackRenderTarget(address + top * pitch, Math.min(limit, address + bottom * pitch),
