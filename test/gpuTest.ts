@@ -2346,6 +2346,89 @@ describe('gpu', () => {
         }
     });
 
+    it('admits only ordered tail enqueues with unchanged VRAM at a draw boundary', () => {
+        const cpu = GeListMailbox.create(), worker = new GeListMailbox(cpu.buffer);
+        Object_definePropertyTemporarilly(Atomics, 'waitAsync', {configurable: true,
+            value: () => ({async: true, value: new Promise(() => {})})}, () => {
+            void worker.listenForRendererWakeups(() => {});
+        });
+        const start = Memory.MAIN_OFFSET;
+        const translation = 0;
+        const enqueue = {kind: 'enqueue', start, stall: 0, callback: -1, head: false, sdk: 0, bytes: 0} as const;
+        const address = Memory.DEFAULT_FRAME_ADDRESS;
+        const cases = [
+            {command: enqueue, vram: {translation, writes: []}, eligible: true},
+            {command: {...enqueue, head: true}, vram: {translation, writes: []}, eligible: false},
+            {command: enqueue, vram: {translation: 0x400, writes: []}, eligible: false},
+            {command: enqueue, vram: {translation, writes: [{start: address, end: address + 4}]}, eligible: false},
+            {command: {kind: 'stall', id: 0, address: start + 4} as const, vram: {translation, writes: []}, eligible: false},
+        ];
+        cases.forEach(({command, vram, eligible}, index) => {
+            const sequence = index + 1;
+            assert.ok(cpu.trySendCommand({kind: 'command', command, sequence, vram}, 2));
+            assert.equal(worker.takeCommand(1, translation), undefined);
+            const early = worker.takeCommand(2, translation);
+            assert.equal(!!early, eligible);
+            const request = early ?? worker.takeCommand(2);
+            assert.equal(JSON.stringify(request), JSON.stringify({kind: 'command', command, sequence, vram}));
+            assert.equal(worker.takeCommand(2), undefined);
+        });
+    });
+
+    it('admits the next WebKit list after publishing the completed draw to shared VRAM', async () => {
+        const {memory} = createSharedMemory(undefined, 0x1000);
+        const cpu = GeListMailbox.create(), worker = new GeListMailbox(cpu.buffer);
+        Object_definePropertyTemporarilly(Atomics, 'waitAsync', {configurable: true,
+            value: () => ({async: true, value: new Promise(() => {})})}, () => {
+            void worker.listenForRendererWakeups(() => {});
+        });
+        const start = Memory.MAIN_OFFSET + 0x100;
+        const target = Memory.DEFAULT_FRAME_ADDRESS + Memory.VRAM_PAGE_SIZE;
+        const vram = {translation: memory.vramTranslation, writes: []};
+        let completeDraw!: () => void;
+        const rendered = new Promise<void>(resolve => { completeDraw = resolve; });
+        let admitted = false;
+        const results: number[] = [];
+        const publish = worker.publish.bind(worker);
+        worker.publish = (sequence, result, failed) => {
+            if (sequence === 2) results.push(result);
+            publish(sequence, result, failed);
+        };
+        const processor = new GeListProcessor(memory, new GpuStats(), worker, () => {}, () => rendered, () => {}, true,
+            translation => {
+                assert.equal(Atomics.load(cpu.pendingVram, 1), 1);
+                admitted = true;
+                return worker.takeCommand(1, translation);
+            });
+        const gpu = processor.gpu;
+        memory.sw(start | 0x40000000, GpuOpCodes.FINISH << 24);
+        memory.sw((start + 4) | 0x40000000, GpuOpCodes.END << 24);
+        try {
+            const first = gpu.listEnqueue(start, start, -1, null, false, 0x06000000);
+            gpu.queueBatch(gpu.drawBuffer.createBatch(new GpuState(), PrimitiveType.Triangles));
+            assert.equal(gpu.updateStallAddr(first, start + 8), 0);
+            assert.ok(gpu.renderPending);
+            cpu.enqueuePending = true;
+            assert.ok(cpu.trySendCommand({kind: 'command', sequence: 2, command: {kind: 'enqueue', start, stall: start,
+                callback: -1, head: false, sdk: 0x06000000, bytes: 0}, vram}, 1));
+            await Promise.resolve();
+            assert.equal(admitted, false);
+            assert.equal(results.length, 0);
+            memory.deferVramWrite(target, 64, 64, () => {});
+            completeDraw();
+            await rendered;
+            await Promise.resolve();
+            assert.ok(admitted);
+            assert.equal(results.length, 1);
+            assert.ok(results[0] >= 0 && results[0] !== first);
+            assert.equal(worker.takeCommand(1), undefined);
+        } finally {
+            cpu.enqueuePending = false;
+            completeDraw();
+            processor.close();
+        }
+    });
+
     it('lets a blocked list enqueue reach the GE between render barriers', () => {
         const {memory} = createSharedMemory(undefined, 0x1000);
         const mailbox = GeListMailbox.create(), worker = new GeListMailbox(mailbox.buffer);

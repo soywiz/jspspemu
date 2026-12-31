@@ -75,7 +75,7 @@ export type GeRendererRequest = GeListRequest |
 
 export type GeRendererMessage = GeRendererRequest & {portOrder?: number};
 
-type GeCommandRequest = Extract<GeListRequest, {kind: 'command'}>;
+export type GeCommandRequest = Extract<GeListRequest, {kind: 'command'}>;
 
 export type GeRendererReply = GeListReply |
     {kind: 'hostDrawDone' | 'displayRestored' | 'listsReset'; sequence: number} |
@@ -170,10 +170,14 @@ export class GeListMailbox {
         return true;
     }
 
-    takeCommand(completedPortOrder: number): GeCommandRequest | undefined {
+    takeCommand(completedPortOrder: number, tailEnqueueTranslation?: number): GeCommandRequest | undefined {
         const words = this.command;
         const sequence = Atomics.load(words, CommandWord.Sequence);
         if (!sequence || words[CommandWord.PreviousPortOrder] !== completedPortOrder) return;
+        // The draw boundary can acknowledge a queued list without changing
+        // the stall address, list order, or the renderer's VRAM state.
+        if (tailEnqueueTranslation !== undefined && (words[CommandWord.Kind] !== SharedCommand.Enqueue ||
+            words[CommandWord.Head] || words[CommandWord.WriteCount] || words[CommandWord.Translation] !== tailEnqueueTranslation)) return;
         const stall = words[CommandWord.StallAddress];
         const startOrId = words[CommandWord.StartOrId];
         const command: GeCommand = words[CommandWord.Kind] === SharedCommand.Enqueue ?

@@ -47,10 +47,13 @@ async function receive(request: GpuWorkerRequest) {
                     const shown = driver.presentDisplay(frame);
                     mailbox.publishFrame(stats.presentedFrames, shown, stats.generatedFrames);
                 };
+                let completedPortOrder = 0;
+                const takeTailEnqueue = webKit ? (translation: number) => mailbox.takeCommand(completedPortOrder, translation) : undefined;
                 const createLists = () => {
                     const lists: GeListProcessor = new GeListProcessor(ram, stats, mailbox, reply,
                         (buffer, batches) => driver.drawBatchesTransfer(
-                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state), present, webKit);
+                            OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches, 'ge-worker'), lists.gpu.state),
+                        present, webKit, takeTailEnqueue);
                     lists.gpu.drawBuffer.setRenderer(driver);
                     lists.gpu.drawBuffer.reuseContextPages();
                     return lists;
@@ -58,7 +61,6 @@ async function receive(request: GpuWorkerRequest) {
                 listProcessor = createLists();
                 stats.onStats.add(({onStats: _signal, ...counters}) => { listStats = counters; });
                 let pending = Promise.resolve();
-                let completedPortOrder = 0;
                 const schedule = (operation: () => void | Promise<void>) => {
                     pending = pending.then(operation).catch(error => reply({kind: 'error', message: String(error)}));
                 };

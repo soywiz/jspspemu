@@ -8,7 +8,7 @@ import {InterruptHandler, InterruptManager} from '../core/interrupt';
 import {Memory, type VramRange} from '../core/memory';
 import {Stream} from '../global/stream';
 import {Microtask, PromiseFast} from '../global/utils';
-import {gePageSize, type GeCommand, type GeInterrupt, type GeListMailbox, type GeListReply,
+import {gePageSize, type GeCommand, type GeCommandRequest, type GeInterrupt, type GeListMailbox, type GeListReply,
     type GeListRequest, type GeListWait, type GeVramChanges} from './ge_list_protocol';
 
 class GeWorkerInterrupts extends InterruptManager {
@@ -168,7 +168,8 @@ export class GeListProcessor {
                 private reply: (message: GeListReply) => void,
                 private draw: (buffer: OptimizedDrawBuffer, batches: OptimizedBatch[]) => Promise<void>,
                 private present: (frame: DisplayFrameBuffer) => void,
-                private readonly webKit = false) {
+                private readonly webKit = false,
+                private readonly takeTailEnqueue?: (translation: number) => GeCommandRequest | undefined) {
         this.interrupts = new GeWorkerInterrupts(mailbox, reply);
         this.gpu = new WorkerGpu(memory, this.display, this.interrupts, stats);
         this.vramPages = new Uint8Array(mailbox.pendingVram.length);
@@ -184,13 +185,23 @@ export class GeListProcessor {
                     this.gpu.flushStallWrites();
                     this.memory.publishRasterizedVramWrites();
                     this.publishPendingVram();
-                    this.resumeAfterDraw();
+                    this.resumeAfterDraw(this.acceptEnqueueAfterDraw());
                     this.checkAfterDecode();
                 });
         });
     }
 
-    private resumeAfterDraw() {
+    private acceptEnqueueAfterDraw() {
+        if (!this.takeTailEnqueue || !this.mailbox.enqueuePending || !this.gpu.currentList?.canReuseCommandBuffer) return false;
+        const request = this.takeTailEnqueue(this.memory.vramTranslation);
+        if (!request) return false;
+        // Draw encoding and VRAM publication have completed. The old list
+        // still owns the runner until sync() releases its FINISH callback.
+        void this.handle(request);
+        return true;
+    }
+
+    private resumeAfterDraw(enqueueServiced = false) {
         // Continue across render barriers on the GE worker before servicing
         // queued CPU stores. FINISH can then release the old target without
         // downloading it. Yield to port traffic on long chains of submissions.
@@ -198,7 +209,7 @@ export class GeListProcessor {
         this.resumeStart ??= now;
         // A CPU waiting for a list ID cannot run any other guest thread.
         // Give that port message a turn without waiting out the whole chain.
-        if (this.mailbox.enqueuePending || now - this.resumeStart >= 8) {
+        if ((!enqueueServiced && this.mailbox.enqueuePending) || now - this.resumeStart >= 8) {
             this.resumeStart = undefined;
             this.gpu.sync();
             return;
