@@ -1614,8 +1614,12 @@ export class CpuState extends Instruction {
 	
 	checkCycles(cycles: number) {
 		const timerDue = this.kernelClock?.advance(cycles) ?? false;
-		if (!this.insideInterrupt && this.executionDeadline !== Infinity) this.cycles += Math.max(cycles, 1);
-		this.checkCycleBoundary(timerDue);
+		const countHostCycles = !this.insideInterrupt && this.executionDeadline !== Infinity;
+		if (countHostCycles) this.cycles += Math.max(cycles, 1);
+		if ((countHostCycles && (timerDue || this.cycles >= HOST_CLOCK_CHECK_CYCLES)) ||
+			(this.fpuCompareNextPC & this.vfpuReadHazardPc & this.vfpuBranchWritePc) !== -1) {
+			this.checkCycleBoundary(timerDue);
+		}
 	}
 
     // Keep this small enough for the host to inline in hot blocks. A zero

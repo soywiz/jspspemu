@@ -10,6 +10,7 @@ import {GuestDebugger} from "../../src/core/cpu/guest_debugger";
 import {getMatrixRegs, getVectorRegs, VectorSize, VfpuCompareOperation, VfpuMathOperation, VfpuPackOperation} from "../../src/core/cpu/cpu_vfpu";
 import {CpuBreakException} from "../../src/global/utils";
 import {Int32} from "../../src/global/struct";
+import {KernelClock} from "../../src/hle/manager/kernelclock";
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "../@microtest";
 
 describe("cpu_interpreter", () => {
@@ -72,6 +73,41 @@ describe("cpu_interpreter", () => {
             assert.equal(handled, expected, (word >>> 0).toString(16));
             assert.equal(trace.IDATA, word);
         }
+    });
+
+    it('skips idle cycle boundary checks while preserving timers and compare hazards', () => {
+        const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
+        const clock = new KernelClock(() => {});
+        Object.defineProperty(state, 'kernelClock', {value: clock});
+        state.executionDeadline = Number.MAX_VALUE;
+        state.IC = 1;
+        const boundary = state.checkCycleBoundary.bind(state);
+        const checks: boolean[] = [];
+        state.checkCycleBoundary = timerDue => { checks.push(timerDue); boundary(timerDue); };
+
+        let fired = false;
+        clock.schedule(1, () => { fired = true; });
+        state.checkCycles(1);
+        assert.equal(checks.length, 0);
+        let yielded = false;
+        try {
+            state.checkCycles(221);
+        } catch (error) {
+            if (!CpuBreakException.is(error)) throw error;
+            yielded = true;
+        }
+        assert.ok(yielded);
+        assert.equal(checks.join(','), 'true');
+        assert.equal(clock.microseconds, 1);
+        assert.ok(clock.runDue());
+        assert.ok(fired);
+
+        state.executionDeadline = Infinity;
+        state.compareFpu(1, 2, 4, 0x1000);
+        state.PC = 0x1008;
+        state.checkCycles(1);
+        assert.equal(checks.join(','), 'true,false');
+        assert.ok(state.readFpuBranchCondition(0x1004));
     });
 
     it('only allows host pauses outside interrupt and inline register scopes', () => {
