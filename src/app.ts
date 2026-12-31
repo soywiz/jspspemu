@@ -251,11 +251,6 @@ if (autoHideTouchControls) {
 }
 const showWaves = paintWaves(document.querySelector('#waves')!, document.querySelector('#glints')!);
 setupGamePreview(library, launcher);
-element('games').addEventListener('pointermove', event => {
-    if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return;
-    const row = event.target.closest<HTMLElement>('.entry');
-    if (row && !row.hasAttribute('data-selected')) row.focus({preventScroll: true});
-});
 function clock() {
     element('clock').textContent = new Date().toLocaleTimeString(document.documentElement.lang, {hour:'2-digit', minute:'2-digit'});
 }

@@ -96,29 +96,70 @@ export function setupMenu(home: () => void, back: () => void, onGamepadButton?: 
     });
     select(0, false);
 
-    // Leave vertical scrolling to the browser. A second finger or a native
-    // gesture cancels the swipe, even when the first contact is still down.
-    let swipe: PointerEvent | undefined;
-    let swiped = false;
+    function preview(item: HTMLElement) {
+        highlight(item, false);
+        item.focus({preventScroll: true});
+    }
+
+    // Let the browser scroll vertically. A second finger or a native gesture
+    // cancels the pending preview and tab swipe.
+    type TouchGesture = {start: PointerEvent; held: boolean; timer?: number};
+    let gesture: TouchGesture | undefined;
+    let suppressPointerClick = false;
+    function cancelHold() {
+        if (gesture?.timer === undefined) return;
+        clearTimeout(gesture.timer);
+        gesture.timer = undefined;
+    }
+
     launcher.addEventListener('pointerdown', event => {
-        swiped = false;
-        swipe = event.isPrimary && event.pointerType === 'touch' &&
-            !(event.target as Element).closest('input, textarea, select, [contenteditable]') ? event : undefined;
+        cancelHold();
+        gesture = undefined;
+        if (!event.isPrimary) return;
+        suppressPointerClick = false;
+        const target = event.target;
+        if (event.pointerType !== 'touch' || !(target instanceof Element) ||
+            target.closest('input, textarea, select, [contenteditable]')) return;
+        const touch: TouchGesture = {start: event, held: false};
+        gesture = touch;
+        const entry = target.closest<HTMLButtonElement>('button:is(.entry, .demo):enabled');
+        const section = sections[current];
+        if (!entry || !section.contains(entry)) return;
+        touch.timer = window.setTimeout(() => {
+            if (gesture !== touch || launcher.hidden || section.hidden || !section.contains(entry) || entry.disabled ||
+                document.querySelector('dialog:modal')) return;
+            touch.held = suppressPointerClick = true;
+            preview(entry);
+        }, 420);
     });
-    launcher.addEventListener('pointercancel', () => { swipe = undefined; });
+    launcher.addEventListener('pointermove', event => {
+        if (event.pointerType === 'mouse' && event.target instanceof Element) {
+            const entry = event.target.closest<HTMLElement>('#games .entry:not([data-selected])');
+            if (entry) preview(entry);
+        } else if (gesture?.start.pointerId === event.pointerId &&
+            Math.hypot(event.clientX - gesture.start.clientX, event.clientY - gesture.start.clientY) > 10) {
+            cancelHold();
+        }
+    });
+    launcher.addEventListener('pointercancel', () => {
+        cancelHold();
+        gesture = undefined;
+    });
     launcher.addEventListener('pointerup', event => {
-        const start = swipe;
-        swipe = undefined;
-        if (!start || start.pointerId !== event.pointerId || launcher.hidden || document.querySelector('dialog:modal')) return;
+        const touch = gesture;
+        cancelHold();
+        gesture = undefined;
+        if (!touch || touch.held || touch.start.pointerId !== event.pointerId || launcher.hidden || document.querySelector('dialog:modal')) return;
+        const {start} = touch;
         const dx = event.clientX - start.clientX, dy = event.clientY - start.clientY;
         if (Math.abs(dx) < 44 || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
-        swiped = true;
+        suppressPointerClick = true;
         command(dx < 0 ? 'right' : 'left');
     });
-    // A touch release can still generate a click on the original button.
+    // A touch release can still click the original entry after a preview or a swipe.
     launcher.addEventListener('click', event => {
-        if (!swiped || !event.detail) return;
-        swiped = false;
+        if (!suppressPointerClick || (!event.detail && !(event instanceof PointerEvent && event.pointerType === 'touch'))) return;
+        suppressPointerClick = false;
         event.preventDefault();
         event.stopImmediatePropagation();
     }, true);

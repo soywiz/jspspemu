@@ -451,6 +451,70 @@ export function checkTabSwipe() {
     check(active() === 'games', 'Return to Games');
 }
 
+// Set up an installed copy of the bundled Lights sample with silent preview media.
+export async function installLongPressPreview() {
+    const source = await (await fetch('samples/lights.pbp')).arrayBuffer();
+    const original = new DataView(source);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 16;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = '#287d9e';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const preview = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob!), 'image/png'));
+    const parts = Array.from({length: 8}, (_, index) => {
+        if (index === 4) return preview;
+        if (index === 2 || index === 5) return new Blob();
+        const from = original.getUint32(8 + index * 4, true);
+        const to = index === 7 ? source.byteLength : original.getUint32(12 + index * 4, true);
+        return new Blob([source.slice(from, to)]);
+    });
+    const header = new DataView(source.slice(0, 40));
+    let offset = header.byteLength;
+    for (const [index, part] of parts.entries()) {
+        header.setUint32(8 + index * 4, offset, true);
+        offset += part.size;
+    }
+    const bytes = await new Blob([header, ...parts]).arrayBuffer();
+    const file = new File([bytes], 'qa-preview.pbp');
+    localStorage.setItem(artworkKey, 'off');
+    await new GameLibrary().install(file.name, file, new AbortController().signal, () => {});
+}
+
+export async function checkLongPressPreview() {
+    const row = document.querySelector<HTMLElement>('#installed-games .entry[title="qa-preview.pbp"]')!;
+    const choose = document.getElementById('choose-file')!;
+    const launcher = document.getElementById('launcher')!;
+    const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+    const background = () => launcher.querySelector('.game-art .background');
+    const send = (type: string, dy = 0, pointerType = 'touch') => row.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerId: 7, isPrimary: true, pointerType, clientX: 40, clientY: 210 + dy,
+    }));
+    const tap = () => row.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, detail: 1}));
+    const previewed = async (label: string) => {
+        const deadline = performance.now() + 2500;
+        while (!background() && performance.now() < deadline) await wait(40);
+        check(row.hasAttribute('data-selected') && !!background(), label);
+    };
+    check(!!row, 'Open Games with the installed preview fixture');
+    choose.focus();
+    send('pointermove', 0, 'mouse');
+    await previewed('Mouse hover shows the game background');
+    choose.focus();
+    await wait(40);
+    send('pointerdown');
+    send('pointermove', 50);
+    await wait(650);
+    check(!row.hasAttribute('data-selected') && !background(), 'A scroll cancels the long press');
+    send('pointercancel', 50);
+    send('pointerdown');
+    await previewed('Holding the game row shows the same background before release');
+    send('pointerup');
+    check(!tap() && !launcher.hidden && !!background(), 'Release after preview keeps the menu open');
+    send('pointerdown');
+    send('pointerup');
+    check(tap(), 'A subsequent quick tap still opens the game');
+}
+
 export function checkTabViewport() {
     const player = document.getElementById('canvas_container')!;
     const settings = document.getElementById('settings')!;
