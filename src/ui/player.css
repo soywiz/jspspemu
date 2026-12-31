@@ -587,6 +587,9 @@ dialog form a { margin-inline-end: auto; text-decoration: none; }
     .psp-dialog-choices button, .psp-keys button {
         transition: transform 120ms var(--psp-ease), background-color 120ms, box-shadow 120ms;
     }
+    .psp-keys button {
+        transition-property: transform, box-shadow;
+    }
     .psp-dialog-choices button:focus, .psp-keys button:focus {
         transform: scale(1.055);
         box-shadow: 0 0 .7em #cbe6ff50;

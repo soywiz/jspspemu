@@ -165,6 +165,14 @@ export async function checkKeyboardLayout() {
                 throw new Error('Keyboard key is outside the visible dialog: ' + key.textContent);
             }
         }
+        const restBackground = getComputedStyle(last).backgroundColor;
+        last.focus();
+        const focusBackground = getComputedStyle(last).backgroundColor;
+        if (document.activeElement !== last || focusBackground === restBackground ||
+            last.getAnimations().some(animation => animation instanceof CSSTransition &&
+                animation.transitionProperty === 'background-color')) {
+            throw new Error('Keyboard focus must update the foreground and background together');
+        }
         const input = dialog.querySelector<HTMLInputElement>('.psp-keyboard input')!;
         input.setSelectionRange(1, 1);
         last.click();
