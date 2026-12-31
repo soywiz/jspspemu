@@ -1,5 +1,6 @@
 import {spriteTexturePlaneWords} from '../gpu_sprite';
 import {parameterStruct} from './parameters';
+import {spriteTapHeaderWords, spriteTapWords} from './sprite_taps';
 
 export enum Effect {
     Through = 1, Projected = 2, Sprite = 4, Point = 8, Triangle = 16, Flat = 32,
@@ -15,7 +16,7 @@ export const texturePlaneWords = 28;
 export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
 
 export function geShader(primitiveIndex: boolean, dynamicEffects = false, rejectOccludedBlend = false,
-                         textureSampling: 'general' | 'magnified-repeat' = 'general') {
+                         textureSampling: 'general' | 'magnified-repeat' = 'general', additiveSprites = false) {
     const qualifier = dynamicEffects ? 'const' : 'override';
     const bufferedPlanes = dynamicEffects ? (primitiveIndex ? '(p.expansion.w != 0.0)' : 'false') : 'bufferedTexturePlanes';
     return /* wgsl */ `
@@ -380,7 +381,8 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
         out.depthFog.y = v.a;
     }
     if (has(AtlasQuads) && !has(Projected)) { out.spriteUV = atlasBounds(id); }
-    if (has(SpritePlane)) {
+${additiveSprites ? `    out.spritePlane = vec4i(i32(p.geometry.z + (id >> 2u) * u32(p.expansion.w)),0,0,0);
+` : `    if (has(SpritePlane)) {
         let start = p.geometry.z + (id >> 2u) * ${spriteTexturePlaneWords}u;
         out.spritePlane = bitcast<vec4i>(vec4u(vertices[start],vertices[start+1],vertices[start+2],vertices[start+3]));
         out.spriteBasis = vec4f(bitcast<vec3f>(vec3u(vertices[start+4], vertices[start+5], vertices[start+6])),0);
@@ -414,7 +416,7 @@ fn lineOffset(vertex: u32, clip: vec4f) -> vec2f {
             }
         }
     }
-    if (has(Textured) && (p.formats.y != 0u || (has(Projected) && has(Projection)))) {
+`}    if (has(Textured) && (p.formats.y != 0u || (has(Projected) && has(Projection)))) {
         let addr = base + p.offsets.y;
         let t = p.formats.y;
         if (has(Projected)) { uv = xyz(addr, 3u); }
@@ -851,7 +853,7 @@ struct Fragment {
     @location(0) color: vec4f,
     @builtin(frag_depth) depth: f32,
 }
-@fragment fn fragmentMain(v: Varyings${primitiveIndex ? ', @builtin(primitive_index) primitive: u32' : ''}) -> Fragment {
+${additiveSprites ? additiveSpriteFragment : `@fragment fn fragmentMain(v: Varyings${primitiveIndex ? ', @builtin(primitive_index) primitive: u32' : ''}) -> Fragment {
     let texturePlane = ${primitiveIndex ? `p.geometry.z + primitive * ${texturePlaneWords}u` : '0u'};
     let pixel = v.position.xy / p.pixel.x + p.pixel.zw;
     let subpixel = vec2i(floor(pixel * 16.0));
@@ -1027,5 +1029,32 @@ struct Fragment {
     let alpha = select(rgba.a, p.framebuffer.z, p.framebuffer.z >= 0);
     return Fragment(vec4f(vec4i(rgb,alpha)) / 255.0, depth / 65535.0);
 }
-`;
+`}`;
 }
+
+const additiveSpriteFragment = /* wgsl */ `
+@fragment fn fragmentMain(v: Varyings) -> Fragment {
+    let pixel = v.position.xy / p.pixel.x + p.pixel.zw;
+    let subpixel = vec2i(floor(pixel * 16.0));
+    let group = u32(v.spritePlane.x);
+    let sampleAxis = subpixel[vertices[group]];
+    let count = i32(vertices[group + 3u]);
+    let first = clamp(((sampleAxis - bitcast<i32>(vertices[group + 2u])) >> 4u) + 1, 0, count);
+    let end = clamp(((sampleAxis - bitcast<i32>(vertices[group + 1u])) >> 4u) + 1, 0, count);
+    let start = group + ${spriteTapHeaderWords}u;
+    var rgb = vec3i(0);
+    for (var tap = start + u32(first) * ${spriteTapWords}u; tap < start + u32(end) * ${spriteTapWords}u; tap += ${spriteTapWords}u) {
+        let coord = select(subpixel,subpixel.yx,vertices[tap + 6u] != 0u);
+        let base = bitcast<vec2i>(vec2u(vertices[tap],vertices[tap + 1u]));
+        let rate = bitcast<vec2i>(vec2u(vertices[tap + 2u],vertices[tap + 3u]));
+        let scale = bitcast<vec2f>(vec2u(vertices[tap + 4u],vertices[tap + 5u]));
+        let uv = float24(vec3f(vec2f((base + coord * rate) >> vec2u(14)) * scale,0)).xy;
+        let sample = sampleRect(uv * p.mipScales[0].xy,p.mipRects[0],true).rgb;
+        let tint = vec3i((vec3u(vertices[tap + 7u]) >> vec3u(0,8,16)) & vec3u(255));
+        rgb += ((tint + 1) * sample) >> vec3u(8);
+    }
+    // With unit blend factors, saturated addition of the original byte
+    // contributions is associative. The pipeline preserves destination alpha.
+    return Fragment(vec4f(vec3f(min(rgb,vec3i(255))) / 255.0,0.0),0.0);
+}
+`;

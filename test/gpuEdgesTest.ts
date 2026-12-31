@@ -1062,6 +1062,118 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('matches separate additive sprite draws for clamped horizontal and vertical taps', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+        data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Short << 7) | (ColorEnum.Color8888 << 2) | NumericEnum.Short;
+        data[Op.FRAMEBUFWIDTH] = 0x040100;
+        data[Op.TEXADDR0] = address & 0xffffff;
+        data[Op.TEXBUFWIDTH0] = 0x040200;
+        data[Op.TSIZE0] = 0x0409;
+        data[Op.TFUNC] = 0x100;
+        data[Op.TWRAP] = 0x101;
+        data[Op.ALPHABLENDENABLE] = 1;
+        data[Op.ALPHA] = 0xaa;
+        data[Op.SFIX] = data[Op.DFIX] = 0xffffff;
+        data[Op.CLIPENABLE] = 1;
+        data[Op.MAXZ] = 65535;
+        const stats = new GpuStats();
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), stats, memory, false).finally(() => {
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
+        let snapshot: FramebufferSnapshot | undefined;
+        try {
+            driver.preciseBlending = false;
+            const device = driver['device'];
+            const packed = device.createBuffer({size: 512 * 16 * 4, usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const words = new Uint32Array(packed.getMappedRange());
+            for (let y = 0; y < 16; y++) for (let x = 0; x < 512; x++) {
+                words[y * 512 + x] = 0x80000000 | ((x * 37 + y * 17) & 255) |
+                    (((y * 51 + x * 7) & 255) << 8) | (((x * 23 + y * 27) & 255) << 16);
+            }
+            packed.unmap();
+            snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                () => packed.destroy(), packed);
+            buffer.setRenderer({fastTextureScale: 4, captureTexture: () => new ResidentFramebufferTexture([
+                {snapshot: snapshot!, offset: 0, first: 0, end: 16, x: 0, width: 512},
+            ], 512, 16, 512, PixelFormat.RGBA_8888, memory, address)});
+            const format = new VertexInfo().setState(state);
+            const transfer = (horizontal: boolean) => {
+                const bytes = new Uint8Array(32 * 4 * 2 * format.size);
+                const view = new DataView(bytes.buffer);
+                for (let group = 0; group < 32; group++) for (let tap = 0; tap < 4; tap++) {
+                    const x = group % 8 * 6 - 1 + (horizontal ? 3 - tap : 0);
+                    const y = Math.floor(group / 8) * 5 - 1 + (horizontal ? 0 : tap);
+                    const start = (group * 4 + tap) * 2 * format.size;
+                    for (let corner = 0; corner < 2; corner++) {
+                        const base = start + corner * format.size;
+                        view.setInt16(base + format.positionOffset, x + corner * 6, true);
+                        view.setInt16(base + format.positionOffset + 2, y + corner * 5, true);
+                        view.setUint16(base + format.textureOffset, 1 + corner * 8, true);
+                        view.setUint16(base + format.textureOffset + 2, 2 + corner * 6, true);
+                        view.setUint32(base + format.colorOffset, 0xee805030 + tap * 0x10100a, true);
+                    }
+                }
+                buffer.addSpriteVertices(bytes, 32 * 4 * 2, format);
+                const batch = buffer.createBatch(state, PrimitiveType.Sprites);
+                const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [batch], true);
+                releaseResidentTexture(batch);
+                return transfer;
+            };
+            const commands = driver['commands'];
+            const draw = commands.draw.bind(commands);
+            let optimized = 0;
+            commands.draw = (...args) => {
+                if (args[9]) optimized++;
+                draw(...args);
+            };
+            const compile = device.createRenderPipelineAsync.bind(device);
+            const pop = device.popErrorScope.bind(device);
+            const pipelines: Promise<GPURenderPipeline>[] = [];
+            const scopes: Promise<GPUError | null>[] = [];
+            device.createRenderPipelineAsync = descriptor => {
+                const result = compile(descriptor);
+                if (descriptor.vertex.module.label === 'PSP GE additive sprites') pipelines.push(result);
+                return result;
+            };
+            device.popErrorScope = () => {
+                const result = pop();
+                if (pipelines.length > scopes.length) scopes.push(result);
+                return result;
+            };
+            for (const [index, horizontal] of [false, true].entries()) {
+                stats.presentedFrames = 0;
+                await driver.reset();
+                memory.memset(Memory.DEFAULT_FRAME_ADDRESS, 15, 256 * 272 * 4);
+                await driver.drawBatchesTransfer(transfer(horizontal));
+                const control = await pixels(driver);
+                assert.notEqual(control(8, 24), control(115, 24));
+
+                stats.presentedFrames = 30;
+                await driver.reset();
+                memory.memset(Memory.DEFAULT_FRAME_ADDRESS, 15, 256 * 272 * 4);
+                await driver.drawBatchesTransfer(transfer(horizontal));
+                assert.equal(pipelines.length, 1);
+                const [, error] = await Promise.all([pipelines[0], scopes[0]]);
+                assert.equal(error, null);
+                await Promise.resolve();
+                await driver.reset();
+                memory.memset(Memory.DEFAULT_FRAME_ADDRESS, 15, 256 * 272 * 4);
+                await driver.drawBatchesTransfer(transfer(horizontal));
+                assert.ok(optimized > index);
+                const result = await pixels(driver);
+                for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(result(x, y), control(x, y));
+            }
+        } finally {
+            driver.dispose();
+            snapshot?.release();
+        }
+    });
+
     async function compareShader({state, memory, buffer}: ReturnType<typeof atlas>, variant: 'mesh' | 'sprite', mipmapped = false) {
         const prim = variant === 'mesh' ? PrimitiveType.TriangleStrip : PrimitiveType.Sprites;
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, prim)]);

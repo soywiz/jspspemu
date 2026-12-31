@@ -395,6 +395,7 @@ export class Commands {
     private specializedModule?: GPUShaderModule;
     private repeatingMagnifiedMeshModule?: GPUShaderModule;
     private compilingSpecializedPipeline = false;
+    private additiveSpritePipeline?: GPURenderPipeline | false;
     private readonly occlusionPipelines = new Map<string | number, GPURenderPipeline | null>();
     private occlusionModule?: GPUShaderModule;
     private compilingOcclusion = false;
@@ -539,6 +540,31 @@ export class Commands {
         ).finally(() => { this.compilingSpecializedPipeline = false; });
     }
 
+    get canPackAdditiveSprites() {
+        return this.dynamicEffects && this.additiveSpritePipeline !== false &&
+            typeof this.device.createRenderPipelineAsync === 'function';
+    }
+
+    prepareAdditiveSpritePipeline(state: PipelineState) {
+        const current = this.additiveSpritePipeline;
+        if (current !== undefined) return current || undefined;
+        this.additiveSpritePipeline = false;
+
+        this.device.pushErrorScope('validation');
+        const module = this.device.createShaderModule({
+            label: 'PSP GE additive sprites', code: geShader(false, false, false, 'general', true),
+        });
+        const descriptor = this.pipelineDescriptor(state, 0, module);
+        descriptor.vertex.module = module;
+        descriptor.vertex.constants = {effectMask: 0, requiredEffects: solidThroughSpriteEffects};
+        const compiled = this.device.createRenderPipelineAsync(descriptor);
+        const validation = this.device.popErrorScope();
+        void Promise.all([compiled, validation]).then(
+            ([pipeline, error]) => { this.additiveSpritePipeline = !error && pipeline; },
+            () => { this.additiveSpritePipeline = false; },
+        );
+    }
+
     private occlusionPipeline(state: PipelineState, rect: Rect) {
         // The extra depth copy is worthwhile only for large blends at high render scales.
         const frame = this.frame;
@@ -671,7 +697,7 @@ export class Commands {
     }
 
     draw(state: PipelineState, rect: Rect, first: number, count: number, reference: number, blendConstant?: number,
-         pullStrip = false, writtenRows = rect, preservedMask = 0) {
+         pullStrip = false, writtenRows = rect, preservedMask = 0, additiveSprites?: GPURenderPipeline) {
         if (this.maskedFeedback && count && (state.writeMask & 7) && this.maskedFeedback.mask !== preservedMask) {
             this.maskedFeedback = undefined;
         }
@@ -717,7 +743,7 @@ export class Commands {
         const words = this.params.packedWords(Effect.Lighting, Effect.Environment);
         this.uniformData.set(words, this.uniformOffset / 4);
         const pass = this.pass ?? this.beginPass();
-        const pipeline = occlusion ?? this.pipeline(state);
+        const pipeline = additiveSprites ?? occlusion ?? this.pipeline(state);
         if (pipeline !== this.boundPipeline) {
             pass.setPipeline(pipeline);
             this.boundPipeline = pipeline;

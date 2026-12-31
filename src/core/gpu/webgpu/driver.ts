@@ -26,6 +26,7 @@ import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, renderHe
 import {PresentationFilter, presentationSize, type PresentationRenderSize, type PresentationSettings} from './presentation';
 import {Effect, primitiveIndexFeature, texturePlaneWords} from './shaders';
 import {joinUvStrips} from './strips';
+import {packAdditiveSpriteTaps} from './sprite_taps';
 import {LazyFramebufferReadback} from './readback';
 
 const rasterPixelLimit = drawWidth * drawHeight * 2;
@@ -1379,9 +1380,9 @@ export class WebGpuPspDrawDriver {
         const pixelMappedGrid = vs.transform2D && drawPrimitive === PrimitiveType.TriangleStrip && directTexture &&
             this.frame.ratio > 1 && !this.preciseBlending && this.enableBilinear && !batch.immediate && !vs.hasWeight && !morph &&
             pixelMappedPaletteGrid(input, vs, clipped?.indices ?? drawIndices, texture);
-        const planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
+        let planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
-        const elements = pullStrip ? merged?.joined ?? drawIndices :
+        let elements = pullStrip ? merged?.joined ?? drawIndices :
             primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat, this.primitiveIndexScratch);
         // A hardware line is just one host sample wide at any resolution.
         // Keep the GE rasterizer for through lines and exact pixel coverage.
@@ -1486,6 +1487,25 @@ export class WebGpuPspDrawDriver {
             !textureProjection && !this.preciseBlending && this.frame.ratio > 1 && !colorFeedback && !state.clearing &&
             framebufferStencilBits !== 4 && !biases && !merged && !planes && !rasterized
             ? this.packTexturePlanes(texturePlanes, sampling?.sliceEnd ?? 0) : undefined;
+        // A weighted blur can draw hundreds of overlapping through sprites.
+        // Combine only unit RGB addition, keeping the PSP's integer modulation per tap.
+        const additiveBatch = this.commands.canPackAdditiveSprites && this.frame.ratio >= 4 && this.stats.presentedFrames >= 30 &&
+            planes && drawPrimitive === PrimitiveType.Sprites && elements.length >= 128 * 6 && resident && !biases && !state.clearing && !depth &&
+            !state.stencil.enabled && !state.alphaTest.enabled && !state.colorTest.enabled && !state.dithering.enabled &&
+            !this.preciseBlending && this.enableColors && this.enableBilinear && !colorMask && !feedback &&
+            nativeBlend?.component.operation === 'add' && nativeBlend.component.srcFactor === 'one' &&
+            nativeBlend.component.dstFactor === 'one' && format === PixelFormat.RGBA_8888 &&
+            texture.effect === TextureEffect.Modulate && !texture.fragment2X && !texture.mipmapMaxLevel &&
+            texture.filterMagnification === 1 && (texture.filterMinification & 1) &&
+            !vs.hasWeight && vs.position === NumericEnum.Short && vs.color === ColorEnum.Color8888
+            ? packAdditiveSpriteTaps(input, elements, planes, vs, this.frame.colorStride) : undefined;
+        const additivePipeline = additiveBatch && this.commands.prepareAdditiveSpritePipeline(
+            pipelineState(state, drawPrimitive, nativeBlend?.component, 0));
+        if (additiveBatch && additivePipeline) {
+            vertices = additiveBatch.vertices;
+            elements = additiveBatch.indices;
+            planes = additiveBatch.planes;
+        }
         const geometry = this.commands.load(vertices, elements, bufferedPlanes ?? biases ?? merged?.uv ?? planes, image);
         if (biases) effects |= Effect.StripBias;
         if (image) params.int('mip', texture.mipmapMaxLevel, texture.levelMode,
@@ -1504,7 +1524,9 @@ export class WebGpuPspDrawDriver {
         const extra = pullStrip || expandLines ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
         params.int('geometry', geometry.start, merged ? geometry.plane : stride, extra, effects);
         // The dynamic shader reads the buffered-plane selector from expansion.w.
-        if (this.commands.dynamicEffects) params.float('expansion', 0, 0, 0, bufferedPlanes ? 1 : 0);
+        if (this.commands.dynamicEffects) {
+            params.float('expansion', 0, 0, 0, additivePipeline ? additiveBatch!.planeStride : bufferedPlanes ? 1 : 0);
+        }
         params.int('offsets', positionOffset, textureOffset, colorOffset, vs.normalOffset);
         params.int('formats', vs.position, vs.texture, vs.color, vs.normal);
         const weights = !projectedSprite && this.enableSkinning ? vs.realWeightCount : 0;
@@ -1737,7 +1759,7 @@ export class WebGpuPspDrawDriver {
                 if (pipeline.depthWriteEnabled && count) this.frame.depthClear = depthClear;
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
                 else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip,
-                    writtenRows, preservedMask);
+                    writtenRows, preservedMask, additivePipeline);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
                     for (let bit = 1 << (8 - stencilBits); bit < 256; bit <<= 1) {
