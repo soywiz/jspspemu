@@ -1,5 +1,5 @@
 ﻿
-import {String_repeat} from "../../src/global/utils";
+import {ArrayBufferUtils, String_repeat} from "../../src/global/utils";
 import {Stream} from "../../src/global/stream";
 import {Int16, Int32} from "../../src/global/struct";
 import {compareNumbers} from "../../src/global/array";
@@ -28,6 +28,32 @@ describe('utils', () => {
             })
         }
     })
+
+    it('compares bytes across word groups, tails and unaligned views', () => {
+        for (const [leftOffset, rightOffset] of [[4, 8], [1, 0], [1, 3]]) {
+            for (const length of [0, 3, 31, 32, 33, 63, 64, 69]) {
+                const left = new Uint8Array(new ArrayBuffer(length + leftOffset + 1), leftOffset, length);
+                const right = new Uint8Array(new ArrayBuffer(length + rightOffset + 1), rightOffset, length);
+                left.fill(0x5a);
+                right.set(left);
+                new Uint8Array(right.buffer)[rightOffset + length] = 0xa5;
+                assert.equal(ArrayBufferUtils.equalBytes(left, right), true);
+                assert.equal(ArrayBufferUtils.equalBytes(left, new Uint8Array(right.buffer, rightOffset)), false);
+                for (let index = 0; index < length; index++) {
+                    right[index] ^= 0x80;
+                    assert.equal(ArrayBufferUtils.equalBytes(left, right), false, `Missed difference at byte ${index} of ${length}`);
+                    right[index] = left[index];
+                }
+            }
+        }
+        const left = new Uint8Array(64);
+        const right = new Uint8Array(new SharedArrayBuffer(64));
+        assert.equal(ArrayBufferUtils.equalBytes(left, right), true);
+        right[31] = 1;
+        assert.equal(ArrayBufferUtils.equalBytes(left, right), false);
+        right[27] = 1;
+        assert.equal(ArrayBufferUtils.equalBytes(left, right), false);
+    });
 
     describe('Binary layouts', () => {
         it('should read int32', () => {

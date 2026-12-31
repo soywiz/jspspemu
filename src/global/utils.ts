@@ -578,7 +578,17 @@ export class ArrayBufferUtils {
             const length = a.length >>> 2;
             const left = new Uint32Array(a.buffer, a.byteOffset, length);
             const right = new Uint32Array(b.buffer, b.byteOffset, length);
-            for (let i = 0; i < length; i++) if (left[i] !== right[i]) return false;
+            // Texture and geometry cache hits usually compare the entire
+            // block. Check eight words per branch before handling the tail.
+            let i = 0;
+            const bulk = length - length % 8;
+            for (; i < bulk; i += 8) {
+                if ((left[i] ^ right[i]) | (left[i + 1] ^ right[i + 1]) |
+                    (left[i + 2] ^ right[i + 2]) | (left[i + 3] ^ right[i + 3]) |
+                    (left[i + 4] ^ right[i + 4]) | (left[i + 5] ^ right[i + 5]) |
+                    (left[i + 6] ^ right[i + 6]) | (left[i + 7] ^ right[i + 7])) return false;
+            }
+            for (; i < length; i++) if (left[i] !== right[i]) return false;
             offset = length * 4;
         }
         for (; offset < a.length; offset++) if (a[offset] !== b[offset]) return false;
