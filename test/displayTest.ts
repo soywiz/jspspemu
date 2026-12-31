@@ -248,12 +248,12 @@ describe('Automatic graphics', () => {
     function playback() {
         const mode = new AutomaticGraphics();
         let time = 0, presented = 0, vblanks = 0, flips = 0;
-        const sample = (guest: number, shown: number, requested = shown, elapsed = 1000) => {
+        const sample = (guest: number, shown: number, requested = shown, elapsed = 1000, fsrActive = true) => {
             time += elapsed;
             presented += shown;
             vblanks += guest;
             flips += requested;
-            return mode.sample(time, presented, {vblanks, flips});
+            return mode.sample(time, presented, {vblanks, flips}, fsrActive);
         };
         return {mode, sample};
     }
@@ -268,11 +268,27 @@ describe('Automatic graphics', () => {
             assert.ok(sample(46, 23));
             assert.equal(mode.quality.scale, scale);
             assert.ok(!mode.quality.fsr);
+            assert.equal(mode.quality.fxaa, scale === 4);
         }
         assert.ok(!sample(30, 15));
         mode.reset();
         assert.equal(mode.quality.scale, 4);
         assert.ok(mode.quality.fsr);
+    });
+
+    it('skips inactive FSR and removes FXAA when sustained slowdown requires 2×', () => {
+        const {mode, sample} = playback();
+        const slow = () => sample(18, 18, 18, 1000, false);
+        for (let second = 0; second < 3; second++) sample(60, 60);
+        assert.ok(!slow());
+        assert.ok(!slow());
+        assert.ok(slow());
+        assert.equal(mode.quality.scale, 2);
+        assert.ok(!mode.quality.fsr && !mode.quality.fxaa);
+        for (let second = 0; second < 4; second++) assert.ok(!slow());
+        assert.ok(slow());
+        assert.equal(mode.quality.scale, 1);
+        assert.ok(!mode.quality.fsr && !mode.quality.fxaa);
     });
 
     it('keeps 30 FPS games at full quality and detects missed framebuffer swaps at full guest speed', () => {

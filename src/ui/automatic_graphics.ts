@@ -1,8 +1,8 @@
 const qualityLevels = [
-    {scale: 4, fsr: true},
-    {scale: 4, fsr: false},
-    {scale: 2, fsr: false},
-    {scale: 1, fsr: false},
+    {scale: 4, fsr: true, fxaa: true},
+    {scale: 4, fsr: false, fxaa: true},
+    {scale: 2, fsr: false, fxaa: false},
+    {scale: 1, fsr: false, fxaa: false},
 ] as const;
 
 export interface DisplayActivity {
@@ -29,7 +29,7 @@ export class AutomaticGraphics {
         this.slowSamples = 0;
     }
 
-    sample(time: number, presented: number, activity: DisplayActivity) {
+    sample(time: number, presented: number, activity: DisplayActivity, fsrActive: boolean) {
         const previous = this.previous;
         this.previous = {...activity, time, presented};
         if (!previous || this.level === qualityLevels.length - 1) return false;
@@ -53,7 +53,9 @@ export class AutomaticGraphics {
         this.slowSamples = slow ? this.slowSamples + 1 : 0;
         if (this.slowSamples < 3) return false;
 
-        this.level++;
+        // On smaller displays FSR is already inactive. Lower the render scale
+        // immediately instead of waiting through another full sampling period.
+        this.level += this.quality.fsr && !fsrActive ? 2 : 1;
         this.slowSamples = 0;
         this.settling = 2;
         return true;

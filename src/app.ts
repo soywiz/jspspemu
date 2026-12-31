@@ -616,7 +616,7 @@ function watchFrameRate(emulator?: PlayerController) {
             if (!activity || document.hidden || !launcher.hidden || pspDialog.open || changingState ||
                 fastForward.getAttribute('aria-pressed') === 'true') {
                 automaticGraphics.suspend();
-            } else if (automaticGraphics.sample(now, presented, activity)) {
+            } else if (automaticGraphics.sample(now, presented, activity, presentation.isFsrActive(renderScale()))) {
                 applyRenderQuality();
             }
         }
@@ -1247,7 +1247,8 @@ bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
 bindChoice('show-ge-worker', 'Worker gráfico', 'ge-worker');
 const presentation = setupPresentation(screen, syncSettings);
 function applyRenderQuality() {
-    presentation.setAutomaticFsr(automaticRendering() ? automaticGraphics.quality.fsr : undefined, renderScale());
+    const quality = automaticRendering() ? automaticGraphics.quality : undefined;
+    presentation.setAutomatic(quality && {fsr: quality.fsr, fxaa: quality.fxaa}, renderScale());
     syncSettings();
 }
 function applyRenderScale(scale: number | 'auto') {

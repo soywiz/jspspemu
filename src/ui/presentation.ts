@@ -1,4 +1,4 @@
-import type {PresentationRenderSize, PresentationSettings} from '../core/gpu/webgpu/presentation';
+import {presentationSize, type PresentationRenderSize, type PresentationSettings} from '../core/gpu/webgpu/presentation';
 import {t} from './locale';
 
 const graphicsProfiles = [
@@ -22,19 +22,19 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
     const upscalerValue = document.getElementById('upscaler-value')!;
     const upscalerHint = document.getElementById('upscaler-hint')!;
     const upscalerButton = document.querySelector<HTMLButtonElement>('#show-upscaler')!;
-    let automaticFsr: boolean | undefined;
+    let automatic: Pick<PresentationSettings, 'fsr' | 'fxaa'> | undefined;
 
     const manualUpscaler = (): Upscaler => settings.anime4k ? 'anime4k' : settings.xbrz ? 'xbrz' : settings.fsr ? 'fsr' : 'off';
-    const currentUpscaler = (): Upscaler => automaticFsr === undefined ? manualUpscaler() : automaticFsr ? 'fsr' : 'off';
-    const activeSettings = (): PresentationSettings => automaticFsr === undefined ? {...settings} :
-        {...settings, fsr: automaticFsr, fxaa: true, anime4k: false, xbrz: false};
+    const currentUpscaler = (): Upscaler => automatic ? (automatic.fsr ? 'fsr' : 'off') : manualUpscaler();
+    const activeSettings = (): PresentationSettings => automatic ?
+        {...settings, ...automatic, anime4k: false, xbrz: false} : {...settings};
 
     function syncUpscaler() {
         const mode = currentUpscaler();
         upscaler.value = mode;
         upscalerValue.textContent = mode === 'off' ? t('Desactivado') : names[mode];
         upscalerHint.hidden = mode !== 'fsr';
-        upscaler.disabled = upscalerButton.disabled = automaticFsr !== undefined;
+        upscaler.disabled = upscalerButton.disabled = automatic !== undefined;
     }
 
     function setUpscaler(mode: Upscaler) {
@@ -48,7 +48,7 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
     }
 
     function chooseUpscaler(mode: Upscaler) {
-        if (automaticFsr !== undefined) return;
+        if (automatic) return;
         setUpscaler(mode);
         renderer?.setPresentation(activeSettings());
         changed();
@@ -58,10 +58,11 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
     window.addEventListener('launcher-language', syncUpscaler);
     upscaler.onchange = () => chooseUpscaler(upscaler.value as Upscaler);
 
-    const resize = (scale: number) => renderer?.setPresentation(activeSettings(), {width: 480 * scale, height: 272 * scale});
+    const renderSize = (scale: number): PresentationRenderSize => ({width: 480 * scale, height: 272 * scale});
+    const resize = (scale: number) => renderer?.setPresentation(activeSettings(), renderSize(scale));
     const syncButtons: (() => void)[] = [];
     function setEffect(key: 'fxaa' | 'interpolation', enabled: boolean) {
-        if (key === 'fxaa' && automaticFsr !== undefined) return;
+        if (key === 'fxaa' && automatic) return;
         settings[key] = enabled;
         localStorage.setItem('jspspemu.' + key, enabled ? 'on' : 'off');
         for (const sync of syncButtons) sync();
@@ -84,10 +85,11 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
         const preference = 'jspspemu.' + key;
         settings[key] = localStorage.getItem(preference) === 'on';
         const sync = () => {
-            const managed = key === 'fxaa' && automaticFsr !== undefined;
-            button.disabled = managed;
-            button.setAttribute('aria-pressed', String(managed || settings[key]));
-            state.textContent = t(managed || settings[key] ? 'Activado' : 'Desactivado');
+            const override = key === 'fxaa' ? automatic : undefined;
+            const enabled = override?.fxaa ?? settings[key];
+            button.disabled = override !== undefined;
+            button.setAttribute('aria-pressed', String(enabled));
+            state.textContent = t(enabled ? 'Activado' : 'Desactivado');
         };
         sync();
         syncButtons.push(sync);
@@ -107,8 +109,12 @@ export function setupPresentation(screen: HTMLElement, changed: () => void) {
             renderer = driver;
             resize(scale);
         },
-        setAutomaticFsr(fsr: boolean | undefined, scale: number) {
-            automaticFsr = fsr;
+        isFsrActive(scale: number) {
+            const {width, height} = renderSize(scale);
+            return presentationSize(width, height, activeSettings()).fsr;
+        },
+        setAutomatic(overrides: Pick<PresentationSettings, 'fsr' | 'fxaa'> | undefined, scale: number) {
+            automatic = overrides;
             syncUpscaler();
             for (const sync of syncButtons) sync();
             resize(scale);
