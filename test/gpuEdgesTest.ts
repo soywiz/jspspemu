@@ -2597,14 +2597,18 @@ describe('WebGPU scaled edges', () => {
         for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
             memory.sb(address + y * 16 + x, x >= 2 && x < 10 && y >= 2 && y < 10 ? 1 : 0);
         }
-        const format = new VertexInfo().setState(state);
-        for (const [left, u, endU] of [[4, 2, 10], [16, 10, 2], [28, 18, 26]]) {
-            const vertices = Float32Array.of(
-                u / 16, 2 / 16, left / 32 - 1, 1 - 4 / 16, 0,
-                endU / 16, 10 / 16, (left + 8) / 32 - 1, 1 - 12 / 16, 0);
-            buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, format);
-        }
-        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        const spriteTransfer = () => {
+            buffer.reset();
+            const format = new VertexInfo().setState(state);
+            for (const [left, u, endU] of [[4, 2, 10], [16, 10, 2], [28, 18, 26]]) {
+                const vertices = Float32Array.of(
+                    u / 16, 2 / 16, left / 32 - 1, 1 - 4 / 16, 0,
+                    endU / 16, 10 / 16, (left + 8) / 32 - 1, 1 - 12 / 16, 0);
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, format);
+            }
+            return OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+        };
+        const transfer = spriteTransfer();
         for (const scale of [1, 2, 4]) {
             const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(480 * scale, 272 * scale), new GpuStats(), memory, false);
             try {
@@ -2621,6 +2625,54 @@ describe('WebGPU scaled edges', () => {
             } finally {
                 driver.dispose();
             }
+        }
+
+        data[Op.CLIPENABLE] = data[Op.FOGENABLE] = data[Op.ZTESTENABLE] = data[Op.ZMSK] = 1;
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        data[Op.ZBUFPTR] = 0xcc000;
+        data[Op.ZBUFWIDTH] = 512;
+        data[Op.MAXZ] = 65535;
+        data[Op.VIEWPORTZ1] = data[Op.VIEWPORTZ2] = float24(32767);
+        data[Op.FCOL] = 0x746597;
+        data[Op.FFAR] = float24(0.75);
+        data[Op.FDIST] = float24(1);
+        const fogged = spriteTransfer();
+        const stats = new GpuStats();
+        const userAgent = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+        Object.defineProperty(navigator, 'userAgent', {configurable: true, value: 'AppleWebKit/605.1.15'});
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), stats, memory, false).finally(() => {
+            if (userAgent) Object.defineProperty(navigator, 'userAgent', userAgent);
+            else Reflect.deleteProperty(navigator, 'userAgent');
+        });
+        try {
+            driver.textureScaling = 'off';
+            const device = driver['device'];
+            const compile = device.createRenderPipelineAsync.bind(device);
+            const pending: Promise<GPURenderPipeline>[] = [];
+            device.createRenderPipelineAsync = descriptor => {
+                const request = compile(descriptor);
+                pending.push(request);
+                return request;
+            };
+            const commands = driver['commands'];
+            const pipeline = commands['pipeline'].bind(commands);
+            let selected: GPURenderPipeline | undefined;
+            commands['pipeline'] = state => selected = pipeline(state);
+            await driver.drawBatchesTransfer(fogged);
+            const control = await pixels(driver);
+            assert.notEqual(control(24, 24), control(0, 0));
+            assert.equal(pending.length, 0);
+            stats.presentedFrames = 30;
+            for (let draw = 0; draw < 40; draw++) await driver.drawBatchesTransfer(fogged);
+            assert.equal(pending.length, 1);
+            const specialized = await pending[0];
+            await driver.reset();
+            await driver.drawBatchesTransfer(fogged);
+            assert.equal(selected, specialized);
+            const actual = await pixels(driver);
+            for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(actual(x, y), control(x, y));
+        } finally {
+            driver.dispose();
         }
     });
 

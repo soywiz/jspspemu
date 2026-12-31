@@ -243,6 +243,8 @@ const litMagnifiedClampedMesh = litMagnifiedMesh | Effect.ClampDepth;
 const litMagnifiedStrip = litTexturedStrip | Effect.Magnify;
 const solidThroughSpriteEffects = Effect.Through | Effect.Sprite | Effect.ClampDepth;
 const linearThroughSpriteEffects = spriteRequired | Effect.ClampDepth;
+const foggedProjectedAtlasSprite = Effect.Projected | Effect.Sprite | Effect.Fog | Effect.Textured |
+    Effect.Depth | Effect.ClampDepth | Effect.AtlasQuads;
 const shaderVariants = {
     mesh: {id: 1, constants: {effectMask: meshEffects >>> 0, requiredEffects: meshRequired}},
     sprite: {id: 2, constants: {effectMask: spriteEffects >>> 0, requiredEffects: spriteRequired}},
@@ -260,6 +262,7 @@ const shaderVariants = {
     throughSolidSprite: {id: 14, constants: {effectMask: 0, requiredEffects: solidThroughSpriteEffects}},
     throughLinearSprite: {id: 15, constants: {effectMask: 0, requiredEffects: linearThroughSpriteEffects, linearMeshSampling: 1}},
     foggedTexturedStrip: {id: 16, constants: {effectMask: Effect.StripBias, requiredEffects: foggedTexturedStrip}},
+    foggedProjectedAtlasSprite: {id: 17, constants: {effectMask: 0, requiredEffects: foggedProjectedAtlasSprite}},
 };
 
 type SpecializedEffectShader = Exclude<keyof typeof shaderVariants, 'mesh' | 'sprite' | 'texturePlanes'>;
@@ -276,6 +279,7 @@ const effectShadersAfterWarmup: Readonly<Partial<Record<number, SpecializedEffec
     [litMagnifiedStrip]: 'litMagnifiedStrip',
     [litUntexturedStrip]: 'litUntexturedStrip',
     [solidThroughSpriteEffects]: 'throughSolidSprite',
+    [foggedProjectedAtlasSprite]: 'foggedProjectedAtlasSprite',
     // Per-strip mip bias remains a uniform flag on the same pipeline.
     [foggedTexturedStrip]: 'foggedTexturedStrip',
     [foggedTexturedStrip | Effect.StripBias]: 'foggedTexturedStrip',

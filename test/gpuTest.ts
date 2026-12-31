@@ -3017,6 +3017,25 @@ describe('gpu', () => {
         assert.equal(draw(linearSprite | Effect.Magnify), original);
         params.int('filterMode', 0, 0);
         assert.equal(draw(linearSprite), original);
+
+        const projectedAtlas = Effect.Projected | Effect.Sprite | Effect.Fog | Effect.Textured |
+            Effect.Depth | Effect.ClampDepth | Effect.AtlasQuads;
+        stats.presentedFrames = 29;
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(projectedAtlas), original);
+        assert.equal(requests.length, 11);
+        stats.presentedFrames++;
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(projectedAtlas), original);
+        assert.equal(requests.length, 12);
+        const {descriptor: atlas, resolve} = requests[11];
+        for (const stage of [atlas.vertex, atlas.fragment!]) {
+            assert.equal(stage.constants!.requiredEffects, projectedAtlas);
+            assert.equal(stage.constants!.effectMask, 0);
+        }
+        resolve(atlas as unknown as GPURenderPipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(draw(projectedAtlas), atlas);
+        assert.equal(draw(projectedAtlas | Effect.Feedback), original);
+        assert.equal(draw(projectedAtlas & ~Effect.AtlasQuads), original);
     });
 
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {
