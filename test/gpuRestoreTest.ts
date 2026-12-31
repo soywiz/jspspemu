@@ -2,7 +2,7 @@ import {assert, describe, it} from './@microtest';
 import {create as createMemory, Memory, TestMemory} from '../src/core/memory';
 import {PixelConverter, PixelFormat} from '../src/core/pixelformat';
 import {GpuOpCodes} from '../src/core/gpu/gpu_opcodes';
-import {copyGeTransfer} from '../src/core/gpu/gpu_transfer';
+import {copyGeTransfer, prepareGeTransfer} from '../src/core/gpu/gpu_transfer';
 import {GpuState, NumericEnum, PrimitiveType, VertexInfo} from '../src/core/gpu/gpu_state';
 import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {getResidentTexture, OptimizedDrawBuffer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
@@ -156,7 +156,7 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('maps native RGB565 for a pitched GE transfer into RAM and preserves the source row padding', async () => {
+    for (const knownTransfer of [false, true]) it(`maps native RGB565 for a ${knownTransfer ? 'first' : 'predicted'} pitched GE transfer`, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -201,8 +201,12 @@ describe('WebGPU framebuffer restore', () => {
             data[GpuOpCodes.TRXDBP] = destination & 0x00ffffff;
             data[GpuOpCodes.TRXDBW] = 0x080000 | (width / 2);
             data[GpuOpCodes.TRXSIZE] = ((height - 1) << 10) | (width / 2 - 1);
-            copyGeTransfer(memory, data, 1, frame);
-            copyGeTransfer(memory, data, 1, frame);
+            if (knownTransfer) {
+                prepareGeTransfer(memory, data, 1, frame);
+            } else {
+                copyGeTransfer(memory, data, 1, frame);
+                copyGeTransfer(memory, data, 1, frame);
+            }
             for (let y = 0; y < rows; y++) memory.sh(address + (first + y) * pitch + drawWidth * 2, 0x6eed);
             frame.markColorRows(first * scale, rows * scale);
             const commands = device.createCommandEncoder();

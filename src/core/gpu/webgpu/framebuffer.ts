@@ -681,6 +681,7 @@ export class Framebuffer {
     private stagedNativeColor?: GPUBuffer;
     private pitchedColorReadback?: GPUBuffer;
     private pitchedDownload?: {transfer: VramTransfer; frame: number; ready: boolean};
+    private requestedPitchedDownload?: {transfer: VramTransfer; frame: number};
     private depthMask?: {pipeline: GPUComputePipeline; buffer: GPUBuffer; data: Uint32Array<ArrayBuffer>};
     private readonly depthWrites = new Map<VramWrite, DepthWrite>();
     private decodedPipeline?: GPUComputePipeline;
@@ -2499,7 +2500,12 @@ export class Framebuffer {
         return staging;
     }
 
+    preparePitchedDownload(transfer: VramTransfer) {
+        this.requestedPitchedDownload = {transfer, frame: this.stats.presentedFrames};
+    }
+
     copyPitchedDownload(transfer: VramTransfer) {
+        this.requestedPitchedDownload = undefined;
         this.notePitchedDownload(transfer);
         const {src, srcPitch, dst, dstPitch, widthBytes, height} = transfer;
         const end = src + (height - 1) * srcPitch + widthBytes;
@@ -2533,9 +2539,14 @@ export class Framebuffer {
     }
 
     private stagePitchedColor(encoder: GPUCommandEncoder, source: GPUBuffer, target: ColorTarget, first: number, end: number) {
-        const download = this.pitchedDownload;
-        if (!download?.ready || this.stats.presentedFrames - download.frame > pitchedDownloadWindow ||
-            target.format !== PixelFormat.RGBA_5650 || target.width !== drawWidth || target.stride <= target.width) return;
+        if (target.format !== PixelFormat.RGBA_5650 || target.width !== drawWidth || target.stride <= target.width) return;
+        // The GE barrier can identify the transfer before submitting the pending draws.
+        const frame = this.stats.presentedFrames;
+        const request = this.requestedPitchedDownload;
+        const requested = request?.frame === frame ? request : undefined;
+        const predicted = this.pitchedDownload;
+        const download = requested ?? (predicted?.ready ? predicted : undefined);
+        if (!download || frame - download.frame > pitchedDownloadWindow) return;
         const {transfer} = download;
         const rowBytes = target.width * target.bytes;
         const pitch = target.stride * target.bytes;
@@ -2555,7 +2566,8 @@ export class Framebuffer {
             staging, 0, (end - first) * rowBytes);
         // Consume one prediction per observed transfer, even if more targets
         // are submitted before the next TRXKICK.
-        download.ready = false;
+        this.requestedPitchedDownload = undefined;
+        if (predicted) predicted.ready = false;
         return staging;
     }
 

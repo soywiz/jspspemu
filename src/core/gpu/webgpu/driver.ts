@@ -639,6 +639,10 @@ export class WebGpuPspDrawDriver {
         return !this.disposed && this.enableLazyReadback && !this.preciseBlending && this.frame.copyVram(transfer);
     }
 
+    preparePitchedDownload(transfer: VramTransfer) {
+        if (!this.disposed && this.enableLazyReadback) this.frame.preparePitchedDownload(transfer);
+    }
+
     copyPitchedDownload(transfer: VramTransfer) {
         return !this.disposed && this.enableLazyReadback && this.frame.copyPitchedDownload(transfer);
     }

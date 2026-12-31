@@ -8023,6 +8023,56 @@ describe('gpu', () => {
         }
     });
 
+    it('prepares a pitched download before submitting the GE list barrier', () => {
+        const memory = createMemory(0x1000);
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const list = Memory.MAIN_OFFSET + 0x100;
+        const destination = Memory.MAIN_OFFSET + 0x240;
+        const source = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
+        const op = GpuOpCodes, command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const commands = [
+            command(op.BASE, 0x080000), command(op.VERTEXTYPE, NumericEnum.Float << 7), command(op.VADDR, 0x300),
+            command(op.FRAMEBUFPTR, source & 0xffffff), command(op.FRAMEBUFWIDTH, 32), command(op.PSM, PixelFormat.RGBA_5650),
+            command(op.PRIM, PrimitiveType.Triangles << 16 | 3), command(op.TRXSBP, source & 0xffffff),
+            command(op.TRXSBW, 0x040000 | 16), command(op.TRXDBP, destination & 0xffffff), command(op.TRXDBW, 0x080000 | 8),
+            command(op.TRXSIZE, (1 << 10) | 7), command(op.TRXKICK, 1), command(op.FINISH), command(op.END),
+        ];
+        commands.forEach((value, i) => memory.sw((list | 0x40000000) + i * 4, value));
+        const order: string[] = [];
+        gpu.drawBuffer.setRenderer({
+            captureTexture: () => undefined,
+            preparePitchedDownload(transfer) {
+                assert.equal(transfer.src, source);
+                assert.equal(transfer.srcPitch, 64);
+                assert.equal(transfer.dst, destination);
+                assert.equal(transfer.dstPitch, 32);
+                assert.equal(transfer.height, 2);
+                order.push('prepare');
+            },
+            copyPitchedDownload() {
+                order.push('copy');
+                return false;
+            },
+        });
+        gpu.onDrawBatches.add(() => { order.push('submit'); });
+        gpu.register();
+        try {
+            const id = gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            assert.equal(order.join(), 'prepare,submit');
+            assert.ok(gpu.renderPending);
+            memory.sw(source, 0xaabbccdd);
+            memory.sw(source + 64, 0x12345678);
+            gpu.sync();
+            Microtask.execute();
+            assert.equal(order.join(), 'prepare,submit,copy');
+            assert.equal(memory.lwu(destination), 0xaabbccdd);
+            assert.equal(memory.lwu(destination + 32), 0x12345678);
+            assert.equal(gpu.listSync(id, SyncType.Peek), DisplayListStatus.Completed);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('checks unchanged texture ranges once per strip batch and waits for a new overlapping level', () => {
         const memory = new TestMemory(Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE);
         const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());

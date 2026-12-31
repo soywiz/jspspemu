@@ -6,7 +6,7 @@ import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
 import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd, lcdHeight, renderHeight } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
-import { continuesDepthStrips, copyGeTransfer, copyVramStrip, DepthStrips, geUploadRange, isTileReduction, transferUsesVram } from './gpu_transfer';
+import { continuesDepthStrips, copyGeTransfer, copyVramStrip, DepthStrips, geUploadRange, isTileReduction, prepareGeTransfer, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
 import {PatchBuffer} from './gpu_bezier';
 import {ImmediateFlags, ImmediateVertices, immediateVertexType} from './gpu_immediate';
@@ -618,10 +618,13 @@ export class PspGpuList {
 					break;
 				case Op.TRXKICK: {
 					this.finishPrimBatch();
-					if (this.gpu.transferNeedsBarrier(state.data, p) && this.gpu.renderBarrier(this)) {
-						// Run the copy once earlier draws are visible in VRAM.
-						current4 = instructionPC4;
-						break loop;
+					if (this.gpu.transferNeedsBarrier(state.data, p)) {
+						prepareGeTransfer(memory, state.data, p, this.gpu.drawBuffer.renderer);
+						if (this.gpu.renderBarrier(this)) {
+							// Run the copy once earlier draws are visible in VRAM.
+							current4 = instructionPC4;
+							break loop;
+						}
 					}
 					const bytes = copyGeTransfer(memory, state.data, p, this.gpu.drawBuffer.renderer);
                     // A GE copy can patch the rest of the command stream in RAM.

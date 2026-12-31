@@ -480,8 +480,28 @@ export interface VramTransfer {
 
 export interface TransferRenderer {
     copyVram?(transfer: VramTransfer): boolean;
+    preparePitchedDownload?(transfer: VramTransfer): void;
     copyPitchedDownload?(transfer: VramTransfer): boolean;
     applyDepthMask?(scene: number, depth: number, scratch: number, clut: StripClut): boolean;
+}
+
+function pitchedDownload(memory: Memory, source: ReturnType<typeof transferRegion>, destination: ReturnType<typeof transferRegion>,
+                         widthBytes: number, height: number): VramTransfer | undefined {
+    if (!source.vram || destination.vram || height <= 1 || source.rowBytes <= widthBytes || destination.rowBytes !== widthBytes) return;
+    const {start: src, rowBytes: srcPitch} = source, {start: dst} = destination;
+    const span = (height - 1) * srcPitch + widthBytes;
+    if (src + span > Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE ||
+        dst < Memory.MAIN_OFFSET || dst + widthBytes * height > Memory.MAIN_OFFSET + memory.mainRamSize) return;
+    return {src, srcPitch, dst, dstPitch: widthBytes, widthBytes, height};
+}
+
+export function prepareGeTransfer(memory: Memory, data: Uint32Array, command: number, renderer?: TransferRenderer) {
+    if (!renderer?.preparePitchedDownload || !transferUsesVram(data[Op.TRXSBW]) || transferUsesVram(data[Op.TRXDBW])) return;
+    const {pixelSize, widthBytes, height} = transferSize(data, command);
+    const source = transferRegion(data[Op.TRXSBP], data[Op.TRXSBW], data[Op.TRXSPOS], pixelSize);
+    const destination = transferRegion(data[Op.TRXDBP], data[Op.TRXDBW], data[Op.TRXDPOS], pixelSize);
+    const transfer = pitchedDownload(memory, source, destination, widthBytes, height);
+    if (transfer) renderer.preparePitchedDownload(transfer);
 }
 
 export function copyGeTransfer(memory: Memory, data: Uint32Array, command: number, renderer?: TransferRenderer) {
@@ -517,24 +537,21 @@ export function copyGeTransfer(memory: Memory, data: Uint32Array, command: numbe
         }
     }
 
-    if (source.vram && !destination.vram && height > 1 &&
-        source.rowBytes > widthBytes && destination.rowBytes === widthBytes) {
-        const {start: src, rowBytes: srcPitch} = source, {start: dst} = destination;
-        const span = (height - 1) * srcPitch + widthBytes;
-        if (src + span <= Memory.DEFAULT_FRAME_ADDRESS + Memory.EDRAM_SIZE &&
-            dst >= Memory.MAIN_OFFSET && dst + bytes <= Memory.MAIN_OFFSET + memory.mainRamSize) {
-            if (!renderer?.copyPitchedDownload?.({src, srcPitch, dst, dstPitch: widthBytes, widthBytes, height})) {
-                // Resolve only the source columns read by the transfer.
-                const pixels = memory.readDisplay(src, span, srcPitch, widthBytes);
-                const output = memory.getPointerU8Array(dst, bytes);
-                for (let row = 0; row < height; row++) {
-                    const offset = row * srcPitch;
-                    output.set(pixels.subarray(offset, offset + widthBytes), row * widthBytes);
-                }
+    const download = pitchedDownload(memory, source, destination, widthBytes, height);
+    if (download) {
+        const {src, srcPitch, dst} = download;
+        if (!renderer?.copyPitchedDownload?.(download)) {
+            // Resolve only the source columns read by the transfer.
+            const span = (height - 1) * srcPitch + widthBytes;
+            const pixels = memory.readDisplay(src, span, srcPitch, widthBytes);
+            const output = memory.getPointerU8Array(dst, bytes);
+            for (let row = 0; row < height; row++) {
+                const offset = row * srcPitch;
+                output.set(pixels.subarray(offset, offset + widthBytes), row * widthBytes);
             }
-            memory.invalidateDataRange.dispatch(dst, dst + bytes);
-            return bytes;
         }
+        memory.invalidateDataRange.dispatch(dst, dst + bytes);
+        return bytes;
     }
 
     for (let y = 0; y < height; y++) {
