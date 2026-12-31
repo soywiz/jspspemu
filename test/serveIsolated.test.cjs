@@ -197,6 +197,10 @@ test('the console starts on Games, keeps launch actions in order and puts CPU se
     assert.match(games, /id="show-url"[\s\S]*<ul id="installed-games"/);
     assert.doesNotMatch(html, /id="show-library"/);
     assert.match(html, /<section id="settings"[^>]*>(?:(?!<\/section>)[\s\S])*id="show-backend"/);
+    const settings = html.match(/<section id="settings"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? '';
+    assert.match(settings, /id="show-ge-worker"/);
+    const geWorker = settings.match(/<select id="ge-worker"[^>]*>([\s\S]*?)<\/select>/)?.[1] ?? '';
+    assert.deepEqual([...geWorker.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), ['auto', 'split', 'unified']);
     assert.match(html, /<dialog[^>]+id="developer-tools"[^>]*>(?:(?!<\/dialog>)[\s\S])*id="cpu-backend"/);
     assert.equal(new Set([...html.matchAll(/data-psp-button="([^"]+)"/g)].map(match => match[1])).size, 12);
     assert.match(html, /data-psp-stick/);

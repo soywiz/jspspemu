@@ -25,6 +25,13 @@ export function selectPlayerExecution(workersAvailable: boolean, preference: str
     return legacyGe === 'worker' ? 'renderer-worker' : 'split-workers';
 }
 
+export type GeWorkerMode = 'auto' | 'split' | 'unified';
+
+export function selectGeWorkerMode(url: string | null, saved: string | null): GeWorkerMode {
+    if (url === 'auto' || url === 'split' || url === 'unified') return url;
+    return saved === 'split' || saved === 'unified' ? saved : 'auto';
+}
+
 export function useUnifiedWorker(webKit: boolean, discId: string | undefined, preference: string | null) {
     if (preference === 'unified' || preference === 'split') return preference === 'unified';
     // Type-0 disc 1 and Puyo Pop Fever frequently wait for the GE while drawing.

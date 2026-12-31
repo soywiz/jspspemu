@@ -7,7 +7,7 @@ import { discoverSharedGames, receiveSharedGame, sharedGameExtension, type Share
 import { mac2string } from './global/utils';
 import { EmulatorController } from './emu/emulator_controller';
 import { WorkerEmulatorController } from './emu/worker_emulator_controller';
-import { playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution } from './emu/player_execution';
+import { playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectGeWorkerMode, selectPlayerExecution } from './emu/player_execution';
 import type { CpuBackend } from './core/cpu/cpu_core';
 import { globalReferenced } from './emu/global';
 
@@ -88,6 +88,8 @@ const fileInput = element<HTMLInputElement>('load_file');
 const urlInput = element<HTMLInputElement>('game-url');
 const openUrl = element<HTMLButtonElement>('open-url');
 const backend = element<HTMLSelectElement>('cpu-backend');
+const geWorker = element<HTMLSelectElement>('ge-worker');
+const geWorkerButton = element<HTMLButtonElement>('show-ge-worker');
 const demoSearch = element<HTMLInputElement>('demo-search');
 const demoList = element<HTMLUListElement>('demo-list');
 const demoStatus = element('demo-status');
@@ -424,16 +426,16 @@ applyAdhoc.onclick = async () => {
     location.assign(url);
 };
 const workersKey = 'jspspemu.workers';
+const geWorkerKey = 'jspspemu.geWorker';
 const workersAvailable = globalThis.crossOriginIsolated === true && typeof Worker !== 'undefined' && typeof SharedArrayBuffer !== 'undefined' &&
     typeof OffscreenCanvas !== 'undefined' && typeof element<HTMLCanvasElement>('canvas').transferControlToOffscreen === 'function';
 const gePreference = new URLSearchParams(location.search).get('ge');
 const execution = selectPlayerExecution(workersAvailable, localStorage.getItem(workersKey), gePreference);
+const canSelectGeWorker = execution === 'split-workers' || execution === 'unified-worker';
+geWorker.value = selectGeWorkerMode(gePreference, localStorage.getItem(geWorkerKey));
+geWorkerButton.hidden = !canSelectGeWorker;
 workers.checked = execution !== 'main';
 workers.disabled = !workersAvailable;
-workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :
-    execution === 'split-workers' ? 'CPU and GE run in workers.' :
-    execution === 'renderer-worker' ? 'WebGPU rendering runs in a worker.' :
-    execution === 'unified-worker' ? 'CPU and GE run in the same worker.' : 'CPU and GE run on the main thread.';
 workers.addEventListener('change', () => {
     if (workers.checked) localStorage.removeItem(workersKey);
     else localStorage.setItem(workersKey, 'off');
@@ -449,8 +451,8 @@ async function initializeController() {
             element<HTMLCanvasElement>('canvas'), element<HTMLCanvasElement>('webgpu_canvas'),
             touchControls, element('debug-overlay'), pspDialog,
         ] as const;
-        initializing ??= execution === 'split-workers' || execution === 'unified-worker'
-            ? Promise.resolve(new WorkerEmulatorController(...args, gePreference)) :
+        initializing ??= canSelectGeWorker
+            ? Promise.resolve(new WorkerEmulatorController(...args)) :
             EmulatorController.create(...args, execution === 'renderer-worker');
         controller = await initializing;
         if (controller instanceof WorkerEmulatorController) {
@@ -481,6 +483,7 @@ function updateTouchControls() {
 function updateStateControls() {
     closeGame.disabled = changingState;
     backend.disabled = element<HTMLButtonElement>('show-backend').disabled = loading || changingState;
+    geWorker.disabled = geWorkerButton.disabled = !canSelectGeWorker || loading || changingState;
     receiveGame.hidden = !NetManager.gameSharingFactory;
     receiveGame.disabled = loading || changingState;
     const busy = !playing || loading || changingState;
@@ -603,6 +606,7 @@ async function load(source: string | File, sharedReception?: AbortSignal, shared
         emulator.setLanguage(pspLanguage());
         emulator.setNickname(consoleName);
         emulator.showDeveloperTools(developerPanel.open);
+        if (emulator instanceof WorkerEmulatorController) emulator.setGeWorkerMode(selectGeWorkerMode(geWorker.value, null));
         const title = await emulator.load(url?.href ?? source, backend.value as CpuBackend, await dropbox.mount(), sharedGame, resumeState);
         if (sequence !== launchSequence) return;
         const name = url ? urlGameName(url) : (source as File).name;
@@ -994,52 +998,64 @@ demoSearch.addEventListener('keydown', event => {
     }
 });
 void loadSampleCatalog();
-let activeBackend = backend.value;
-backend.addEventListener('change', async () => {
-    const next = backend.value;
-    if (next === activeBackend) return;
-    if (loading || changingState) {
-        backend.value = activeBackend;
-        return;
-    }
-    if (playing && currentLaunch && controller) {
-        const source = currentLaunch;
-        const sharedGame = currentSharedGame;
-        const launch = launchSequence;
-        changingState = true;
-        updateStateControls();
-        developerPanel.close();
-        notice(t('Guardando…'));
-        let resumeState: ArrayBuffer;
-        try {
-            resumeState = await controller.captureRestartState();
-        } catch (error) {
-            if (launch === launchSequence) {
-                backend.value = activeBackend;
+function bindRestartSetting(select: HTMLSelectElement, key: string, applied?: () => void) {
+    let active = select.value;
+    select.addEventListener('change', async () => {
+        const next = select.value;
+        if (next === active) return;
+        if (select.disabled || loading || changingState) {
+            select.value = active;
+            return;
+        }
+        if (playing && currentLaunch && controller) {
+            const source = currentLaunch;
+            const sharedGame = currentSharedGame;
+            const launch = launchSequence;
+            changingState = true;
+            updateStateControls();
+            developerPanel.close();
+            notice(t('Guardando…'));
+            let resumeState: ArrayBuffer;
+            try {
+                resumeState = await controller.captureRestartState();
+            } catch (error) {
+                if (launch === launchSequence) {
+                    select.value = active;
+                    syncSettings();
+                    notice(error instanceof Error ? error.message : String(error), true);
+                    focusPlayer();
+                }
+                return;
+            } finally {
+                if (launch === launchSequence) {
+                    changingState = false;
+                    updateStateControls();
+                }
+            }
+            if (launch !== launchSequence) return;
+            if (!await load(source, undefined, sharedGame, resumeState)) {
+                if (launchSequence !== launch + 1) return;
+                const problem = description.textContent;
+                select.value = active;
                 syncSettings();
-                notice(error instanceof Error ? error.message : String(error), true);
-                focusPlayer();
-            }
-            return;
-        } finally {
-            if (launch === launchSequence) {
-                changingState = false;
-                updateStateControls();
+                if (await load(source, undefined, sharedGame, resumeState) && problem) notice(problem, true);
+                return;
             }
         }
-        if (launch !== launchSequence) return;
-        if (!await load(source, undefined, sharedGame, resumeState)) {
-            if (launchSequence !== launch + 1) return;
-            const problem = description.textContent;
-            backend.value = activeBackend;
-            syncSettings();
-            if (await load(source, undefined, sharedGame, resumeState) && problem) notice(problem, true);
-            return;
-        }
+        active = next;
+        localStorage.setItem(key, next);
+        applied?.();
+        syncSettings();
+    });
+}
+bindRestartSetting(backend, 'jspspemu.cpuBackend');
+bindRestartSetting(geWorker, geWorkerKey, () => {
+    const url = new URL(location.href);
+    const override = url.searchParams.get('ge');
+    if (override === 'auto' || override === 'split' || override === 'unified') {
+        url.searchParams.delete('ge');
+        history.replaceState(null, '', url.href);
     }
-    activeBackend = next;
-    localStorage.setItem('jspspemu.cpuBackend', next);
-    syncSettings();
 });
 
 
@@ -1059,6 +1075,11 @@ function syncSettings() {
         if (canvas.height !== 272 * scale) canvas.height = 272 * scale;
     }
     element('backend-value').textContent = backend.selectedOptions[0].text;
+    element('ge-worker-value').textContent = geWorker.selectedOptions[0].text;
+    workerStatus.textContent = !workersAvailable ? 'Separate workers require cross-origin isolation and browser support for worker rendering.' :
+        execution === 'renderer-worker' ? 'WebGPU rendering runs in a worker.' :
+        execution === 'main' ? 'CPU and GE run on the main thread.' :
+        geWorker.value === 'auto' ? 'CPU and GE run in workers.' : geWorker.selectedOptions[0].text;
 }
 
 function bindChoice(button: string, label: string, id: string, key?: string, fallback?: string) {
@@ -1133,6 +1154,7 @@ bindChoice('show-upscaler', 'Upscaler', 'presentation-upscaler');
 bindChoice('show-filter', 'Filtro de texturas', 'texture-scaling', 'jspspemu.textureScaling', 'xbrz');
 bindChoice('show-artwork-filter', 'Fondos e iconos de juegos', 'artwork-filter', artworkKey, 'anime4k');
 bindChoice('show-backend', 'Motor de CPU', 'cpu-backend');
+bindChoice('show-ge-worker', 'Worker gráfico', 'ge-worker');
 const presentation = setupPresentation(screen, syncSettings);
 function applyRenderScale(scale: number) {
     localStorage.setItem(renderScaleKey, String(scale));

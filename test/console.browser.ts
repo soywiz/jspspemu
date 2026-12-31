@@ -143,6 +143,34 @@ export async function checkCpuBackendResume(guestFrame: () => Promise<number>) {
     }
 }
 
+// Run during gameplay on a fresh isolated player with a demo that uses split workers in automatic mode.
+export async function checkGeWorkerResume(guestFrame: () => Promise<number>, separateGe: () => boolean) {
+    const worker = document.querySelector<HTMLSelectElement>('#ge-worker')!;
+    const choice = document.querySelector<HTMLButtonElement>('#show-ge-worker')!;
+    const game = document.getElementById('player-game')!;
+    const gameName = game.textContent;
+    const slots = document.querySelector<HTMLSelectElement>('#save-state-slot')!;
+    const slotState = () => [slots.value, ...Array.from(slots.options, option => option.text)].join('\n');
+    const beforeSlots = slotState();
+    check(!!gameName && worker.value === 'auto' && separateGe(), 'Start in the automatic worker mode');
+    for (const next of ['unified', 'split', 'auto']) {
+        const frame = await guestFrame();
+        document.getElementById('home-button')!.click();
+        document.querySelector<HTMLButtonElement>('[aria-controls=settings]')!.click();
+        choice.click();
+        const index = Array.from(worker.options).findIndex(option => option.value === next);
+        document.querySelectorAll<HTMLButtonElement>('#choice-buttons button')[index].click();
+        check(worker.disabled && choice.disabled, 'Lock the graphics worker selector while transferring the game');
+        const deadline = performance.now() + 20000;
+        while (worker.disabled && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+        check(!worker.disabled && worker.value === next && localStorage.getItem('jspspemu.geWorker') === next,
+            'Apply and remember the worker mode after restoring the state');
+        check(separateGe() === (next !== 'unified'), 'Start only the workers for the selected mode');
+        check(document.getElementById('launcher')!.hidden && game.textContent === gameName, 'Return to the same game');
+        check(await guestFrame() >= frame && slotState() === beforeSlots, 'Restore guest progress and retain the save slots');
+    }
+}
+
 // Run on a fresh isolated player after the demo catalog loads.
 export async function checkWorkerFailure() {
     const WorkerClass = window.Worker;

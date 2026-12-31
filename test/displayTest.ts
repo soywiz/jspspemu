@@ -6,7 +6,7 @@ import {WorkerInput} from '../src/emu/emulator_worker_protocol';
 import type {EmulatorWorkerRequest} from '../src/emu/emulator_worker_protocol';
 import {WorkerEmulatorController} from '../src/emu/worker_emulator_controller';
 import {GeListMailbox} from '../src/emu/ge_list_protocol';
-import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectPlayerExecution, useUnifiedWorker} from '../src/emu/player_execution';
+import {playerAssetUrl, playerRenderScale, playerServiceWorkerUrl, selectGeWorkerMode, selectPlayerExecution, useUnifiedWorker} from '../src/emu/player_execution';
 import {decodeState, encodeState, StateBindings} from '../src/emu/persistent_state';
 import {Stream} from '../src/global/stream';
 import {KernelClock} from '../src/hle/manager/kernelclock';
@@ -182,6 +182,14 @@ describe('Browser player execution', () => {
 
     it('still supports the original renderer-only benchmark link', () => {
         assert.equal(selectPlayerExecution(true, null, 'worker'), 'renderer-worker');
+    });
+
+    it('defaults the GE setting to automatic and lets explicit links override a saved choice', () => {
+        assert.equal(selectGeWorkerMode(null, null), 'auto');
+        assert.equal(selectGeWorkerMode('lists', 'split'), 'split');
+        assert.equal(selectGeWorkerMode(null, 'invalid'), 'auto');
+        assert.equal(selectGeWorkerMode('unified', 'split'), 'unified');
+        assert.equal(selectGeWorkerMode('auto', 'unified'), 'auto');
     });
 
     it('co-locates Type-0 disc 1 on WebKit and follows explicit worker layout choices', () => {

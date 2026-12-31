@@ -201,6 +201,12 @@
           <button type="button" class="entry" id="toggle-fxaa" aria-keyshortcuts="F8"><svg aria-hidden="true"><use href="#i-filter"/></svg><span>FXAA<small><span id="fxaa-state"></span> · <span>Suavizado de bordes</span></small></span></button>
           <button type="button" class="entry" id="toggle-interpolation" aria-keyshortcuts="F4"><svg aria-hidden="true"><use href="#i-play"/></svg><span>Interpolación 2×<small><span id="interpolation-state"></span> · <span>Experimental, añade latencia</span></small></span></button>
           <button type="button" class="entry" id="show-backend"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Motor de CPU<small id="backend-value"></small></span></button>
+          <button type="button" class="entry" id="show-ge-worker" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-code"/></svg><span>Worker gráfico<small id="ge-worker-value"></small></span></button>
+          <select id="ge-worker" hidden>
+            <option value="auto">Automático</option>
+            <option value="split">CPU y GE en workers separados</option>
+            <option value="unified">CPU y GE en el mismo worker</option>
+          </select>
           <button type="button" class="entry" id="toggle-sounds"><svg aria-hidden="true"><use href="#i-volume"/></svg><span>Sonidos del menú<small id="sound-state"></small></span></button>
           <button type="button" class="entry" id="toggle-touch"><svg aria-hidden="true"><use href="#i-touch"/></svg><span>Controles táctiles<small><span id="touch-state"></span></small></span></button>
           <button type="button" class="entry" id="show-controls"><svg aria-hidden="true"><use href="#i-games"/></svg><span>Asignación de botones</span></button>

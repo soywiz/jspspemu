@@ -334,7 +334,7 @@ export class Emulator {
             const persistent = this.persistentState;
             if (!persistent) throw new Error('Save states are unavailable for this launch.');
             if (persistent.game !== this.launchStateGame) {
-                throw new Error('The active PSP executable has changed. Return to the game launcher before changing the CPU engine.');
+                throw new Error('The active PSP executable has changed. Return to the game launcher before changing execution settings.');
             }
             const paused = this.pauseRequested;
             // A paused guest may still need to finish a GE list or an I/O callback.

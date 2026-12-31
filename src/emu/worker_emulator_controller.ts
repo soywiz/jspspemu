@@ -25,7 +25,7 @@ import {EmulatorUI, SystemDialogs} from '../ui/emulator_ui';
 import {DebugOverlay, type DebugRenderer} from './emulator_overlay';
 import {type EmulatorWorkerReply, type EmulatorWorkerRequest, WorkerInput} from './emulator_worker_protocol';
 import {GeListMailbox} from './ge_list_protocol';
-import {playerAssetUrl, useUnifiedWorker} from './player_execution';
+import {playerAssetUrl, useUnifiedWorker, type GeWorkerMode} from './player_execution';
 import {serveSaveMirror} from './save_mirror_port';
 import type {SaveMirror} from '../hle/vfs/vfs_storage';
 import type {GpuPlayerControl, GpuWorkerReply} from './gpu_worker_protocol';
@@ -138,9 +138,10 @@ export class WorkerEmulatorController implements DebugRenderer {
     private menuOpen = false;
     private frame = 0;
     private statsTimer?: number;
+    private geWorkerMode: GeWorkerMode = 'auto';
 
     constructor(private canvas: HTMLCanvasElement, private webgpuCanvas: HTMLCanvasElement, touchControls: HTMLElement,
-                debugTools: HTMLElement, systemDialog: HTMLDialogElement, private readonly gePreference: string | null = null) {
+                debugTools: HTMLElement, systemDialog: HTMLDialogElement) {
         this.width = webgpuCanvas.width;
         this.height = webgpuCanvas.height;
         this.touch = new Html5Touch(touchControls);
@@ -279,6 +280,8 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.webgpuCanvas = webgpu;
     }
 
+    setGeWorkerMode(mode: GeWorkerMode) { this.geWorkerMode = mode; }
+
     async load(source: string | File, backend: CpuBackend, mirror?: SaveMirror, sharedGame?: SharedGameLaunch, resumeState?: ArrayBuffer) {
         this.stop();
         const cpu = new Worker(playerAssetUrl('emulator_worker.js'));
@@ -304,7 +307,7 @@ export class WorkerEmulatorController implements DebugRenderer {
         this.sampleInput();
         try {
             const {extendedRam, discId} = await this.request(cpu, session.cpuReplies, {kind: 'prepare', source}, []);
-            const unified = useUnifiedWorker(isWebKit(), discId, this.gePreference);
+            const unified = useUnifiedWorker(isWebKit(), discId, this.geWorkerMode);
             const channel = unified ? undefined : new MessageChannel();
             const ge = session.ge = unified ? cpu : new Worker(playerAssetUrl('gpu_worker.js'));
             if (channel) {
