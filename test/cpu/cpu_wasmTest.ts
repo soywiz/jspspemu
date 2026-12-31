@@ -3,6 +3,7 @@ import {supportsWasmSimd, supportsWasmTailCalls, WasmRegionCompiler, type Compil
     type WasmCompilerSettings, type WasmModuleBytes} from '../../src/core/cpu/cpu_wasm_blocks';
 import {CpuExecutor} from '../../src/core/cpu/cpu_executor';
 import {Instructions} from '../../src/core/cpu/cpu_instructions';
+import {Instruction} from '../../src/core/cpu/cpu_instruction';
 import {interpretCpuInstruction} from '../../src/core/cpu/cpu_interpreter';
 import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOperation, vfpuTrigBits,
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
@@ -136,6 +137,49 @@ describe('shared worker CPU blocks', () => {
         assert.ok(compacted.length < uncompacted.length);
         assert.equal(compactLoop.join(), uncompactLoop.join());
         assert.equal((await compile(compactCompiler, [region])).join(), compacted.join());
+    });
+
+    it('reuses integer bodies on V8 and checks the full instruction on a collision', async () => {
+        const increment = 0x2442021c, collision = 0x24420804; // addiu v0, v0, imm
+        const words = [increment, increment, collision, increment, 0x03e00008, increment];
+        const {state} = setup(words);
+        state.config.backend = 'wasm';
+        let immediateReads = 0;
+        let settings!: WasmCompilerSettings;
+        const immediate = Object.getOwnPropertyDescriptor(Instruction.prototype, 'imm16')!.get!;
+        const descriptor = {configurable: true, get(this: Instruction) {
+            if (this.IDATA === increment) immediateReads++;
+            return immediate.call(this);
+        }};
+        const binaries: Uint8Array[] = [];
+        state.config.compileWasmRegions = (config, regions) => {
+            settings = config;
+            return Object_definePropertyTemporarilly(Instruction.prototype, 'imm16', descriptor,
+                () => new WasmRegionCompiler(config).compile(regions, ({bytes}) => binaries.push(bytes)));
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.equal(immediateReads, 2);
+        assert.ok(blocks.execute(state, 6));
+        assert.equal(state.V0, 4 * 0x21c + 0x804);
+        assert.equal(state.PC, state.RA);
+
+        const region = {start: entry, words: Int32Array.from(words), entries: [entry]};
+        for (const [userAgent, reads] of [
+            ['Mozilla/5.0 AppleWebKit/537.36 HeadlessChrome/159.0.0.0 Safari/537.36', 2],
+            ['Mozilla/5.0 AppleWebKit/620.1 Safari/620.1', 4],
+        ] as const) {
+            const compiler = Object_definePropertyTemporarilly(globalThis, 'process', {configurable: true, value: undefined},
+                () => Object_definePropertyTemporarilly(globalThis, 'navigator', {configurable: true, value: {userAgent}},
+                    () => new WasmRegionCompiler(settings)));
+            immediateReads = 0;
+            const equivalent: Uint8Array[] = [];
+            await Object_definePropertyTemporarilly(Instruction.prototype, 'imm16', descriptor,
+                () => compiler.compile([region], ({bytes}) => equivalent.push(bytes)));
+            assert.equal(immediateReads, reads);
+            assert.equal(equivalent[0].join(), binaries[0].join());
+        }
     });
 
     it('links dense region requests in modules of up to 256 entries', async () => {

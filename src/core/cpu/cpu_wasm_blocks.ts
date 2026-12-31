@@ -402,6 +402,7 @@ class BlockEmitter {
     private readonly firstExtraLocal: number;
     private firstFloatLocal: number;
     private floatLocals = 2;
+    private emitInteger = this.emitIntegerBody;
     constructor(private readonly scratch: number, private readonly ramSize: number, private readonly vramPagesOffset: number,
                 private readonly simdEnabled: boolean, private readonly compileSyscalls: boolean, private readonly shared: boolean,
                 private readonly tableBytes: number, private readonly observesFetches = false,
@@ -2189,7 +2190,28 @@ class BlockEmitter {
         else code.push(...left, ...right, op, Op.Drop);
     }
 
-    private emitInteger(di: DecodedInstruction, code: number[]) {
+    reuseIntegerBodies() {
+        const words = new Int32Array(4096);
+        const bodies: number[][] = [];
+        this.emitInteger = (di, code) => {
+            // These integer operations depend on the encoding and register
+            // layout. Their bytes can be shared across guest addresses.
+            const word = di.instruction.IDATA | 0;
+            if (!word) return true;
+            const index = Math.imul(word ^ (word >>> 15), 0x9e3779b9) >>> 20;
+            if (words[index] === word) {
+                code.push(...bodies[index]);
+                return true;
+            }
+            const start = code.length;
+            if (!this.emitIntegerBody(di, code)) return false;
+            bodies[index] = code.slice(start);
+            words[index] = word;
+            return true;
+        };
+    }
+
+    private emitIntegerBody(di: DecodedInstruction, code: number[]) {
         const {instruction} = di;
         if (!instruction.IDATA) return true;
         const op = di.type.name;
@@ -3020,6 +3042,10 @@ export class WasmRegionCompiler {
         const {scratch, ramSize, vramPagesOffset, simd, pages, shared} = settings;
         const tableBytes = pages * 65536 - scratch - mathTablesOffset;
         this.emitter = new BlockEmitter(scratch, ramSize, vramPagesOffset, simd, true, shared, tableBytes, settings.observesFetches);
+        const userAgent = globalThis.navigator?.userAgent ?? '';
+        const v8 = (typeof process !== 'undefined' && !!process.versions?.v8) || /\b(?:Headless)?Chrom(?:e|ium)\//.test(userAgent);
+        // Reusing the byte arrays reduces V8 emission time and costs more in WebKit.
+        if (v8 && !isWebKit(userAgent)) this.emitter.reuseIntegerBodies();
     }
 
     compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void) {
