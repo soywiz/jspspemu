@@ -2708,13 +2708,14 @@ describe('gpu', () => {
         const params = new DrawParameters();
         const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
             reject: (reason: Error) => void}[] = [];
-        const module = {}, litModule = {};
+        const module = {}, litModule = {}, repeatModule = {};
         const frame = {ratio: 2};
         const stats = new GpuStats();
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             params, frame, stats, module, dynamicEffects: true, pipelines: new Map(), litMeshPipelines: new Map(),
             device: {
-                createShaderModule: () => litModule,
+                createShaderModule: (descriptor: GPUShaderModuleDescriptor) =>
+                    descriptor.label === 'PSP GE lit xBRZ repeat' ? repeatModule : litModule,
                 createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
                 createRenderPipelineAsync: (descriptor: GPURenderPipelineDescriptor) =>
                     new Promise<GPURenderPipeline>((resolve, reject) => requests.push({descriptor, resolve, reject})),
@@ -2791,6 +2792,35 @@ describe('gpu', () => {
             assert.equal(draw(effects), descriptor);
             assert.equal(draw(effects | Effect.Projection), original);
         }
+
+        const generalStrip = draw(magnifiedStrip);
+        params.int('filterMode', 1, 1);
+        params.int('mipRects', 0, 512, 256, 128);
+        params.float('mipScales', 256, 128, 0, 4);
+        for (let drawCount = 0; drawCount < 40; drawCount++) assert.equal(draw(magnifiedStrip), original);
+        assert.equal(requests.length, 9);
+        const repeatingSampler = requests[8].descriptor;
+        assert.equal(repeatingSampler.vertex.module, litModule);
+        assert.equal(repeatingSampler.fragment!.module, repeatModule);
+        assert.equal(repeatingSampler.fragment!.constants!.requiredEffects, magnifiedStrip);
+        requests[8].resolve(repeatingSampler as unknown as GPURenderPipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(draw(magnifiedStrip), repeatingSampler);
+
+        params.int('filterMode', 1, 1, 0, 1);
+        assert.equal(draw(magnifiedStrip), generalStrip);
+        params.int('filterMode', 1, 0);
+        assert.equal(draw(magnifiedStrip), generalStrip);
+        params.int('filterMode', 1, 1);
+        params.int('mip', 1);
+        assert.equal(draw(magnifiedStrip), generalStrip);
+        params.int('mip', 0);
+        params.int('mipRects', 0, 512, 256, 127);
+        assert.equal(draw(magnifiedStrip), generalStrip);
+        params.int('mipRects', 0, 512, 256, 128);
+        params.float('mipScales', 256, 128, 0, 2);
+        assert.equal(draw(magnifiedStrip), generalStrip);
+        assert.equal(requests.length, 9);
     });
 
     it('specializes textured meshes and through sprites without sharing pipelines with unsupported GE effects', () => {

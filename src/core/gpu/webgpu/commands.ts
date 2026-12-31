@@ -387,7 +387,9 @@ export class Commands {
     private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
     private compilingLinearMesh = false;
     private readonly litMeshPipelines = new Map<LitMeshShader, Map<string | number, LitMeshPipeline>>();
+    private repeatingMagnifiedMeshPipelines?: Map<LitMeshShader, Map<string | number, LitMeshPipeline>>;
     private litMeshModule?: GPUShaderModule;
+    private repeatingMagnifiedMeshModule?: GPUShaderModule;
     private compilingLitMesh = false;
     private readonly occlusionPipelines = new Map<string | number, GPURenderPipeline | null>();
     private occlusionModule?: GPUShaderModule;
@@ -497,8 +499,10 @@ export class Commands {
         const shader = litMeshShaders[effects] ??
             (this.stats.presentedFrames >= extraLitMeshWarmupFrames ? litMeshShadersAfterWarmup[effects] : undefined);
         if (!shader) return;
-        let variants = this.litMeshPipelines.get(shader);
-        if (!variants) this.litMeshPipelines.set(shader, variants = new Map());
+        const repeatingMagnified = (effects & Effect.Magnify) !== 0 && this.params.usesRepeatingXbrz4();
+        const families = repeatingMagnified ? this.repeatingMagnifiedMeshPipelines ??= new Map() : this.litMeshPipelines;
+        let variants = families.get(shader);
+        if (!variants) families.set(shader, variants = new Map());
         let variant = variants.get(key);
         if (!variant) {
             if (variants.size >= maxLitMeshPipelines) return;
@@ -514,7 +518,10 @@ export class Commands {
         const module = this.litMeshModule ??= this.device.createShaderModule({
             label: 'PSP GE lit mesh', code: geShader(this.canBufferTexturePlanes),
         });
-        const descriptor = this.pipelineDescriptor({...state, shader}, 0, module);
+        const fragment = repeatingMagnified ? this.repeatingMagnifiedMeshModule ??= this.device.createShaderModule({
+            label: 'PSP GE lit xBRZ repeat', code: geShader(this.canBufferTexturePlanes, false, false, 'magnified-repeat'),
+        }) : module;
+        const descriptor = this.pipelineDescriptor({...state, shader}, 0, fragment);
         descriptor.vertex.module = module;
         const compiled = this.device.createRenderPipelineAsync(descriptor);
         const validation = this.device.popErrorScope();

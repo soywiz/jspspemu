@@ -56,6 +56,16 @@ export class DrawParameters {
         return words[offsets.mip] === 0 ? 1 : 2;
     }
 
+    usesRepeatingXbrz4() {
+        const {words} = this;
+        const filter = offsets.filterMode;
+        const linearRepeat = words[filter] === 1 && words[filter + 1] === 1 &&
+            words[filter + 2] === 0 && words[filter + 3] === 0;
+        if (!linearRepeat || words[offsets.mip] !== 0 || this.floats[offsets.mipScales + 3] !== 4) return false;
+        const width = words[offsets.mipRects + 2], height = words[offsets.mipRects + 3];
+        return width > 0 && height > 0 && !(width & (width - 1)) && !(height & (height - 1));
+    }
+
     packedWords(lightingEffect: number, environmentEffect: number) {
         if (this.words[offsets.weights]) return this.words;
         const effects = this.effects;

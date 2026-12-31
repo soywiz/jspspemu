@@ -13,7 +13,8 @@ export enum Effect {
 export const texturePlaneWords = 28;
 export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
 
-export function geShader(primitiveIndex: boolean, dynamicEffects = false, rejectOccludedBlend = false) {
+export function geShader(primitiveIndex: boolean, dynamicEffects = false, rejectOccludedBlend = false,
+                         textureSampling: 'general' | 'magnified-repeat' = 'general') {
     const qualifier = dynamicEffects ? 'const' : 'override';
     const bufferedPlanes = dynamicEffects ? (primitiveIndex ? '(p.expansion.w != 0.0)' : 'false') : 'bufferedTexturePlanes';
     return /* wgsl */ `
@@ -652,7 +653,22 @@ fn sampleBicubic(coord: vec2f, bounds: vec4i) -> vec4i {
     }
     return vec4i(round(saturate(vec4f(sum.rgb / sum.a, sum.a)) * 255.0));
 }
-fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {
+fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32) -> vec4i {${textureSampling === 'magnified-repeat' ? `
+    let base = uv * p.mipScales[0].xy;
+    let zoom = max(length(dpdx(base)), length(dpdy(base))) < 1.0;
+    let rect = p.mipRects[0];
+    let coord = select(base, base * 4.0, zoom);
+    let region = select(rect, vec4i(0, 0, rect.zw * 4), zoom);
+    let scaled = coord * 16.0;
+    let fixed = vec2i(select(vec2f(0), scaled, abs(scaled) < vec2f(2147483648.0))) - 8;
+    let whole = fixed >> vec2u(4);
+    let f = fixed & vec2i(15);
+    let mask = region.zw - 1;
+    let first = (whole & mask) + region.xy;
+    let next = ((whole + 1) & mask) + region.xy;
+    let top = lerpTexels(loadTexel(first), loadTexel(vec2i(next.x, first.y)), f.x);
+    let bottom = lerpTexels(loadTexel(vec2i(first.x, next.y)), loadTexel(next), f.x);
+    return lerpTexels(top, bottom, f.y);` : `
     let coord = uv * p.mipScales[0].xy;
     let alwaysLinear = linearMeshSampling != 0u;
     let mip = linearMeshSampling == 2u || (!alwaysLinear && p.mip.x != 0);
@@ -702,7 +718,7 @@ fn sampleTexture(uv: vec2f, q: f32, gradient: f32, bounds: vec4i, mipLevel: i32)
     let fraction = select(0,lod & 15,p.mip.w != 0);
     let color = sampleLevel(uv,level,bilinear);
     if (fraction == 0) { return color; }
-    return (color * (16 - fraction) + sampleLevel(uv,level+1,bilinear) * fraction) >> vec4u(4);
+    return (color * (16 - fraction) + sampleLevel(uv,level+1,bilinear) * fraction) >> vec4u(4);`}
 }
 fn combine(color: vec4i, sample: vec4i) -> vec4i {
     if (p.textureMode.w == 0) { return vec4i(sample.rgb, select(255, sample.a, p.textureMode.y != 0)); }
