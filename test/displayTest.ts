@@ -194,6 +194,12 @@ describe('Browser player execution', () => {
         assert.equal(selectPlayerExecution(true, null, 'unified'), 'unified-worker');
         assert.equal(selectPlayerExecution(true, 'off', 'unified'), 'main');
     });
+
+    it('co-locates the tested Puyo Pop Fever release on WebKit', () => {
+        assert.ok(useUnifiedWorker(true, 'ULES00294', null));
+        assert.ok(!useUnifiedWorker(false, 'ULES00294', null));
+        assert.ok(!useUnifiedWorker(true, 'ULES00294', 'split'));
+    });
 });
 
 describe('PSP vblank', () => {

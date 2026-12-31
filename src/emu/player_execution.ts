@@ -27,6 +27,6 @@ export function selectPlayerExecution(workersAvailable: boolean, preference: str
 
 export function useUnifiedWorker(webKit: boolean, discId: string | undefined, preference: string | null) {
     if (preference === 'unified' || preference === 'split') return preference === 'unified';
-    // Type-0's first disc repeatedly waits for the GE as it builds a list.
-    return webKit && discId === 'NPJH50443';
+    // Type-0 disc 1 and Puyo Pop Fever frequently wait for the GE while drawing.
+    return webKit && (discId === 'NPJH50443' || discId === 'ULES00294');
 }
