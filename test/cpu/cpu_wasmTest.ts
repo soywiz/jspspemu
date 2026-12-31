@@ -150,6 +150,35 @@ describe('shared worker CPU blocks', () => {
         assert.equal((await compile(compactCompiler, [region])).join(), compacted.join());
     });
 
+    it('stops emitting a cancelled Wasm request and compiles the replacement', async () => {
+        const {state} = setup([0x03e00008, 0]);
+        state.config.backend = 'wasm';
+        let settings!: WasmCompilerSettings;
+        state.config.compileWasmRegions = async value => { settings = value; return []; };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+
+        const compiler = new WasmRegionCompiler(settings);
+        const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+        // Distinct PCs with the same table slot force each region into its own module.
+        const regions = Array.from({length: 4}, (_, index) => {
+            const start = entry + index * 0x400000;
+            return {start, entries: [start], words: Int32Array.of(0x03e00008, 0)};
+        });
+        const emitted: number[] = [];
+        const obsolete = await compiler.compile(regions, ({entries}) => {
+            emitted.push(...entries);
+            if (emitted.length === 2) Atomics.store(cancelled, 0, 1);
+        }, cancelled);
+        assert.equal(emitted.join(), regions.slice(0, 2).map(region => region.start).join());
+        assert.equal(obsolete.length, 0);
+
+        const replacement = await compiler.compile(regions.slice(3));
+        assert.equal(replacement.length, 1);
+        assert.equal(replacement[0].entries[0], regions[3].start);
+    });
+
     it('reuses integer bodies on V8 and checks the full instruction on a collision', async () => {
         const increment = 0x2442021c, collision = 0x24420804; // addiu v0, v0, imm
         const words = [increment, increment, collision, increment, 0x03e00008, increment];

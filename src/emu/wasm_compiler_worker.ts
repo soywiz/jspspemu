@@ -44,7 +44,7 @@ self.addEventListener('message', async ({data}: MessageEvent<WasmCompilerRequest
         }
         const emitted: WasmModuleBytes[] | undefined = !modules && (artifactKey || cacheForResume) ? [] : undefined;
         if (!modules) {
-            modules = await activeCompiler.compile(regions, emitted && (binary => { emitted.push(binary); }));
+            modules = await activeCompiler.compile(regions, emitted && (binary => { emitted.push(binary); }), cancelled);
         }
         const obsolete = cancelled && Atomics.load(cancelled, 0);
         reply({id, build: wasmCompilerBuild, modules: obsolete ? [] : modules});

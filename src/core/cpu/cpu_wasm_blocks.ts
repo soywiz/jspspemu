@@ -3052,23 +3052,25 @@ export class WasmRegionCompiler {
         if (v8 && !isWebKit(userAgent)) this.emitter.reuseIntegerBodies();
     }
 
-    compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void) {
+    compile(regions: WasmCompileRegion[], emitted?: (binary: WasmModuleBytes) => void, cancelled?: Int32Array) {
         const {pages, link, shared, compactWordStores: compactStores} = this.settings;
         const emitter = this.emitter;
         const modules: Promise<CompiledWasmModule>[] = [];
         const usedSlots = new Set<number>();
+        const isCancelled = () => cancelled !== undefined && Atomics.load(cancelled, 0) !== 0;
         let blocks: Block[] = [];
         const submit = () => {
-            if (!blocks.length) return;
+            if (!blocks.length || isCancelled()) return;
             const entries = blocks.map(block => block.pc);
             const bytes = moduleBytes(pages, shared, emitter, blocks, link);
             emitted?.({bytes, entries});
-            modules.push(WebAssembly.compile(bytes).then(module => ({module, entries})));
+            if (!isCancelled()) modules.push(WebAssembly.compile(bytes).then(module => ({module, entries})));
             blocks = [];
             usedSlots.clear();
         };
         const decoder = Instructions.instance;
         for (const {start, words, entries} of regions) {
+            if (isCancelled()) break;
             const instructions: DecodedInstruction[] = [];
             // Avoid an imported Wasm call on stores in a guest loop.
             let compactWordStores = shared && !!compactStores;
@@ -3098,6 +3100,11 @@ export class WasmRegionCompiler {
             }
         }
         submit();
+        if (isCancelled()) {
+            // The engine can still finish modules submitted before the abort.
+            void Promise.all(modules).catch(() => undefined);
+            return Promise.resolve([]);
+        }
         return Promise.all(modules);
     }
 }
