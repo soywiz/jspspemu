@@ -11076,6 +11076,43 @@ describe('gpu', () => {
         assert.equal(first[0], 1);
     });
 
+    it('reuses compatible CLUT snapshots across different load sizes', () => {
+        const address = 0x10000;
+        const memory = new TestMemory(address + 4096);
+        const state = new GpuState(), clut = state.texture.clut;
+        const load = (offset: number, blocks: number) => {
+            state.data[GpuOpCodes.CLUTADDR] = address + offset;
+            clut.load(memory, blocks);
+            return clut.snapshot;
+        };
+        const initial = new Uint8Array(2048);
+        initial[1536] = 9;
+        clut.restore(initial);
+        memory.sw(address, 1);
+        memory.sw(address + 1024, 2);
+        const small = load(0, 2), large = load(1024, 32);
+        assert.ok(load(0, 2) === small);
+        assert.ok(load(1024, 32) === large);
+
+        // A larger load can alter the tail of a previously cached short snapshot.
+        memory.sw(address + 1024 + 128, 3);
+        load(1024, 32);
+        const changed = load(0, 2);
+        assert.equal(changed[128], 3);
+        assert.equal(changed[1536], 9);
+        assert.equal(small[128], 0);
+
+        memory.sw(address + 2048 + 1536, 4);
+        load(2048, 64);
+        const extended = load(0, 2);
+        assert.equal(extended[1536], 4);
+        assert.equal(changed[1536], 9);
+        clut.restore(initial);
+        const restored = load(0, 2);
+        assert.equal(restored[1536], 9);
+        assert.ok(restored !== extended);
+    });
+
     it('loads GE palettes from the bus before and after each CPU cache line is written back', () => {
         const {memory: cpu, buffer} = createSharedMemory(undefined, 0x1000);
         const {memory: ge} = createSharedMemory(buffer, 0x1000);

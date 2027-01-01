@@ -412,13 +412,20 @@ export class MipmapState {
 	}
 }
 
-// A run of equally sized CLOADs shares the same untouched suffix. Keep this
-// host cache outside save states and invalidate it when the palette changes
-// independently (including when an earlier state is restored).
-const paletteRuns = new WeakMap<ClutState, {
+interface CachedPalette {
+    palette: Uint8Array<ArrayBuffer>;
+    loaded: Uint8Array<ArrayBuffer>;
+    preserved: Uint8Array<ArrayBuffer>;
+    generation: number;
+}
+
+// Each run of equally sized CLOADs shares the untouched suffix. Older
+// snapshots can also be reused once their preserved bytes have been checked.
+const paletteCaches = new WeakMap<ClutState, {
     last: Uint8Array;
     size: number;
-    byAddress: Map<number, Uint8Array<ArrayBuffer>>;
+    generation: number;
+    entries: Map<number, CachedPalette>;
 }>();
 
 export class ClutState {
@@ -459,23 +466,31 @@ export class ClutState {
                     : memory.readBytes(address, bytes);
             }
         }
-        let run = paletteRuns.get(this);
-        if (!run || run.last !== this.palette || run.size !== size) {
-            run = {last: this.palette, size, byAddress: new Map()};
-            paletteRuns.set(this, run);
+        let cache = paletteCaches.get(this);
+        if (!cache || cache.last !== this.palette) {
+            // A restore supplies an independent palette and starts a new cache.
+            cache = {last: this.palette, size, generation: 0, entries: new Map()};
+            paletteCaches.set(this, cache);
+        } else if (cache.size !== size) {
+            cache.size = size;
+            cache.generation++;
         }
-        const previous = run.byAddress.get(address);
-        if (previous && source?.length === size && ArrayBufferUtils.equalBytes(source, previous.subarray(0, size))) {
-            this.palette = run.last = previous;
+        // Encode the address and one of the 64 non-empty load sizes.
+        const key = address * 64 + (size >>> 5) - 1;
+        const previous = cache.entries.get(key);
+        if (previous && source?.length === size && ArrayBufferUtils.equalBytes(source, previous.loaded) &&
+            (previous.generation === cache.generation || ArrayBufferUtils.equalBytes(this.palette.subarray(size), previous.preserved))) {
+            previous.generation = cache.generation;
+            this.palette = cache.last = previous.palette;
             return;
         }
         // Never mutate snapshots already referenced by queued draws.
         const palette = this.palette.slice();
         if (source) palette.set(source);
         if (!source || source.length < size) palette.fill(0, source?.length ?? 0, size);
-        if (run.byAddress.size >= 512) run.byAddress.clear();
-        run.byAddress.set(address, palette);
-        this.palette = run.last = palette;
+        if (cache.entries.size >= 512) cache.entries.clear();
+        cache.entries.set(key, {palette, loaded: palette.subarray(0, size), preserved: palette.subarray(size), generation: cache.generation});
+        this.palette = cache.last = palette;
     }
 }
 
