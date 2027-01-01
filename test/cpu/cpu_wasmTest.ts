@@ -1055,6 +1055,46 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('cancels Wasm compilation when instruction-cache line invalidation removes its last entry', async () => {
+        const {state, memory} = setup([0x2402002a, 0x03e00008, 0]);
+        const other = entry + 0x100;
+        memory.sw(other, 0x2402002b);
+        memory.sw(other + 4, 0x03e00008);
+        state.config.backend = 'wasm';
+        let signal!: AbortSignal, release!: () => void;
+        let first = true;
+        state.config.compileWasmRegions = async (settings, regions, options) => {
+            if (first) {
+                first = false;
+                signal = options!.signal!;
+                await new Promise<void>(resolve => { release = resolve; });
+            }
+            return new WasmRegionCompiler(settings).compile(regions);
+        };
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(other, blocks);
+        const original = blocks.flush();
+        try {
+            state.icache.invalidateLine(entry);
+            assert.equal(signal.aborted, false);
+            assert.ok(blocks.hasPendingOrCompiledEntry(other));
+            state.icache.invalidateLine(other);
+            assert.equal(signal.aborted, true);
+        } finally {
+            release();
+            await original;
+        }
+
+        assert.equal(blocks.execute(state, 16), false);
+        memory.sw(entry, 0x24020007);
+        state.icache.prepareWasmRegion(entry, blocks);
+        await blocks.flush();
+        assert.ok(blocks.execute(state, 16));
+        assert.equal(state.V0, 7);
+        assert.equal(state.config.compilation.wasmFailures, 0);
+    });
+
     it('keeps installed Wasm code after a local compilation failure', async () => {
         const {state, memory} = setup([0x2402002a, 0x03e00008, 0]);
         const next = entry + 0x400;
@@ -1719,7 +1759,7 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.hasPendingOrCompiledEntry(stale), false);
     });
 
-    it('can populate the Wasm table while a demand batch for a resumed entry is pending', async () => {
+    it('cancels the demand batch after the resumed entry is installed', async () => {
         const words = [0x2402002a, 0x03e00008, 0];
         const {state} = setup(words);
         state.config.backend = 'wasm';
@@ -1727,9 +1767,11 @@ describe('shared worker CPU blocks', () => {
         const warmupQueued = new Promise<void>(resolve => { compileWarmup = resolve; });
         const demandQueued = new Promise<void>(resolve => { compileDemand = resolve; });
         let warmup!: Promise<unknown>;
+        let demandSignal!: AbortSignal;
         state.config.compileWasmRegions = (settings, regions, options) => {
             const result = (options?.optional ? warmupQueued : demandQueued).then(() => new WasmRegionCompiler(settings).compile(regions));
             if (options?.optional) warmup = result;
+            else demandSignal = options!.signal!;
             return result;
         };
         const apply = state.icache.prepareWasmResume([[{start: entry, words: Int32Array.from(words), entries: [entry]}]],
@@ -1744,8 +1786,12 @@ describe('shared worker CPU blocks', () => {
         await warmup;
         assert.ok(blocks.execute(state, 16));
         assert.equal(state.V0, 42);
-        compileDemand();
-        await demand;
+        try {
+            assert.equal(demandSignal.aborted, true);
+        } finally {
+            compileDemand();
+            await demand;
+        }
         assert.equal(blocks.hasCompilerWork, false);
         state.setPC(entry);
         assert.ok(blocks.execute(state, 16));

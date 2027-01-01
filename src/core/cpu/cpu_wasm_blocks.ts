@@ -3510,6 +3510,7 @@ export class WasmBlockCache {
             for (const pc of region.entries) owners.set(pc, region);
         }
         const installed = new Set<WasmCompileRegion>();
+        let replacedDemand = false;
         for (const {module, entries} of modules) {
             if (entries.every(pc => typeof this.owners.get(pc) === 'number')) continue;
             if (!entries.every(pc => {
@@ -3524,11 +3525,13 @@ export class WasmBlockCache {
             for (const pc of entries) {
                 const region = owners.get(pc)!;
                 installed.add(region);
+                replacedDemand ||= typeof this.owners.get(pc) === 'object';
                 this.owners.set(pc, region.start);
                 this.entryTags[slot(pc)] = pcTag(pc);
             }
         }
         for (const region of installed) remember(region);
+        if (replacedDemand) this.cancelObsoleteRegionJobs();
     }
 
     hasPendingOrCompiledEntry(pc: number) {
@@ -3728,10 +3731,14 @@ export class WasmBlockCache {
     invalidateRegion(start: number, end: number) {
         // Direct links never cross owners. Retract every entry in this
         // region, including those outside the modified instruction line.
+        let removedPending = false;
         for (let pc = start; pc < end; pc += 4) {
             const value = this.owners.get(pc);
-            if ((typeof value === 'number' ? value : value?.owner) === start) this.unlink(pc);
+            if ((typeof value === 'number' ? value : value?.owner) !== start) continue;
+            removedPending ||= typeof value === 'object';
+            this.unlink(pc);
         }
+        if (removedPending) this.cancelObsoleteRegionJobs();
     }
 
     invalidate(removed?: Set<number>) {
@@ -3749,10 +3756,14 @@ export class WasmBlockCache {
         for (const [pc, value] of this.owners) {
             if (!removed || removed.has(typeof value === 'number' ? value : value.owner)) this.unlink(pc);
         }
-        // A restore can retain unchanged code. Let mixed jobs finish so
-        // their surviving reservations can still link or be retried.
+        this.cancelObsoleteRegionJobs(!removed);
+    }
+
+    private cancelObsoleteRegionJobs(all = false) {
+        // Let mixed jobs finish so surviving reservations can link or retry.
         for (const [controller, regions] of this.activeRegionJobs) {
-            if (!removed || !regions.some(({entries, reservation}) => entries.some(pc => this.owners.get(pc) === reservation))) {
+            if (controller.signal.aborted) continue;
+            if (all || !regions.some(({entries, reservation}) => entries.some(pc => this.owners.get(pc) === reservation))) {
                 controller.abort();
             }
         }
