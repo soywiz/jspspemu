@@ -11,6 +11,7 @@ const visitedInside = 128;
 const clipRegisters = [Op.CLIPENABLE, Op.VIEWPORTX1, Op.VIEWPORTY1, Op.VIEWPORTZ1, Op.VIEWPORTX2, Op.VIEWPORTY2, Op.VIEWPORTZ2];
 const verticesPerBox = 32;
 const maxRetainedClipIndices = 16 * 1024;
+const rejectedTriangles = {indices: new Uint32Array(0), primitive: PrimitiveType.Triangles, crossesNear: false};
 let clipIndexScratch = new Uint32Array(512);
 
 interface ClipCacheEntry {
@@ -24,6 +25,7 @@ interface ClipCacheEntry {
     copiedInput: boolean;
     indices: Uint32Array<ArrayBuffer>;
     bounds?: Float32Array;
+    meshBounds?: Float32Array;
     result: ReturnType<typeof clipPrimitives>;
 }
 
@@ -53,6 +55,23 @@ function equalClipInput(input: Uint8Array, cached: ClipCacheEntry, transferWords
     const first = offset >>> 2;
     for (let i = 0; i < words.length; i++) if (transferWords[first + i] !== words[i]) return false;
     for (let i = wordBytes; i < input.length; i++) if (input[i] !== cached.input[i]) return false;
+    return true;
+}
+
+function enclosingBounds(bounds: Float32Array) {
+    if (bounds.length === 6) return bounds;
+    const mesh = bounds.slice(0, 6);
+    for (let box = 6; box < bounds.length; box += 6) {
+        for (let axis = 0; axis < 3; axis++) {
+            mesh[axis] = Math.min(mesh[axis], bounds[box + axis]);
+            mesh[axis + 3] = Math.max(mesh[axis + 3], bounds[box + axis + 3]);
+        }
+    }
+    return mesh;
+}
+
+function indicesFitMesh(indices: Uint32Array, vertexCount: number) {
+    for (let i = 0; i < indices.length; i++) if (indices[i] >= vertexCount) return false;
     return true;
 }
 
@@ -104,6 +123,15 @@ export class GeClipCache {
             return entry.result;
         }
         const bounds = entry ? entry.bounds ?? vertexBounds(vertex, input) : undefined;
+        if (this.copyInput && entry?.copiedInput && bounds?.length && !trackNear &&
+            !vertex.transform2D && !vertex.hasWeight && vertex.hasPosition &&
+            primitive >= PrimitiveType.Triangles && primitive <= PrimitiveType.TriangleFan && indices.length > 16) {
+            entry.bounds = bounds;
+            const meshBounds = entry.meshBounds ??= enclosingBounds(bounds);
+            // The previous exact result remains reusable with its own transform and indices.
+            if (patchOutsideClipVolume(matrix, meshBounds) &&
+                indicesFitMesh(indices, Math.floor(input.length / vertex.size))) return rejectedTriangles;
+        }
         const result = clipPrimitives(state, matrix, vertex, input, primitive, indices, trackNear, bounds);
         // The GE worker can overwrite submitted geometry. Reuse independent
         // vertex and index snapshots only while their contents still match.
@@ -122,7 +150,10 @@ export class GeClipCache {
             previous.vertexType = vertex.value;
             previous.primitive = primitive;
             previous.trackNear = trackNear;
-            if (previous.input !== persistentInput) previous.inputWords = undefined;
+            if (previous.input !== persistentInput) {
+                previous.inputWords = undefined;
+                previous.meshBounds = undefined;
+            }
             previous.input = persistentInput;
             previous.copiedInput = this.copyInput;
             previous.indices = persistentIndices;

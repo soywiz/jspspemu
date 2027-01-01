@@ -4268,6 +4268,56 @@ describe('gpu', () => {
         }
     });
 
+    it('skips vertex reads for a cached triangle mesh outside one clip plane', () => {
+        const state = new GpuState();
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        state.data[GpuOpCodes.VIEWPORTX1] = float24(240);
+        state.data[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        state.data[GpuOpCodes.VIEWPORTX2] = state.data[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        state.data[GpuOpCodes.VIEWPORTZ1] = state.data[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const format = new VertexInfo().setState(state), matrix = mat4.create();
+        const positions = new Float32Array(60 * 3);
+        for (let i = 0; i < 60; i++) {
+            positions[i * 3] = 2 + i / 128;
+            positions[i * 3 + 1] = (i % 3) / 4;
+        }
+        const input = new Uint8Array(positions.buffer);
+        const indices = Uint32Array.from({length: 60}, (_, i) => i);
+        const primitive = PrimitiveType.TriangleStrip;
+        const cache = new GeClipCache();
+        const clip = () => {
+            cache.begin(1, true, input);
+            return cache.clip(0, state, matrix, format, input, primitive, indices, false);
+        };
+        matrix[12] = -2;
+        assert.equal(clip(), undefined);
+        matrix[12] = -2.25;
+        assert.equal(clip(), undefined);
+
+        matrix[12] = 0;
+        const read = DataView.prototype.getFloat32;
+        let reads = 0;
+        const clipped = Object_definePropertyTemporarilly(DataView.prototype, 'getFloat32', {
+            configurable: true, value: function (this: DataView, offset: number, littleEndian?: boolean) {
+                reads++;
+                return read.call(this, offset, littleEndian);
+            },
+        }, clip);
+        assert.equal(clipped?.primitive, PrimitiveType.Triangles);
+        assert.equal(clipped?.indices.length, 0);
+        assert.equal(reads, 0);
+
+        indices[0] = 100;
+        const invalid = clipPrimitives(state, matrix, format, input, primitive, indices);
+        assert.equal(clip()?.indices.join(), invalid?.indices.join());
+        indices[0] = 0;
+        positions[0] = 0;
+        const crossing = clipPrimitives(state, matrix, format, input, primitive, indices);
+        assert.ok(crossing?.indices.length);
+        assert.equal(clip()?.indices.join(), crossing?.indices.join());
+    });
+
     it('clips sparse indexed lines without transforming unused vertices', () => {
         const state = new GpuState();
         const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
