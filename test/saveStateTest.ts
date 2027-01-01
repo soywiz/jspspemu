@@ -2199,6 +2199,62 @@ describe('save states', () => {
         }
     });
 
+    it('reuses Wasm demand learned from the same portable snapshot in a fresh runtime', async () => {
+        const address = 0x08801000;
+        const region = (start: number): WasmCompileRegion => ({
+            start, words: Int32Array.of(0x03e00008, 0), entries: [start],
+        });
+        const requested: number[] = [];
+        async function startEmulator() {
+            const emulator = new Emulator(createMemory());
+            emulator.cpuConfig.backend = 'wasm';
+            emulator.cpuConfig.compileWasmRegions = async (_settings, regions, options) => {
+                if (options?.optional) requested.push(...regions.map(entry => entry.start));
+                return [];
+            };
+            emulator.persistSaveStates = true;
+            emulator.start();
+            emulator.setPaused(true);
+            emulator.context.gameId = 'WASM-PORTABLE-REPLAY';
+            emulator.context.symbolLookup = {getSymbolAt: () => null};
+            await emulator['preparePersistedState'](Uint8Array.of(0x50, 0x53, 0x50).buffer);
+            return emulator;
+        }
+
+        const source = await startEmulator();
+        const target = await startEmulator();
+        try {
+            const persistent = source['persistentState']!;
+            const save = (time: number) => encodeState(source.context, persistent.bindings, persistent.game,
+                time, false, undefined, [], [[region(address)]]);
+            const snapshot = save(1);
+            const otherSnapshot = save(2);
+            await source.restoreSnapshot(snapshot);
+            assert.equal(requested.join(), String(address));
+            const manager = source.context.threadManager;
+            const blocks = manager.instructionCache.blocks!;
+            const learned = Array.from({length: 72}, (_, i) => region(address + (i + 1) * 8));
+            for (let first = 0; first < learned.length; first += 24) {
+                assert.ok(blocks.onDemandRegions?.(learned.slice(first, first + 24)));
+            }
+            manager.clock.setPlayerPaused(false);
+            manager.clock.advanceMicroseconds(60_000);
+            source.display['dispatchVblank']();
+            manager.clock.setPlayerPaused(true);
+            await waitAsync(0);
+
+            requested.length = 0;
+            await target.restoreSnapshot(snapshot.slice(0));
+            assert.equal(requested.join(), [address, ...learned.map(entry => entry.start)].join());
+            requested.length = 0;
+            await target.restoreSnapshot(otherSnapshot);
+            assert.equal(requested.join(), String(address));
+        } finally {
+            source.stop();
+            target.stop();
+        }
+    });
+
     it('loads portable states without reading the outgoing GPU state', async () => {
         const emulator = new Emulator(createMemory());
         emulator.persistSaveStates = true;

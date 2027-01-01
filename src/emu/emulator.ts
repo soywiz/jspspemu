@@ -81,17 +81,19 @@ import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {LoadExecApiType} from "../hle/loadExecApiType";
 import {SaveState} from "./save_state";
-import {decodeState, encodeState, legacyStateBackends, prepareStateResources, StateBindings} from "./persistent_state";
+import {decodeState, encodeState, legacyStateBackends, portableWasmResumeKey, prepareStateResources, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile,
+    mergePortableWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
 const stateRoot = 'PSP/SAVESTATES/';
+const portableResumeLookupBudgetMs = 12;
 const virtualGameDirectory = 'ms0:/PSP/GAME/virtual';
 const discGameDirectory = 'disc0:/PSP_GAME/USRDIR';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
@@ -380,9 +382,9 @@ export class Emulator {
         await this.restoreState(slot);
     }
 
-    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data); }
+    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data, true); }
 
-    private async restoreState(slot?: number, resumeState?: ArrayBuffer) {
+    private async restoreState(slot?: number, resumeState?: ArrayBuffer, learnPortableSnapshot = false) {
         await this.runStateOperation(async () => {
             const context = this.context;
             const snapshot = slot === undefined ? resumeState : this.savedStates.get(slot);
@@ -393,7 +395,9 @@ export class Emulator {
             if (resumeState && !persistent) throw new Error('Save states are unavailable for this launch.');
             this.wasmResume?.abort();
             const canWarmup = persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions;
-            const resumeKey = canWarmup && slot !== undefined ? `${persistent.game}:${slot}` : undefined;
+            const portableKey = canWarmup && resumeState && learnPortableSnapshot
+                ? portableWasmResumeKey(resumeState, persistent.game) : undefined;
+            const resumeKey = canWarmup && slot !== undefined ? `${persistent.game}:${slot}` : portableKey;
             const warmup = this.wasmResume = canWarmup && (resumeKey || resumeState) ? new AbortController() : undefined;
             const cache = this.threadManager.instructionCache;
             let activateWarmup: (() => void) | undefined, memoryRestored = false;
@@ -402,8 +406,18 @@ export class Emulator {
                 activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
                 if (memoryRestored) activateWarmup?.();
             };
-            if (resumeKey) void readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => undefined);
+            const localProfile = resumeKey ? readWasmResumeProfile(resumeKey) : undefined;
+            // Give snapshots a short window to combine both sources into one
+            // queue of compiler requests, even if IndexedDB is slow to open.
+            const portableProfile = portableKey && localProfile
+                ? Promise.race([localProfile, waitAsync(portableResumeLookupBudgetMs).then(() => undefined)]) : undefined;
+            if (!portableProfile) void localProfile?.then(prepareWarmup).catch(() => undefined);
+            let readEmbeddedProfile: (() => WasmCompileRegion[][] | undefined) | undefined;
             const preparePortableWarmup = warmup ? (readProfile: () => WasmCompileRegion[][] | undefined) => {
+                if (portableProfile) {
+                    readEmbeddedProfile = readProfile;
+                    return;
+                }
                 // Use the available hints even if the local lookup is still pending.
                 void Promise.resolve().then(() => {
                     if (!activateWarmup && !warmup.signal.aborted) prepareWarmup(readProfile());
@@ -421,6 +435,11 @@ export class Emulator {
                 }
                 const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage, preparePortableWarmup) : undefined;
                 files = resources?.files;
+                if (portableProfile) {
+                    await portableProfile.then(learned => {
+                        prepareWarmup(mergePortableWasmResumeProfile(readEmbeddedProfile?.(), learned));
+                    }).catch(() => undefined);
+                }
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
@@ -463,7 +482,7 @@ export class Emulator {
                     activateWarmup?.();
                     if (resumeKey && warmup) {
                         captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal);
-                        captureWasmFollowup(resumeKey, cache, this.display, warmup.signal);
+                        if (!portableKey) captureWasmFollowup(resumeKey, cache, this.display, warmup.signal);
                     }
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);

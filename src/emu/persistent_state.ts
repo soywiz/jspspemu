@@ -4,6 +4,7 @@ import {InterruptHandler, InterruptHandlers} from "../core/interrupt";
 import {PspGpuCallback} from "../core/gpu/gpu_core";
 import {DisplayFrameState, OptimizedBatch} from "../core/gpu/gpu_vertex";
 import {Integer64} from "../global/int64";
+import {crc32} from "../format/zlib";
 import {getStateCallback, getStatePrototype, getStateTypeName, getStateTypePreparation, restoreStateCallback} from "../global/state_callback";
 import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../global/stream";
 import {ArrayBufferUtils, PromiseFast, WaitingThreadInfo} from "../global/utils";
@@ -18,7 +19,7 @@ import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
 import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
 import {guestMemoryBase, Memory, savedBufferLength} from "../core/memory";
 import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
-import {packWasmResumeProfile, unpackWasmResumeProfile} from "./wasm_resume_profiles";
+import {packWasmResumeProfile, portableWasmResumePrefix, unpackWasmResumeProfile} from "./wasm_resume_profiles";
 
 type Value = string | number | boolean | null | [number] | [string];
 type Properties = [string, Value, number][];
@@ -277,18 +278,29 @@ function unsupported(path: string, type: string) {
     return new Error(`The current state cannot be saved to the Memory Stick (${type} at ${path}).`);
 }
 
-function stateHeader(data: ArrayBuffer, game: string) {
+function stateHeaderBytes(data: ArrayBuffer) {
     check(data.byteLength >= 4 && data.byteLength <= maxFileSize);
     const length = new DataView(data).getUint32(0, true);
     check(length <= maxMetadataSize && length <= data.byteLength - 4);
-    const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, length)));
+    return new Uint8Array(data, 4, length);
+}
+
+export function portableWasmResumeKey(data: ArrayBuffer, game: string) {
+    // The header includes the capture time and layout. Leave the memory payload
+    // alone here and let the compiler validate each hint against restored RAM.
+    return `${portableWasmResumePrefix}${game}:${data.byteLength}:${crc32(stateHeaderBytes(data))}`;
+}
+
+function stateHeader(data: ArrayBuffer, game: string) {
+    const header = stateHeaderBytes(data);
+    const metadata = JSON.parse(new TextDecoder().decode(header));
     const sameGame = metadata.game === game || legacyStateBackends.some(backend => metadata.game === game + '-' + backend);
     check(metadata.version === version && sameGame &&
         typeof metadata.time === 'number' && Number.isFinite(metadata.time) && typeof metadata.vblankEnd === 'boolean');
     check(Array.isArray(metadata.nodes) && metadata.nodes.length > 0 && metadata.nodes[0]?.anchor === '');
     const modules: unknown = metadata.modules ?? [];
     check(Array.isArray(modules) && modules.every(name => typeof name === 'string'));
-    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + length, modules: modules as string[],
+    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + header.byteLength, modules: modules as string[],
         time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean, wasmResumeBytes: metadata.wasmResumeBytes as unknown};
 }
 

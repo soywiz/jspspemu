@@ -6,6 +6,7 @@ import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 
 const maxProfiles = 8;
 const maxBootProfiles = 4;
+const maxPortableProfiles = 4;
 const maxBatches = 256;
 const maxWords = 256 * 1024;
 const maxPortableResumeWords = 192 * 1024;
@@ -18,7 +19,9 @@ const followupBatchesPerVblank = 8;
 const minFollowupRegions = 192;
 const profileOrderKey = 'recent';
 const bootProfileOrderKey = 'recent-boot';
+const portableProfileOrderKey = 'recent-snapshot';
 const bootProfilePrefix = 'boot:';
+export const portableWasmResumePrefix = 'snapshot:';
 let database: Promise<MyStorage> | undefined;
 
 function open() {
@@ -141,6 +144,10 @@ function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegi
     return profile;
 }
 
+export function mergePortableWasmResumeProfile(embedded?: WasmCompileRegion[][], learned?: WasmCompileRegion[][]) {
+    return embedded && learned ? extendProfile(embedded, learned, maxBatches, maxWords) : embedded ?? learned;
+}
+
 function followupKey(key: string, start: number) { return `${key}/followup/${start}`; }
 
 function followupBounds(key: string) {
@@ -148,6 +155,7 @@ function followupBounds(key: string) {
 }
 
 function profileKeys(key: string) {
+    if (key.startsWith(portableWasmResumePrefix)) return [key];
     return [key, ...followupBounds(key).slice(0, -1).map(start => followupKey(key, start))];
 }
 
@@ -171,12 +179,12 @@ async function write(key: string, batches: WasmCompileRegion[][], signal?: Abort
         });
         if (signal?.aborted) return;
         let removed: string[] = [];
-        const boot = key.startsWith(bootProfilePrefix);
-        const orderKey = boot ? bootProfileOrderKey : profileOrderKey;
+        const [orderKey, limit] = key.startsWith(bootProfilePrefix) ? [bootProfileOrderKey, maxBootProfiles] :
+            key.startsWith(portableWasmResumePrefix) ? [portableProfileOrderKey, maxPortableProfiles] : [profileOrderKey, maxProfiles];
         await storage.updateAsync<string[]>(orderKey, previous => {
             const recent = [key, ...(Array.isArray(previous) ? previous : []).filter(item =>
                 typeof item === 'string' && item !== key && item !== orderKey)];
-            removed = recent.splice(boot ? maxBootProfiles : maxProfiles);
+            removed = recent.splice(limit);
             return recent;
         });
         if (removed.length) await storage.replaceAsync([], removed.flatMap(profileKeys));
