@@ -22,7 +22,7 @@ import {ShaderProfiler} from "../src/core/gpu/webgpu/shader_profiler";
 import {Commands, nativeColorBlend, pipelineState, PipelineState, stencilReference} from "../src/core/gpu/webgpu/commands";
 import {drawWidth, Framebuffer, groupScreenTiles, ResidentFramebufferTexture} from "../src/core/gpu/webgpu/framebuffer";
 import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} from "../src/core/gpu/webgpu/readback";
-import {clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
+import {classifyPatchBounds, ClipVolume, clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
 import {addFloat24ViewportCenter, addViewportCenter, geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, scaledQuadSampling, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
 import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
@@ -9476,6 +9476,48 @@ describe('gpu', () => {
         assert.ok(!patchOutsideClipVolume(matrix, mesh.bounds!));
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7 | 1 << 23;
         assert.equal(draw().bounds, undefined);
+    });
+
+    it('skips projected patch clipping only inside the frustum and a safe GE viewport', () => {
+        const state = new GpuState();
+        const float24 = (value: number) => MathFloat.reinterpretFloatAsInt(value) >>> 8;
+        const registers = state.data;
+        registers[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        registers[GpuOpCodes.PATCHDIVISION] = 0x0202;
+        registers[GpuOpCodes.VIEWPORTX1] = float24(240);
+        registers[GpuOpCodes.VIEWPORTY1] = float24(-136);
+        registers[GpuOpCodes.VIEWPORTX2] = float24(2048);
+        registers[GpuOpCodes.VIEWPORTY2] = float24(2048);
+        registers[GpuOpCodes.VIEWPORTZ1] = registers[GpuOpCodes.VIEWPORTZ2] = float24(32767);
+        const controls = Float32Array.from({length: 48}, (_, i) =>
+            i % 3 === 0 ? (((i / 3) & 3) - 1) / 4 : i % 3 === 1 ? ((i / 12 | 0) - 2) / 4 : 0);
+        const format = new VertexInfo().setState(state);
+        const patch = new PatchBuffer().tessellate(state, format, new Uint8Array(controls.buffer), 4, 4);
+        registers[GpuOpCodes.VERTEXTYPE] = patch.vertexType;
+        format.setState(state);
+        const matrix = Float32Array.of(1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1);
+        const classify = () => classifyPatchBounds(state, matrix, patch.bounds!);
+        const clip = () => clipPrimitives(state, matrix, format, patch.vertices, patch.primitive,
+            new Uint32Array(patch.elements), true);
+
+        assert.equal(classify(), ClipVolume.Inside);
+        assert.equal(clip(), undefined);
+        matrix[12] = 0.5;
+        assert.equal(classify(), ClipVolume.Intersecting); // A vertex touches the right plane.
+        matrix[12] = 2;
+        assert.equal(classify(), ClipVolume.Outside);
+        assert.equal(clip()?.indices.length, 0);
+        matrix[12] = 0;
+        registers[GpuOpCodes.VIEWPORTX2] = float24(16);
+        assert.equal(classify(), ClipVolume.Intersecting);
+        assert.ok(clip()!.indices.length < patch.elements.length);
+        registers[GpuOpCodes.VIEWPORTX2] = float24(2048);
+        registers[GpuOpCodes.VIEWPORTZ2] = float24(0);
+        assert.equal(classify(), ClipVolume.Intersecting);
+        registers[GpuOpCodes.CLIPENABLE] = 1;
+        assert.equal(classify(), ClipVolume.Inside);
+        matrix[15] = NaN;
+        assert.equal(classify(), ClipVolume.Intersecting);
     });
 
     it('keeps a full frame of mixed-density projected patches across GE lists', () => {

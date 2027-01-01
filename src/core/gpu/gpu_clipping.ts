@@ -1,5 +1,5 @@
 import {addViewportCenter, geMatrixDot, gePositionTransform, geReciprocal, truncateFloat24, truncateProductFloat24} from './gpu_math';
-import {CullingDirection, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, VertexInfo} from './gpu_state';
+import {CullingDirection, GpuState, NumericEnum, PrimitiveType, ShadingModelEnum, VertexInfo, ViewPort} from './gpu_state';
 import {writeTriangleIndices} from './gpu_vertex';
 import {GpuOpCodes as Op} from './gpu_opcodes';
 import {ArrayBufferUtils} from '../../global/utils';
@@ -217,7 +217,24 @@ function clipMargin(position: number, linear: number, translation: number) {
     return magnitude >= 2 ** -110 && magnitude < 2 ** 127 ? magnitude / 4096 : Infinity;
 }
 
+export const enum ClipVolume { Outside = -1, Intersecting = 0, Inside = 1 }
+
+function viewportInsideGuardBand(viewport: ViewPort, depthClamp: boolean) {
+    const {x, y, width, height} = viewport;
+    return x > Math.abs(width) + 1 && x + Math.abs(width) < guardBandLimit - 1 &&
+        y > Math.abs(height) + 1 && y + Math.abs(height) < guardBandLimit - 1 &&
+        (depthClamp || (viewport.z >= Math.abs(viewport.depth) && viewport.z + Math.abs(viewport.depth) <= 65535));
+}
+
+export function classifyPatchBounds(state: GpuState, matrix: Float32Array, bounds: Float32Array) {
+    return classifyClipBounds(matrix, bounds, viewportInsideGuardBand(state.viewport, state.clipPlane.enabled));
+}
+
 export function patchOutsideClipVolume(matrix: Float32Array, bounds: Float32Array) {
+    return classifyClipBounds(matrix, bounds, false) === ClipVolume.Outside;
+}
+
+function classifyClipBounds(matrix: Float32Array, bounds: Float32Array, inside: boolean) {
     const minX = bounds[0], minY = bounds[1], minZ = bounds[2];
     const maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
     const margin = clipMargin(Math.max(1, -minX, maxX, -minY, maxY, -minZ, maxZ), maxLinearRowSum(matrix), maxTranslation(matrix));
@@ -230,10 +247,15 @@ export function patchOutsideClipVolume(matrix: Float32Array, bounds: Float32Arra
             const c = matrix[11] + sign * matrix[axis + 8];
             const d = matrix[15] + sign * matrix[axis + 12];
             const maximum = a * (a < 0 ? minX : maxX) + b * (b < 0 ? minY : maxY) + c * (c < 0 ? minZ : maxZ) + d;
-            if (maximum < -margin) return true;
+            if (maximum < -margin) return ClipVolume.Outside;
+            if (inside) {
+                // Every corner must be strictly inside every plane to skip clipping.
+                const minimum = a * (a < 0 ? maxX : minX) + b * (b < 0 ? maxY : minY) + c * (c < 0 ? maxZ : minZ) + d;
+                inside = minimum > margin;
+            }
         }
     }
-    return false;
+    return inside ? ClipVolume.Inside : ClipVolume.Intersecting;
 }
 
 function boxInside(matrix: Float32Array, bounds: Float32Array, box: number, linear: number, translation: number) {
@@ -267,11 +289,7 @@ export function clipPrimitives(state: GpuState, matrix: Float32Array, vertex: Ve
     const viewport = state.viewport;
     const depthClamp = state.clipPlane.enabled;
     const clipBehindNear = depthClamp && !sprites;
-    const safeViewport = viewport.x > Math.abs(viewport.width) + 1 &&
-        viewport.x + Math.abs(viewport.width) < guardBandLimit - 1 &&
-        viewport.y > Math.abs(viewport.height) + 1 &&
-        viewport.y + Math.abs(viewport.height) < guardBandLimit - 1 &&
-        (depthClamp || (viewport.z >= Math.abs(viewport.depth) && viewport.z + Math.abs(viewport.depth) <= 65535));
+    const safeViewport = viewportInsideGuardBand(viewport, depthClamp);
     // Stay inside the GE guard band even when a point is outside the frustum.
     // Reserve a pixel for fixed-point rounding plus 1% for the reciprocal.
     // A sprite endpoint past the near plane still needs an in-range screen
