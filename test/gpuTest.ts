@@ -9413,7 +9413,7 @@ describe('gpu', () => {
         });
     });
 
-    it('keeps the GE position rounding at each patch stage without recalculating the exponent scale', () => {
+    it('preserves GE patch rounding while reusing the float32 control exponents', () => {
         const patches = new PatchBuffer(), state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
         state.data[GpuOpCodes.PATCHDIVISION] = 0x0202;
@@ -9426,11 +9426,15 @@ describe('gpu', () => {
             }
         }
         const scale = MathFloat.scalb;
-        let calculations = 0;
+        const reinterpret = MathFloat.reinterpretFloatAsInt;
+        let calculations = 0, reinterpretations = 0;
         const mesh = Object_definePropertyTemporarilly(MathFloat, 'scalb', {configurable: true, value: (value: number, power: number) => {
             calculations++;
             return scale(value, power);
-        }}, () => patches.tessellate(state, format, new Uint8Array(controls.buffer), 4, 4));
+        }}, () => Object_definePropertyTemporarilly(MathFloat, 'reinterpretFloatAsInt', {configurable: true, value: (value: number) => {
+            reinterpretations++;
+            return reinterpret(value);
+        }}, () => patches.tessellate(state, format, new Uint8Array(controls.buffer), 4, 4)));
         state.data[GpuOpCodes.VERTEXTYPE] = mesh.vertexType;
         const tessellated = new VertexInfo().setState(state);
         const vertices = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength);
@@ -9438,7 +9442,12 @@ describe('gpu', () => {
         assert.equal(vertices.getFloat32(center, true), 380.953125);
         assert.equal(vertices.getFloat32(center + 4, true), 12);
         assert.equal(vertices.getFloat32(center + 8, true), 0);
+        const corner = 8 * tessellated.size;
+        assert.equal(vertices.getFloat32(corner + tessellated.positionOffset, true), -0.5);
+        assert.equal(vertices.getFloat32(corner + tessellated.textureOffset, true), 1);
+        assert.equal(vertices.getFloat32(corner + tessellated.textureOffset + 4, true), 1);
         assert.equal(calculations, 0);
+        assert.ok(reinterpretations < 180);
     });
 
     it('discards projected patches only when a whole mesh lies beyond a common GE clip plane', () => {

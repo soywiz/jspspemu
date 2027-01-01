@@ -36,12 +36,12 @@ function lerpFixed(a: number, b: number, t: number) {
     return a + (((b - a) * t) >> 8);
 }
 
-function lerpPosition(a: number, b: number, t: number) {
+function patchExponent(word: number) { return (word >>> 23) & 255; }
+
+function lerpPosition(a: number, b: number, t: number, exponent: number) {
     if (t === 0) return a;
     if (t === 256) return b;
     // Both operands are truncated to a 16-bit grid at the larger exponent before each lerp.
-    const exponent = Math.max((MathFloat.reinterpretFloatAsInt(a) >>> 23) & 255,
-        (MathFloat.reinterpretFloatAsInt(b) >>> 23) & 255);
     if (exponent === 0) return 0;
     const inverse = inversePositionGrid[exponent];
     return lerpFixed(Math.trunc(a * inverse), Math.trunc(b * inverse), t) * positionGrid[exponent];
@@ -51,6 +51,7 @@ interface PatchSample {
     start: number;
     uv: number;
     weights: readonly number[];
+    endpoint?: 0 | 3;
 }
 
 function splineSamples(patches: number, divisions: number, edgeFlags: number) {
@@ -78,22 +79,45 @@ function splineSamples(patches: number, divisions: number, edgeFlags: number) {
 function bezierSamples(patches: number, divisions: number) {
     return Array.from({length: patches}, (_, patch) => Array.from({length: divisions + 1}, (_, step): PatchSample => {
         const weight = patchParameter(step, divisions);
-        return {start: patch * 3, uv: patch + weight / 256, weights: [weight, weight, weight, weight, weight, weight]};
+        const endpoint = weight === 0 ? 0 : weight === 256 ? 3 : undefined;
+        return {start: patch * 3, uv: patch + weight / 256, weights: [weight, weight, weight, weight, weight, weight], endpoint};
     }));
 }
 
-function cubic(points: Float32Array, start: number, stride: number, weights: readonly number[],
-               lerp: (a: number, b: number, t: number) => number, middle?: Float32Array, offset = 0) {
-    const a = lerp(points[start], points[start + stride], weights[0]);
-    const b = lerp(points[start + stride], points[start + 2 * stride], weights[1]);
-    const c = lerp(points[start + 2 * stride], points[start + 3 * stride], weights[2]);
-    const left = lerp(a, b, weights[3]);
-    const right = lerp(b, c, weights[4]);
+function cubicPosition(points: Float32Array, words: Uint32Array, start: number, stride: number,
+                       {weights, endpoint}: PatchSample, middle?: Float32Array, offset = 0) {
+    const first = start + stride, second = first + stride, last = second + stride;
+    if (endpoint !== undefined) {
+        if (middle) {
+            middle[offset] = points[endpoint === 0 ? start : second];
+            middle[offset + 1] = points[endpoint === 0 ? first : last];
+        }
+        return points[endpoint === 0 ? start : last];
+    }
+    // The control arrays already hold float32 values. Read their exponents
+    // directly and round the generated samples at the same stages as the GE.
+    const e0 = patchExponent(words[start]), e1 = patchExponent(words[first]);
+    const e2 = patchExponent(words[second]), e3 = patchExponent(words[last]);
+    const a = lerpPosition(points[start], points[first], weights[0], Math.max(e0, e1));
+    const b = lerpPosition(points[first], points[second], weights[1], Math.max(e1, e2));
+    const c = lerpPosition(points[second], points[last], weights[2], Math.max(e2, e3));
+    const eb = patchExponent(MathFloat.reinterpretFloatAsInt(b));
+    const left = lerpPosition(a, b, weights[3], Math.max(patchExponent(MathFloat.reinterpretFloatAsInt(a)), eb));
+    const right = lerpPosition(b, c, weights[4], Math.max(eb, patchExponent(MathFloat.reinterpretFloatAsInt(c))));
     if (middle) {
         middle[offset] = left;
         middle[offset + 1] = right;
     }
-    return lerp(left, right, weights[5]);
+    return lerpPosition(left, right, weights[5], Math.max(patchExponent(MathFloat.reinterpretFloatAsInt(left)),
+        patchExponent(MathFloat.reinterpretFloatAsInt(right))));
+}
+
+function cubicColor(points: Float32Array, start: number, stride: number, {weights, endpoint}: PatchSample) {
+    if (endpoint !== undefined) return points[start + endpoint * stride];
+    const a = lerpFixed(points[start], points[start + stride], weights[0]);
+    const b = lerpFixed(points[start + stride], points[start + 2 * stride], weights[1]);
+    const c = lerpFixed(points[start + 2 * stride], points[start + 3 * stride], weights[2]);
+    return lerpFixed(lerpFixed(a, b, weights[3]), lerpFixed(b, c, weights[4]), weights[5]);
 }
 
 function componentScale(type: NumericEnum) {
@@ -225,10 +249,14 @@ export class PatchBuffer {
         const gridsU = spline ? [splineSamples(patchesU, divU, spline.uEdges)] : bezierSamples(patchesU, divU);
         const gridsV = spline ? [splineSamples(patchesV, divV, spline.vEdges)] : bezierSamples(patchesV, divV);
         const intermediate = new Float32Array(uCount * controlPointSize);
+        const intermediateWords = new Uint32Array(intermediate.buffer);
+        const controlWords = new Uint32Array(points.buffer);
         const columnTangents = hasNormals ? new Float32Array(uCount * 3 * 2) : undefined;
+        const tangentWords = columnTangents && new Uint32Array(columnTangents.buffer);
         const rowTangents = hasNormals ? new Float32Array(3 * 2) : undefined;
         const tangentU = new Float32Array(3), tangentV = new Float32Array(3);
-        const components = source.colorSize ? controlPointSize : 5;
+        const positionComponents = source.hasTexture ? 5 : 3;
+        const controlColumnStride = uCount * controlPointSize;
         let vertex = 0, index = 0;
         for (const parametersU of gridsU) {
             const firstColumn = parametersU[0].start;
@@ -237,13 +265,18 @@ export class PatchBuffer {
                 const firstVertex = vertex;
                 for (const v of parametersV) {
                     // The GE evaluates the control columns along V before interpolating each row along U.
-                    const start = v.start * uCount * controlPointSize;
+                    const start = v.start * controlColumnStride;
                     for (let col = firstColumn; col < endColumn; col++) {
-                        for (let component = 0; component < components; component++) {
+                        for (let component = 0; component < positionComponents; component++) {
                             const point = col * controlPointSize + component;
-                            intermediate[point] = cubic(points, start + point, uCount * controlPointSize, v.weights,
-                                component < 5 ? lerpPosition : lerpFixed,
+                            intermediate[point] = cubicPosition(points, controlWords, start + point, controlColumnStride, v,
                                 component < 3 ? columnTangents : undefined, (col * 3 + component) * 2);
+                        }
+                        if (source.colorSize) {
+                            for (let component = 5; component < controlPointSize; component++) {
+                                const point = col * controlPointSize + component;
+                                intermediate[point] = cubicColor(points, start + point, controlColumnStride, v);
+                            }
                         }
                     }
                     for (const u of parametersU) {
@@ -251,25 +284,26 @@ export class PatchBuffer {
                         const first = u.start * controlPointSize;
                         for (let axis = 0; axis < 3; axis++) {
                             output.setFloat32(base + format.positionOffset + axis * 4,
-                                cubic(intermediate, first + axis, controlPointSize, u.weights, lerpPosition, rowTangents, axis * 2), true);
+                                cubicPosition(intermediate, intermediateWords, first + axis, controlPointSize, u, rowTangents, axis * 2), true);
                         }
                         for (let axis = 0; axis < 2; axis++) {
-                            const uv = source.hasTexture ? cubic(intermediate, first + 3 + axis, controlPointSize, u.weights, lerpPosition) :
-                                axis === 0 ? u.uv : v.uv;
+                            const uv = source.hasTexture
+                                ? cubicPosition(intermediate, intermediateWords, first + 3 + axis, controlPointSize, u)
+                                : axis === 0 ? u.uv : v.uv;
                             output.setFloat32(base + format.textureOffset + axis * 4, uv, true);
                         }
                         if (source.colorSize) {
                             for (let channel = 0; channel < 4; channel++) {
                                 output.setUint8(base + format.colorOffset + channel,
-                                    cubic(intermediate, first + 5 + channel, controlPointSize, u.weights, lerpFixed) >> 7);
+                                    cubicColor(intermediate, first + 5 + channel, controlPointSize, u) >> 7);
                             }
                         }
-                        if (columnTangents && rowTangents) {
+                        if (columnTangents && rowTangents && tangentWords) {
                             for (let axis = 0; axis < 3; axis++) {
                                 tangentU[axis] = addViewportCenter(rowTangents[axis * 2 + 1], -rowTangents[axis * 2]);
                                 const control = u.start * 6 + axis * 2;
-                                tangentV[axis] = addViewportCenter(cubic(columnTangents, control + 1, 6, u.weights, lerpPosition),
-                                    -cubic(columnTangents, control, 6, u.weights, lerpPosition));
+                                tangentV[axis] = addViewportCenter(cubicPosition(columnTangents, tangentWords, control + 1, 6, u),
+                                    -cubicPosition(columnTangents, tangentWords, control, 6, u));
                             }
                             for (let axis = 0; axis < 3; axis++) {
                                 const a = (axis + 1) % 3, b = (axis + 2) % 3;
