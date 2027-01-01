@@ -603,7 +603,8 @@ export class OptimizedDrawBufferTransfer {
 		const bufferU8 = new Uint8Array(buffer)
 		for (let chunk of chunks) {
             bufferU8.set(
-                new Uint8Array(chunk.data.buffer, chunk.data.byteOffset, chunk.size),
+                chunk.data instanceof Uint8Array && chunk.data.length === chunk.size ? chunk.data :
+                    new Uint8Array(chunk.data.buffer, chunk.data.byteOffset, chunk.size),
                 chunk.offset
             );
 		}

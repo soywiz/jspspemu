@@ -414,6 +414,7 @@ export class Commands {
     private uniformOffset = 0;
     private geometry!: GPUBuffer;
     private bytes!: Uint8Array;
+    private geometryWords!: Uint32Array;
     private uploadBuffers?: MappedUploadBuffers;
     private byteOffset = 0;
     private uploadedBytes = 0;
@@ -474,6 +475,7 @@ export class Commands {
     private allocate(size: number) {
         this.geometry?.destroy();
         this.bytes = new Uint8Array(size);
+        this.geometryWords = new Uint32Array(this.bytes.buffer);
         this.geometry = this.device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST});
         this.group = this.device.createBindGroup({layout: this.inputs, entries: [
             {binding: 0, resource: {buffer: this.uniforms, size: this.params.words.byteLength}},
@@ -661,7 +663,9 @@ export class Commands {
 
     private append(view: ArrayBufferView) {
         const start = this.byteOffset;
-        this.bytes.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), start);
+        if (view instanceof Uint8Array) this.bytes.set(view, start);
+        else if (view instanceof Uint32Array) this.geometryWords.set(view, start >>> 2);
+        else this.bytes.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength), start);
         this.byteOffset += (view.byteLength + 3) & ~3;
         return start;
     }

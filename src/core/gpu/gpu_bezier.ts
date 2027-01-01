@@ -124,10 +124,10 @@ function componentScale(type: NumericEnum) {
     return type === NumericEnum.Short ? 32768 : type === NumericEnum.Byte ? 128 : 1;
 }
 
-function readControlPoints(state: GpuState, source: VertexInfo, input: Uint8Array, count: number,
+function readControlPoints(state: GpuState, source: VertexInfo, input: Uint8Array, points: Float32Array, count: number,
                            indices: Uint8Array | Uint16Array | undefined) {
     const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
-    const points = new Float32Array(count * controlPointSize);
+    points.fill(0);
     const positionScale = source.transform2D ? 1 : componentScale(source.position);
     const uvScale = source.transform2D && source.texture === NumericEnum.Short ? 1 : componentScale(source.texture);
     const weightScale = componentScale(source.weight);
@@ -168,13 +168,15 @@ function readControlPoints(state: GpuState, source: VertexInfo, input: Uint8Arra
             }
         }
     }
-    return points;
 }
 
 export class PatchBuffer {
     private morph?: MorphVertexBuffer;
     private pixels = new Uint8Array(0);
     private pixelIndices?: Uint16Array;
+    private controlPoints = new Float32Array(0);
+    private controlWords = new Uint32Array(0);
+    private controlBytes = new Uint8Array(0);
     private readonly meshes = new Map<string, {controls: Uint8Array, mesh: PatchMesh, size: number}>();
     private cachedBytes = 0;
 
@@ -191,7 +193,8 @@ export class PatchBuffer {
             this.cachedBytes -= this.meshes.get(oldest)!.size;
             this.meshes.delete(oldest);
         }
-        this.meshes.set(key, {controls, mesh, size});
+        // A mesh record must keep its controls after the next draw reuses the scratch buffer.
+        this.meshes.set(key, {controls: controls.slice(), mesh, size});
         this.cachedBytes += size;
     }
 
@@ -216,33 +219,46 @@ export class PatchBuffer {
         const primitive = state.patch.primitive;
         const hasNormals = source.hasNormal || (!source.transform2D &&
             (state.lightning.enabled || state.texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP));
-        const format = new VertexInfo();
-        format.texture = NumericEnum.Float;
-        format.color = source.colorSize ? ColorEnum.Color8888 : ColorEnum.Void;
-        format.normal = hasNormals ? NumericEnum.Float : NumericEnum.Void;
-        format.position = NumericEnum.Float;
-        format.transform2D = source.transform2D;
-        format.value = (source.value & (1 << 23)) | format.texture | (format.color << 2) |
-            (format.normal << 5) | (format.position << 7);
-        format.updateSizeAndPositions();
+        const color = source.colorSize ? ColorEnum.Color8888 : ColorEnum.Void;
+        const normal = hasNormals ? NumericEnum.Float : NumericEnum.Void;
+        const vertexType = (source.value & (1 << 23)) | NumericEnum.Float | (color << 2) | (normal << 5) | (NumericEnum.Float << 7);
 
         const rowStride = columnsPerGrid(divU, patchesU);
         const rows = columnsPerGrid(divV, patchesV);
         const columns = rowStride - 1;
         const strips = rows - 1;
         const indicesPerGrid = primitive === PrimitiveType.Lines ? (4 * columns + 2 * columns / divU) * strips : 6 * columns * strips;
-        const points = readControlPoints(state, source, input, uCount * vCount, indices);
+        const controlCount = uCount * vCount;
+        const componentsPerPatch = controlCount * controlPointSize;
+        if (componentsPerPatch !== this.controlPoints.length) {
+            const byteLength = componentsPerPatch * Float32Array.BYTES_PER_ELEMENT;
+            const oldBuffer = this.controlPoints.buffer;
+            const buffer = byteLength <= oldBuffer.byteLength ? oldBuffer : new ArrayBuffer(byteLength);
+            this.controlPoints = new Float32Array(buffer, 0, componentsPerPatch);
+            this.controlWords = new Uint32Array(buffer, 0, componentsPerPatch);
+            this.controlBytes = new Uint8Array(buffer, 0, byteLength);
+        }
+        const points = this.controlPoints;
+        readControlPoints(state, source, input, points, controlCount, indices);
         const facing = state.patchCullingState.faceFlag ? -1 : 1;
         // Projected patches are independent of the camera and texture bindings.
         // Compare the actual controls after indexing, morphing and skinning.
         // Through-mode rasterization below can depend on additional draw state.
-        const controls = new Uint8Array(points.buffer);
+        const controls = this.controlBytes;
         const key = source.transform2D ? undefined : [uCount, vCount, divU, divV, spline?.uEdges, spline?.vEdges,
-            primitive, format.value, source.hasTexture, facing, ArrayBufferUtils.hashFast(controls)].join();
+            primitive, vertexType, source.hasTexture, facing, ArrayBufferUtils.hashWordCount(this.controlWords)].join();
         if (key) {
             const entry = this.meshes.get(key);
             if (entry && ArrayBufferUtils.equalBytes(entry.controls, controls)) return entry.mesh;
         }
+        const format = new VertexInfo();
+        format.texture = NumericEnum.Float;
+        format.color = color;
+        format.normal = normal;
+        format.position = NumericEnum.Float;
+        format.transform2D = source.transform2D;
+        format.value = vertexType;
+        format.updateSizeAndPositions();
         const vertices = new Uint8Array(gridCount * rowStride * rows * format.size);
         const elements = new Uint16Array(gridCount * indicesPerGrid);
         const output = new DataView(vertices.buffer);
@@ -250,7 +266,7 @@ export class PatchBuffer {
         const gridsV = spline ? [splineSamples(patchesV, divV, spline.vEdges)] : bezierSamples(patchesV, divV);
         const intermediate = new Float32Array(uCount * controlPointSize);
         const intermediateWords = new Uint32Array(intermediate.buffer);
-        const controlWords = new Uint32Array(points.buffer);
+        const controlWords = this.controlWords;
         const columnTangents = hasNormals ? new Float32Array(uCount * 3 * 2) : undefined;
         const tangentWords = columnTangents && new Uint32Array(columnTangents.buffer);
         const rowTangents = hasNormals ? new Float32Array(3 * 2) : undefined;

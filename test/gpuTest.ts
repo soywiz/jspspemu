@@ -3171,6 +3171,26 @@ describe('gpu', () => {
         assert.equal(stats.webgpuUploadBytes, 16 + 4 * stride);
     });
 
+    it('appends vertex bytes and index words using their existing views', () => {
+        const bytes = new Uint8Array(24), geometryWords = new Uint32Array(bytes.buffer);
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {bytes, geometryWords, byteOffset: 0});
+        const vertices = Uint8Array.of(9, 1, 2, 3, 9).subarray(1, 4);
+        const indices = Uint32Array.of(9, 0x87654321, 0xfedcba98, 9).subarray(1, 3);
+        const planes = Int32Array.of(-2, 0x01234567);
+        const writes: ArrayLike<number>[] = [];
+        const setBytes = bytes.set.bind(bytes), setWords = geometryWords.set.bind(geometryWords);
+        bytes.set = (source, offset) => { writes.push(source); setBytes(source, offset); };
+        geometryWords.set = (source, offset) => { writes.push(source); setWords(source, offset); };
+        assert.equal(commands['append'](vertices), 0);
+        assert.equal(commands['append'](indices), 4);
+        assert.equal(commands['append'](planes), 12);
+        assert.ok(writes[0] === vertices);
+        assert.ok(writes[1] === indices);
+        assert.equal(bytes.subarray(0, 4).join(), '1,2,3,0');
+        assert.equal(geometryWords.subarray(1, 3).join(), indices.join());
+        assert.equal(new Int32Array(bytes.buffer, 12, 2).join(), planes.join());
+    });
+
     it('uploads large geometry and uniforms together before filters and draws', () => {
         const geometry = {}, uniforms = {}, stats = new GpuStats();
         const geometryBytes = 4 * 1024 * 1024, priorBytes = 4, uniformBytes = 256;
@@ -9420,7 +9440,7 @@ describe('gpu', () => {
         assert.ok(draw({uEdges: 0, vEdges: 0}) === curve);
         assert.ok(!ArrayBufferUtils.equalBytes(draw({uEdges: 3, vEdges: 3}).vertices, curve.vertices));
 
-        Object_definePropertyTemporarilly(ArrayBufferUtils, 'hashFast', {configurable: true, value: () => 0}, () => {
+        Object_definePropertyTemporarilly(ArrayBufferUtils, 'hashWordCount', {configurable: true, value: () => 0}, () => {
             const first = draw();
             indices[0] = 2;
             const indexed = draw();
@@ -9428,6 +9448,34 @@ describe('gpu', () => {
             xyz[6] += 4;
             assert.ok(!ArrayBufferUtils.equalBytes(draw().vertices, indexed.vertices));
         });
+    });
+
+    it('reuses patch control storage without hashing its unused tail or overwriting cached controls', () => {
+        const patches = new PatchBuffer(), state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        state.data[GpuOpCodes.PATCHDIVISION] = 0x0202;
+        const format = new VertexInfo().setState(state);
+        const vertices = new Float32Array(7 * 4 * 3);
+        const input = new Uint8Array(vertices.buffer);
+        const hashed: Uint32Array[] = [];
+        const hash = ArrayBufferUtils.hashWordCount;
+        Object_definePropertyTemporarilly(ArrayBufferUtils, 'hashWordCount', {configurable: true, value: (words: Uint32Array) => {
+            hashed.push(words);
+            return hash(words);
+        }}, () => {
+            const first = patches.tessellate(state, format, input, 4, 4);
+            vertices[0] = 42;
+            const changed = patches.tessellate(state, format, input, 4, 4);
+            assert.ok(changed !== first);
+            const larger = patches.tessellate(state, format, input, 7, 4);
+            assert.ok(larger !== changed);
+            vertices[0] = 0;
+            vertices[16 * 3] = 99;
+            assert.ok(patches.tessellate(state, format, input, 4, 4) === first);
+        });
+        assert.equal(hashed.map(words => words.length).join(), '144,144,252,144');
+        assert.ok(hashed[0] === hashed[1]);
+        assert.ok(hashed[2].buffer === hashed[3].buffer);
     });
 
     it('preserves GE patch rounding while reusing the float32 control exponents', () => {
