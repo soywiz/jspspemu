@@ -82,16 +82,16 @@ export class CpuExecutor {
             const activeBlocks = blocks === state.icache.blocks ? blocks : undefined;
             if (activeBlocks?.execute(state, clock)) continue;
             if (CpuExecutor.handleReturn(state)) continue;
-            const start = state.PC & Memory.MASK;
-            if (!start) throw new ProgramExitException('Trying to execute 0x00000000');
-            const end = activeBlocks && state.canRunWasmBlocks && !(state.icache.observesFetches && (state.PC & ~Memory.MASK))
+            const start = state.PC >>> 0;
+            if (!(start & Memory.MASK)) throw new ProgramExitException('Trying to execute 0x00000000');
+            const end = activeBlocks && state.canRunWasmBlocks
                 ? state.icache.prepareWasmRegion(start, activeBlocks) : start + 4;
             // Interpret the uncovered part of a region while its Wasm blocks
             // compile. Each instruction still fetches the current guest word.
             do {
                 interpretCpuInstruction(state);
                 state.checkCycles(1);
-            } while (state.PC >= start && state.PC < end && remaining-- > 0);
+            } while ((state.PC >>> 0) >= start && (state.PC >>> 0) < end && remaining-- > 0);
         }
     }
 

@@ -2692,7 +2692,7 @@ class BlockEmitter {
         let lastFetchedLine = -1;
         const observe = this.observesFetches ? (offset: number, firstPc: number, count: number, changesCache = false) => {
             // Consecutive fetches from the same resident line keep the same LRU order.
-            const firstLine = firstPc & -instructionCacheLineSize;
+            const firstLine = (firstPc & -instructionCacheLineSize) >>> 0;
             const startLine = firstLine === lastFetchedLine ? firstLine + instructionCacheLineSize : firstLine;
             const end = firstPc + count * 4;
             if (startLine < end) {
@@ -3405,7 +3405,7 @@ export class WasmBlockCache {
     }
 
     add(info: FunctionInfo, words?: Int32Array) {
-        if (this.compilationDisabled || info.start < Memory.MAIN_OFFSET) return;
+        if (this.compilationDisabled || (info.start & Memory.MASK) < Memory.MAIN_OFFSET) return;
         if (words && this.usesCompilerWorker) {
             this.queueRegion(info, words);
             return;
@@ -3475,8 +3475,8 @@ export class WasmBlockCache {
         for (const batch of batches) {
             const regions: WasmCompileRegion[] = [];
             for (const region of batch) {
-                if (region.start < Memory.MAIN_OFFSET ||
-                    region.start + region.words.length * 4 > Memory.MAIN_OFFSET + settings.ramSize) continue;
+                const physical = region.start & Memory.MASK;
+                if (physical < Memory.MAIN_OFFSET || physical + region.words.length * 4 > Memory.MAIN_OFFSET + settings.ramSize) continue;
                 const entries = region.entries.filter(pc => !this.owners.has(pc));
                 if (entries.length) regions.push({...region, entries});
             }
@@ -3825,7 +3825,7 @@ export class WasmBlockCache {
     }
 
     execute(state: CpuState, cycleLimit: number | KernelClock = maxDispatchCycles): boolean {
-        const pc = state.PC;
+        const pc = state.PC >>> 0;
         if (!pc || this.observesFetches !== state.icache.observesFetches) return false;
         const entryMatches = this.matchesEntry(pc, slot(pc));
         if (!entryMatches && !this.displaced.size) return false;

@@ -107,8 +107,8 @@ export class DecodedInstruction {
 
     get targetAddress() {
         if (this.type.isRegister) return this.PC;
-        if (this.type.isBranch) return this.instruction.branch_address;
-        if (this.type.isJump) return this.instruction.jump_address;
+        if (this.type.isBranch) return this.instruction.branch_address >>> 0;
+        if (this.type.isJump) return ((this.PC & 0xf0000000) | this.instruction.jump_address) >>> 0;
         return this.PC + 4;
     }
 }

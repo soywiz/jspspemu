@@ -10,7 +10,8 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
 import {constant, field, Op, section, unsignedLeb} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
-    readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
+    packWasmResumeProfile, readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile,
+    unpackWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
 import {PspDisplay} from '../../src/core/display';
@@ -349,6 +350,71 @@ describe('shared worker CPU blocks', () => {
             observed.push(state.V0);
         }
         assert.equal(observed.join(), '8,8,8');
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('compiles guest code in RAM aliases and invalidates each view of rewritten code', async () => {
+        const callee = entry + 0x300;
+        const {state, memory} = setup([0x0c000000 | (callee >>> 2), 0, 0x01000008, 0]); // jal callee; nop; jr t0; nop
+        memory.sw(callee, 0x24020007); // addiu v0, zero, 7
+        memory.sw(callee + 4, 0x01000008); // jr t0
+        memory.sw(callee + 8, 0);
+        state.setGPR(8, CpuSpecialAddresses.EXIT_INTERRUPT);
+        const resumeCompiles: Promise<CompiledWasmModule[]>[] = [];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions, options) => {
+            const result = new WasmRegionCompiler(settings).compile(regions);
+            if (options?.optional) resumeCompiles.push(result);
+            return result;
+        };
+        const tags = memory.instructionCacheTags!;
+        tags.observe();
+        const cache = state.icache;
+        cache.syncFetchObservation();
+        const blocks = cache.prepareWasmBlocks()!;
+        const aliases = [0, 0x40000000, 0x80000000, 0xc0000000];
+        for (const alias of aliases) {
+            state.setPC(entry + alias);
+            CpuExecutor.executeAtPC(state);
+            assert.equal(state.V0, 7);
+        }
+        await blocks.flush();
+        for (const alias of aliases) {
+            state.setPC(entry + alias);
+            assert.ok(blocks.execute(state, 2), `Missing compiled alias 0x${alias.toString(16)}`);
+            assert.equal(state.PC >>> 0, callee + alias);
+            assert.equal(state.RA >>> 0, entry + alias + 8);
+            assert.ok(blocks.execute(state, 3));
+            assert.equal(state.V0, 7);
+        }
+        assert.ok(tags.hasLine(entry + 0x80000000));
+        assert.ok(!tags.hasLine(entry + 0xc0000000));
+
+        const regions = aliases.map(alias => cache.getWasmResumeRegion(callee + alias, blocks)!);
+        const packed = packWasmResumeProfile([regions])!;
+        const profile = unpackWasmResumeProfile(packed, 0, packed.byteLength)!;
+        assert.equal(profile[0].map(({start}) => start).join(), aliases.map(alias => callee + alias).join());
+        cache.invalidateAll();
+        const activate = cache.prepareWasmResume(profile, new AbortController().signal)!;
+        await Promise.all(resumeCompiles);
+        activate();
+        for (const alias of aliases) {
+            state.setPC(callee + alias);
+            assert.ok(blocks.execute(state, 3), `Missing restored alias 0x${alias.toString(16)}`);
+            assert.equal(state.V0, 7);
+        }
+
+        memory.sw(callee, 0x24020009);
+        cache.invalidateLine(callee);
+        for (const alias of aliases) {
+            state.setPC(callee + alias);
+            assert.ok(!blocks.execute(state, 3));
+            CpuExecutor.executeAtPC(state);
+            assert.equal(state.V0, 9);
+        }
+        await blocks.flush();
+        cache.invalidateRange(callee + 0xc0000000, callee + 0xc0000004);
+        for (const alias of aliases) assert.ok(!blocks.hasPendingOrCompiledEntry(callee + alias));
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 

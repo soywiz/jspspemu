@@ -3105,6 +3105,7 @@ export class InstructionCache {
 	private cache: NumberDictionary<InvalidatableCpuFunction> = {};
     private readonly recent = new Array<InvalidatableCpuFunction | undefined>(4096);
     private readonly compiledRegions = new Map<number, CompiledRegion>();
+    private readonly compiledRegionAliases = new Set<number>();
     private readonly pendingWasmCalls = new Set<number>();
 	private createBind: IFunctionGenerator;
     private wasmLoops = new Map<number, WasmLoop>();
@@ -3121,6 +3122,7 @@ export class InstructionCache {
         this.blocks?.invalidate();
         this.wasmLoops.clear();
         this.compiledRegions.clear();
+        this.compiledRegionAliases.clear();
         this.pendingWasmCalls.clear();
         for (const pc in this.cache) this.cache[pc].invalidate();
     }
@@ -3145,6 +3147,11 @@ export class InstructionCache {
         // Generated regions are contiguous and bounded. Include earlier
         // entries with a tail or branch delay slot in the invalidated line.
         const first = Math.max(0, low - (FunctionGenerator.maxInstructions - 1) * 4);
+        this.invalidateLineEntries(first, low, high);
+        for (const alias of this.compiledRegionAliases) this.invalidateLineEntries(first + alias, low + alias, high + alias);
+    }
+
+    private invalidateLineEntries(first: number, low: number, high: number) {
         for (let start = first; start < high; start += 4) {
             if (this.wasmLoops.size) {
                 const loop = this.wasmLoops.get(start);
@@ -3161,11 +3168,14 @@ export class InstructionCache {
     invalidateRange(from: number, to: number) {
         const size = to - from;
         if (size <= 0) return;
-        // The cache keys use physical PCs, even when the loader uses a kernel alias.
+        // A write changes the backing code for every executable alias.
         const low = from & Memory.MASK;
         const high = low + size;
         const wrappedEnd = high - (Memory.MASK + 1);
-        const overlaps = (start: number, end: number) => (start < high && end > low) || start < wrappedEnd;
+        const overlaps = (start: number, end: number) => {
+            const physical = start & Memory.MASK;
+            return (physical < high && physical + (end - start) > low) || physical < wrappedEnd;
+        };
         const removed = this.blocks && new Set<number>();
         for (const [start, loop] of this.wasmLoops) {
             if (overlaps(start, loop.end)) this.wasmLoops.delete(start);
@@ -3273,7 +3283,8 @@ export class InstructionCache {
                 if (this.pendingWasmCalls.size >= InstructionCache.maxQueuedWasmCalls) break;
                 if (instruction.type.name !== 'jal') continue;
                 const target = instruction.targetAddress;
-                if (target >= start && target < end && !this.compiledRegions.has(target) && !blocks.hasPendingOrCompiledEntry(target)) {
+                const physical = target & Memory.MASK;
+                if (physical >= start && physical < end && !this.compiledRegions.has(target) && !blocks.hasPendingOrCompiledEntry(target)) {
                     this.pendingWasmCalls.add(target);
                 }
             }
@@ -3322,7 +3333,7 @@ export class InstructionCache {
         return blocks.prepareResume(regions, () => !signal.aborted && this.blocks === blocks, ({start, words}) => {
             const end = start + words.length * 4;
             const previous = this.compiledRegions.get(start);
-            if (!previous || previous.end < end) this.compiledRegions.set(start, {end, words, loops: previous?.loops});
+            if (!previous || previous.end < end) this.rememberCompiledRegion(start, {end, words, loops: previous?.loops});
         }, signal);
     }
 
@@ -3355,12 +3366,18 @@ export class InstructionCache {
 
     private trackRegion(info: FunctionInfo, loops?: readonly WasmLoop[]) {
         const words = Int32Array.from(info.instructions, entry => entry.instruction.IDATA);
-        this.compiledRegions.set(info.start, {
+        this.rememberCompiledRegion(info.start, {
             end: info.max + 4,
             words,
             loops,
         });
         return words;
+    }
+
+    private rememberCompiledRegion(start: number, region: CompiledRegion) {
+        const alias = (start & ~Memory.MASK) >>> 0;
+        if (alias) this.compiledRegionAliases.add(alias);
+        this.compiledRegions.set(start, region);
     }
 
     private create(address: number, level: number): ICpuFunction {
@@ -3525,8 +3542,9 @@ export class FunctionGenerator {
             // often suspend in a JR RA delay slot and resume at a new entry.
             if (type.isCall) {
                 const target = di.targetAddress;
+                const physical = target & Memory.MASK;
                 if (type.name !== 'jal' || slot.type.isSyscall || instructions.length > FunctionGenerator.scanInstructions / 2 ||
-                    target < Memory.MAIN_OFFSET || target >= Memory.MAIN_OFFSET + this.memory.mainRamSize ||
+                    physical < Memory.MAIN_OFFSET || physical >= Memory.MAIN_OFFSET + this.memory.mainRamSize ||
                     this.memory.fetchInstruction(target) === 0x03e00008) {
                     continuation ??= pc;
                 }

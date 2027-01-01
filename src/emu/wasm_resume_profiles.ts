@@ -34,13 +34,13 @@ function validate(batches: unknown, batchLimit = maxBatches, wordLimit = maxWord
     for (const batch of batches) {
         if (!Array.isArray(batch) || !batch.length || batch.length > wasmRegionsPerRequest) return;
         for (const region of batch) {
-            if (!region || !Number.isInteger(region.start) || region.start < Memory.MAIN_OFFSET || (region.start & 3) ||
+            if (!region || region.start !== (region.start >>> 0) || (region.start & Memory.MASK) < Memory.MAIN_OFFSET || (region.start & 3) ||
                 !(region.words instanceof Int32Array) || !region.words.length || region.words.length > FunctionGenerator.maxInstructions ||
                 !Array.isArray(region.entries) || !region.entries.length || region.entries.length > region.words.length) return;
             const end = region.start + region.words.length * 4;
             let previous = region.start - 4;
             for (const pc of region.entries) {
-                if (!Number.isInteger(pc) || (pc & 3) || pc <= previous || pc >= end) return;
+                if (pc !== (pc >>> 0) || (pc & 3) || pc <= previous || pc >= end) return;
                 previous = pc;
             }
             words += region.words.length;
@@ -94,12 +94,12 @@ export function unpackWasmResumeProfile(data: ArrayBuffer, offset: number, size:
         const batch: WasmCompileRegion[] = [];
         for (let region = 0; region < regions; region++) {
             if (position + 3 > packed.length) return;
-            const start = packed[position++], words = packed[position++], entries = packed[position++];
+            const start = packed[position++] >>> 0, words = packed[position++], entries = packed[position++];
             if (words < 1 || words > FunctionGenerator.maxInstructions || entries < 1 || entries > words ||
                 position + words + entries > packed.length) return;
             const code = packed.subarray(position, position + words);
             position += words;
-            batch.push({start, words: code, entries: Array.from(packed.subarray(position, position + entries))});
+            batch.push({start, words: code, entries: Array.from(packed.subarray(position, position + entries), pc => pc >>> 0)});
             position += entries;
         }
         batches.push(batch);
