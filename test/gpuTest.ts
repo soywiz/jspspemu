@@ -4002,7 +4002,7 @@ describe('gpu', () => {
         assert.equal(sorts, 0);
     });
 
-    it('reuses shared strip vertices per batch and only expands triangles for exact coverage', () => {
+    it('reuses shared strip and list vertices per batch and only expands triangles for exact coverage', () => {
         const state = new GpuState();
         state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
         state.data[GpuOpCodes.TEXBUFWIDTH0] = 64;
@@ -4046,7 +4046,9 @@ describe('gpu', () => {
         assert.ok(first!.every(plane => plane.raster && plane.raster.expansion === undefined));
         const firstPlanes = JSON.stringify(first);
         const triangles = primitiveIndices(PrimitiveType.TriangleStrip, indices, false);
+        transforms = 0;
         assert.equal(JSON.stringify(first), JSON.stringify(planes(PrimitiveType.Triangles, triangles)));
+        assert.equal(transforms, 4);
 
         input[5] = 4;
         transforms = 0;

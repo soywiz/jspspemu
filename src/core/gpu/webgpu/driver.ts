@@ -986,8 +986,10 @@ export class WebGpuPspDrawDriver {
         const {scaleU, scaleV, offsetU, offsetV} = texture;
         const exactCoverage = this.frame.ratio <= 1 || this.preciseBlending;
         const canvasScale = exactCoverage && !projection ? this.getScaleRatio() : 0;
-        // Adjacent strip and fan triangles reuse a vertex under the same GE state.
-        const sharedVertices = connected && count > 1 ? this.texturePlaneVertices : undefined;
+        // A triangle list with more references than vertices also shares
+        // projections and texture coordinates under the same GE state.
+        const sharedVertices = count > 1 && (connected || count * 3 > Math.floor(input.length / vertex.size))
+            ? this.texturePlaneVertices : undefined;
         sharedVertices?.clear();
         const setup = this.textureTriangleSetup;
         const points = this.texturePlanePoints;
