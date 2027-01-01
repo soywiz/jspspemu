@@ -303,13 +303,52 @@ describe('shared worker CPU blocks', () => {
         const fetches: number[] = [];
         const observeFetch = state.observeInstructionFetch.bind(state);
         state.observeInstructionFetch = address => { fetches.push(address); observeFetch(address); };
-        state.setGPR(4, entry);
+        state.setGPR(4, entry + 128);
+        assert.ok(blocks.execute(state, words.length));
+        assert.equal(state.PC, entry + 36);
         assert.ok(blocks.execute(state, words.length));
         assert.equal(state.V0, 17);
         assert.equal(state.PC, state.RA);
         assert.equal(fetches.join(), [entry, entry + 36, entry + 64, entry + 72].join());
         assert.ok(tags.hasLine(entry));
         assert.ok(tags.hasLine(entry + 64));
+        assert.equal(state.config.compilation.javascript.count, 0);
+    });
+
+    it('refetches rewritten instructions when CACHE invalidates an executing Wasm block', async () => {
+        const {state, memory} = setup([]);
+        const cache = 0xbc880000; // cache 8, 0(a0)
+        const indexInvalidate = 0xbc840000; // cache 4, 0(a0)
+        const stop = 0x03e00008; // jr ra
+        const branch = entry + 64;
+        const indexed = entry + 128;
+        const cases = [
+            {pc: entry, words: [cache, 0x24020001, stop, 0], modified: entry + 4},
+            // beq zero, zero, +1; the target is linked in the same Wasm module.
+            {pc: branch, words: [0x10000001, cache, 0x24020001, stop, 0], modified: branch + 8},
+            {pc: indexed, words: [indexInvalidate, 0x24020001, stop, 0], modified: indexed + 4},
+        ];
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (const {pc, words} of cases) {
+            words.forEach((word, i) => memory.sw(pc + i * 4, word));
+            state.icache.prepareWasmRegion(pc, blocks);
+        }
+        await blocks.flush();
+        memory.instructionCacheTags!.fill(indexed);
+
+        const observed: number[] = [];
+        for (const {pc, modified} of cases) {
+            state.V0 = 0;
+            state.setGPR(4, modified);
+            memory.sw(modified, 0x24020008); // addiu v0, zero, 8
+            state.setPC(pc);
+            CpuExecutor.executeAtPC(state);
+            observed.push(state.V0);
+        }
+        assert.equal(observed.join(), '8,8,8');
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 

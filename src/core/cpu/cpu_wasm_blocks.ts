@@ -354,8 +354,13 @@ interface PendingWasmRegion extends WasmCompileRegion {
     reservation: WasmRegionReservation;
 }
 
+function invalidatesInstructionLine(di?: DecodedInstruction) {
+    return di?.type.name === 'cache' && (di.instruction.rt === 0x04 || di.instruction.rt === 0x08);
+}
+
 function isRegionEntry({instructions, labels}: FunctionInfo, index: number) {
-    return index === 0 || labels[instructions[index].PC] || instructions[index - 2]?.type.hasDelayedBranch;
+    return index === 0 || labels[instructions[index].PC] || instructions[index - 2]?.type.hasDelayedBranch ||
+        invalidatesInstructionLine(instructions[index - 1]);
 }
 
 // Older engines can still dispatch every branch through the shared table.
@@ -2769,7 +2774,8 @@ class BlockEmitter {
                 if (target) {
                     observe?.(offset, di.PC, compareBeforeBranch ? 2 : 1);
                     count += compareBeforeBranch ? 3 : 2;
-                    stopsDispatch = syscall || stopsInDelaySlot || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
+                    stopsDispatch = syscall || stopsInDelaySlot || invalidatesInstructionLine(slot) ||
+                        slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
                         !!slot?.isScalarFpuCompare;
                     break;
                 }
@@ -2894,8 +2900,10 @@ class BlockEmitter {
             body.push(...bytes);
             observe?.(offset, di.PC, 1, di.type.name === 'cache');
             count++;
-            if (di.type.isBreak || di.type === reservedInstruction || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
-                (scalarCompare && needsScalarCompareHandoff(next))) {
+            // CACHE can unlink code that is already in this module. Check the
+            // dispatcher again before executing the following guest instruction.
+            if (invalidatesInstructionLine(di) || di.type.isBreak || di.type === reservedInstruction || di.type.name === 'eret' ||
+                writesDelayedVectorCondition(di) || (scalarCompare && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
             }
