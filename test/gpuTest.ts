@@ -25,7 +25,7 @@ import {FramebufferReadbackRows, FramebufferSnapshot, LazyFramebufferReadback, s
 import {classifyPatchBounds, ClipVolume, clipPrimitives, GeClipCache, patchOutsideClipVolume} from "../src/core/gpu/gpu_clipping";
 import {addFloat24ViewportCenter, addViewportCenter, geInterpolationScale, geMatrixDot, gePositionTransform, GeTriangleSetup, geTexturePlane, geTriangleSetup, multiplyGeMatrices} from "../src/core/gpu/gpu_math";
 import {clipProjectedSpriteRows, clipThroughSpriteRows, clipWrappedSprite, throughVertexBounds, throughDepthClear, primitiveIndices, scaledQuadSampling, WebGpuPspDrawDriver} from "../src/core/gpu/webgpu/driver";
-import {joinUvStrips} from "../src/core/gpu/webgpu/strips";
+import {joinUvStrips, packTriangleList} from "../src/core/gpu/webgpu/strips";
 import {PspGpu, PspGpuCallback} from "../src/core/gpu/gpu_core";
 import {copyGeTransfer, copyVramStrip} from "../src/core/gpu/gpu_transfer";
 import {DummyPspDisplay, PspDisplay} from "../src/core/display";
@@ -300,6 +300,23 @@ describe('gpu', () => {
         const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(draw, batches);
         const words = new Uint32Array(transfer.buffer);
         assert.equal(transfer.batches.map(batch => words[batch.stateOffset / 4]).join(), '71,72,73');
+    });
+
+    it('packs connected triangle lists without changing winding or provoking vertices', () => {
+        const list = Uint32Array.of(0,1,2, 2,1,3, 2,3,4, 6,7,8, 8,7,9, 8,9,10, 10,9,11,
+            10,11,12, 12,11,13, 14,14,15, 16,17,18, 18,17,19, 18,19,20, 20,19,21);
+        const scratch = new Uint32Array(list.length);
+        const packed = packTriangleList(list, scratch, 22)!;
+        assert.ok(packed.length <= list.length * 3 / 4);
+        assert.equal(packed.buffer, scratch.buffer);
+        assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, packed, false).join(),
+            [...list.slice(0, 27), ...list.slice(30)].join());
+        assert.equal(primitiveIndices(PrimitiveType.TriangleStrip, packed, true).join(),
+            primitiveIndices(PrimitiveType.Triangles, list, true).join());
+        assert.equal(packTriangleList(list, scratch, 21), undefined);
+        assert.equal(packTriangleList(list, scratch.subarray(0, 18), 22), undefined);
+        assert.equal(packTriangleList(list.subarray(1), scratch, 22), undefined);
+        assert.equal(packTriangleList(Uint32Array.from({length: 60}, (_, i) => i), new Uint32Array(60), 60), undefined);
     });
 
     it('restarts UV strips on even triangles and stops at state, texture or palette changes', () => {

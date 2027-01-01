@@ -26,11 +26,12 @@ import {Commands, Clear, defaultFastBlend16Bit, expandStencilBits, nativeColorBl
 import {Framebuffer, drawWidth, drawHeight, groupScreenTiles, lcdWidth, ResidentFramebufferTexture} from './framebuffer';
 import {PresentationFilter, presentationSize, type PresentationRenderSize, type PresentationSettings} from './presentation';
 import {Effect, primitiveIndexFeature, texturePlaneWords} from './shaders';
-import {joinUvStrips} from './strips';
+import {joinUvStrips, packTriangleList} from './strips';
 import {packAdditiveSpriteTaps} from './sprite_taps';
 import {LazyFramebufferReadback} from './readback';
 
 const rasterPixelLimit = drawWidth * drawHeight * 2;
+const minPatchStripIndices = 96;
 
 function spriteReconstructionRegion(input: Uint8Array, format: VertexInfo, planes: Int32Array,
                                     texture: TextureState): ReconstructionRegion | undefined {
@@ -1311,7 +1312,16 @@ export class WebGpuPspDrawDriver {
             this.clipCache.forget(slot);
             return;
         }
-        const skipClip = pullStrip || patchVisibility === ClipVolume.Inside;
+        // Intersecting patch grids have long strips. Reuse the shader's GE
+        // visibility checks when no CPU rasterization or feedback is needed.
+        const packedPatch = batch.patchBounds && patchVisibility !== ClipVolume.Inside && mesh &&
+            !this.preciseBlending && !this.commands.dynamicEffects && primType === PrimitiveType.Triangles &&
+            drawIndices.length >= minPatchStripIndices && state.clipPlane.enabled && !rasterizableTriangles &&
+            !feedback && !keepColor && !state.clearing && !nativeBlend?.clearStencilOnDepthFail &&
+            framebufferStencilBits !== 4 && !this.frame.smallDepth
+            ? packTriangleList(drawIndices, this.primitiveIndexScratch, Math.floor(input.length / vs.size)) : undefined;
+        const drawStrip = pullStrip || packedPatch !== undefined;
+        const skipClip = drawStrip || patchVisibility === ClipVolume.Inside;
         const cacheClip = mesh && !skipClip && drawIndices.length > 16;
         if (!cacheClip) this.clipCache.forget(slot);
         const filtered = skipClip ? undefined : cacheClip ? this.clipCache.clip(slot, state, this.transformMatrix, vs, input, primType, drawIndices, rasterizableTriangles) :
@@ -1393,7 +1403,7 @@ export class WebGpuPspDrawDriver {
             this.frame.ratio > 1 && primType === PrimitiveType.TriangleStrip && drawIndices.length === 4 &&
             !(state.data[Op.ANTIALIASENABLE] & 1) && this.transformMatrix[3] === 0 && this.transformMatrix[7] === 0 &&
             this.transformMatrix[11] === 0 && this.emptyHudStrip(input, vs, drawIndices)) return;
-        const texturePlanes = !pullStrip && !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
+        const texturePlanes = !drawStrip && !vs.hasWeight && !batch.immediate && !(vs.transform2D && vs.position === NumericEnum.Byte) &&
             triangle && (normalProjection || directTexture)
             ? this.triangleTexturePlanes(input, vs, clipped?.indices ?? drawIndices, drawPrimitive, normalProjection) : undefined;
         const spriteMip = state.texture.mipmap;
@@ -1414,14 +1424,14 @@ export class WebGpuPspDrawDriver {
             pixelMappedPaletteGrid(input, vs, clipped?.indices ?? drawIndices, texture);
         let planes = spriteTexturePlane ? this.spriteTexturePlanes.build(input, vs,
             Math.min(spriteMip.textureWidth, spriteMip.rowStride), spriteMip.textureHeight) : undefined;
-        let elements = pullStrip ? merged?.joined ?? drawIndices :
-            primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat, this.primitiveIndexScratch);
+        let elements = packedPatch ?? (pullStrip ? merged?.joined ?? drawIndices :
+            primitiveIndices(drawPrimitive, clipped?.indices ?? drawIndices, flat, this.primitiveIndexScratch));
         // A hardware line is just one host sample wide at any resolution.
         // Keep the GE rasterizer for through lines and exact pixel coverage.
         const expandLines = line && mesh && this.frame.ratio > 1 && !this.preciseBlending && !state.clearing;
         const point = drawPrimitive === PrimitiveType.Points;
         const environment = textured && !vs.transform2D && !projectedSprite && texture.textureMapMode === TextureMapMode.GU_ENVIRONMENT_MAP;
-        let effects = pullStrip ? Effect.CullStrip : 0;
+        let effects = drawStrip ? Effect.CullStrip : 0;
         if (expandLines) effects |= Effect.CenteredLine;
         if (merged) effects |= Effect.StripUV;
         if (vs.transform2D) effects |= Effect.Through;
@@ -1553,7 +1563,7 @@ export class WebGpuPspDrawDriver {
         if (depth) effects |= Effect.Depth;
         if (!vs.hasWeight && state.clipPlane.enabled) effects |= Effect.ClampDepth;
 
-        const extra = pullStrip || expandLines ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
+        const extra = drawStrip || expandLines ? geometry.indexStart : batch.immediate ? immediateColorFogOffset : geometry.plane;
         params.int('geometry', geometry.start, merged ? geometry.plane : stride, extra, effects);
         // The dynamic shader reads the buffered-plane selector from expansion.w.
         if (this.commands.dynamicEffects) {
@@ -1790,7 +1800,7 @@ export class WebGpuPspDrawDriver {
                 // A draw rejected before encoding leaves the current clear intact.
                 if (pipeline.depthWriteEnabled && count) this.frame.depthClear = depthClear;
                 if (nibble) this.drawNibble(pipeline, rect, start, count, nibble);
-                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, pullStrip,
+                else this.commands.draw(pipeline, rect, start, count, reference ?? 0, nativeBlend?.constant, drawStrip,
                     writtenRows, preservedMask, additivePipeline);
                 if (reference === undefined) {
                     // Clear sprites with varying alpha supply stencil values per pixel.
