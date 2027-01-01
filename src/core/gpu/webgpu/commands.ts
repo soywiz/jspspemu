@@ -20,6 +20,7 @@ const maxOcclusionPipelines = 8;
 const maxSpecializedPipelines = 8;
 const specializedPipelineWarmupDraws = 40;
 const additionalEffectWarmupFrames = 30;
+const projectedAtlasWarmupFrames = 60;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -492,7 +493,8 @@ export class Commands {
             pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
             this.pipelines.set(key, pipeline);
         }
-        if (this.dynamicEffects) return this.specializedEffectPipeline(state, key) ?? pipeline;
+        const effectPipeline = this.specializedEffectPipeline(state, key);
+        if (this.dynamicEffects || effectPipeline) return effectPipeline ?? pipeline;
         if (state.shader !== 'mesh' || typeof this.device.createRenderPipelineAsync !== 'function') return pipeline;
         const sampling = this.params.linearMeshSampling();
         if (!sampling) return pipeline;
@@ -500,7 +502,7 @@ export class Commands {
         const specialized = variants.get(key);
         if (specialized) return specialized;
         // Draw with the existing pipeline while one mesh variant compiles.
-        if (specialized === undefined && !this.compilingLinearMesh) {
+        if (specialized === undefined && !this.compilingLinearMesh && !this.compilingSpecializedPipeline) {
             this.compilingLinearMesh = true;
             void this.device.createRenderPipelineAsync(this.pipelineDescriptor(state, sampling)).then(
                 ready => { variants.set(key, ready); },
@@ -511,13 +513,18 @@ export class Commands {
     }
 
     private specializedEffectPipeline(state: PipelineState, key: string | number) {
-        if (this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
+        if (!this.frame || this.frame.ratio < 4 || typeof this.device.createRenderPipelineAsync !== 'function') return;
         const effects = this.params.effects;
-        let shader = litMeshShaders[effects];
-        if (!shader && this.stats.presentedFrames >= additionalEffectWarmupFrames) {
-            shader = effectShadersAfterWarmup[effects];
-            // This sprite uses one linearly filtered level and no edge bias.
-            if (effects === linearThroughSpriteEffects && this.params.linearMeshSampling() === 1) shader = 'throughLinearSprite';
+        let shader: SpecializedEffectShader | undefined;
+        if (this.dynamicEffects) {
+            shader = litMeshShaders[effects];
+            if (!shader && this.stats.presentedFrames >= additionalEffectWarmupFrames) {
+                shader = effectShadersAfterWarmup[effects];
+                // This sprite uses one linearly filtered level and no edge bias.
+                if (effects === linearThroughSpriteEffects && this.params.linearMeshSampling() === 1) shader = 'throughLinearSprite';
+            }
+        } else if (!state.shader && effects === foggedProjectedAtlasSprite && this.stats.presentedFrames >= projectedAtlasWarmupFrames) {
+            shader = 'foggedProjectedAtlasSprite';
         }
         if (!shader) return;
         const repeatingMagnified = (effects & Effect.Magnify) !== 0 && this.params.usesRepeatingXbrz4();
@@ -530,13 +537,13 @@ export class Commands {
             variants.set(key, variant = {draws: 0});
         }
         if (variant.pipeline) return variant.pipeline;
-        if (variant.requested || ++variant.draws < specializedPipelineWarmupDraws || this.compilingSpecializedPipeline) return;
+        if (variant.requested || ++variant.draws < specializedPipelineWarmupDraws || this.compilingSpecializedPipeline || this.compilingLinearMesh) return;
 
         // The general shader stays live while a repeatedly drawn material compiles.
         variant.requested = true;
         this.compilingSpecializedPipeline = true;
         this.device.pushErrorScope('validation');
-        const module = this.specializedModule ??= this.device.createShaderModule({
+        const module = !this.dynamicEffects ? this.module : this.specializedModule ??= this.device.createShaderModule({
             label: 'PSP GE specialized effects', code: geShader(this.canBufferTexturePlanes),
         });
         const fragment = repeatingMagnified ? this.repeatingMagnifiedMeshModule ??= this.device.createShaderModule({

@@ -2872,6 +2872,60 @@ describe('gpu', () => {
         assert.equal(pipeline(), withoutMipmaps);
     });
 
+    it('specializes projected palette sprites on Chrome after the scene has warmed up', async () => {
+        const stats = new GpuStats();
+        const params = new DrawParameters();
+        const frame = {ratio: 2};
+        const module = {label: 'PSP GE'};
+        const requested: GPURenderPipelineDescriptor[] = [];
+        let complete!: (pipeline: GPURenderPipeline) => void;
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            frame, stats, params, module, pipelines: new Map(), specializedPipelines: new Map(), dynamicEffects: false,
+            device: {
+                createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
+                createRenderPipelineAsync: (descriptor: GPURenderPipelineDescriptor) => {
+                    requested.push(descriptor);
+                    return new Promise<GPURenderPipeline>(resolve => { complete = resolve; });
+                },
+                pushErrorScope() {}, popErrorScope: async () => null,
+            },
+        });
+        const state = pipelineState(new GpuState(), PrimitiveType.Sprites);
+        const atlas = Effect.Projected | Effect.Sprite | Effect.Fog | Effect.Textured |
+            Effect.Depth | Effect.ClampDepth | Effect.AtlasQuads;
+        const draw = (effects = atlas) => {
+            params.int('geometry', 0, 0, 0, effects);
+            return commands['pipeline'](state);
+        };
+        stats.presentedFrames = 60;
+        const fallback = draw();
+        for (let i = 0; i < 40; i++) assert.equal(draw(), fallback);
+        frame.ratio = 4;
+        stats.presentedFrames = 59;
+        for (let i = 0; i < 40; i++) assert.equal(draw(), fallback);
+        assert.equal(requested.length, 0);
+
+        stats.presentedFrames++;
+        commands['compilingLinearMesh'] = true;
+        for (let i = 0; i < 40; i++) assert.equal(draw(), fallback);
+        assert.equal(requested.length, 0);
+        commands['compilingLinearMesh'] = false;
+        for (let i = 0; i < 40; i++) assert.equal(draw(), fallback);
+        assert.equal(requested.length, 1);
+        assert.equal(requested[0].fragment!.constants!.requiredEffects, atlas);
+        assert.equal(requested[0].fragment!.constants!.effectMask, 0);
+        assert.equal(requested[0].vertex.module, module);
+        assert.equal(requested[0].fragment!.module, module);
+        assert.equal(requested[0].depthStencil?.depthCompare, state.depthCompare);
+        const pipeline = requested[0] as unknown as GPURenderPipeline;
+        complete(pipeline);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.equal(draw(), pipeline);
+        assert.equal(draw(atlas | Effect.Feedback), fallback);
+        assert.equal(draw(atlas & ~Effect.AtlasQuads), fallback);
+        assert.equal(requested.length, 1);
+    });
+
     it('specializes frequent WebKit lit meshes and through sprites asynchronously at 4x', async () => {
         const params = new DrawParameters();
         const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
