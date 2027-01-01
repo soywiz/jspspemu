@@ -343,7 +343,6 @@ const wasmRequestDelayMs = 4;
 const queuedRegionPollInterval = 32;
 const maxRegionModuleEntries = 256;
 const maxConcurrentResumeBatches = 24;
-const recentDispatchCapacity = 1 << 16;
 
 interface WasmRegionReservation {
     owner: number;
@@ -3163,9 +3162,6 @@ export class WasmBlockCache {
     private compilationDisabled = false;
     private active?: CpuState;
     private remainingClockBudget = 0;
-    // Resolve entry PCs to regions at save time.
-    private readonly recentDispatches?: Uint32Array;
-    private recentDispatchCount = 0;
 
     static createWithMemoryBus(memory: Memory, compileRegions: CompileWasmRegions | undefined,
                                onCompilerIdle: (cache: WasmBlockCache) => void, observesFetches = false) {
@@ -3226,7 +3222,6 @@ export class WasmBlockCache {
         if (compileRegions && compileSyscalls) {
             this.compilerSettings = {scratch, ramSize, vramPagesOffset, simd, pages: this.pages, link: this.link,
                 shared, observesFetches, compactWordStores};
-            this.recentDispatches = new Uint32Array(recentDispatchCapacity);
         }
         const env: WebAssembly.ModuleImports = {
             ram, table: this.table,
@@ -3438,32 +3433,6 @@ export class WasmBlockCache {
 
     onDemandRegions?: (regions: WasmCompileRegion[]) => boolean;
     onCompilationDisabled?: () => void;
-    resumeRegionCapture?: Set<number>;
-
-    recentRegionStarts() {
-        const starts = new Set<number>();
-        const entries = this.recentDispatches;
-        if (!entries) return starts;
-        const end = this.recentDispatchCount;
-        const first = Math.max(0, end - entries.length);
-        for (let index = end - 1; index >= first; index--) {
-            const owner = this.owners.get(entries[index & (entries.length - 1)]);
-            if (typeof owner === 'number') starts.add(owner);
-        }
-        return starts;
-    }
-
-    clearRecentDispatches() {
-        this.recentDispatchCount = 0;
-    }
-
-    installedRegionEntries(start: number, end: number) {
-        const entries: number[] = [];
-        for (let pc = start; pc < end; pc += 4) {
-            if (this.owners.get(pc) === start) entries.push(pc);
-        }
-        return entries;
-    }
 
     prepareResume(batches: readonly WasmCompileRegion[][], isCurrent: () => boolean,
                   remember: (region: WasmCompileRegion) => void, signal: AbortSignal) {
@@ -3751,7 +3720,6 @@ export class WasmBlockCache {
 
     invalidate(removed?: Set<number>) {
         if (!removed) {
-            this.clearRecentDispatches();
             this.pending = [];
             this.pendingSlots.clear();
             if (this.timer !== undefined) clearTimeout(this.timer);
@@ -3857,12 +3825,6 @@ export class WasmBlockCache {
         }
         const elapsed = this.remainingClockBudget - r[remaining];
         if (!elapsed) return false;
-        const recent = this.recentDispatches;
-        if (recent) recent[this.recentDispatchCount++ & (recent.length - 1)] = pc;
-        if (this.resumeRegionCapture) {
-            const owner = this.owners.get(pc);
-            if (typeof owner === 'number') this.resumeRegionCapture.add(owner);
-        }
         state.LO = r[lo];
         state.HI = r[hi];
         state.fcr31_cc = !!r[cc];

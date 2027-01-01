@@ -9,10 +9,8 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
     VfpuTrigOperation} from '../../src/core/cpu/cpu_vfpu';
 import {constant, field, Op, section, unsignedLeb} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
-import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
-    packWasmResumeProfile, portableWasmResumeGamePrefix, readPortableWasmResumeProfile, readWasmFollowupProfile,
-    readWasmResumeProfile, replaceWasmResumeProfile,
-    unpackWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
+import {captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile, readWasmFollowupProfile,
+    readWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
 import {PspDisplay} from '../../src/core/display';
@@ -362,10 +360,12 @@ describe('shared worker CPU blocks', () => {
         memory.sw(callee + 8, 0);
         state.setGPR(8, CpuSpecialAddresses.EXIT_INTERRUPT);
         const resumeCompiles: Promise<CompiledWasmModule[]>[] = [];
+        const demand: WasmCompileRegion[] = [];
         state.config.backend = 'wasm';
         state.config.compileWasmRegions = (settings, regions, options) => {
             const result = new WasmRegionCompiler(settings).compile(regions);
             if (options?.optional) resumeCompiles.push(result);
+            else demand.push(...regions);
             return result;
         };
         const tags = memory.instructionCacheTags!;
@@ -391,12 +391,10 @@ describe('shared worker CPU blocks', () => {
         assert.ok(tags.hasLine(entry + 0x80000000));
         assert.ok(!tags.hasLine(entry + 0xc0000000));
 
-        const regions = aliases.map(alias => cache.getWasmResumeRegion(callee + alias, blocks)!);
-        const packed = packWasmResumeProfile([regions])!;
-        const profile = unpackWasmResumeProfile(packed, 0, packed.byteLength)!;
-        assert.equal(profile[0].map(({start}) => start).join(), aliases.map(alias => callee + alias).join());
+        const regions = aliases.map(alias => demand.find(region => region.start === callee + alias)!);
+        assert.equal(regions.map(({start}) => start).join(), aliases.map(alias => callee + alias).join());
         cache.invalidateAll();
-        const activate = cache.prepareWasmResume(profile, new AbortController().signal)!;
+        const activate = cache.prepareWasmResume([regions], new AbortController().signal)!;
         await Promise.all(resumeCompiles);
         activate();
         for (const alias of aliases) {
@@ -1416,7 +1414,7 @@ describe('shared worker CPU blocks', () => {
             vblank(313);
             assert.equal(blocks.onDemandRegions, undefined);
 
-            await replaceWasmResumeProfile(key);
+            await clearWasmResumeProfile(key);
             assert.equal(await readWasmFollowupProfile(key, 32), undefined);
             assert.equal(await readWasmFollowupProfile(key, 96), undefined);
         } finally {
@@ -1467,141 +1465,6 @@ describe('shared worker CPU blocks', () => {
         } finally {
             first.abort();
             reopened.abort();
-            display.unregister();
-            await clearWasmResumeProfile(key);
-        }
-    });
-
-    it('warms a first portable restore from a recent profile for the same executable', async () => {
-        const game = 'portable-profile-test';
-        const otherGame = game + '-other';
-        const key = portableWasmResumeGamePrefix(game) + '512:1';
-        const previous = portableWasmResumeGamePrefix(game) + '512:2';
-        const newer = portableWasmResumeGamePrefix(game) + '512:3';
-        const other = portableWasmResumeGamePrefix(otherGame) + '512:1';
-        const profile = (pc: number) => [[{start: pc, words: Int32Array.of(0x03e00008, 0), entries: [pc]}]];
-        try {
-            await replaceWasmResumeProfile(previous, profile(entry));
-            await replaceWasmResumeProfile(newer, profile(entry + 4));
-            await replaceWasmResumeProfile(other, profile(entry + 8));
-            const related = await readPortableWasmResumeProfile(key, game);
-            assert.equal(related?.exact, false);
-            assert.equal(related?.batches[0][0].start, entry + 4);
-            assert.equal(await readWasmResumeProfile(key), undefined);
-
-            await clearWasmResumeProfile(newer);
-            assert.equal((await readPortableWasmResumeProfile(key, game))?.batches[0][0].start, entry);
-            await replaceWasmResumeProfile(key, profile(entry + 12));
-            const exact = await readPortableWasmResumeProfile(key, game);
-            assert.equal(exact?.exact, true);
-            assert.equal(exact?.batches[0][0].start, entry + 12);
-            assert.equal(await readPortableWasmResumeProfile(portableWasmResumeGamePrefix('missing') + '512:1', 'missing'), undefined);
-        } finally {
-            for (const saved of [key, previous, newer, other]) await clearWasmResumeProfile(saved);
-        }
-    });
-
-    it('retains the borrowed Wasm batches when learning the portable restore profile', async () => {
-        const {state, memory} = setup([]);
-        const {display, vblank} = createProfileDisplay(memory);
-        const game = 'borrowed-portable-profile';
-        const key = portableWasmResumeGamePrefix(game) + '512:1';
-        const region = (start: number) => ({start, words: Int32Array.of(0x03e00008, 0), entries: [start]});
-        const borrowed = [[region(entry)], [region(entry + 8)]];
-        const demand = Array.from({length: 3}, (_, batch) => Array.from({length: 24}, (_, index) =>
-            region(entry + 0x100 + (batch * 24 + index) * 8)));
-        state.config.backend = 'wasm';
-        state.config.compileWasmRegions = async () => [];
-        const blocks = state.icache.prepareWasmBlocks()!;
-        const warmup = new AbortController();
-        try {
-            captureWasmResumeProfile(key, state.icache, display, warmup.signal, borrowed);
-            for (const batch of demand) assert.ok(blocks.onDemandRegions!(batch));
-            vblank(3);
-            const exact = await readPortableWasmResumeProfile(key, game);
-            assert.equal(exact?.exact, true);
-            assert.equal(JSON.stringify(exact?.batches), JSON.stringify([...demand, ...borrowed]));
-        } finally {
-            warmup.abort();
-            display.unregister();
-            await clearWasmResumeProfile(key);
-        }
-    });
-
-    it('seeds a new save profile from the compiled code that runs after saving', async () => {
-        const words = [0x24020007, 0x03e00008, 0];
-        const {state, memory} = setup(words);
-        const unused = entry + 0x100;
-        words.forEach((word, i) => memory.sw(unused + i * 4, word));
-        state.config.backend = 'wasm';
-        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
-        const blocks = state.icache.prepareWasmBlocks()!;
-        state.icache.prepareWasmRegion(entry, blocks);
-        state.icache.prepareWasmRegion(unused, blocks);
-        await blocks.flush();
-        const {display, vblank} = createProfileDisplay(memory);
-        const key = 'saved-wasm-profile';
-        const signal = new AbortController().signal;
-        try {
-            const capture = captureSavedWasmResumeProfile(state.icache, display, signal)!;
-            assert.ok(blocks.execute(state, 16));
-            const stored = replaceWasmResumeProfile(key, capture, signal);
-            assert.equal(await readWasmResumeProfile(key), undefined);
-            vblank(12);
-            await stored;
-            assert.equal(JSON.stringify(await readWasmResumeProfile(key)),
-                JSON.stringify([[{start: entry, words: Int32Array.from(words), entries: [entry]}]]));
-            assert.equal(blocks.resumeRegionCapture, undefined);
-
-            const cancelled = new AbortController();
-            const discarded = captureSavedWasmResumeProfile(state.icache, display, cancelled.signal)!;
-            state.setPC(unused);
-            assert.ok(blocks.execute(state, 16));
-            cancelled.abort();
-            assert.equal((await discarded).length, 0);
-            assert.equal(blocks.resumeRegionCapture, undefined);
-        } finally {
-            display.unregister();
-            await clearWasmResumeProfile(key);
-        }
-    });
-
-    it('can seed a paused save profile from preceding Wasm execution without another VBlank', async () => {
-        const words = [0x24020007, 0x03e00008, 0];
-        const {state, memory} = setup(words);
-        const unused = entry + 0x100;
-        words.forEach((word, i) => memory.sw(unused + i * 4, word));
-        state.config.backend = 'wasm';
-        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
-        const blocks = state.icache.prepareWasmBlocks()!;
-        state.icache.prepareWasmRegion(entry, blocks);
-        state.icache.prepareWasmRegion(unused, blocks);
-        await blocks.flush();
-        assert.ok(blocks.execute(state, 16));
-
-        const {display, vblank} = createProfileDisplay(memory);
-        const key = 'recent-wasm-profile';
-        const abort = new AbortController();
-        try {
-            const recent = captureRecentWasmResumeProfile(state.icache);
-            await replaceWasmResumeProfile(key, recent, abort.signal);
-            const expected = (pc: number) => [{start: pc, words: Int32Array.from(words), entries: [pc]}];
-            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(entry)]));
-            assert.equal(blocks.resumeRegionCapture, undefined);
-
-            const afterSave = captureSavedWasmResumeProfile(state.icache, display, abort.signal);
-            await replaceWasmResumeProfile(key, recent, abort.signal, afterSave);
-            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(entry)]));
-            state.setPC(unused);
-            assert.ok(blocks.execute(state, 16));
-            vblank(12);
-            await new Promise(resolve => setTimeout(resolve, 0));
-            assert.equal(JSON.stringify(await readWasmResumeProfile(key)), JSON.stringify([expected(unused), expected(entry)]));
-
-            blocks.clearRecentDispatches();
-            assert.equal((await captureRecentWasmResumeProfile(state.icache))?.length, 0);
-        } finally {
-            abort.abort();
             display.unregister();
             await clearWasmResumeProfile(key);
         }

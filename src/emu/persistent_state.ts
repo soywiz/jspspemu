@@ -4,7 +4,6 @@ import {InterruptHandler, InterruptHandlers} from "../core/interrupt";
 import {PspGpuCallback} from "../core/gpu/gpu_core";
 import {DisplayFrameState, OptimizedBatch} from "../core/gpu/gpu_vertex";
 import {Integer64} from "../global/int64";
-import {crc32} from "../format/zlib";
 import {getStateCallback, getStatePrototype, getStateTypeName, getStateTypePreparation, restoreStateCallback} from "../global/state_callback";
 import {BaseAsyncStream, BufferedAsyncStream, GrowableStream, MemoryAsyncStream, Stream, UrlAsyncStream} from "../global/stream";
 import {ArrayBufferUtils, PromiseFast, WaitingThreadInfo} from "../global/utils";
@@ -18,8 +17,6 @@ import {FileOpenFlags, VfsEntry, VfsEntryStream} from "../hle/vfs/vfs";
 import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
 import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
 import {guestMemoryBase, Memory, savedBufferLength} from "../core/memory";
-import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
-import {packWasmResumeProfile, portableWasmResumeGamePrefix, unpackWasmResumeProfile} from "./wasm_resume_profiles";
 
 type Value = string | number | boolean | null | [number] | [string];
 type Properties = [string, Value, number][];
@@ -143,7 +140,7 @@ function isZeroPage(words: Uint32Array, start: number, end: number) {
 }
 
 export function encodeState(root: object, bindings: StateBindings, game: string, time: number, vblankEnd: boolean,
-                            frame?: DisplayFrameState, modules: readonly string[] = [], wasmResume?: readonly WasmCompileRegion[][]) {
+                            frame?: DisplayFrameState, modules: readonly string[] = []) {
     const ids = new Map<object, number>();
     const nodes: Node[] = [];
     const chunks: Uint8Array[] = [];
@@ -243,25 +240,9 @@ export function encodeState(root: object, bindings: StateBindings, game: string,
         }
     }
 
-    const profile = wasmResume?.length ? packWasmResumeProfile(wasmResume) : undefined;
-    const encodeHeader = (wasmResumeBytes?: number) => new TextEncoder().encode(JSON.stringify({
-        version, game, time, vblankEnd, nodes, display, modules, wasmResumeBytes,
+    const metadata = new TextEncoder().encode(JSON.stringify({
+        version, game, time, vblankEnd, nodes, display, modules,
     }));
-    let metadata: Uint8Array | undefined;
-    if (profile && chunkSize + profile.byteLength + 4 <= maxFileSize) {
-        const nodeCount = nodes.length, chunkCount = chunks.length, previousSize = chunkSize;
-        // Store the profile in a regular buffer node. Older readers consume
-        // its bytes even though they ignore the optional metadata field.
-        encode(profile, 'Wasm resume profile');
-        const header = encodeHeader(profile.byteLength);
-        if (header.length <= maxMetadataSize && header.length + chunkSize + 4 <= maxFileSize) metadata = header;
-        else {
-            nodes.length = nodeCount;
-            chunks.length = chunkCount;
-            chunkSize = previousSize;
-        }
-    }
-    metadata ??= encodeHeader();
     check(metadata.length <= maxMetadataSize && metadata.length + chunkSize + 4 <= maxFileSize);
     const result = new Uint8Array(4 + metadata.length + chunkSize);
     new DataView(result.buffer).setUint32(0, metadata.length, true);
@@ -285,12 +266,6 @@ function stateHeaderBytes(data: ArrayBuffer) {
     return new Uint8Array(data, 4, length);
 }
 
-export function portableWasmResumeKey(data: ArrayBuffer, game: string) {
-    // The header includes the capture time and layout. Leave the memory payload
-    // alone here and let the compiler validate each hint against restored RAM.
-    return `${portableWasmResumeGamePrefix(game)}${data.byteLength}:${crc32(stateHeaderBytes(data))}`;
-}
-
 function stateHeader(data: ArrayBuffer, game: string) {
     const header = stateHeaderBytes(data);
     const metadata = JSON.parse(new TextDecoder().decode(header));
@@ -301,21 +276,12 @@ function stateHeader(data: ArrayBuffer, game: string) {
     const modules: unknown = metadata.modules ?? [];
     check(Array.isArray(modules) && modules.every(name => typeof name === 'string'));
     return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + header.byteLength, modules: modules as string[],
-        time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean, wasmResumeBytes: metadata.wasmResumeBytes as unknown};
+        time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean};
 }
 
-export async function prepareStateResources(data: ArrayBuffer, game: string, storage: StorageVfs,
-                                            onWasmResume?: (readProfile: () => WasmCompileRegion[][] | undefined) => void) {
+export async function prepareStateResources(data: ArrayBuffer, game: string, storage: StorageVfs) {
     const files = new Map<number, VfsEntry>();
-    const {nodes, modules, start, wasmResumeBytes} = stateHeader(data, game);
-    if (onWasmResume && typeof wasmResumeBytes === 'number' && Number.isSafeInteger(wasmResumeBytes) &&
-        wasmResumeBytes > 0 && wasmResumeBytes <= data.byteLength - start) {
-        const last = nodes[nodes.length - 1];
-        if (last.kind === 'buffer' && last.anchor === undefined && last.size === wasmResumeBytes &&
-            last.pages?.length === 1 && last.pages[0]?.[0] === 0 && last.pages[0][1] === wasmResumeBytes) {
-            onWasmResume(() => unpackWasmResumeProfile(data, data.byteLength - wasmResumeBytes, wasmResumeBytes));
-        }
-    }
+    const {nodes, modules} = stateHeader(data, game);
     const preparations = new Set<() => Promise<unknown>>();
     for (const node of nodes) {
         if (node.kind !== 'object') continue;

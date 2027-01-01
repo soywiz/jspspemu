@@ -81,20 +81,16 @@ import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {LoadExecApiType} from "../hle/loadExecApiType";
 import {SaveState} from "./save_state";
-import {decodeState, encodeState, legacyStateBackends, portableWasmResumeKey, prepareStateResources, StateBindings} from "./persistent_state";
+import {decodeState, encodeState, legacyStateBackends, prepareStateResources, StateBindings} from "./persistent_state";
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
-import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile,
-    mergePortableWasmResumeProfile, prepareWasmBootProfile, readPortableWasmResumeProfile,
-    readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
-import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
+import {prepareWasmBootProfile} from "./wasm_resume_profiles";
 import {sceUtility} from "../hle/module/sceUtility";
 
 const console = logger.named('emulator');
 export const saveStateSlots: readonly number[] = [1, 2, 3, 4, 5];
 const stateRoot = 'PSP/SAVESTATES/';
-const portableResumeLookupBudgetMs = 12;
 const virtualGameDirectory = 'ms0:/PSP/GAME/virtual';
 const discGameDirectory = 'disc0:/PSP_GAME/USRDIR';
 type StateBoundaryResult = {vblankEnd: boolean; time: number; frame?: DisplayFrameState} | void;
@@ -248,7 +244,7 @@ export class Emulator {
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
     private launchStateGame?: string;
-    private wasmResume?: AbortController;
+    private wasmBootWarmup?: AbortController;
     private powerSleep?: {
         startedAt: number; rtcStartedAt: number; waitingForVblankEnd: boolean;
         resumeDispatch: () => void; alarmTimer?: ReturnType<typeof setTimeout>;
@@ -295,21 +291,16 @@ export class Emulator {
             const storage = this.storageVfs;
             let data: ArrayBuffer | undefined;
             let captured = false;
-            let warmup: AbortController | undefined;
-            let recent: ReturnType<typeof captureRecentWasmResumeProfile>;
-            let profile: ReturnType<typeof captureSavedWasmResumeProfile>;
             try {
                 await this.atStateBoundary(vblankEnd => {
                     const time = performance.now();
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
                     const frame = this.captureDisplayFrame?.();
-                    const cache = this.threadManager.instructionCache;
                     try {
                         if (persistent) {
-                            if (this.cpuConfig.backend === 'wasm') recent = captureRecentWasmResumeProfile(cache);
                             data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd, frame,
-                                this.moduleManager.initializedModules, recent);
+                                this.moduleManager.initializedModules);
                         }
                     } finally {
                         // Keep a fallback until the card write commits. Reuse the encoded bytes unless
@@ -322,27 +313,16 @@ export class Emulator {
                         }
                         captured = true;
                     }
-                    if (data && recent && typeof indexedDB !== 'undefined') {
-                        this.wasmResume?.abort();
-                        warmup = this.wasmResume = new AbortController();
-                        if (!this.pauseRequested) profile = captureSavedWasmResumeProfile(cache, this.display, warmup.signal);
-                    }
                 }, this.prepareDisplaySave);
                 if (persistent && data) {
                     const path = persistent.directory + this.stateFile(persistent.game, slot);
                     await storage.replaceFilesAsync([{path, data}]);
-                    if (!warmup && this.persistentState === persistent) this.wasmResume?.abort();
-                    if (typeof indexedDB !== 'undefined') {
-                        const localProfile = replaceWasmResumeProfile(`${persistent.game}:${slot}`, recent, warmup?.signal, profile);
-                        if (recent) await localProfile;
-                    }
                     persistent.available.set(slot, path);
                     if (this.persistentState === persistent) this.savedStates.delete(slot);
                 } else if (this.canvas) {
                     throw new Error('Persistent storage is unavailable for this launch.');
                 }
             } catch (error) {
-                warmup?.abort();
                 if (!captured) throw error;
                 console.warn('Could not write save state to Memory Stick', error);
                 throw new Error('State saved for this session only. It could not be written to the Memory Stick.');
@@ -366,10 +346,8 @@ export class Emulator {
                     const time = performance.now();
                     this.memory.flushVramWrites();
                     this.gpu.materializeBatchTextures();
-                    const recent = this.cpuConfig.backend === 'wasm'
-                        ? captureRecentWasmResumeProfile(this.threadManager.instructionCache) : undefined;
                     data = encodeState(this.context, persistent.bindings, persistent.game, time, vblankEnd,
-                        this.captureDisplayFrame?.(), this.moduleManager.initializedModules, recent);
+                        this.captureDisplayFrame?.(), this.moduleManager.initializedModules);
                 }, this.prepareDisplaySave);
                 return data;
             } finally {
@@ -383,9 +361,9 @@ export class Emulator {
         await this.restoreState(slot);
     }
 
-    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data, true); }
+    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data); }
 
-    private async restoreState(slot?: number, resumeState?: ArrayBuffer, learnPortableSnapshot = false) {
+    private async restoreState(slot?: number, resumeState?: ArrayBuffer) {
         await this.runStateOperation(async () => {
             const context = this.context;
             const snapshot = slot === undefined ? resumeState : this.savedStates.get(slot);
@@ -394,34 +372,6 @@ export class Emulator {
             const storage = this.storageVfs;
             if (slot !== undefined && !snapshot && !persistent?.available.has(slot)) throw new Error(`Save a state in slot ${slot} first.`);
             if (resumeState && !persistent) throw new Error('Save states are unavailable for this launch.');
-            this.wasmResume?.abort();
-            const canWarmup = persistent && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions;
-            const portableKey = canWarmup && resumeState && learnPortableSnapshot
-                ? portableWasmResumeKey(resumeState, persistent.game) : undefined;
-            const resumeKey = canWarmup && slot !== undefined ? `${persistent.game}:${slot}` : portableKey;
-            const warmup = this.wasmResume = canWarmup && (resumeKey || resumeState) ? new AbortController() : undefined;
-            const cache = this.threadManager.instructionCache;
-            let activateWarmup: (() => void) | undefined, memoryRestored = false;
-            const prepareWarmup = (batches: WasmCompileRegion[][] | undefined) => {
-                if (activateWarmup || !warmup || warmup.signal.aborted || !batches?.length) return;
-                activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
-                if (memoryRestored) activateWarmup?.();
-            };
-            const portableProfile = portableKey && persistent
-                ? readPortableWasmResumeProfile(portableKey, persistent.game) : undefined;
-            if (!portableProfile && resumeKey) void readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => undefined);
-            let readEmbeddedProfile: (() => WasmCompileRegion[][] | undefined) | undefined;
-            let relatedProfile: WasmCompileRegion[][] | undefined;
-            const preparePortableWarmup = warmup ? (readProfile: () => WasmCompileRegion[][] | undefined) => {
-                if (portableProfile) {
-                    readEmbeddedProfile = readProfile;
-                    return;
-                }
-                // Use the available hints even if the local lookup is still pending.
-                void Promise.resolve().then(() => {
-                    if (!activateWarmup && !warmup.signal.aborted) prepareWarmup(readProfile());
-                }).catch(() => undefined);
-            } : undefined;
             let data = snapshot instanceof ArrayBuffer ? snapshot : undefined;
             let files: Awaited<ReturnType<typeof prepareStateResources>>['files'] | undefined, applied = false;
             try {
@@ -432,17 +382,8 @@ export class Emulator {
                         throw error;
                     }
                 }
-                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage, preparePortableWarmup) : undefined;
+                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
                 files = resources?.files;
-                if (portableProfile) {
-                    // Use the time spent reopening resources for the lookup,
-                    // then limit any extra wait before restoring the game.
-                    await Promise.race([portableProfile, waitAsync(portableResumeLookupBudgetMs).then(() => undefined)]).then(learned => {
-                        const embedded = readEmbeddedProfile?.();
-                        if (!embedded && learned?.exact === false) relatedProfile = learned.batches;
-                        prepareWarmup(learned?.exact ? mergePortableWasmResumeProfile(embedded, learned.batches) : embedded ?? relatedProfile);
-                    }).catch(() => undefined);
-                }
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
@@ -455,6 +396,9 @@ export class Emulator {
                     const nickname = this.config.nickname;
                     context.http?.disconnectTls();
                     sceUtility.cancelGameSharing(context);
+                    // Snapshots can jump past the executable's boot sequence.
+                    this.wasmBootWarmup?.abort();
+                    this.wasmBootWarmup = undefined;
                     this.gpu.releaseBatchTextures();
                     this.memory.discardPendingVramWrites();
                     checkpoint.restore();
@@ -481,19 +425,12 @@ export class Emulator {
                         for (const entry of storage.getOpenFileEntries()) if (!restoredFiles.has(entry)) entry.close();
                     }
                     this.threadManager.revalidateCodeAfterRestore();
-                    memoryRestored = true;
-                    activateWarmup?.();
-                    if (resumeKey && warmup) {
-                        captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal, relatedProfile);
-                        if (!portableKey) captureWasmFollowup(resumeKey, cache, this.display, warmup.signal);
-                    }
                     this.memory.invalidateDataAll.dispatch();
                     for (const channel of channels) this.audio.onStop.dispatch(channel.id);
                     for (const channel of this.audio.playingChannels.elements) this.audio.onStart.dispatch(channel.id);
                     return {vblankEnd: checkpoint.vblankEnd, time: checkpoint.time, frame: checkpoint.frame};
                 });
             } finally {
-                if (!memoryRestored) warmup?.abort();
                 if (!applied && files) for (const file of files.values()) file.close();
             }
         });
@@ -583,8 +520,8 @@ export class Emulator {
 
     stop() {
         this.guestDebugger.clear();
-        this.wasmResume?.abort();
-        this.wasmResume = undefined;
+        this.wasmBootWarmup?.abort();
+        this.wasmBootWarmup = undefined;
         const sleep = this.powerSleep;
         this.powerSleep = undefined;
         if (sleep?.alarmTimer !== undefined) clearTimeout(sleep.alarmTimer);
@@ -1231,8 +1168,8 @@ export class Emulator {
                 else {
                     const game = this.persistentState?.game;
                     if (game && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions) {
-                        this.wasmResume?.abort();
-                        const warmup = this.wasmResume = new AbortController();
+                        this.wasmBootWarmup?.abort();
+                        const warmup = this.wasmBootWarmup = new AbortController();
                         prepareWasmBootProfile(game, this.threadManager.instructionCache, this.display, warmup.signal);
                     }
                     thread.start();

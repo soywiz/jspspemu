@@ -2,12 +2,12 @@ import {readFileSync} from "node:fs";
 import {MipsAssembler} from "../src/core/cpu/cpu_assembler";
 import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/cpu/cpu_core";
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
-import {WasmRegionCompiler, type WasmCompileRegion} from "../src/core/cpu/cpu_wasm_blocks";
+import {WasmRegionCompiler} from "../src/core/cpu/cpu_wasm_blocks";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
 import {PrimitiveType} from "../src/core/gpu/gpu_state";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
-import {decodeState, encodeState, prepareStateResources, StateBindings} from "../src/emu/persistent_state";
+import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
@@ -21,7 +21,6 @@ import {SceKernelErrors} from "../src/hle/SceKernelErrors";
 import {sceReg} from "../src/hle/module/sceReg";
 import {sceUmdUser} from "../src/hle/module/sceUmdUser";
 import {Uri} from "../src/hle/manager/file";
-import {indexedDbOpenAsync, type MyStorage} from "../src/hle/vfs/indexeddb";
 import {ModuleWrapper} from "../src/hle/manager/module";
 import {KernelWaitQueue} from "../src/hle/manager/waitqueue";
 import {ThreadManForUser} from "../src/hle/module/threadman/ThreadManForUser";
@@ -1705,36 +1704,6 @@ describe('save states', () => {
         assert.equal(original.root.readCounter(), 52);
     });
 
-    it('provides saved Wasm hints before restoring guest state and ignores a damaged hint', async () => {
-        const root = {value: 21};
-        const bindings = new StateBindings(root, {});
-        const storage = new StorageVfs('portable-wasm-hint-test');
-        const start = Memory.MAIN_OFFSET + 0x1000;
-        const profile = [[{start, words: Int32Array.of(0x24020007, 0x03e00008, 0), entries: [start]}]];
-        const saved = encodeState(root, bindings, 'PSP00001', 10, true, undefined, [], profile);
-        root.value = 63;
-        let offered = false;
-        await prepareStateResources(saved, 'PSP00001', storage, readProfile => {
-            offered = true;
-            assert.equal(root.value, 63);
-            assert.equal(JSON.stringify(readProfile()), JSON.stringify(profile));
-        });
-        assert.ok(offered);
-        decodeState(saved, bindings, 'PSP00001').restore();
-        assert.equal(root.value, 21);
-
-        const header = new DataView(saved).getUint32(0, true);
-        const metadata = JSON.parse(new TextDecoder().decode(new Uint8Array(saved, 4, header)));
-        const damaged = saved.slice(0);
-        new DataView(damaged).setInt32(damaged.byteLength - metadata.wasmResumeBytes, -1, true);
-        await prepareStateResources(damaged, 'PSP00001', storage, readProfile => {
-            assert.equal(readProfile(), undefined);
-        });
-        root.value = 63;
-        decodeState(damaged, bindings, 'PSP00001').restore();
-        assert.equal(root.value, 21);
-    });
-
     it('rejects a checkpoint for a different game before restoring it', () => {
         const root = {value: 21};
         const bindings = new StateBindings(root, {});
@@ -2062,20 +2031,16 @@ describe('save states', () => {
         }
     });
 
-    it('prepares recent Wasm code when restarting from an in-memory checkpoint', async () => {
+    it('restarts from a snapshot with guest state only and compiles Wasm on demand', async () => {
         const source = new Emulator(createMemory()), target = new Emulator(createMemory());
         const address = 0x08801000, words = [0x24020007, 0x03e00008, 0];
-        const compilerJobs: Promise<unknown>[] = [], requestedEntries: number[] = [];
+        let speculativeRequests = 0;
         for (const emulator of [source, target]) {
             emulator.cpuConfig.backend = 'wasm';
             emulator.persistSaveStates = true;
             emulator.cpuConfig.compileWasmRegions = (settings, regions, options) => {
-                const job = new WasmRegionCompiler(settings).compile(regions);
-                if (emulator === target && options?.optional) {
-                    for (const region of regions) requestedEntries.push(...region.entries);
-                    compilerJobs.push(job);
-                }
-                return job;
+                if (options?.optional) speculativeRequests++;
+                return new WasmRegionCompiler(settings).compile(regions);
             };
             emulator.start();
             emulator.setPaused(true);
@@ -2099,15 +2064,38 @@ describe('save states', () => {
             state.setPC(address);
 
             const checkpoint = await source.captureRestartState();
-            await target['restoreState'](undefined, checkpoint);
-            assert.equal(requestedEntries.length, 1);
-            assert.equal(requestedEntries[0], address);
-            await Promise.all(compilerJobs);
+            const size = new DataView(checkpoint).getUint32(0, true);
+            const header = JSON.parse(new TextDecoder().decode(new Uint8Array(checkpoint, 4, size)));
+            assert.equal(header.wasmResumeBytes, undefined);
+
+            // Older versions appended this profile as an ordinary buffer. It
+            // remains valid input even though the restore never compiles from it.
+            const hint = Int32Array.of(1, 1, address, words.length, 1, ...words, address);
+            header.nodes.push({kind: 'buffer', size: hint.byteLength, pages: [[0, hint.byteLength]]});
+            header.wasmResumeBytes = hint.byteLength;
+            const legacyHeader = new TextEncoder().encode(JSON.stringify(header));
+            const payload = new Uint8Array(checkpoint, 4 + size);
+            const legacy = new Uint8Array(4 + legacyHeader.length + payload.length + hint.byteLength);
+            new DataView(legacy.buffer).setUint32(0, legacyHeader.length, true);
+            legacy.set(legacyHeader, 4);
+            legacy.set(payload, 4 + legacyHeader.length);
+            legacy.set(new Uint8Array(hint.buffer), legacy.length - hint.byteLength);
+
+            await target.restoreSnapshot(legacy.buffer);
+            const targetCache = target.context.threadManager.instructionCache;
+            const targetBlocks = targetCache.prepareWasmBlocks()!;
+            assert.equal(speculativeRequests, 0);
+            assert.equal(targetBlocks.hasPendingOrCompiledEntry(address), false);
+            assert.equal(targetBlocks.onDemandRegions, undefined);
             assert.equal(source['persistentState']!.available.size, 0);
             assert.equal(target['persistentState']!.available.size, 0);
             const restored = target.context.threadManager['rootCpuState'];
+            assert.equal(restored.PC, address);
+            assert.equal(restored.getGPR(2), 7);
             restored.setGPR(2, 0);
-            assert.ok(target.context.threadManager.instructionCache.blocks!.execute(restored, 16));
+            targetCache.prepareWasmRegion(address, targetBlocks);
+            await targetBlocks.flush();
+            assert.ok(targetBlocks.execute(restored, 16));
             assert.equal(restored.getGPR(2), 7);
             assert.equal(target.cpuConfig.compilation.javascript.count, 0);
         } finally {
@@ -2116,58 +2104,7 @@ describe('save states', () => {
         }
     });
 
-    it('starts embedded Wasm hints while the local resume profile is still being read', async () => {
-        const emulator = new Emulator(createMemory());
-        const address = 0x08801000, slot = 4;
-        const region = (start: number): WasmCompileRegion => ({
-            start, words: Int32Array.of(0x03e00008, 0), entries: [start],
-        });
-        const requested: number[] = [];
-        emulator.cpuConfig.backend = 'wasm';
-        emulator.cpuConfig.compileWasmRegions = async (_settings, regions, options) => {
-            if (options?.optional) requested.push(...regions.flatMap(region => region.entries));
-            return [];
-        };
-        emulator.persistSaveStates = true;
-        emulator.start();
-        emulator.setPaused(true);
-        const context = emulator.context;
-        context.gameId = 'WASM-PORTABLE';
-        context.symbolLookup = {getSymbolAt: () => null};
-        await emulator['preparePersistedState'](Uint8Array.of(0x50, 0x53, 0x50).buffer);
-        const persistent = emulator['persistentState']!;
-        const path = persistent.directory + emulator['stateFile'](persistent.game, slot);
-        const saved = encodeState(context, persistent.bindings, persistent.game, 0, false, undefined, [], [[region(address)]]);
-        await emulator['storageVfs'].replaceFilesAsync([{path, data: saved}]);
-        persistent.available.set(slot, path);
-
-        const storage = Object.getPrototypeOf(await indexedDbOpenAsync('resume-test', 1, ['items'])) as MyStorage;
-        const read = storage.getAsync;
-        let finishLocal!: (batches: WasmCompileRegion[][]) => void;
-        const local = new Promise<WasmCompileRegion[][]>(resolve => { finishLocal = resolve; });
-        let readingLocal = false;
-        storage.getAsync = function (key, pending) {
-            if (key !== `${persistent.game}:${slot}`) return read.call(this, key, pending);
-            readingLocal = true;
-            return local;
-        };
-        try {
-            await emulator.loadState(slot);
-            assert.ok(readingLocal);
-            assert.equal(requested.length, 1);
-            assert.equal(requested[0], address);
-
-            finishLocal([[region(address + 0x100)]]);
-            await waitAsync(0);
-            assert.equal(requested.length, 1);
-        } finally {
-            storage.getAsync = read;
-            finishLocal([]);
-            emulator.stop();
-        }
-    });
-
-    it('writes another persistent slot while Wasm is profiling a restored game', async () => {
+    it('writes and restores another persistent slot with Wasm selected', async () => {
         const emulator = new Emulator(createMemory());
         emulator.cpuConfig.backend = 'wasm';
         emulator.cpuConfig.compileWasmRegions = async () => [];
@@ -2186,7 +2123,7 @@ describe('save states', () => {
             memory.sb(address, 42);
             await emulator.saveState(3);
             await emulator.loadState(3);
-            assert.ok(blocks.onDemandRegions);
+            assert.equal(blocks.onDemandRegions, undefined);
 
             memory.sb(address, 73);
             await emulator.saveState(4);
@@ -2196,62 +2133,6 @@ describe('save states', () => {
             assert.equal(memory.lbu(address), 73);
         } finally {
             emulator.stop();
-        }
-    });
-
-    it('reuses Wasm demand learned from the same portable snapshot in a fresh runtime', async () => {
-        const address = 0x08801000;
-        const region = (start: number): WasmCompileRegion => ({
-            start, words: Int32Array.of(0x03e00008, 0), entries: [start],
-        });
-        const requested: number[] = [];
-        async function startEmulator() {
-            const emulator = new Emulator(createMemory());
-            emulator.cpuConfig.backend = 'wasm';
-            emulator.cpuConfig.compileWasmRegions = async (_settings, regions, options) => {
-                if (options?.optional) requested.push(...regions.map(entry => entry.start));
-                return [];
-            };
-            emulator.persistSaveStates = true;
-            emulator.start();
-            emulator.setPaused(true);
-            emulator.context.gameId = 'WASM-PORTABLE-REPLAY';
-            emulator.context.symbolLookup = {getSymbolAt: () => null};
-            await emulator['preparePersistedState'](Uint8Array.of(0x50, 0x53, 0x50).buffer);
-            return emulator;
-        }
-
-        const source = await startEmulator();
-        const target = await startEmulator();
-        try {
-            const persistent = source['persistentState']!;
-            const save = (time: number) => encodeState(source.context, persistent.bindings, persistent.game,
-                time, false, undefined, [], [[region(address)]]);
-            const snapshot = save(1);
-            const otherSnapshot = save(2);
-            await source.restoreSnapshot(snapshot);
-            assert.equal(requested.join(), String(address));
-            const manager = source.context.threadManager;
-            const blocks = manager.instructionCache.blocks!;
-            const learned = Array.from({length: 72}, (_, i) => region(address + (i + 1) * 8));
-            for (let first = 0; first < learned.length; first += 24) {
-                assert.ok(blocks.onDemandRegions?.(learned.slice(first, first + 24)));
-            }
-            manager.clock.setPlayerPaused(false);
-            manager.clock.advanceMicroseconds(60_000);
-            source.display['dispatchVblank']();
-            manager.clock.setPlayerPaused(true);
-            await waitAsync(0);
-
-            requested.length = 0;
-            await target.restoreSnapshot(snapshot.slice(0));
-            assert.equal(requested.join(), [address, ...learned.map(entry => entry.start)].join());
-            requested.length = 0;
-            await target.restoreSnapshot(otherSnapshot);
-            assert.equal(requested.join(), String(address));
-        } finally {
-            source.stop();
-            target.stop();
         }
     });
 

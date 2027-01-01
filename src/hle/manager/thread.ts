@@ -809,7 +809,6 @@ export class ThreadManager implements Component {
 
     revalidateCodeAfterRestore() {
         this.instructionCache.invalidateChangedCode();
-        this.instructionCache.blocks?.clearRecentDispatches();
     }
 
     invalidateGuestCode(low: number, high: number) { this.instructionCache.invalidateRange(low, high); }

@@ -3337,14 +3337,6 @@ export class InstructionCache {
         }, signal);
     }
 
-    getWasmResumeRegion(start: number, blocks: WasmBlockCache): WasmCompileRegion | undefined {
-        if (this.blocks !== blocks) return;
-        const region = this.compiledRegions.get(start);
-        if (!region) return;
-        const entries = blocks.installedRegionEntries(start, region.end);
-        if (entries.length) return {start, words: region.words, entries};
-    }
-
     private prepareWasmCalls(blocks: WasmBlockCache) {
         if (this.blocks !== blocks) return;
         const deadline = performance.now() + 1;
