@@ -730,7 +730,7 @@ export class OptimizedDrawBuffer {
         const sprite = primitive === PrimitiveType.Sprites && count === 2;
         const scale = batchRenderers.get(this)?.fastTextureScale;
         if ((!sprite && (primitive !== PrimitiveType.TriangleStrip || count !== 4)) || this.hasElements ||
-            !state.isTextured || (scale !== 1 && scale !== 2 && scale !== 4)) return;
+            !state.isTextured || (scale !== 1 && scale !== 2 && scale !== 3 && scale !== 4)) return;
         const texture = state.texture, mip = texture.mipmap;
         if (!Memory.isVramAddress(mip.address) || texture.swizzled || texture.mipmapMaxLevel) return;
         const narrow = sprite && texture.pixelFormat === PixelFormat.RGBA_5650 &&
@@ -738,9 +738,9 @@ export class OptimizedDrawBuffer {
             !(mip.address & Memory.EDRAM_SIZE) && mip.rowStride <= 256 && mip.rowStride === mip.textureWidth &&
             (texture.wrapV === WrapMode.Clamp || mip.textureHeight === mip.sampledHeight) &&
             texture.filterMinification === 1 && texture.filterMagnification === 1;
-        // The narrow RGB565 blur bound also applies at native scale. The
-        // other tiles use the scaled renderer's sampling rules.
-        if (!narrow && (scale === 1 || mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
+        // The narrow RGB565 bound includes both linear filter taps at every
+        // supported scale. The full-screen tile paths require 2× or 4×.
+        if (!narrow && ((scale !== 2 && scale !== 4) || mip.textureHeight !== 512 || mip.textureWidth !== 512 || mip.rowStride !== 512 ||
             texture.pixelFormat !== (sprite ? PixelFormat.RGBA_8888 : PixelFormat.PALETTE_T32))) return;
         format.setState(state);
         const type = sprite ? NumericEnum.Short : NumericEnum.Float;

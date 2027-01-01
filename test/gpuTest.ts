@@ -579,16 +579,15 @@ describe('gpu', () => {
             gpu.unregister();
             return [submissions.join(), rows.map(row => row ?? '-').join()].join('/');
         };
-        assert.equal(run(135), '2/136,136');
-        assert.equal(run(136), '1,1/137,137');
-        assert.equal(run(135, 1), '2/136,136');
-        assert.equal(run(136, 1), '1,1/137,137');
+        for (const scale of [1, 2, 3, 4]) {
+            assert.equal(run(135, scale), '2/136,136', `clamp at ${scale}×`);
+            assert.equal(run(136, scale), '1,1/137,137', `clamp reaches the adjacent target at ${scale}×`);
+            assert.equal(run(135, scale, 0), '2/136,136', `repeat at ${scale}×`);
+            assert.equal(run(136, scale, 0), '1,1/137,137', `repeat reaches the adjacent target at ${scale}×`);
+            assert.equal(run(27, scale, 0), '1,1/28,28', `wrapped row overlaps the adjacent target at ${scale}×`);
+            assert.equal(run(27, scale, 0, 256), '2/28,28', `wrapped row fits before the adjacent target at ${scale}×`);
+        }
         assert.equal(run(135, 0), '1,1/-,-');
-        assert.equal(run(135, 4, 0), '2/136,136');
-        assert.equal(run(135, 1, 0), '2/136,136');
-        assert.equal(run(136, 4, 0), '1,1/137,137');
-        assert.equal(run(27, 4, 0), '1,1/28,28');
-        assert.equal(run(27, 4, 0, 256), '2/28,28');
     });
 
     it('does not resolve a neighbouring buffer for screen tiles unless a filter or transform can reach it', () => {
