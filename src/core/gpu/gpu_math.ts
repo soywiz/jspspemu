@@ -79,7 +79,9 @@ function sumGeProducts(a: number, b: number, c: number, d: number, scale: number
 }
 
 export function gePositionTransform(matrix: Float32Array) {
-    const exponents = Float64Array.from(matrix, value => value ? biasedExponent(value) : -Infinity);
+    const words = getMatrixWords(matrix);
+    const exponents = new Float64Array(words.length);
+    for (let i = 0; i < words.length; i++) exponents[i] = matrixOperandExponent(words[i]);
     return (out: Float32Array, x: number, y: number, z: number) => {
         // All four rows use these same vertex exponents and a homogeneous coordinate of one.
         const xExp = x ? biasedExponent(x) : -Infinity;

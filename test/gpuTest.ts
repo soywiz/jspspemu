@@ -4024,14 +4024,26 @@ describe('gpu', () => {
         assert.equal(setupInputs.size, 1);
     });
 
-    it('matches the GE dot product when sharing position exponents across transform rows', () => {
-        const matrix = Float32Array.of(3, -7, 0.125, -0, -8192.25, 0, 0, 1e-40,
-            1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0);
-        const transform = gePositionTransform(matrix);
+    it('reads position transform exponents from the matrix words', () => {
+        const matrix = new Float32Array(20).subarray(4);
+        matrix.set([3, -7, 0.125, -0, -8192.25, NaN, 0, 1e-40,
+            1.33333, -0.5, 0, -1, 2024.25, 0.00125, Infinity, 0]);
         const result = new Float32Array(4);
-        for (const [x, y, z] of [[1, -0.125, 3], [0, -0, 0], [1e-40, 32767 / 32768, 0], [Infinity, NaN, 0]]) {
-            transform(result, x, y, z);
-            for (let row = 0; row < 4; row++) assert.ok(Object.is(result[row], geMatrixDot(matrix, row, x, y, z, 1)));
+        for (const scale of [3, 65536]) {
+            matrix[0] = scale;
+            let conversions = 0;
+            const bits = MathFloat.reinterpretFloatAsInt;
+            const transform = Object_definePropertyTemporarilly(MathFloat, 'reinterpretFloatAsInt', {
+                configurable: true, value: (value: number) => {
+                    conversions++;
+                    return bits.call(MathFloat, value);
+                },
+            }, () => gePositionTransform(matrix));
+            assert.equal(conversions, 0);
+            for (const [x, y, z] of [[1, -0.125, 3], [0, -0, 0], [1e-40, 32767 / 32768, 0], [Infinity, NaN, 0]]) {
+                transform(result, x, y, z);
+                for (let row = 0; row < 4; row++) assert.ok(Object.is(result[row], geMatrixDot(matrix, row, x, y, z, 1)));
+            }
         }
     });
 
