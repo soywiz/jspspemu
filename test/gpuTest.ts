@@ -3151,6 +3151,7 @@ describe('gpu', () => {
         };
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             device, geometry, params, stats, bytes: new Uint8Array(64), scaler: {finish() {}},
+            uniformBindingOffset: new Uint32Array(1),
             uniforms: {size: stride}, uniformData: new Uint32Array(stride / 4), pipeline: () => ({}),
         });
         const frame = {} as Framebuffer;
@@ -3338,6 +3339,7 @@ describe('gpu', () => {
     it('packs unlit, environment-mapped and skinned uniforms while reusing pass bindings', () => {
         const calls: string[] = [];
         const offsets: number[] = [];
+        const uniformBindingOffset = new Uint32Array(1);
         const pass = {
             end: () => calls.push('end'),
             setIndexBuffer: () => calls.push('indices'),
@@ -3345,9 +3347,14 @@ describe('gpu', () => {
             setScissorRect: () => calls.push('scissor'),
             setStencilReference: () => calls.push('stencil'),
             setBlendConstant: () => calls.push('blend'),
-            setBindGroup: (index: number, _group: unknown, dynamic?: number[]) => {
+            setBindGroup: (index: number, _group: unknown, dynamic?: Uint32Array, start?: number, length?: number) => {
                 calls.push(index === 0 ? 'uniforms' : 'image');
-                if (dynamic) offsets.push(dynamic[0]);
+                if (index === 0) {
+                    assert.ok(dynamic === uniformBindingOffset, 'Reuses the typed uniform offset view');
+                    assert.equal(start, 0);
+                    assert.equal(length, 1);
+                    offsets.push(dynamic![0]);
+                }
             },
             drawIndexed: () => calls.push('draw'),
         };
@@ -3355,7 +3362,7 @@ describe('gpu', () => {
         const commands: Commands = Object.assign(Object.create(Commands.prototype), {
             pipeline: () => pipeline, geometry: {}, group: {}, image: {},
             encoder: {beginRenderPass: () => pass}, frame: {pass: {}},
-            params: new DrawParameters(), indexStart: 0, uniformOffset: 0,
+            params: new DrawParameters(), indexStart: 0, uniformOffset: 0, uniformBindingOffset,
             uniforms: {size: 65536}, uniformData: new Uint32Array(65536 / 4),
         });
         const state: PipelineState = {

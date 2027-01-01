@@ -411,6 +411,7 @@ export class Commands {
     private readonly constants: GPUBuffer;
     private readonly uniforms: GPUBuffer;
     private readonly uniformData = new Uint32Array(512 * 1024);
+    private readonly uniformBindingOffset = new Uint32Array(1);
     private uniformOffset = 0;
     private geometry!: GPUBuffer;
     private bytes!: Uint8Array;
@@ -779,7 +780,8 @@ export class Commands {
                 ((blendConstant >>> 16) & 255) / 255, 1]);
             this.blendConstant = blendConstant;
         }
-        pass.setBindGroup(0, this.group, [this.uniformOffset]);
+        this.uniformBindingOffset[0] = this.uniformOffset;
+        pass.setBindGroup(0, this.group, this.uniformBindingOffset, 0, 1);
         if (this.image !== this.boundImage) {
             pass.setBindGroup(1, this.image);
             this.boundImage = this.image;
