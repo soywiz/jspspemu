@@ -950,7 +950,7 @@ export class sceUsbCam {
         const {microphone, memory} = this.context;
         microphone?.offer('camera');
         if (nonblocking && !microphone?.connected) memory.memset(address, 0, size);
-        this.micDue = clock.eventMicroseconds + delay;
+        this.micDue = clock.eventMicrosecondsAfter(delay);
         this.micLength = 0;
         read.cancelDelay = clock.schedule(delay, sceUsbCam.finishMicRead({camera: this, read}));
         return 0;

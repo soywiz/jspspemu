@@ -55,7 +55,14 @@ export class KernelClock {
     constructor(private wakeScheduler: () => void, private readonly followHostTime = false) { }
 
     get microseconds() { return this.cycles / CYCLES_PER_MICROSECOND; }
-    get eventMicroseconds() { return (this.cycles + this.elapsedIdleCycles()) / CYCLES_PER_MICROSECOND; }
+    get eventMicroseconds() { return this.eventMicrosecondsAfter(0); }
+
+    eventMicrosecondsAfter(delayMicroseconds: number) {
+        // Add the delay in guest cycles, like schedule(), before converting the deadline.
+        const delayCycles = Math.ceil(delayMicroseconds * CYCLES_PER_MICROSECOND);
+        return (this.cycles + this.elapsedIdleCycles() + delayCycles) / CYCLES_PER_MICROSECOND;
+    }
+
     get isIdle() { return this.idleStart !== undefined; }
     private get timeUntilDeadline() { return this.nextDeadline - this.cycles; }
     get cyclesUntilDeadline() { return Math.ceil(this.timeUntilDeadline / this.cpuCycleScale); }

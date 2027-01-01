@@ -1,8 +1,9 @@
 import {create, Memory} from '../../src/core/memory';
 import {Emulator} from '../../src/emu/emulator';
+import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {sceUsb, sceUsbCam} from '../../src/hle/module/sceUsbCam';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
-import {assert, describe, it} from '../@microtest';
+import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 function withCamera(test: (emulator: Emulator, usb: sceUsb, camera: sceUsbCam) => void) {
@@ -1160,9 +1161,11 @@ describe('USB camera', () => {
 
     it('clocks silent camera microphone reads in guest time with no host capture', () => withCamera((emulator, usb, cam) => {
         const context = emulator.context, memory = context.memory, params = 0x08810000, dest = params + 128;
-        const resumeScheduler = context.threadManager.pauseForSnapshot();
-        try {
-            context.threadManager.clock.leaveIdle();
+        const clock = new KernelClock(() => {});
+        // Adding a 40 ms timeout to this fractional timestamp rounds above
+        // the time obtained by advancing exactly 40 ms of guest cycles.
+        clock.advance(113_719);
+        Object_definePropertyTemporarilly(context.threadManager, 'clock', {value: clock}, () => {
             memory.sw(params + 16, 11025);
             assert.equal(cam.sceUsbCamSetupMic(params, 0, 0), 0);
             cam.sceUsbCamStartMic();
@@ -1171,13 +1174,13 @@ describe('USB camera', () => {
             assert.equal(cam.sceUsbCamReadMic(dest, 882), 0x80243909);
             assert.equal(memory.lbu(dest + 881), 0);
             assert.equal(memory.lbu(dest + 882), 0xcc);
-            context.threadManager.clock.advanceMicroseconds(39999);
+            clock.advanceMicroseconds(39999);
             assert.equal(cam.sceUsbCamPollReadMicEnd(), 0);
-            context.threadManager.clock.advanceMicroseconds(1);
+            clock.advanceMicroseconds(1);
             assert.equal(cam.sceUsbCamPollReadMicEnd(), 882);
             cam.sceUsbCamStopMic();
             assert.equal(cam.sceUsbCamGetMicDataLength(), 0);
-        } finally { resumeScheduler(); }
+        });
     }));
 
     it('restores a pending video read without restoring permission or accepting old host frames', async () => {
