@@ -55,6 +55,59 @@ async function pixels(driver: WebGpuPspDrawDriver, height = 96) {
 }
 
 describe('WebGPU scaled edges', () => {
+    it('preserves projected depth across the near plane', async () => {
+        const {state, memory, buffer} = atlas();
+        const data = state.data;
+        const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+        data[Op.TEXTUREMAPENABLE] = 0;
+        data[Op.VERTEXTYPE] = (NumericEnum.Float << 7) | (ColorEnum.Color5551 << 2);
+        data[Op.CLIPENABLE] = data[Op.ZTESTENABLE] = 1;
+        data[Op.ZBUFPTR] = 0xcc000;
+        data[Op.ZBUFWIDTH] = 512;
+        data[Op.MAXZ] = 65535;
+        data[Op.VIEWPORTX1] = float24(24);
+        data[Op.VIEWPORTY1] = float24(-12);
+        data[Op.VIEWPORTZ1] = float24(-32767.5);
+        data[Op.VIEWPORTX2] = data[Op.VIEWPORTY2] = float24(2048);
+        data[Op.VIEWPORTZ2] = float24(32767.5);
+        data[Op.OFFSETX] = (2048 - 24) * 16;
+        data[Op.OFFSETY] = (2048 - 12) * 16;
+        state.projectionMatrix.set([1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,-1,0]);
+        state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+        state.viewMatrix.set(state.worldMatrix);
+
+        const format = new VertexInfo().setState(state);
+        const triangle = (color: number, positions: number[][]) => {
+            const bytes = new Uint8Array(positions.length * format.size);
+            const view = new DataView(bytes.buffer);
+            for (const [i, position] of positions.entries()) {
+                const base = i * format.size;
+                view.setUint16(base + format.colorOffset, color, true);
+                for (const [axis, value] of position.entries()) {
+                    view.setFloat32(base + format.positionOffset + axis * 4, value, true);
+                }
+            }
+            buffer.addVertices(bytes, positions.length, bytes.length);
+            return buffer.createBatch(state, PrimitiveType.Triangles);
+        };
+        data[Op.ZTST] = TestFunctionEnum.Always;
+        const background = triangle(0x83e0, [[-1,-1,-1], [1,-1,-1], [0,1,-1]]);
+        data[Op.ZTST] = TestFunctionEnum.GreaterOrEqual;
+        // The near plane intersects the red triangle at w=0.5. At screen
+        // center its reversed depth must be greater than the green plane's.
+        const foreground = triangle(0x801f, [[-1,-1,-2], [1,-1,-2], [0,0.5,0]]);
+        const transfer = OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [background, foreground]);
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), new GpuStats(), memory, false);
+        try {
+            await driver.drawBatchesTransfer(transfer);
+            const read = await pixels(driver);
+            assert.equal(read(96, 48), 0x0000ff);
+            assert.equal(read(96, 30), 0x00ff00);
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('matches projected rectangle colors and coverage against scaled GE points', async () => {
         const render = async (optimized: boolean) => {
             const {state, memory, buffer} = atlas();

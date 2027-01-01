@@ -494,13 +494,18 @@ ${additiveSprites ? `    out.spritePlane = vec4i(i32(p.geometry.z + (id >> 2u) *
     }
     out.position = vec4f(clip.xy + shift * vec2f(2.0/512.0,-2.0*p.pixel.x/p.pixel.y) * clip.w, z, clip.w);
     if (has(Depth)) {
-        var depth = pos.z;
-        if (!has(Through)) {
+        if (has(Through)) {
+            out.depthFog.x = pos.z * clip.w;
+        } else if (has(ClampDepth) && !has(Projected) && clip.z < -clip.w) {
+            // WebGPU clips this vertex after shading. Keep its homogeneous
+            // depth unclamped so the new vertex lands on the same depth plane.
+            out.depthFog.x = clip.z * p.depth.x + clip.w * p.depth.y;
+        } else {
             let rows = transpose(p.mvp);
-            depth = floor(viewportCoordinate(matrixRow(pos,rows[2]), reciprocal(matrixRow(pos,rows[3])), p.depth.x, p.depth.y));
+            var depth = floor(viewportCoordinate(matrixRow(pos,rows[2]), reciprocal(matrixRow(pos,rows[3])), p.depth.x, p.depth.y));
             if (has(ClampDepth)) { depth = clamp(depth, 0.0, 65535.0); }
+            out.depthFog.x = depth * clip.w;
         }
-        out.depthFog.x = depth * clip.w;
     }
 
     let world = p.world * pos;
