@@ -1448,6 +1448,19 @@ export class CpuState extends Instruction {
         this.checkCompiledCycles(clock, 1, countHostCycles, 0);
     }
 
+    completeWasmReservedInstruction(pc: number, word: number, delayed: boolean, clock: KernelClock | undefined,
+                                    cycles: number, countHostCycles: boolean) {
+        const next = this.PC;
+        this.PC = pc;
+        this.nPC = pc + 4;
+        if (delayed) this.continueWasmDelaySlot(next, DelaySlot.Branch);
+        this.IDATA = word;
+        clock?.advance(cycles - 1);
+        if (countHostCycles) this.cycles += cycles - 1;
+        this.int_reserved();
+        this.checkCompiledCycles(clock, 1, countHostCycles, 0);
+    }
+
     completeWasmDebugBreak(pc: number, clock: KernelClock | undefined, cycles: number, countHostCycles: boolean) {
         // The debugger sees the DBREAK itself before advancing to the resume PC.
         this.nPC = this.PC;

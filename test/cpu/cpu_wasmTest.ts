@@ -14,7 +14,7 @@ import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWa
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
 import {PspDisplay} from '../../src/core/display';
-import {CpuBreakException} from '../../src/global/utils';
+import {CpuBreakException, ProgramExitException} from '../../src/global/utils';
 import {MathFloat} from '../../src/global/math';
 import {KernelClock} from '../../src/hle/manager/kernelclock';
 import {assert, describe, it, Object_definePropertyTemporarilly} from '../@microtest';
@@ -967,6 +967,31 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.PC, state.RA);
         assert.equal(state.V0, 12);
         assert.equal(Math.round(clock.microseconds * 222), 5);
+    });
+
+    it('keeps the original PC and cycle count when a compiled reserved word has no handler', async () => {
+        const reserved = 0x0000003f;
+        const {state, clock} = setup([0x10000003, reserved, reserved]); // beq zero, zero, entry + 16
+        state.config.backend = 'wasm';
+        const blocks = state.icache.prepareWasmBlocks()!;
+        state.icache.prepareWasmRegion(entry, blocks);
+        state.icache.prepareWasmRegion(entry + 8, blocks);
+        await blocks.flush();
+
+        for (const [start, fault, next, delayed] of [
+            [entry, entry + 4, entry + 16, true],
+            [entry + 8, entry + 8, entry + 12, false],
+        ] as const) {
+            state.setPC(start);
+            const before = clock.microseconds;
+            const error = await assert.catchExceptionAsync(() => blocks.execute(state));
+            assert.ok(ProgramExitException.is(error));
+            assert.equal(state.PC, fault);
+            assert.equal(state.nPC, next);
+            assert.equal(state.IDATA, reserved);
+            assert.equal(state.inBranchDelaySlot, delayed);
+            assert.equal(Math.round((clock.microseconds - before) * 222), Number(delayed));
+        }
     });
 
     it('recompiles the survivors of an in-flight Wasm module after code is replaced', async () => {

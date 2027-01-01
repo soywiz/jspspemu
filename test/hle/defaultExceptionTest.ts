@@ -38,7 +38,7 @@ describe('PSP exception handlers', () => {
                 install(entry + 0x30, [0x54000003, reservedWord, 0x2402002a, 0x03e00008, 0]); // Annulled slot.
                 install(resume, [0x03e00008, 0x24020021]);
 
-                const run = (pc: number, resumeSlot = false) => {
+                const run = (pc: number, resumeSlot = false, compiledFault = false) => {
                     memory.memset(result, 0, 20);
                     state.setPC(pc);
                     state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
@@ -47,10 +47,15 @@ describe('PSP exception handlers', () => {
                     state.V1 = 0x87654321;
                     // A stored state can resume at the slot after an interpreter step.
                     if (resumeSlot) interpretCpuInstruction(state);
+                    if (compiledFault) {
+                        assert.ok(state.icache.blocks!.execute(state));
+                        assert.equal(state.PC, handler + 8);
+                        assert.equal(state.IDATA, reservedWord);
+                    }
                     CpuExecutor.executeAtPC(state);
                 };
-                const verify = (pc: number, epc: number, delayed: boolean, resumeSlot = false) => {
-                    run(pc, resumeSlot);
+                const verify = (pc: number, epc: number, delayed: boolean, resumeSlot = false, compiledFault = false) => {
+                    run(pc, resumeSlot, compiledFault);
                     assert.equal(memory.lwu(result), epc);
                     assert.equal(memory.lwu(result + 4), delayed ? 0x80000028 : 0x28);
                     assert.equal(memory.lwu(result + 8) & 2, 2);
@@ -69,9 +74,17 @@ describe('PSP exception handlers', () => {
                 assert.equal(memory.lwu(result), 0);
                 assert.equal(state.V0, 0x2a);
                 if (mode === 'wasm') {
-                    await state.icache.blocks!.flush();
-                    verify(entry, entry + 4, false);
-                    verify(entry + 0x20, entry + 0x20, true);
+                    const blocks = state.icache.blocks!;
+                    state.icache.prepareWasmRegion(entry + 4, blocks);
+                    await blocks.flush();
+                    verify(entry, entry + 4, false, false, true);
+                    verify(entry + 4, entry + 4, false, false, true);
+                    verify(entry + 0x10, entry + 0x10, true, false, true);
+                    verify(entry + 0x20, entry + 0x20, true, false, true);
+                    run(entry + 0x30);
+                    assert.equal(memory.lwu(result), 0);
+                    assert.equal(state.V0, 0x2a);
+                    assert.equal(emulator.cpuConfig.compilation.javascript.count, 0);
                 }
 
                 assert.equal(call(library, 0x54B0CAD2, 10, handler), 0);

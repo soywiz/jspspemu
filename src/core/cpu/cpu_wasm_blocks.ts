@@ -26,8 +26,9 @@ const pendingHandoff = vramWriteMask + 4; // Two i64 masks cover the 128-byte wr
 const vfpuControl = pendingHandoff + 1;
 const randomControl = vfpuControl + VFPU_CTRL.RCX0;
 const scalarExceptions = vfpuControl + VFPU_CTRL.MAX;
-const pendingBranchTarget = scalarExceptions + 1;
-const scratchWords = pendingBranchTarget + 1;
+const handoffOperand = scalarExceptions + 1;
+const reservedWord = handoffOperand + 1;
+const scratchWords = reservedWord + 1;
 // After the register scratch and the GE's page flags, outside saved guest RAM.
 const mathTablesOffset = 8192;
 const mathTables = [reciprocalSegments, reciprocalSqrtSegments, squareRootSegments];
@@ -59,6 +60,7 @@ const debugBreakHandoff = 2;
 // This function field is distinct from SYSCALL and ERET. The delay kind
 // occupies the next three bits, leaving the full target in its own word.
 const delaySlotHandoff = 0x20;
+const reservedHandoff = 0x24;
 const i32 = 0x7f, f64 = 0x7c, voidType = 0x40;
 const v128 = 0x7b, vectorSource = 4, vectorTarget = 5, vectorResult = 6;
 const vramStoreImport = 3;
@@ -2421,6 +2423,7 @@ class BlockEmitter {
         }
         switch (op) {
             case 'break': return this.writeBreakHandoff(di.PC, false);
+            case 'reserved': return this.writeReservedHandoff(di, false);
             case 'dbreak': return this.write(pendingHandoff, constant(di.PC | debugBreakHandoff));
             case 'eret': return this.write(pendingHandoff, constant(eretOpcode));
             case 'special3_nop': return [];
@@ -2586,7 +2589,7 @@ class BlockEmitter {
         const takeOuter = branch ? [...constant(inner.targetAddress), ...constant(outer.targetAddress), ...get(3), Op.Select] :
             constant(outer.targetAddress);
         const keepInnerDelay = (target: number[], kind: number[], resume = constant(next)) => [
-            ...this.write(pendingBranchTarget, target),
+            ...this.write(handoffOperand, target),
             ...this.write(pendingHandoff, [...kind, ...constant(6), Op.Shl, ...constant(delaySlotHandoff), Op.Or]),
             ...resume, ...put(3),
         ];
@@ -2650,6 +2653,14 @@ class BlockEmitter {
 
     private writeBreakHandoff(pc: number, delayed: boolean) {
         return this.write(pendingHandoff, constant(pc | breakHandoff | (delayed ? breakDelaySlot : 0)));
+    }
+
+    private writeReservedHandoff(di: DecodedInstruction, delayed: boolean) {
+        return [
+            ...this.write(handoffOperand, constant(di.PC | Number(delayed))),
+            ...this.write(reservedWord, constant(di.instruction.IDATA)),
+            ...this.write(pendingHandoff, constant(reservedHandoff)),
+        ];
     }
 
     private cpuCounter(di: DecodedInstruction, preceding: number) {
@@ -2736,15 +2747,17 @@ class BlockEmitter {
                 }
                 const syscall = this.compileSyscalls && !!slot?.type.isSyscall;
                 const breakInDelaySlot = slot?.type.name === 'break';
-                const hasBreakpoint = slot?.type.isBreak;
+                const reservedInDelaySlot = slot?.type === reservedInstruction;
+                const stopsInDelaySlot = slot?.type.isBreak || reservedInDelaySlot;
                 const integer: number[] = [];
                 const slotCode = syscall ? this.write(pendingHandoff, constant(slot.instruction.IDATA)) :
                     breakInDelaySlot ? this.writeBreakHandoff(slot.PC, true) :
+                    reservedInDelaySlot ? this.writeReservedHandoff(slot, true) :
                     slot?.accessesCpuCounter ? this.cpuCounter(slot, count + (compareBeforeBranch ? 2 : 1)) :
                     slot && (this.emitInteger(slot, integer) ? integer : this.instruction(slot, undefined, undefined, prefixesClear));
                 const delay = this.observesFetches && slotCode ?
                     transfer(Transfer.InstructionFetch, 0, constant(slot.PC)).concat(slotCode) : slotCode;
-                if (hasBreakpoint && delay && !compareBeforeBranch) {
+                if (stopsInDelaySlot && delay && !compareBeforeBranch) {
                     target = this.likelyBranchWithHandoff(branch, delay, count + 2, body);
                     if (target) {
                         observe?.(offset, di.PC, 1);
@@ -2756,7 +2769,7 @@ class BlockEmitter {
                 if (target) {
                     observe?.(offset, di.PC, compareBeforeBranch ? 2 : 1);
                     count += compareBeforeBranch ? 3 : 2;
-                    stopsDispatch = syscall || hasBreakpoint || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
+                    stopsDispatch = syscall || stopsInDelaySlot || slot?.type.name === 'eret' || writesDelayedVectorCondition(slot) ||
                         !!slot?.isScalarFpuCompare;
                     break;
                 }
@@ -2881,7 +2894,7 @@ class BlockEmitter {
             body.push(...bytes);
             observe?.(offset, di.PC, 1, di.type.name === 'cache');
             count++;
-            if (di.type.isBreak || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
+            if (di.type.isBreak || di.type === reservedInstruction || di.type.name === 'eret' || writesDelayedVectorCondition(di) ||
                 (scalarCompare && needsScalarCompareHandoff(next))) {
                 stopsDispatch = true;
                 break;
@@ -3850,8 +3863,13 @@ export class WasmBlockCache {
                 state.completeWasmDebugBreak(handoff & ~3, clock, elapsed, countHostCycles);
                 return true;
             }
+            if (handoff === reservedHandoff) {
+                const operand = r[handoffOperand];
+                state.completeWasmReservedInstruction(operand & ~3, r[reservedWord], !!(operand & 1), clock, elapsed, countHostCycles);
+                return true;
+            }
             if ((handoff & 63) === delaySlotHandoff) {
-                state.continueWasmDelaySlot(r[pendingBranchTarget], handoff >>> 6);
+                state.continueWasmDelaySlot(r[handoffOperand], handoff >>> 6);
             } else if (handoff !== eretOpcode) {
                 state.completeWasmSyscall(handoff, clock, elapsed, countHostCycles);
                 return true;
