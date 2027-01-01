@@ -7,6 +7,7 @@ import {indexedDbOpenAsync, type MyStorage} from '../hle/vfs/indexeddb';
 const maxProfiles = 8;
 const maxBootProfiles = 4;
 const maxPortableProfiles = 4;
+const maxRelatedPortableBatches = 96;
 const maxBatches = 256;
 const maxWords = 256 * 1024;
 const maxPortableResumeWords = 192 * 1024;
@@ -21,8 +22,10 @@ const profileOrderKey = 'recent';
 const bootProfileOrderKey = 'recent-boot';
 const portableProfileOrderKey = 'recent-snapshot';
 const bootProfilePrefix = 'boot:';
-export const portableWasmResumePrefix = 'snapshot:';
+const portableWasmResumePrefix = 'snapshot:';
 let database: Promise<MyStorage> | undefined;
+
+export function portableWasmResumeGamePrefix(game: string) { return `${portableWasmResumePrefix}${game}:`; }
 
 function open() {
     return database ??= indexedDbOpenAsync('psp_wasm_resume', 3, ['items']).catch(error => {
@@ -113,6 +116,27 @@ export function unpackWasmResumeProfile(data: ArrayBuffer, offset: number, size:
 export async function readWasmResumeProfile(key: string) {
     try { return validate(await (await open()).getAsync(key)); }
     catch { return undefined; }
+}
+
+export async function readPortableWasmResumeProfile(key: string, game: string) {
+    try {
+        const storage = await open();
+        const current = storage.getAsync(key);
+        const recent = storage.getAsync(portableProfileOrderKey).catch(() => undefined);
+        const exact = validate(await current);
+        if (exact?.length) return {batches: exact, exact: true};
+
+        // A nearby save can share gameplay code with a snapshot that has no
+        // profile yet. Installation still checks the restored instruction words.
+        const prefix = portableWasmResumeGamePrefix(game);
+        const keys = await recent;
+        if (!Array.isArray(keys)) return;
+        for (const candidate of keys.slice(0, maxPortableProfiles)) {
+            if (typeof candidate !== 'string' || candidate === key || !candidate.startsWith(prefix)) continue;
+            const batches = validate(await storage.getAsync(candidate));
+            if (batches?.length) return {batches: batches.slice(0, maxRelatedPortableBatches), exact: false};
+        }
+    } catch { }
 }
 
 function extendProfile(previous: WasmCompileRegion[][], batches: WasmCompileRegion[][], batchLimit: number, wordLimit: number) {
@@ -254,7 +278,7 @@ export function captureSavedWasmResumeProfile(cache: InstructionCache, display: 
 }
 
 export function captureWasmResumeProfile(key: string, cache: InstructionCache, display: PspDisplay,
-                                         signal: AbortSignal) {
+                                         signal: AbortSignal, seed?: WasmCompileRegion[][]) {
     const blocks = cache.blocks;
     if (!blocks?.usesCompilerWorker || signal.aborted) return;
     const batches: WasmCompileRegion[][] = [];
@@ -268,7 +292,12 @@ export function captureWasmResumeProfile(key: string, cache: InstructionCache, d
     const finish = () => {
         stop();
         // A warm replay has few unexplored regions. Keep its useful profile.
-        if (!signal.aborted && count >= 64) void write(key, batches, signal);
+        if (!signal.aborted && count >= 64) {
+            // Blocks installed by the seed do not appear in demand capture.
+            // Retain their batches so a reopened snapshot can still warm them.
+            const profile = seed ? extendProfile(batches, seed, maxBatches, maxWords) : batches;
+            void write(key, profile, signal);
+        }
     };
     const capture = (batch: WasmCompileRegion[]) => {
         const size = batch.reduce((sum, region) => sum + region.words.length, 0);

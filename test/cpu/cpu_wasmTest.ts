@@ -10,7 +10,8 @@ import {getVectorRegs, VectorSize, vfpuMathBits, VfpuMathOperation, VfpuPackOper
 import {constant, field, Op, section, unsignedLeb} from '../../src/core/cpu/cpu_wasm';
 import {connectWasmCompiler, wasmCompilerBuild, type WasmCompilerRequest} from '../../src/emu/wasm_compiler_client';
 import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile, clearWasmResumeProfile,
-    packWasmResumeProfile, readWasmFollowupProfile, readWasmResumeProfile, replaceWasmResumeProfile,
+    packWasmResumeProfile, portableWasmResumeGamePrefix, readPortableWasmResumeProfile, readWasmFollowupProfile,
+    readWasmResumeProfile, replaceWasmResumeProfile,
     unpackWasmResumeProfile} from '../../src/emu/wasm_resume_profiles';
 import {allocateWorkerRam, createSharedMemory, Memory, TestMemory, workerVramPages} from '../../src/core/memory';
 import {InterruptManager} from '../../src/core/interrupt';
@@ -1466,6 +1467,62 @@ describe('shared worker CPU blocks', () => {
         } finally {
             first.abort();
             reopened.abort();
+            display.unregister();
+            await clearWasmResumeProfile(key);
+        }
+    });
+
+    it('warms a first portable restore from a recent profile for the same executable', async () => {
+        const game = 'portable-profile-test';
+        const otherGame = game + '-other';
+        const key = portableWasmResumeGamePrefix(game) + '512:1';
+        const previous = portableWasmResumeGamePrefix(game) + '512:2';
+        const newer = portableWasmResumeGamePrefix(game) + '512:3';
+        const other = portableWasmResumeGamePrefix(otherGame) + '512:1';
+        const profile = (pc: number) => [[{start: pc, words: Int32Array.of(0x03e00008, 0), entries: [pc]}]];
+        try {
+            await replaceWasmResumeProfile(previous, profile(entry));
+            await replaceWasmResumeProfile(newer, profile(entry + 4));
+            await replaceWasmResumeProfile(other, profile(entry + 8));
+            const related = await readPortableWasmResumeProfile(key, game);
+            assert.equal(related?.exact, false);
+            assert.equal(related?.batches[0][0].start, entry + 4);
+            assert.equal(await readWasmResumeProfile(key), undefined);
+
+            await clearWasmResumeProfile(newer);
+            assert.equal((await readPortableWasmResumeProfile(key, game))?.batches[0][0].start, entry);
+            await replaceWasmResumeProfile(key, profile(entry + 12));
+            const exact = await readPortableWasmResumeProfile(key, game);
+            assert.equal(exact?.exact, true);
+            assert.equal(exact?.batches[0][0].start, entry + 12);
+            assert.equal(await readPortableWasmResumeProfile(portableWasmResumeGamePrefix('missing') + '512:1', 'missing'), undefined);
+        } finally {
+            for (const saved of [key, previous, newer, other]) await clearWasmResumeProfile(saved);
+        }
+    });
+
+    it('retains the borrowed Wasm batches when learning the portable restore profile', async () => {
+        const {state, memory} = setup([]);
+        const {display, vblank} = createProfileDisplay(memory);
+        const game = 'borrowed-portable-profile';
+        const key = portableWasmResumeGamePrefix(game) + '512:1';
+        const region = (start: number) => ({start, words: Int32Array.of(0x03e00008, 0), entries: [start]});
+        const borrowed = [[region(entry)], [region(entry + 8)]];
+        const demand = Array.from({length: 3}, (_, batch) => Array.from({length: 24}, (_, index) =>
+            region(entry + 0x100 + (batch * 24 + index) * 8)));
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = async () => [];
+        const blocks = state.icache.prepareWasmBlocks()!;
+        const warmup = new AbortController();
+        try {
+            captureWasmResumeProfile(key, state.icache, display, warmup.signal, borrowed);
+            for (const batch of demand) assert.ok(blocks.onDemandRegions!(batch));
+            vblank(3);
+            const exact = await readPortableWasmResumeProfile(key, game);
+            assert.equal(exact?.exact, true);
+            assert.equal(JSON.stringify(exact?.batches), JSON.stringify([...demand, ...borrowed]));
+        } finally {
+            warmup.abort();
             display.unregister();
             await clearWasmResumeProfile(key);
         }

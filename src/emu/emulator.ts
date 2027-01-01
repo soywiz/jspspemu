@@ -86,7 +86,8 @@ import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
 import {captureRecentWasmResumeProfile, captureSavedWasmResumeProfile, captureWasmFollowup, captureWasmResumeProfile,
-    mergePortableWasmResumeProfile, prepareWasmBootProfile, readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
+    mergePortableWasmResumeProfile, prepareWasmBootProfile, readPortableWasmResumeProfile,
+    readWasmResumeProfile, replaceWasmResumeProfile} from "./wasm_resume_profiles";
 import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
 import {sceUtility} from "../hle/module/sceUtility";
 
@@ -406,13 +407,11 @@ export class Emulator {
                 activateWarmup = cache.prepareWasmResume(batches, warmup.signal);
                 if (memoryRestored) activateWarmup?.();
             };
-            const localProfile = resumeKey ? readWasmResumeProfile(resumeKey) : undefined;
-            // Give snapshots a short window to combine both sources into one
-            // queue of compiler requests, even if IndexedDB is slow to open.
-            const portableProfile = portableKey && localProfile
-                ? Promise.race([localProfile, waitAsync(portableResumeLookupBudgetMs).then(() => undefined)]) : undefined;
-            if (!portableProfile) void localProfile?.then(prepareWarmup).catch(() => undefined);
+            const portableProfile = portableKey && persistent
+                ? readPortableWasmResumeProfile(portableKey, persistent.game) : undefined;
+            if (!portableProfile && resumeKey) void readWasmResumeProfile(resumeKey).then(prepareWarmup).catch(() => undefined);
             let readEmbeddedProfile: (() => WasmCompileRegion[][] | undefined) | undefined;
+            let relatedProfile: WasmCompileRegion[][] | undefined;
             const preparePortableWarmup = warmup ? (readProfile: () => WasmCompileRegion[][] | undefined) => {
                 if (portableProfile) {
                     readEmbeddedProfile = readProfile;
@@ -436,8 +435,12 @@ export class Emulator {
                 const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage, preparePortableWarmup) : undefined;
                 files = resources?.files;
                 if (portableProfile) {
-                    await portableProfile.then(learned => {
-                        prepareWarmup(mergePortableWasmResumeProfile(readEmbeddedProfile?.(), learned));
+                    // Use the time spent reopening resources for the lookup,
+                    // then limit any extra wait before restoring the game.
+                    await Promise.race([portableProfile, waitAsync(portableResumeLookupBudgetMs).then(() => undefined)]).then(learned => {
+                        const embedded = readEmbeddedProfile?.();
+                        if (!embedded && learned?.exact === false) relatedProfile = learned.batches;
+                        prepareWarmup(learned?.exact ? mergePortableWasmResumeProfile(embedded, learned.batches) : embedded ?? relatedProfile);
                     }).catch(() => undefined);
                 }
                 if (context !== this.context) throw new Error('The active game changed.');
@@ -481,7 +484,7 @@ export class Emulator {
                     memoryRestored = true;
                     activateWarmup?.();
                     if (resumeKey && warmup) {
-                        captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal);
+                        captureWasmResumeProfile(resumeKey, cache, this.display, warmup.signal, relatedProfile);
                         if (!portableKey) captureWasmFollowup(resumeKey, cache, this.display, warmup.signal);
                     }
                     this.memory.invalidateDataAll.dispatch();

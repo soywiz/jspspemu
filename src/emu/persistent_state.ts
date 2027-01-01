@@ -19,7 +19,7 @@ import {StorageVfs, StorageVfsEntry} from "../hle/vfs/vfs_storage";
 import {MemoryVfsEntry} from "../hle/vfs/vfs_memory";
 import {guestMemoryBase, Memory, savedBufferLength} from "../core/memory";
 import type {WasmCompileRegion} from "../core/cpu/cpu_wasm_blocks";
-import {packWasmResumeProfile, portableWasmResumePrefix, unpackWasmResumeProfile} from "./wasm_resume_profiles";
+import {packWasmResumeProfile, portableWasmResumeGamePrefix, unpackWasmResumeProfile} from "./wasm_resume_profiles";
 
 type Value = string | number | boolean | null | [number] | [string];
 type Properties = [string, Value, number][];
@@ -288,7 +288,7 @@ function stateHeaderBytes(data: ArrayBuffer) {
 export function portableWasmResumeKey(data: ArrayBuffer, game: string) {
     // The header includes the capture time and layout. Leave the memory payload
     // alone here and let the compiler validate each hint against restored RAM.
-    return `${portableWasmResumePrefix}${game}:${data.byteLength}:${crc32(stateHeaderBytes(data))}`;
+    return `${portableWasmResumeGamePrefix(game)}${data.byteLength}:${crc32(stateHeaderBytes(data))}`;
 }
 
 function stateHeader(data: ArrayBuffer, game: string) {
