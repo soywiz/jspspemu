@@ -75,6 +75,37 @@ describe("cpu_interpreter", () => {
         }
     });
 
+    it('accesses scalar operands directly while preserving delay slots, r0 and memory reads', () => {
+        const memory = new TestMemory(1024);
+        asm.assembleToMemory(memory, 4, [
+            'addiu r31, r0, 132', 'lw r30, -4(r31)', 'addiu r30, r30, 1',
+            'beq r0, r0, target', 'addu r0, r30, r30', 'addiu r30, r0, 0',
+            'target:', 'sw r30, -8(r31)', 'lw r0, -4(r31)',
+        ]);
+        memory.sw(128, 0x7fffffff);
+        const state = new CpuState(memory, syscalls, new CpuConfig(true));
+        state.setPC(4);
+        const readWord = memory.lw.bind(memory);
+        let dataReads = 0;
+        memory.lw = address => {
+            if (address === 128) dataReads++;
+            return readWord(address);
+        };
+        const readRegister = state.getGPR.bind(state), writeRegister = state.setGPR.bind(state);
+        let genericAccesses = 0;
+        state.getGPR = register => { genericAccesses++; return readRegister(register); };
+        state.setGPR = (register, value) => { genericAccesses++; writeRegister(register, value); };
+
+        for (let i = 0; i < 7; i++) interpretCpuInstruction(state);
+
+        assert.equal(state.PC, 36);
+        assert.equal(readRegister(0), 0);
+        assert.equal(readRegister(30), -0x80000000);
+        assert.equal(memory.lw(124), -0x80000000);
+        assert.equal(dataReads, 2);
+        assert.equal(genericAccesses, 0);
+    });
+
     it('skips idle cycle boundary checks while preserving timers and compare hazards', () => {
         const state = new CpuState(new TestMemory(1024), new SyscallManager({}), new CpuConfig(true));
         const clock = new KernelClock(() => {});

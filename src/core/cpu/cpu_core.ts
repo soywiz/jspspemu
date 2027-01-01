@@ -837,12 +837,23 @@ export class CpuState extends Instruction {
         this.vfpuBranchWritePc = this.vfpuReadHazardPc = -1;
     }
 
-    get RD(): number { return this.getGPR(this.rd) }
-    set RD(value: number) { this.setGPR(this.rd, value) }
-    get RS(): number { return this.getGPR(this.rs) }
-    set RS(value: number) { this.setGPR(this.rs, value) }
-    get RT(): number { return this.getGPR(this.rt) }
-    set RT(value: number) { this.setGPR(this.rt, value) }
+    // Decode operands at the register access so the cold interpreter can read
+    // and write them without warming up nested getters and dynamic calls.
+    get RD(): number { return this.gpr[(this.IDATA >>> 11) & 31]; }
+    set RD(value: number) {
+        const rd = (this.IDATA >>> 11) & 31;
+        if (rd) this.gpr[rd] = value;
+    }
+    get RS(): number { return this.gpr[(this.IDATA >>> 21) & 31]; }
+    set RS(value: number) {
+        const rs = (this.IDATA >>> 21) & 31;
+        if (rs) this.gpr[rs] = value;
+    }
+    get RT(): number { return this.gpr[(this.IDATA >>> 16) & 31]; }
+    set RT(value: number) {
+        const rt = (this.IDATA >>> 16) & 31;
+        if (rt) this.gpr[rt] = value;
+    }
 
     get FD(): number { return this.fpr[this.fd] }
     set FD(value: number) { this.fpr[this.fd] = value }
@@ -858,10 +869,17 @@ export class CpuState extends Instruction {
     get FT_I(): number { return this.fpr_i[this.ft] }
     set FT_I(value: number) { this.fpr_i[this.ft] = value }
 
-    get RS_IMM16() { return this.RS + this.imm16 }
+    get RS_IMM16() {
+        const word = this.IDATA;
+        return this.gpr[(word >>> 21) & 31] + (word << 16 >> 16);
+    }
 
-    advance_pc(offset: number = 4) {
-	    this.jump_pc(this.nPC + offset)
+    advance_pc(nextPC: number = this.nPC + 4) {
+        const pc = this.nPC;
+        this.PC = pc;
+        this.nPC = nextPC;
+        this.delaySlot = DelaySlot.None;
+        if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== pc) this.fpuCompareNextPC = -1;
     }
 
     dump_asm(address: number, count: number) {
@@ -869,23 +887,6 @@ export class CpuState extends Instruction {
         for (let n = 0; n < count; n++) {
             console.error(disassembler.disassembleMemoryWithAddress(this.memory, address + n * 4))
         }
-    }
-
-    jump_pc(address: number) {
-	    //const oldPC = this.PC
-        this.PC = this.nPC
-        this.nPC = address
-        this.delaySlot = DelaySlot.None;
-        if (this.fpuCompareNextPC !== -1 && this.fpuCompareNextPC !== this.PC) this.fpuCompareNextPC = -1;
-        //if (address % 4 != 0) {
-        //    try {
-        //        const NLINES = 4
-        //        this.dump_asm(oldPC - NLINES * 4, NLINES)
-        //    } catch (e) {
-        //        console.error(e)
-        //    }
-        //    throw new Error(sprintf(`ERROR[oldPc=0x%08X]. Jumping to invalid new address: 0x%08X`, oldPC, address))
-        //}
     }
 
     private static readonly preservedRegisterScopes = new WeakSet<CpuState>();
@@ -2894,7 +2895,7 @@ export class CpuState extends Instruction {
             const target = this.PC + 4 + this.imm16 * 4;
             if (redirected) this.setPC(target);
             else {
-                this.jump_pc(target);
+                this.advance_pc(target);
                 this.delaySlot = DelaySlot.Branch;
             }
         } else if (likely && !redirected) {
@@ -2927,7 +2928,7 @@ export class CpuState extends Instruction {
             case DelaySlot.Branch: this.advance_pc(); break;
             case DelaySlot.Jump: this.setPC(target); break;
             default:
-                this.jump_pc(target);
+                this.advance_pc(target);
                 this.delaySlot = DelaySlot.Jump;
                 break;
         }
