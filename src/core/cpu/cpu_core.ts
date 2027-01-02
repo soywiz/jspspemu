@@ -3358,7 +3358,9 @@ export class InstructionCache {
     }
 
     private trackRegion(info: FunctionInfo, loops?: readonly WasmLoop[]) {
-        const words = Int32Array.from(info.instructions, entry => entry.instruction.IDATA);
+        const {instructions} = info;
+        const words = new Int32Array(instructions.length);
+        for (let i = 0; i < instructions.length; i++) words[i] = instructions[i].instruction.IDATA;
         this.rememberCompiledRegion(info.start, {
             end: info.max + 4,
             words,
