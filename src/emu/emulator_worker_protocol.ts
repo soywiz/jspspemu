@@ -21,7 +21,8 @@ export type EmulatorWorkerRequest =
         ge: MessagePort | {canvas: OffscreenCanvas; settings: GpuWorkerSettings; presentation?: PresentationSettings}} |
     {kind: 'graphics'; id: number; control: GpuPlayerControl} |
     {kind: 'save' | 'load'; id: number; slot: number} |
-    {kind: 'captureRestartState' | 'refreshSlots'; id: number} |
+    {kind: 'refreshSlots'; id: number} |
+    {kind: 'captureSnapshot'; id: number; restart: boolean} |
     {kind: 'restoreSnapshot'; id: number; snapshot: ArrayBuffer} |
     {kind: 'debugBreakpoints'; id: number; addresses?: number[]} |
     {kind: 'debugStep'; id: number} |

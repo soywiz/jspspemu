@@ -469,10 +469,12 @@ export class WorkerEmulatorController implements DebugRenderer {
         if (session?.saves) await this.request(session.cpu, session.cpuReplies, {kind: 'refreshSlots'}, []);
     }
 
-    async captureRestartState() {
+    captureRestartState() { return this.captureSnapshot(true); }
+
+    async captureSnapshot(restart = false) {
         const session = this.session;
         if (!session) throw new Error('Start a game before saving or loading a state.');
-        const {resumeState} = await this.request(session.cpu, session.cpuReplies, {kind: 'captureRestartState'}, []);
+        const {resumeState} = await this.request(session.cpu, session.cpuReplies, {kind: 'captureSnapshot', restart}, []);
         if (!resumeState) throw new Error('The emulator did not return a save state.');
         return resumeState;
     }

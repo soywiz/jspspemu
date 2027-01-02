@@ -81,7 +81,8 @@ import {Html5Keyboard} from "../html5/Html5Keyboard";
 import {SceKernelErrors} from "../hle/SceKernelErrors";
 import {LoadExecApiType} from "../hle/loadExecApiType";
 import {SaveState} from "./save_state";
-import {decodeState, encodeState, legacyStateBackends, prepareStateResources, StateBindings} from "./persistent_state";
+import {decodeState, encodeState, legacyStateBackends, prepareStateResources, readStateHeader, StateBindings,
+    stateExecutablePath, type StateHeader, stateMatchesGame} from "./persistent_state";
 import {waitAsync} from "../global/async";
 import {sha1Hash} from "../hle/manager/hash";
 import {FileNotFoundError} from "../hle/vfs/errors";
@@ -101,6 +102,15 @@ interface ExecutableBootOptions {
     replacing?: boolean;
     wrappedModuleAttributes?: number;
     resumeState?: ArrayBuffer;
+}
+
+interface PendingDiscSnapshot {
+    data: ArrayBuffer;
+    header: StateHeader;
+    path: string;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
 }
 
 export class Emulator {
@@ -244,6 +254,7 @@ export class Emulator {
     private stateOperationRunning = false;
     private persistentState?: {game: string, directory: string, bindings: StateBindings, available: Map<number, string>};
     private launchStateGame?: string;
+    private pendingDiscSnapshot?: PendingDiscSnapshot;
     private wasmBootWarmup?: AbortController;
     private powerSleep?: {
         startedAt: number; rtcStartedAt: number; waitingForVblankEnd: boolean;
@@ -331,10 +342,14 @@ export class Emulator {
     }
 
     captureRestartState() {
+        return this.captureSnapshot(true);
+    }
+
+    captureSnapshot(restart = false) {
         return this.runStateOperation(async () => {
             const persistent = this.persistentState;
             if (!persistent) throw new Error('Save states are unavailable for this launch.');
-            if (persistent.game !== this.launchStateGame) {
+            if (restart && persistent.game !== this.launchStateGame) {
                 throw new Error('The active PSP executable has changed. Return to the game launcher before changing execution settings.');
             }
             const paused = this.pauseRequested;
@@ -361,9 +376,38 @@ export class Emulator {
         await this.restoreState(slot);
     }
 
-    restoreSnapshot(data: ArrayBuffer) { return this.restoreState(undefined, data); }
+    async restoreSnapshot(data: ArrayBuffer) {
+        const game = this.persistentState?.game;
+        if (!game) return this.restoreState(undefined, data);
+        const header = readStateHeader(data);
+        const path = stateExecutablePath(header);
+        if (stateMatchesGame(header.game, game) || game !== this.launchStateGame ||
+            !this.discId || !header.game.startsWith(this.discId + '-') || !this.context.umdMedia?.inserted ||
+            !path || !/^disc[01]:\//.test(path) || path === this.context.executablePath) {
+            return this.restoreState(undefined, data, header);
+        }
 
-    private async restoreState(slot?: number, resumeState?: ArrayBuffer) {
+        if (this.stateOperationRunning || this.pendingDiscSnapshot) throw new Error('A state operation is already in progress.');
+        if (this.isPowerSuspended) throw new Error('Resume the PSP before saving or loading a state.');
+        const files = this.fileManager;
+        const paused = this.pauseRequested;
+        let pending!: PendingDiscSnapshot;
+        const operation = new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('The game did not start the executable required by the save state.')), 12000);
+            pending = {data, header, path, timer, resolve, reject};
+        });
+        this.pendingDiscSnapshot = pending;
+        if (paused) this.setPaused(false);
+        try {
+            await operation;
+        } finally {
+            clearTimeout(pending.timer);
+            if (this.pendingDiscSnapshot === pending) this.pendingDiscSnapshot = undefined;
+            if (paused && this.fileManager === files && this.threadManager.running) this.setPaused(true);
+        }
+    }
+
+    private async restoreState(slot?: number, resumeState?: ArrayBuffer, header?: StateHeader) {
         await this.runStateOperation(async () => {
             const context = this.context;
             const snapshot = slot === undefined ? resumeState : this.savedStates.get(slot);
@@ -382,14 +426,14 @@ export class Emulator {
                         throw error;
                     }
                 }
-                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage) : undefined;
+                const resources = data && persistent ? await prepareStateResources(data, persistent.game, storage, header) : undefined;
                 files = resources?.files;
                 if (context !== this.context) throw new Error('The active game changed.');
                 await this.atStateBoundary(async () => {
                     for (const name of resources?.modules ?? []) this.moduleManager.getByName(name);
                     const vram = this.memory.physicalViewRange(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
                     const checkpoint = saved ? {...saved, restore: () => saved.state.restore()} :
-                        decodeState(data!, persistent!.bindings, persistent!.game, files, vram);
+                        decodeState(data!, persistent!.bindings, persistent!.game, files, vram, resources?.header);
                     const channels = this.audio.playingChannels.elements.slice();
                     if (this.prepareDisplayRestore) await this.prepareDisplayRestore();
                     const launchDirectory = this.fileManager.cwd.path;
@@ -441,7 +485,7 @@ export class Emulator {
     }
 
     private async runStateOperation<T>(operation: () => Promise<T>) {
-        if (this.stateOperationRunning) throw new Error('A state operation is already in progress.');
+        if (this.stateOperationRunning || this.pendingDiscSnapshot) throw new Error('A state operation is already in progress.');
         if (this.isPowerSuspended) throw new Error('Resume the PSP before saving or loading a state.');
         this.stateOperationRunning = true;
         try { return await operation(); }
@@ -518,7 +562,10 @@ export class Emulator {
         }
     }
 
-    stop() {
+    stop() { this.stopRuntime(false); }
+
+    private stopRuntime(replacing: boolean) {
+        if (!replacing) this.pendingDiscSnapshot?.reject(new Error('The active game changed.'));
         this.guestDebugger.clear();
         this.wasmBootWarmup?.abort();
         this.wasmBootWarmup = undefined;
@@ -723,7 +770,7 @@ export class Emulator {
     private startRuntime(replaceProgram: boolean, mainRamSize?: number) {
         const previous = replaceProgram ? this.context : undefined;
         const contributors = previous ? this.controller.getContributors() : [new Html5Gamepad(), new Html5Keyboard()];
-        this.stop()
+        this.stopRuntime(replaceProgram);
         // LoadExec resets the kernel and CPU memory. Games can pass data to the new program in EDRAM.
         const edram = previous && this.memory.readArrayBuffer(Memory.DEFAULT_FRAME_ADDRESS, Memory.EDRAM_SIZE);
         this.memory.reset(mainRamSize)
@@ -930,11 +977,12 @@ export class Emulator {
         if (this.prepareDisplayRestore) {
             if (this.stateOperationRunning) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
             // Stop the guest and drain the renderer before resetting the shared RAM.
-            this.stop();
+            this.stopRuntime(true);
             await this.prepareDisplayRestore(true);
             if (this.context !== previous) return SceKernelErrors.ERROR_KERNEL_WAIT_STATUS_RELEASED;
         }
         if (boot.installedTitle) {
+            this.pendingDiscSnapshot?.reject(new Error('The active game changed.'));
             this.gameTitle = '';
             this.discId = undefined;
             if (format === 'elf') {
@@ -1164,10 +1212,18 @@ export class Emulator {
                 this.threadManager.exitWhenThreadsFinish = !!replacing;
                 if (!replacing) this.launchStateGame = this.persistentState?.game;
                 // The restored scheduler already contains the running guest threads.
+                const game = this.persistentState?.game;
+                const pending = this.pendingDiscSnapshot;
                 if (boot.resumeState) await this.restoreState(undefined, boot.resumeState);
-                else {
-                    const game = this.persistentState?.game;
-                    if (game && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions) {
+                else if (pending && game && pathToFile === pending.path && stateMatchesGame(pending.header.game, game)) {
+                    // Let the game's own LoadExec prepare the matching runtime before applying the snapshot.
+                    this.pendingDiscSnapshot = undefined;
+                    clearTimeout(pending.timer);
+                    thread.start();
+                    // LoadExec must finish its host operation before the snapshot can reach a quiescent boundary.
+                    void this.restoreState(undefined, pending.data, pending.header).then(pending.resolve, pending.reject);
+                } else {
+                    if (!pending && game && this.cpuConfig.backend === 'wasm' && this.cpuConfig.compileWasmRegions) {
                         this.wasmBootWarmup?.abort();
                         const warmup = this.wasmBootWarmup = new AbortController();
                         prepareWasmBootProfile(game, this.threadManager.instructionCache, this.display, warmup.signal);
@@ -1206,6 +1262,7 @@ export class Emulator {
 	onDrawBatches = new Signal2<OptimizedDrawBuffer, OptimizedBatch[]>();
 
     mountDisc(iso: Iso, namedUmdUnits: 'bytes' | 'sectors' = 'sectors') {
+        this.pendingDiscSnapshot?.reject(new Error('The active disc changed.'));
         const previous = this.context.umdMedia;
         const lidChanged = !previous?.inserted;
         if (previous) previous.inserted = false;
@@ -1221,6 +1278,7 @@ export class Emulator {
     ejectDisc() {
         const disc = this.context.umdMedia;
         if (!disc?.inserted) return false;
+        this.pendingDiscSnapshot?.reject(new Error('The active disc changed.'));
         disc.inserted = false;
         this.notifyUmdMedia(false, true);
         return true;

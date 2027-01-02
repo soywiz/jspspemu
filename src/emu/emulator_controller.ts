@@ -237,6 +237,7 @@ export class EmulatorController {
         return this.driver.stopShaderProfile();
     }
     captureRestartState() { return this.emulator.captureRestartState(); }
+    captureSnapshot() { return this.emulator.captureSnapshot(); }
     restoreSnapshot(data: ArrayBuffer) { return this.emulator.restoreSnapshot(data); }
     saveState(slot = 1) { return this.emulator.saveState(slot); }
     loadState(slot = 1) { return this.emulator.loadState(slot); }

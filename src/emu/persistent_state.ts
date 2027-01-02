@@ -266,22 +266,36 @@ function stateHeaderBytes(data: ArrayBuffer) {
     return new Uint8Array(data, 4, length);
 }
 
-function stateHeader(data: ArrayBuffer, game: string) {
+export function readStateHeader(data: ArrayBuffer) {
     const header = stateHeaderBytes(data);
     const metadata = JSON.parse(new TextDecoder().decode(header));
-    const sameGame = metadata.game === game || legacyStateBackends.some(backend => metadata.game === game + '-' + backend);
-    check(metadata.version === version && sameGame &&
+    check(metadata.version === version && typeof metadata.game === 'string' &&
         typeof metadata.time === 'number' && Number.isFinite(metadata.time) && typeof metadata.vblankEnd === 'boolean');
     check(Array.isArray(metadata.nodes) && metadata.nodes.length > 0 && metadata.nodes[0]?.anchor === '');
     const modules: unknown = metadata.modules ?? [];
     check(Array.isArray(modules) && modules.every(name => typeof name === 'string'));
-    return {nodes: metadata.nodes as Node[], display: metadata.display as Value, start: 4 + header.byteLength, modules: modules as string[],
+    return {game: metadata.game as string, nodes: metadata.nodes as Node[], display: metadata.display as Value,
+        start: 4 + header.byteLength, modules: modules as string[],
         time: metadata.time as number, vblankEnd: metadata.vblankEnd as boolean};
 }
 
-export async function prepareStateResources(data: ArrayBuffer, game: string, storage: StorageVfs) {
+export type StateHeader = ReturnType<typeof readStateHeader>;
+
+export function stateMatchesGame(stateGame: string, game: string) {
+    return stateGame === game || legacyStateBackends.some(backend => stateGame === game + '-' + backend);
+}
+
+export function stateExecutablePath(header: StateHeader) {
+    const root = header.nodes[0];
+    if (root.kind !== 'object' || !Array.isArray(root.properties)) return;
+    const path = root.properties.find(property => Array.isArray(property) && property[0] === 'executablePath')?.[1];
+    return typeof path === 'string' ? path : undefined;
+}
+
+export async function prepareStateResources(data: ArrayBuffer, game: string, storage: StorageVfs, header = readStateHeader(data)) {
+    check(stateMatchesGame(header.game, game));
     const files = new Map<number, VfsEntry>();
-    const {nodes, modules} = stateHeader(data, game);
+    const {nodes, modules} = header;
     const preparations = new Set<() => Promise<unknown>>();
     for (const node of nodes) {
         if (node.kind !== 'object') continue;
@@ -297,7 +311,7 @@ export async function prepareStateResources(data: ArrayBuffer, game: string, sto
             files.set(index, entry);
             check(entry instanceof StorageVfsEntry);
         }
-        return {files, modules};
+        return {files, modules, header};
     } catch (error) {
         for (const file of files.values()) file.close();
         throw error;
@@ -492,8 +506,9 @@ function migrateCpuStorage(nodes: Node[], bindings: StateBindings) {
 }
 
 export function decodeState(data: ArrayBuffer, bindings: StateBindings, game: string, files?: ReadonlyMap<number, VfsEntry>,
-                            requiredVram?: ReturnType<Memory['physicalViewRange']>) {
-    const {nodes, display, start, time, vblankEnd} = stateHeader(data, game);
+                            requiredVram?: ReturnType<Memory['physicalViewRange']>, header = readStateHeader(data)) {
+    check(stateMatchesGame(header.game, game));
+    const {nodes, display, start, time, vblankEnd} = header;
     migrateGeCallbacks(nodes);
     const {hostNodes, bufferSizes} = migrateCpuStorage(nodes, bindings);
     migrateGeTargetRegisters(nodes, bindings, bufferSizes);

@@ -12,7 +12,7 @@ import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
 import {waitAsync} from "../src/global/async";
 import {registerStateCallback, restoreStateCallback} from "../src/global/state_callback";
-import {Stream} from "../src/global/stream";
+import {MemoryAsyncStream, Stream} from "../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, Microtask, PromiseFast, WaitingThreadInfo} from "../src/global/utils";
 import {sceLibFont} from "../src/hle/module/sceLibFont";
 import {sceNetAdhoc} from "../src/hle/module/sceNetAdhoc";
@@ -1521,6 +1521,53 @@ describe('save states', () => {
             assert.equal(emulator.memory.lbu(address), 67);
         } finally {
             emulator.stop();
+        }
+    });
+
+    it('can restore a disc snapshot requested before the launcher loads its replacement executable', async () => {
+        const source = new Emulator(createMemory(), 'loadexec-snapshot-source');
+        const target = new Emulator(createMemory(), 'loadexec-snapshot-target');
+        const launcher = 'disc0:/PSP_GAME/SYSDIR/BOOT.BIN';
+        const replacement = 'disc0:/PSP_GAME/USRDIR/GAME.BIN';
+        const disc = new MemoryVfs();
+        const launcherBytes = Uint8Array.from(readFileSync('data/samples/cubevfpu.prx')).buffer;
+        const replacementBytes = Uint8Array.from(readFileSync('data/samples/displayWait.prx')).buffer;
+        disc.addFile('/PSP_GAME/USRDIR/GAME.BIN', replacementBytes);
+        try {
+            for (const emulator of [source, target]) {
+                emulator.persistSaveStates = true;
+                emulator.start();
+                emulator.setPaused(true);
+                emulator['discId'] = 'TEST81111';
+                emulator.context.umdMedia = {inserted: true};
+                emulator.fileManager.mount('disc0', disc);
+                await emulator['_loadAndExecuteAsync'](MemoryAsyncStream.fromArrayBuffer(launcherBytes), launcher);
+            }
+            const address = 0x09001000;
+            assert.equal(await source.context.loadExec!(replacement, undefined), 0);
+            source.memory.sb(address, 67);
+            const snapshot = await source.captureSnapshot();
+            const restartError = await assert.catchExceptionAsync(() => source.captureRestartState());
+            assert.ok(String(restartError).includes('active PSP executable has changed'));
+
+            const cancelled = assert.catchExceptionAsync(() => target.restoreSnapshot(snapshot));
+            assert.ok(target.ejectDisc());
+            assert.ok(String(await cancelled).includes('active disc changed'));
+            target.context.umdMedia!.inserted = true;
+
+            const restored = target.restoreSnapshot(snapshot).then(() => undefined, error => error);
+            assert.equal(target.context.executablePath, launcher);
+            assert.equal(target.memory.lbu(address), 0);
+            // Guest syscalls track native promises as host work until LoadExec finishes.
+            assert.equal(await PromiseFast.ensure(target.context.loadExec!(replacement, undefined)), 0);
+            const error = await restored;
+            if (error) throw error;
+            assert.equal(target.context.executablePath, replacement);
+            assert.equal(target.memory.lbu(address), 67);
+            assert.ok(target['pauseRequested']);
+        } finally {
+            source.stop();
+            target.stop();
         }
     });
 

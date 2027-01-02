@@ -351,8 +351,8 @@ class WorkerRuntime {
                 this.emulator.cpuConfig.emulateDataCache = request.enabled;
                 this.emulator.memory.setDataCacheEnabled(request.enabled);
                 break;
-            case 'captureRestartState':
-                void this.emulator.captureRestartState().then(data => this.result(request.id, undefined, undefined, data),
+            case 'captureSnapshot':
+                void this.emulator.captureSnapshot(request.restart).then(data => this.result(request.id, undefined, undefined, data),
                     error => this.result(request.id, error));
                 break;
             case 'restoreSnapshot':

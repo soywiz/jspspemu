@@ -1393,7 +1393,7 @@ const developerConsole = Object.freeze({
         await activeConsoleGame().stepGuestInstruction();
         showHome(false);
     },
-    snapshot() { return consoleStateOperation(emulator => emulator.captureRestartState()); },
+    snapshot() { return consoleStateOperation(emulator => emulator.captureSnapshot()); },
     async restore(snapshot: ArrayBuffer | Blob) {
         const data = snapshot instanceof Blob ? await snapshot.arrayBuffer() : snapshot;
         if (!(data instanceof ArrayBuffer) || !data.byteLength) throw new TypeError('Expected a nonempty snapshot buffer or file.');
