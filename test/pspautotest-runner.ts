@@ -256,8 +256,9 @@ function normalizeOutput(text: string, name: string) {
         return output.replace(/^(\[r\][^\n]*timeout = )[89]ms remaining$/gm, (_, prefix) => `${prefix}8-9ms remaining`);
     }
     if (name === 'threads/scheduling/costs') {
-        // The checkpoint also measures the PSPLink logging transport.
-        return output.replace(/^(\[r\] \[x\] \[x\] \[x\] \[x\] +checkpoint\(NULL\): )(10-25|25-50)us$/m, '$1within 50us');
+        // The first marker reports whether the probe ran since the preceding
+        // checkpoint, before the measured calls. Keep the four sample markers.
+        return output.replace(/^\[[rx]\]( \[x\] \[x\] \[x\] \[x\] +checkpoint\(NULL\): )(10-25|25-50)us$/m, '[phase]$1within 50us');
     }
     if (name === 'display/hcountwrap') {
         // Each group samples 20 horizontal scan phases. The counter must
@@ -509,7 +510,7 @@ function controllerQueuedSampleReference(hardware: string) {
     return [...lines.slice(0, first), ...queued, ...remaining, '[r] Possible: 27', ...lines.slice(end + 1)].join('\n');
 }
 
-function compareOutput(output: string, expected: string, name: string) {
+export function compareOutput(output: string, expected: string, name: string) {
     output = normalizeOutput(output, name);
     expected = normalizeOutput(expected, name);
     if (name === 'font/fonttest' && output === bundledFontReference(expected)) return;

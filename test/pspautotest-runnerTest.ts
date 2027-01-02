@@ -1,7 +1,16 @@
 import {assert, describe, it} from './@microtest';
-import {normalizeSchedulingTrace} from './pspautotest-runner';
+import {compareOutput, normalizeSchedulingTrace} from './pspautotest-runner';
 
 describe('PSP scheduling traces', () => {
+    it('accepts either entry phase for the five checkpoint timing samples', async () => {
+        const fixture = 'threads/scheduling/costs';
+        const reference = '[r] [x] [x] [x] [x]   checkpoint(NULL): 25-50us';
+        const actual = '[x] [x] [x] [x] [x]   checkpoint(NULL): 10-25us';
+        compareOutput(actual, reference, fixture);
+        await assert.catchExceptionAsync(() => compareOutput(actual.replace('10-25us', '50-100us'), reference, fixture));
+        await assert.catchExceptionAsync(() => compareOutput(actual.replace('[x] [x]', '[x] [r]'), reference, fixture));
+    });
+
     it('accepts a VBlank wake before the main thread logs its wait', () => {
         const reference = [
             '[x] testSimpleVblankScheduling:',
