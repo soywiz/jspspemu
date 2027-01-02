@@ -14,6 +14,71 @@ import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} fro
 import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
 describe('WebGPU framebuffer restore', () => {
+    it('samples RGB565 rows from overlapping RGBA8888 words and preserves a CPU replacement row', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const memory = createMemory(0x1000), stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, memory, stats, 4, false, {} as LazyFramebufferReadback);
+        const base = Memory.DEFAULT_FRAME_ADDRESS + 0x110000;
+        const width = 256, height = 32, plane = drawWidth * frame.capacity;
+        const expected = Uint16Array.from({length: width * height}, (_, i) => Math.imul(i, 0x1357));
+        const read = device.createBuffer({size: width * height * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+        const snapshot = (format: PixelFormat, bytes: number, values: Uint32Array, first: number, end: number) => {
+            const buffer = device.createBuffer({size: plane * snapshotBytesPerPixel,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+            const rgba = new Uint32Array(buffer.getMappedRange());
+            for (let y = first; y < end; y++) rgba.set(values.subarray((y - first) * width, (y - first + 1) * width), y * drawWidth);
+            buffer.unmap();
+            const source = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer download'); },
+                () => buffer.destroy(), buffer);
+            frame['storeColor']({address: base, width, stride: width, rows: end, format, bytes,
+                size: width * end * bytes, truncated: false}, source, first, end);
+            source.release();
+        };
+        try {
+            const format = PixelFormat.RGBA_5650;
+            snapshot(format, 2, Uint32Array.from(expected, word => PixelConverter.unpackToRGBA(format, word)), 0, height);
+            const overlay = Uint32Array.from({length: width * 2}, (_, i) => Math.imul(i + 1, 0xc13fa9a9));
+            snapshot(PixelFormat.RGBA_8888, 4, overlay, 3, 5);
+            expected.set(new Uint16Array(overlay.buffer), width * 6);
+
+            const patch = base + width * 7 * 2;
+            memory.invalidateVramRanges([{start: patch, end: patch + width * 2}]);
+            const row = memory.physicalViewRange(patch, width * 2);
+            new Uint16Array(row.buffer, row.start, width).fill(0x5169);
+            expected.fill(0x5169, width * 7, width * 8);
+
+            const state = new GpuState();
+            state.data[GpuOpCodes.TEXADDR0] = base - Memory.DEFAULT_FRAME_ADDRESS;
+            state.data[GpuOpCodes.TEXBUFWIDTH0] = 0x040000 | width;
+            state.data[GpuOpCodes.TSIZE0] = (5 << 8) | 8;
+            state.data[GpuOpCodes.TPSM] = format;
+            const texture = frame.captureTexture(state.texture)!;
+            assert.ok(texture);
+            try {
+                const encoder = device.createCommandEncoder();
+                const viewDevice = {queue: device.queue, createTexture: (desc: GPUTextureDescriptor) =>
+                    device.createTexture({...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC})};
+                texture.upload(viewDevice as GPUDevice, encoder, stats);
+                encoder.copyTextureToBuffer({texture: texture['texture']!}, {buffer: read, bytesPerRow: width * 4}, [width, height]);
+                device.queue.submit([encoder.finish()]);
+                await read.mapAsync(GPUMapMode.READ);
+                const pixels = new Uint32Array(read.getMappedRange());
+                assert.equal(pixels.findIndex((rgba, i) => rgba !== (PixelConverter.unpackToRGBA(format, expected[i]) >>> 0)), -1);
+                read.unmap();
+                assert.equal(stats.webgpuUploadBytes, width * 4, 'Only the row supplied by the CPU should be uploaded');
+            } finally {
+                texture.release();
+            }
+        } finally {
+            memory.reset();
+            read.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('only stages the color pixels needed for a narrow 4x preview upload', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

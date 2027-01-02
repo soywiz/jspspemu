@@ -1444,19 +1444,23 @@ export class Framebuffer {
                 // Several texture rows fit inside one older render target row.
                 // Stop each copy at the snapshot's padding and leave partially
                 // overwritten rows to the ordinary memory path.
-                if (target.bytes !== bytes || rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
-                // A 16-bit effect can supply the tail of a narrower texture
-                // in another format. Decode its native words once per snapshot.
-                if (target.format !== format && !reinterpret) continue;
+                if (rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
+                const rgbaWords = format === PixelFormat.RGBA_5650 && target.format === PixelFormat.RGBA_8888 && this.decode565;
+                if (!rgbaWords && (target.bytes !== bytes || (target.format !== format && !reinterpret))) continue;
+                // Each RGBA8888 pixel supplies two consecutive native RGB565 words.
+                const decodeWords = rgbaWords ? (encoder: GPUCommandEncoder, owned: GPUBuffer[]) =>
+                    this.decodePackedRows(encoder, snapshot, write.endRow, rgbaWords, target.width, owned) : undefined;
+                const sourceWidth = rowBytes / bytes;
+                const sourcePitch = rgbaWords ? drawWidth * 2 : drawWidth;
                 for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
                     let first = Math.ceil((range.start - address) / pitch);
                     const stop = Math.floor((range.end - address) / pitch);
                     while (first < stop) {
                         const pixel = (address - target.address) / bytes + first * width;
-                        const column = pixel % target.stride;
-                        const offset = Math.floor(pixel / target.stride) * drawWidth + column;
-                        const end = Math.min(stop, first + (target.stride - column) / width);
-                        add({snapshot, offset, first, end, sourceStride: width, x: 0, width, reinterpret});
+                        const column = pixel % sourceWidth;
+                        const offset = Math.floor(pixel / sourceWidth) * sourcePitch + column;
+                        const end = Math.min(stop, first + (sourceWidth - column) / width);
+                        add({snapshot, offset, first, end, sourceStride: width, x: 0, width, reinterpret, decodeWords});
                         first = end;
                     }
                 }
