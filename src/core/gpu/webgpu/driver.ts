@@ -1519,8 +1519,10 @@ export class WebGpuPspDrawDriver {
             if (this.textureScaling === 'xbrz') factor = this.visibleWidth > 960 ? 4 : 2;
             if (this.textureScaling === 'anime4k') factor = 2;
         }
+        const canCopyScaledDisplay = spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 && !feedback && !depth;
+        let fullDisplayCopy: boolean | undefined;
         let displayCopy: GPUTextureView | undefined;
-        if (resident && spriteTexturePlane && !this.preciseBlending && this.frame.ratio > 1 && !feedback && !depth &&
+        if (resident && canCopyScaledDisplay &&
             !state.alphaTest.enabled && !state.colorTest.enabled && !(effects & Effect.ScaledSprite)) {
             const white = texture.effect === TextureEffect.Modulate && !vs.hasColor &&
                 (state.data[Op.MATERIALAMBIENT] & 0xffffff) === 0xffffff;
@@ -1534,16 +1536,24 @@ export class WebGpuPspDrawDriver {
                 texture.filterMinification === 1 && texture.filterMagnification === 1 &&
                 (!state.stencil.enabled || (state.stencil.func === TestFunctionEnum.Always &&
                     state.stencil.zpass === StencilOperationEnum.Replace));
-            if ((nearest || opaque) && copiesDisplay(input, vs, pageX)) {
+            if ((nearest || opaque) && (fullDisplayCopy = copiesDisplay(input, vs, pageX))) {
                 displayCopy = this.frame.displayCopyView(spriteMip.address, resident);
             }
         }
         const reconstructionRegion = factor && reconstruction === 'xbrz' && planes && (effects & Effect.ScaledSprite)
             ? spriteReconstructionRegion(input, vs, planes, texture) : undefined;
-        const image = textured ? this.textures.bindTexture(params, state,
-            this.enableBilinear && !sampling?.pixelMapped && !pixelMappedGrid && !displayCopy, data, batch,
+        const bilinear = this.enableBilinear && !sampling?.pixelMapped && !pixelMappedGrid && !displayCopy;
+        const image = textured ? this.textures.bindTexture(params, state, bilinear, data, batch,
             displayCopy ?? (resident && this.commands.residentTexture(resident)), factor, displayCopy ? this.frame.ratio : 1,
             reconstruction, reconstructionRegion) : undefined;
+        if (image && bilinear && canCopyScaledDisplay && !(effects & Effect.Magnify) && !texture.mipmapMaxLevel &&
+            ((texture.filterMinification & 1) || texture.filterMagnification) && spriteMip.sampledWidth >= lcdWidth &&
+            spriteMip.sampledHeight >= drawHeight && Memory.isVramAddress(spriteMip.address) &&
+            (fullDisplayCopy ??= copiesDisplay(input, vs, pageX))) {
+            // A 1:1 LCD copy samples texel centers on PSP. Extra host samples
+            // next to the top or bottom edge can reach rows outside the LCD.
+            params.clampTextureRows(drawHeight);
+        }
         const biases = batch.mipBiasOffset === undefined ? undefined :
             new Int32Array(data, batch.mipBiasOffset, Math.floor(input.length / vs.size));
         // Scaled triangles use WebGPU coverage and share a draw when their

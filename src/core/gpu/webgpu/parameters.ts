@@ -1,4 +1,5 @@
 import {mat4} from "../../../global/math";
+import {WrapMode} from '../gpu_state';
 
 // The CPU and both shader stages share this layout. Each field starts at a
 // 16-byte boundary, including the individual mip levels and light vectors.
@@ -97,4 +98,11 @@ export class DrawParameters {
     }
 
     setMipRects(rects: Int32Array) { this.words.set(rects, offsets.mipRects); }
+
+    clampTextureRows(height: number) {
+        const rows = offsets.mipRects + 3;
+        if (this.words[rows] < height) return;
+        this.words[rows] = height;
+        this.words[offsets.filterMode + 3] = WrapMode.Clamp;
+    }
 }
