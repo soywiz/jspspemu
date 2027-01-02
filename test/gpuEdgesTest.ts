@@ -7,6 +7,7 @@ import {GpuStats} from '../src/core/gpu/gpu_stats';
 import {batchState, maxTexturePlaneTriangles, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from '../src/core/gpu/gpu_vertex';
 import {Framebuffer, ResidentFramebufferTexture} from '../src/core/gpu/webgpu/framebuffer';
 import {FramebufferSnapshot, type LazyFramebufferReadback} from '../src/core/gpu/webgpu/readback';
+import {Clear} from '../src/core/gpu/webgpu/commands';
 import {primitiveIndices, WebGpuPspDrawDriver} from '../src/core/gpu/webgpu/driver';
 import {primitiveIndexFeature} from '../src/core/gpu/webgpu/shaders';
 import {GPUBufferUsage, GPUMapMode} from '../src/core/gpu/webgpu/flags';
@@ -2650,16 +2651,28 @@ describe('WebGPU scaled edges', () => {
         for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
             memory.sb(address + y * 16 + x, x >= 2 && x < 10 && y >= 2 && y < 10 ? 1 : 0);
         }
-        const spriteTransfer = () => {
+        const spriteTransfer = (depths = [0, 0, 0], clear = false) => {
             buffer.reset();
+            const batches = [];
+            if (clear) {
+                const vertexType = data[Op.VERTEXTYPE];
+                data[Op.VERTEXTYPE] = (1 << 23) | (NumericEnum.Float << 7);
+                data[Op.CLEAR] = ((Clear.Color | Clear.Depth) << 8) | 1;
+                const vertices = Float32Array.of(0, 0, 32767, 48, 24, 32767);
+                buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, new VertexInfo().setState(state));
+                batches.push(buffer.createBatch(state, PrimitiveType.Sprites));
+                data[Op.CLEAR] = 0;
+                data[Op.VERTEXTYPE] = vertexType;
+            }
             const format = new VertexInfo().setState(state);
-            for (const [left, u, endU] of [[4, 2, 10], [16, 10, 2], [28, 18, 26]]) {
+            for (const [index, [left, u, endU]] of [[4, 2, 10], [16, 10, 2], [28, 18, 26]].entries()) {
                 const vertices = Float32Array.of(
-                    u / 16, 2 / 16, left / 32 - 1, 1 - 4 / 16, 0,
-                    endU / 16, 10 / 16, (left + 8) / 32 - 1, 1 - 12 / 16, 0);
+                    u / 16, 2 / 16, left / 32 - 1, 1 - 4 / 16, depths[index],
+                    endU / 16, 10 / 16, (left + 8) / 32 - 1, 1 - 12 / 16, depths[index]);
                 buffer.addSpriteVertices(new Uint8Array(vertices.buffer), 2, format);
             }
-            return OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, [buffer.createBatch(state, PrimitiveType.Sprites)]);
+            batches.push(buffer.createBatch(state, PrimitiveType.Sprites));
+            return OptimizedDrawBufferTransfer.buildBatchesTransfer(buffer, batches);
         };
         const transfer = spriteTransfer();
         for (const scale of [1, 2, 4]) {
@@ -2726,6 +2739,32 @@ describe('WebGPU scaled edges', () => {
                 assert.equal(selected, specialized);
                 const actual = await pixels(driver);
                 for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(actual(x, y), control(x, y));
+                if (!commands.dynamicEffects) {
+                    data[Op.ZTST] = TestFunctionEnum.GreaterOrEqual;
+                    const occluded = spriteTransfer([-0.5, 0, 0.5], true);
+                    const occlusionPipeline = commands['occlusionPipeline'].bind(commands);
+                    commands['occlusionPipeline'] = () => undefined;
+                    await driver.drawBatchesTransfer(occluded);
+                    const before = await pixels(driver);
+                    assert.equal(before(32, 32), before(4, 4), 'The first sprite must fail the depth test');
+                    assert.notEqual(before(80, 32), before(4, 4), 'Equal depth must pass');
+                    assert.notEqual(before(128, 32), before(4, 4), 'A closer sprite must pass');
+                    let active: GPURenderPipeline | undefined;
+                    commands['occlusionPipeline'] = (...args) => {
+                        const selected = occlusionPipeline(...args);
+                        if (selected) active = selected;
+                        return selected;
+                    };
+                    await driver.drawBatchesTransfer(occluded);
+                    const request = pending[1];
+                    assert.ok(request, 'Expected a separate occlusion pipeline');
+                    const depthPipeline = await request;
+                    assert.ok(depthPipeline?.label.includes('occlusion-tested blend'));
+                    await driver.drawBatchesTransfer(occluded);
+                    assert.equal(active, depthPipeline);
+                    const after = await pixels(driver);
+                    for (let y = 0; y < 96; y++) for (let x = 0; x < 192; x++) assert.equal(after(x, y), before(x, y));
+                }
             } finally {
                 driver.dispose();
             }

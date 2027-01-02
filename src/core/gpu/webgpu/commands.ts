@@ -547,7 +547,7 @@ export class Commands {
             label: 'PSP GE specialized effects', code: geShader(this.canBufferTexturePlanes),
         });
         const fragment = repeatingMagnified ? this.repeatingMagnifiedMeshModule ??= this.device.createShaderModule({
-            label: 'PSP GE lit xBRZ repeat', code: geShader(this.canBufferTexturePlanes, false, false, 'magnified-repeat'),
+            label: 'PSP GE lit xBRZ repeat', code: geShader(this.canBufferTexturePlanes, false, undefined, 'magnified-repeat'),
         }) : module;
         const descriptor = this.pipelineDescriptor({...state, shader}, 0, fragment);
         descriptor.vertex.module = module;
@@ -571,7 +571,7 @@ export class Commands {
 
         this.device.pushErrorScope('validation');
         const module = this.device.createShaderModule({
-            label: 'PSP GE additive sprites', code: geShader(false, false, false, 'general', true),
+            label: 'PSP GE additive sprites', code: geShader(false, false, undefined, 'general', true),
         });
         const descriptor = this.pipelineDescriptor(state, 0, module);
         descriptor.vertex.module = module;
@@ -587,8 +587,10 @@ export class Commands {
     private occlusionPipeline(state: PipelineState, rect: Rect) {
         // The extra depth copy is worthwhile only for large blends at high render scales.
         const frame = this.frame;
-        if (!this.dynamicEffects || frame.ratio < 4 || !state.blend || !state.writeMask || state.depthWriteEnabled ||
-            state.depthCompare !== 'less-equal' || state.stencilWriteMask || frame.stencilLoadPending ||
+        const depthCompare = this.dynamicEffects ? 'less-equal' : 'greater-equal';
+        if (frame.ratio < 4 || !state.blend || !state.writeMask || state.depthWriteEnabled ||
+            state.depthCompare !== depthCompare || state.stencilWriteMask || frame.stencilLoadPending ||
+            (!this.dynamicEffects && this.params.effects !== foggedProjectedAtlasSprite) ||
             !(this.params.effects & Effect.Depth) || rect.width < frame.width / 2 || rect.height < frame.height / 2 ||
             typeof this.device.createRenderPipelineAsync !== 'function') return;
         const key = pipelineKey(state);
@@ -597,11 +599,12 @@ export class Commands {
         if (ready === null || this.compilingOcclusion || this.occlusionPipelines.size >= maxOcclusionPipelines) return;
         this.device.pushErrorScope('validation');
         const module = this.occlusionModule ??= this.device.createShaderModule({
-            label: 'PSP GE occlusion-tested blend', code: geShader(this.canBufferTexturePlanes, true, true),
+            label: 'PSP GE occlusion-tested blend', code: geShader(this.canBufferTexturePlanes, this.dynamicEffects, depthCompare),
         });
         this.compilingOcclusion = true;
         this.occlusionPipelines.set(key, null);
-        const pipeline = this.device.createRenderPipelineAsync(this.pipelineDescriptor(state, 0, module));
+        const shaderState: PipelineState = this.dynamicEffects ? state : {...state, shader: 'foggedProjectedAtlasSprite'};
+        const pipeline = this.device.createRenderPipelineAsync(this.pipelineDescriptor(shaderState, 0, module));
         const validation = this.device.popErrorScope();
         void Promise.all([pipeline, validation]).then(
             ([compiled, error]) => { if (!error) this.occlusionPipelines.set(key, compiled); },

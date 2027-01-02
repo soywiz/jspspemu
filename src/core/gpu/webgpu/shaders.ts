@@ -15,7 +15,7 @@ export enum Effect {
 export const texturePlaneWords = 28;
 export const primitiveIndexFeature = 'primitive-index' as GPUFeatureName;
 
-export function geShader(primitiveIndex: boolean, dynamicEffects = false, rejectOccludedBlend = false,
+export function geShader(primitiveIndex: boolean, dynamicEffects = false, occlusion?: 'less-equal' | 'greater-equal',
                          textureSampling: 'general' | 'magnified-repeat' = 'general', additiveSprites = false) {
     const qualifier = dynamicEffects ? 'const' : 'override';
     const bufferedPlanes = dynamicEffects ? (primitiveIndex ? '(p.expansion.w != 0.0)' : 'false') : 'bufferedTexturePlanes';
@@ -867,10 +867,10 @@ ${additiveSprites ? additiveSpriteFragment : `@fragment fn fragmentMain(v: Varyi
     if (!${bufferedPlanes} && has(TexturePlane) && !has(Projection)) { offset += (v.position.xy - p.expansion.xy) * p.expansion.z; }
     var depthFog = v.depthFog * q;
     if (linearMeshSampling == 0u) { depthFog += dpdx(depthFog) * offset.x + dpdy(depthFog) * offset.y; }
-    let depth = floor(depthFog.x);${rejectOccludedBlend ? `
-    // The native less-or-equal test still decides near a quantization boundary.
+    let depth = floor(depthFog.x);${occlusion ? `
+    // Let the hardware comparison decide within one PSP depth unit.
     let opaqueDepth = textureLoad(previousDepth,vec2i(v.position.xy),0) * 65535.0;
-    if (depth > opaqueDepth + 1.0) { discard; }` : ''}
+    if (${occlusion === 'greater-equal' ? 'depth + 1.0 < opaqueDepth' : 'depth > opaqueDepth + 1.0'}) { discard; }` : ''}
     var color = select(v.color,v.flatColor,has(Flat));
     var specular = select(v.secondary,v.flatSpecular,has(Flat));
     if (has(Triangle) && !has(Flat)) {
