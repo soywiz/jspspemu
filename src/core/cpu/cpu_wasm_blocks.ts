@@ -2995,35 +2995,14 @@ class BlockEmitter {
     }
 }
 
-function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, blocks: Block[], link = false) {
-    // Link only blocks compiled together and invalidated as one region. Every
-    // other destination returns to the dispatcher for its current mapping.
-    const local = new Map<number, number>();
-    if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
-    // Compile the VRAM guards once with the dispatcher. Shared-memory blocks
-    // call them directly and only cross to JavaScript for a memory bus access.
-    const emitsBlocks = blocks.length !== 0;
+const moduleHeaders = new Map<number, Uint8Array>();
+
+function moduleHeader(pages: number, shared: boolean, emitsBlocks: boolean) {
+    const key = pages * 4 + Number(shared) * 2 + Number(emitsBlocks);
+    const cached = moduleHeaders.get(key);
+    if (cached) return cached;
     const importsVramStore = shared && emitsBlocks;
-    const firstBlockFunction = importsVramStore ? 8 : 7;
-    const code = emitsBlocks ? blocks.map(block => [block.prefix, block.body, blockSuffix(block, blocks, local, firstBlockFunction)]) :
-        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
-            emitter.scalarArithmetic(), emitter.exponentMath(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])]
-            .map(body => [body]);
-    // Write the entry guard, body and linked exits straight into the module.
-    const count = unsignedLeb(code.length);
-    let length = count.length;
-    const sizes = code.map(parts => {
-        let bodyLength = 0;
-        for (const part of parts) bodyLength += part.length;
-        const size = unsignedLeb(bodyLength);
-        length += size.length + bodyLength;
-        return size;
-    });
-    const elements = unsignedLeb(blocks.length);
-    for (let index = 0; index < blocks.length; index++) {
-        elements.push(0, ...constant(slot(blocks[index].pc)), Op.End, 1, ...unsignedLeb(firstBlockFunction + index));
-    }
-    const header = [
+    const header = Uint8Array.from([
         0, 97, 115, 109, 1, 0, 0, 0,
         ...section(1, [5, 0x60, 2, i32, i32, 2, i32, i32, 0x60, 2, i32, i32, 1, i32,
             0x60, 3, i32, i32, i32, 0, 0x60, 2, i32, i32, 1, i32, 0x60, 2, i32, i32, 0]),
@@ -3035,20 +3014,102 @@ function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, bloc
                 ...field('env'), ...field('scalarArithmetic'), 0, 4] : []),
             ...field('env'), ...field('table'), 1, 0x70, 0, ...unsignedLeb(slots),
             ...field('env'), ...field('ram'), 2, shared ? 3 : 1, ...unsignedLeb(pages), ...unsignedLeb(pages)]),
-        ...section(3, [...unsignedLeb(code.length), ...(emitsBlocks ? code.map(() => 0) : shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2, 2] : [3, 4, 1, 1, 4, 1])]),
-        ...(emitsBlocks ? section(9, elements) :
-            section(7, [shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, vramStoreFunction] : []),
-                ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
-                ...field('scalarArithmetic'), 0, shared ? 8 : 7,
-                ...(shared ? [...field('busLoad'), 0, busLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : [])])),
-        10, ...unsignedLeb(length), ...count,
-    ];
-    const bytes = new Uint8Array(header.length + length - count.length);
+    ]);
+    moduleHeaders.set(key, header);
+    return header;
+}
+
+function lebSize(value: number) {
+    let length = 1;
+    while (value >= 0x80) {
+        value >>>= 7;
+        length++;
+    }
+    return length;
+}
+
+// Module lengths, function indices and table offsets are non-negative.
+function writeLeb(bytes: Uint8Array, offset: number, value: number, signed = false) {
+    const limit = signed ? 0x40 : 0x80;
+    while (value >= limit) {
+        bytes[offset++] = (value & 0x7f) | 0x80;
+        value >>>= 7;
+    }
+    bytes[offset++] = value;
+    return offset;
+}
+
+function moduleBytes(pages: number, shared: boolean, emitter: BlockEmitter, blocks: Block[], link = false) {
+    // Link only blocks compiled together and invalidated as one region. Every
+    // other destination returns to the dispatcher for its current mapping.
+    const local = new Map<number, number>();
+    if (link) blocks.forEach(({pc}, index) => local.set(pc, index));
+    // Compile the VRAM guards once with the dispatcher. Shared-memory blocks
+    // call them directly and only cross to JavaScript for a memory bus access.
+    const emitsBlocks = blocks.length !== 0;
+    const firstBlockFunction = shared ? 8 : 7;
+    const code = emitsBlocks ? blocks.map(block => [block.prefix, block.body, blockSuffix(block, blocks, local, firstBlockFunction)]) :
+        [emitter.dispatcher(), ...(shared ? [emitter.vramStore()] : []), emitter.random(), emitter.root(), emitter.trig(),
+            emitter.scalarArithmetic(), emitter.exponentMath(), ...(shared ? [emitter.busLoad(), emitter.vramStore(2), emitter.vramStore(1)] : [])]
+            .map(body => [body]);
+    const count = code.length;
+    const countSize = lebSize(count);
+    const lengths = new Uint32Array(count);
+    let codeSize = countSize;
+    for (let i = 0; i < count; i++) {
+        let length = 0;
+        for (const part of code[i]) length += part.length;
+        lengths[i] = length;
+        codeSize += lebSize(length) + length;
+    }
+
+    const functionSize = countSize + count;
+    const exportSection = emitsBlocks ? [] : section(7, [
+        shared ? 8 : 5, ...field('run'), 0, 3, ...(shared ? [...field('vramStore'), 0, vramStoreFunction] : []),
+        ...field('random'), 0, shared ? 5 : 4, ...field('root'), 0, shared ? 6 : 5, ...field('trig'), 0, shared ? 7 : 6,
+        ...field('scalarArithmetic'), 0, shared ? 8 : 7,
+        ...(shared ? [...field('busLoad'), 0, busLoadFunction, ...field('vramNarrowStore'), 0, vramNarrowStoreFunction] : []),
+    ]);
+    let elementSize = countSize;
+    for (let i = 0; i < blocks.length; i++) {
+        // A non-negative signed LEB takes the same space as the doubled unsigned value.
+        elementSize += 4 + lebSize(slot(blocks[i].pc) * 2) + lebSize(firstBlockFunction + i);
+    }
+
+    const header = moduleHeader(pages, shared, emitsBlocks);
+    const middleSize = emitsBlocks ? 1 + lebSize(elementSize) + elementSize : exportSection.length;
+    const bytes = new Uint8Array(header.length + 2 + lebSize(functionSize) + functionSize +
+        middleSize + lebSize(codeSize) + codeSize);
     bytes.set(header);
     let offset = header.length;
-    for (let i = 0; i < code.length; i++) {
-        bytes.set(sizes[i], offset);
-        offset += sizes[i].length;
+    bytes[offset++] = 3;
+    offset = writeLeb(bytes, offset, functionSize);
+    offset = writeLeb(bytes, offset, count);
+    if (!emitsBlocks) bytes.set(shared ? [3, 4, 4, 1, 1, 4, 1, 1, 2, 2] : [3, 4, 1, 1, 4, 1], offset);
+    offset += count; // All guest blocks use type 0, already set by zero initialization.
+
+    if (emitsBlocks) {
+        bytes[offset++] = 9;
+        offset = writeLeb(bytes, offset, elementSize);
+        offset = writeLeb(bytes, offset, count);
+        for (let i = 0; i < count; i++) {
+            bytes[offset++] = 0;
+            bytes[offset++] = Op.Const;
+            offset = writeLeb(bytes, offset, slot(blocks[i].pc), true);
+            bytes[offset++] = Op.End;
+            bytes[offset++] = 1;
+            offset = writeLeb(bytes, offset, firstBlockFunction + i);
+        }
+    } else {
+        bytes.set(exportSection, offset);
+        offset += exportSection.length;
+    }
+
+    bytes[offset++] = 10;
+    offset = writeLeb(bytes, offset, codeSize);
+    offset = writeLeb(bytes, offset, count);
+    for (let i = 0; i < count; i++) {
+        offset = writeLeb(bytes, offset, lengths[i]);
         for (const part of code[i]) {
             bytes.set(part, offset);
             offset += part.length;

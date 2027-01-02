@@ -255,6 +255,27 @@ describe('shared worker CPU blocks', () => {
         assert.equal(state.config.compilation.javascript.count, 0);
     });
 
+    it('installs guest entries across signed table offset widths', async () => {
+        const {state, memory} = setup([]);
+        const offsets = [0x3f, 0x41, 0x1fff, 0x2001, 0xffffe];
+        const addresses = offsets.map(offset => Memory.MAIN_OFFSET + offset * 4);
+        for (const [i, address] of addresses.entries()) {
+            memory.sw(address, 0x03e00008); // jr ra
+            memory.sw(address + 4, 0x24020000 | (i + 1)); // addiu v0, zero, value
+        }
+        state.config.backend = 'wasm';
+        state.config.compileWasmRegions = (settings, regions) => new WasmRegionCompiler(settings).compile(regions);
+        const blocks = state.icache.prepareWasmBlocks()!;
+        for (const address of addresses) state.icache.prepareWasmRegion(address, blocks);
+        await blocks.flush();
+        for (const [i, address] of addresses.entries()) {
+            state.setPC(address);
+            assert.ok(blocks.execute(state, 2));
+            assert.equal(state.V0, i + 1);
+            assert.equal(state.PC, state.RA);
+        }
+    });
+
     it('shares a straight-line suffix between Wasm entries without skipping guest cycles', async () => {
         const increment = 0x24420001; // addiu v0, v0, 1
         const join = entry + 10 * 4;
