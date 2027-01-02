@@ -3643,6 +3643,54 @@ describe('WebGPU scaled edges', () => {
         }
     });
 
+    it('maps repeated RGBA halfword reads and keeps guest pitch padding intact', async () => {
+        const {memory} = atlas();
+        const stats = new GpuStats();
+        const driver = await WebGpuPspDrawDriver.create(new OffscreenCanvas(1920, 1088), stats, memory);
+        try {
+            const frame = driver['frame'], device = driver['device'];
+            const width = 160, stride = 192, first = 5, count = 100;
+            const end = first + count;
+            const address = Memory.DEFAULT_FRAME_ADDRESS + 0x100000;
+            const start = address + first * stride * 4;
+            const target = {address, width, stride, rows: end, size: stride * end * 4,
+                format: PixelFormat.RGBA_8888, bytes: 4, truncated: false};
+            const padding = start + width * 4;
+            memory.sw(padding, 0x12345678);
+            const pixel = (frameNumber: number, x: number, y: number) =>
+                ((frameNumber + 16) << 24) | (y << 16) | (x << 8) | (x ^ y);
+            for (let frameNumber = 0; frameNumber < 6; frameNumber++) {
+                stats.presentedFrames = frameNumber;
+                const source = device.createBuffer({size: 512 * frame.capacity * 10,
+                    usage: GPUBufferUsage.COPY_SRC, mappedAtCreation: true});
+                const words = new Uint32Array(source.getMappedRange());
+                for (let y = first; y < end; y++) {
+                    for (let x = 0; x < width; x++) words[y * 512 + x] = pixel(frameNumber, x, y);
+                }
+                source.unmap();
+                const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
+                    () => source.destroy(), source);
+                const encoder = device.createCommandEncoder();
+                const staged = frameNumber > 0 ? frame['stageRgbaColor'](encoder, source, target, first, end) : undefined;
+                assert.equal(!!staged, frameNumber === 5);
+                device.queue.submit([encoder.finish()]);
+                frame['storeColor'](target, snapshot, first, end, undefined, staged);
+                snapshot.release();
+                assert.equal(memory.prepareVramRead(padding, 2), undefined);
+                const read = memory.prepareVramRead(start + 2, 2);
+                assert.ok(read);
+                await read;
+
+                assert.equal(memory.lhu(start + 2), pixel(frameNumber, 0, first) >>> 16);
+                assert.equal(memory.lhu(start + (count - 1) * stride * 4 + (width - 1) * 4),
+                    pixel(frameNumber, width - 1, end - 1) & 0xffff);
+                assert.equal(memory.lw(padding), 0x12345678);
+            }
+        } finally {
+            driver.dispose();
+        }
+    });
+
     it('restores RGB565 rows above a pending draw from a resident snapshot', async () => {
         const {state, memory} = atlas();
         const {data} = state, width = 64, rows = 272, scale = 4;
