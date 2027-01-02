@@ -2,7 +2,7 @@
 
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../src/core/gpu/gpu_sprite";
-import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, renderHeight, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
+import {ColorEnum, DisplayListStatus, SyncType, GpuState, IndexEnum, NumericEnum, PrimitiveType, renderHeight, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
 import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture, SpriteExpander} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {rasterizeThroughTriangles, SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
@@ -3677,6 +3677,48 @@ describe('gpu', () => {
         } finally {
             original.gpu.unregister();
             restored.gpu.unregister();
+        }
+    });
+
+    it('uses translated VRAM vertices and indices to test bounding boxes', () => {
+        for (const indexed of [false, true]) {
+            for (const visible of [false, true]) {
+                const {memory} = createSharedMemory(undefined, 0x2000);
+                const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+                const op = GpuOpCodes, list = Memory.MAIN_OFFSET + 0x100;
+                const mirror = Memory.DEFAULT_FRAME_ADDRESS + 3 * Memory.EDRAM_SIZE;
+                const vertices = mirror + 24, indices = mirror + 0x11e;
+                const positions = new Float32Array(indexed ? 27 : 24);
+                for (let i = indexed ? 3 : 0; i < positions.length; i += 3) positions[i] = visible ? 0 : 2;
+                memory.writeUint8Array(vertices, new Uint8Array(positions.buffer));
+                if (indexed) memory.writeUint8Array(indices, new Uint8Array(Uint16Array.of(1, 2, 3, 4, 5, 6, 7, 8).buffer));
+                const {state} = gpu;
+                state.worldMatrix.set([1,0,0, 0,1,0, 0,0,1, 0,0,0]);
+                state.viewMatrix.set(state.worldMatrix);
+                state.projectionMatrix.set(mat4.create());
+                const float24 = (n: number) => MathFloat.reinterpretFloatAsInt(n) >>> 8;
+                const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+                const program = [
+                    command(op.BASE, 0x40000), command(op.VADDR, vertices & 0xffffff), command(op.IADDR, indices & 0xffffff),
+                    command(op.VERTEXTYPE, (NumericEnum.Float << 7) | (indexed ? IndexEnum.Short << 11 : 0)),
+                    command(op.VIEWPORTX1, float24(240)), command(op.VIEWPORTY1, float24(136)),
+                    command(op.VIEWPORTX2, float24(2048)), command(op.VIEWPORTY2, float24(2048)),
+                    command(op.OFFSETX, (2048 - 240) * 16), command(op.OFFSETY, (2048 - 136) * 16),
+                    command(op.REGION2, 479 | (271 << 10)), command(op.SCISSOR2, 479 | (271 << 10)),
+                    command(op.BOUNDINGBOX, 8), command(op.BASE, 0x80000),
+                ];
+                const end = list + (program.length + 2) * 4;
+                program.push(command(op.BJUMP, end & 0xffffff), command(op.TEXTUREMAPENABLE, 1), command(op.END));
+                program.forEach((value, i) => memory.sw((list + i * 4) | 0x40000000, value));
+                gpu.register();
+                try {
+                    gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+                    Microtask.execute();
+                    assert.equal(!!state.data[op.TEXTUREMAPENABLE], visible);
+                } finally {
+                    gpu.unregister();
+                }
+            }
         }
     });
 

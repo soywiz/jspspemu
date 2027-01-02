@@ -733,8 +733,15 @@ export class PspGpuList {
         const address = state.vertexAddress;
         if (!this.memory.isValidAddress(address)) return true;
         const format = this.vertexInfo.setState(state);
-        const indices = format.hasIndex ? this.readPrimitiveIndices(format.index, count, false) : undefined;
-        if (!indices) state.vertexAddress += format.size * format.realMorphingVertexCount * count;
+        const indices = format.hasIndex
+            ? this.readPrimitiveIndices(format.index, count, Memory.isVramAddress(state.indexAddress)) : undefined;
+        const stride = format.size * format.realMorphingVertexCount;
+        if (!indices) state.vertexAddress += stride * count;
+        if (Memory.isVramAddress(address)) {
+            const bytes = this.readPrimitiveVertices(address, stride, count, indices);
+            const vertices = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            return PspGpuList.boundingBox.isVisible(state, format, vertices, count, indices);
+        }
         return PspGpuList.boundingBox.isVisible(state, format, this.memory.getPointerDataView(address), count, indices);
     }
 
