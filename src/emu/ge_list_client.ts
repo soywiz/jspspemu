@@ -31,6 +31,8 @@ export class GeListClient implements GeInterface {
     private stallTranslation = 0;
     private readonly hostWaits = new WeakMap<PromiseFast<number>, PromiseFast<void>>();
     private readonly waiters = new Map<number, {resolve: (value: number) => void; reject: (error: Error) => void; needsGuest?: () => void}>();
+    private readonly pendingVblankDraws = new Set<number>();
+    private wakeIdleClock?: () => void;
     private readonly snapshots = new Map<number, {resolve: (state: IdleGeState | undefined) => void; reject: (error: Error) => void}>();
     private readonly frames = new Map<number, {resolve: (frame: DisplayFrameState | undefined) => void; reject: (error: Error) => void}>();
     private failure?: Error;
@@ -58,6 +60,8 @@ export class GeListClient implements GeInterface {
         for (const snapshot of this.snapshots.values()) snapshot.reject(error);
         for (const frame of this.frames.values()) frame.reject(error);
         this.waiters.clear();
+        this.pendingVblankDraws.clear();
+        this.wakeAfterVblankDraw();
         this.snapshots.clear();
         this.frames.clear();
     }
@@ -86,9 +90,13 @@ export class GeListClient implements GeInterface {
                 this.waiters.delete(data.sequence);
                 if (waiter && !this.waiters.size) this.snapshotSync?.();
                 waiter?.resolve(data.result);
+                if (this.pendingVblankDraws.delete(data.sequence)) this.wakeAfterVblankDraw();
                 break;
             }
-            case 'waitNeedsGuest': this.waiters.get(data.sequence)?.needsGuest?.(); break;
+            case 'waitNeedsGuest':
+                this.waiters.get(data.sequence)?.needsGuest?.();
+                if (this.pendingVblankDraws.delete(data.sequence)) this.wakeAfterVblankDraw();
+                break;
             case 'snapshot':
             case 'restored': {
                 const snapshot = this.snapshots.get(data.sequence);
@@ -188,16 +196,32 @@ export class GeListClient implements GeInterface {
         }
     }
 
-    private wait(wait: GeListWait, hostOnly = false) {
+    private wait(wait: GeListWait, hostOnly = false, vblankDraw = false) {
         const sequence = ++this.sequence;
         let needsGuest: (() => void) | undefined;
         const guest = hostOnly ? new PromiseFast<void>(resolve => { needsGuest = resolve; }) : undefined;
         const pending = new PromiseFast<number>((resolve, reject) => {
             this.waiters.set(sequence, {resolve, reject, needsGuest});
+            if (vblankDraw) this.pendingVblankDraws.add(sequence);
             this.send({kind: 'wait', sequence, wait, vram: this.vramChanges()});
         });
         if (guest) this.hostWaits.set(pending, guest);
         return pending;
+    }
+
+    waitForIdleDraw(wake: () => void) {
+        // Fast-forward may hold idle timers for this draw. Runnable guest
+        // threads still run, and a GE stall releases the clock immediately.
+        if (!this.pendingVblankDraws.size) return false;
+        this.wakeIdleClock = wake;
+        return true;
+    }
+
+    private wakeAfterVblankDraw() {
+        if (this.pendingVblankDraws.size) return;
+        const wake = this.wakeIdleClock;
+        this.wakeIdleClock = undefined;
+        wake?.();
     }
 
     private snapshotRequest(request: Extract<GeListRequest, {kind: 'snapshot' | 'restore'}>) {
@@ -334,7 +358,7 @@ export class GeListClient implements GeInterface {
         // and the next vblank run while the GE worker draws. For CPU-built
         // lists keep the host pause until the worker reports a real stall.
         const fromVblank = submitted === this.vblankSubmission && submitted === this.flushed + 1;
-        const waiting = this.wait({kind: 'drawSync', mode}, !fromVblank);
+        const waiting = this.wait({kind: 'drawSync', mode}, !fromVblank, fromVblank);
         waiting.thenFast(value => {
             if (value === 0 && this.work === submitted) this.flushed = submitted;
         });
@@ -384,6 +408,8 @@ export class GeListClient implements GeInterface {
     async reset(gpu: PspGpu, options: {keepTextures?: boolean; discardVram?: boolean} = {}) {
         this.gpu.interrupts.setExternalSource();
         this.waiters.clear();
+        this.pendingVblankDraws.clear();
+        this.wakeAfterVblankDraw();
         this.work = this.flushed = this.vblankSubmission = 0;
         await this.frameRequest({kind: 'resetLists', sequence: ++this.sequence, ...options});
         this.gpu = gpu;

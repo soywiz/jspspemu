@@ -119,6 +119,7 @@ export type GeInterface = Pick<PspGpu, 'setCallback' | 'unsetCallback' | 'listEn
         finishRenderTargetWrites(immediate?: DisplayFrameBuffer): boolean;
         listSync(...args: [...Parameters<PspGpu['listSync']>, canYield?: boolean]): ReturnType<PspGpu['listSync']> | PromiseFast<number>;
         whenHostWaitNeedsGuest?(waiting: PromiseFast<number>): PromiseFast<void> | undefined;
+        waitForIdleDraw?(wake: () => void): boolean;
         waitForSnapshotSync?(): Promise<void> | undefined;
     };
 

@@ -4,9 +4,12 @@ import {type CpuBackend, CpuSpecialAddresses, NativeFunction} from "../src/core/
 import {CpuExecutor} from "../src/core/cpu/cpu_executor";
 import {WasmRegionCompiler} from "../src/core/cpu/cpu_wasm_blocks";
 import {GpuOpCodes} from "../src/core/gpu/gpu_opcodes";
-import {PrimitiveType} from "../src/core/gpu/gpu_state";
+import {PrimitiveType, SyncType} from "../src/core/gpu/gpu_state";
+import {PspInterrupts} from "../src/core/interrupt";
 import {allocateWorkerRam, create as createMemory, createSharedMemory, Memory} from "../src/core/memory";
 import {Emulator} from "../src/emu/emulator";
+import {GeListClient} from "../src/emu/ge_list_client";
+import {GeListMailbox, type GeListRequest} from "../src/emu/ge_list_protocol";
 import {decodeState, encodeState, StateBindings} from "../src/emu/persistent_state";
 import {SaveState} from "../src/emu/save_state";
 import {VagSoundSource} from "../src/format/vag";
@@ -121,6 +124,67 @@ describe('save states', () => {
             assert.equal(fired, true);
         } finally {
             emulator.stop();
+        }
+    });
+
+    it('holds idle fast-forward for a VBlank draw on the GE worker until it finishes or needs the guest', async () => {
+        const {emulator, context} = freshHleRuntime();
+        const {threadManager} = context;
+        const {clock} = threadManager;
+        const resumeDispatch = threadManager.pauseForSnapshot();
+        const eventOccurred = threadManager.eventOcurred;
+        let wakes = 0;
+        threadManager.eventOcurred = () => {
+            wakes++;
+            eventOccurred.call(threadManager);
+        };
+        const {gpu} = context;
+        const mailbox = GeListMailbox.create();
+        let sequence = 0;
+        const port = {
+            onmessage: null as MessagePort['onmessage'], onmessageerror: null,
+            postMessage(request: GeListRequest) {
+                if (request.kind === 'command') mailbox.publish(request.sequence, 0);
+                if (request.kind === 'wait') sequence = request.sequence;
+            },
+            close() {},
+        };
+        const client = new GeListClient(port, mailbox, gpu, context.memory, error => { throw error; });
+        const reply = (kind: 'waitDone' | 'waitNeedsGuest') => port.onmessage!.call(port as unknown as MessagePort,
+            new MessageEvent('message', {data: {kind, sequence, result: 0}}));
+        const vblank = gpu.interrupts.get(PspInterrupts.PSP_VBLANK_INT).get(0);
+        vblank.enabled = true;
+        vblank.onEnter = () => client.listEnqueue(Memory.MAIN_OFFSET + 0x100, 0, -1, null);
+        try {
+            context.setGeBackend(client);
+            clock.leaveIdle();
+            emulator.setFastForward(true);
+            for (const needsGuest of [false, true]) {
+                gpu.interrupts.enqueue(vblank);
+                const pending = client.drawSync(SyncType.WaitForCompletion);
+                if (typeof pending === 'number') throw new Error('Expected the remote draw wait');
+                assert.equal(client.isHostOnlySync(pending), false);
+                assert.equal(gpu.renderPending, false);
+                const before = clock.microseconds;
+                clock.schedule(1, () => {});
+                clock.idle();
+                assert.equal(clock.microseconds, before);
+
+                const wakesBeforeReply = wakes;
+                reply(needsGuest ? 'waitNeedsGuest' : 'waitDone');
+                assert.equal(wakes, wakesBeforeReply + 1);
+                assert.equal(pending.settled, !needsGuest);
+                clock.idle();
+                assert.equal(clock.cyclesUntilDeadline, 0);
+                assert.equal(clock.runDue(), true);
+                if (needsGuest) reply('waitDone');
+                assert.equal(await pending, 0);
+            }
+        } finally {
+            client.close();
+            emulator.stop();
+            threadManager.eventOcurred = eventOccurred;
+            resumeDispatch();
         }
     });
 

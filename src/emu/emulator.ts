@@ -204,11 +204,13 @@ export class Emulator {
 
     setFastForward(enabled: boolean) {
         const {threadManager, gpu} = this;
+        const wake = () => threadManager.eventOcurred();
         threadManager.clock.setFastForward(enabled, () => {
             // A submitted draw finishes on the host. Running guest timers
             // ahead while waiting for it can skip seconds between two flips.
+            if (this.context.ge.waitForIdleDraw?.(wake)) return true;
             if (!gpu.renderPending) return false;
-            gpu.waitForRender().thenFast(() => threadManager.eventOcurred());
+            gpu.waitForRender().thenFast(wake);
             return true;
         });
     }
