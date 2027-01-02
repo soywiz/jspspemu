@@ -312,6 +312,26 @@ describe('Automatic graphics', () => {
         assert.ok(mode.quality.fsr);
     });
 
+    it('keeps full quality through a brief shallow slowdown', () => {
+        const {mode, sample} = playback();
+        sample(30, 30);
+        sample(30, 30);
+        assert.ok(!sample(26, 26, 26, 499, false));
+        assert.ok(!sample(28, 28, 28, 501, false));
+        assert.ok(!sample(27, 27, 27, 501, false));
+        for (let i = 0; i < 6; i++) assert.ok(!sample(30, 30));
+        assert.equal(mode.quality.scale, 4);
+    });
+
+    it('still lowers the scale when a shallow slowdown persists', () => {
+        const {mode, sample} = playback();
+        sample(30, 30);
+        sample(30, 30);
+        for (let i = 0; i < 5; i++) assert.ok(!sample(27, 27, 27, 500, false));
+        assert.ok(sample(27, 27, 27, 500, false));
+        assert.equal(mode.quality.scale, 2);
+    });
+
     it('discards samples while paused, after long timer gaps, or after a counter reset', () => {
         const {mode, sample} = playback();
         sample(30, 15);

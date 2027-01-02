@@ -54,14 +54,17 @@ export class AutomaticGraphics {
         const deficit = Math.max(56 * seconds - vblanks, flips >= 8 * seconds ? flips * 0.88 - frames : 0);
         const previousDeficit = this.recentDeficits[this.recentDeficits.length - 1] ?? 0;
         this.recentDeficits.push(deficit);
-        if (this.recentDeficits.length > 4) this.recentDeficits.shift();
+        if (this.recentDeficits.length > 6) this.recentDeficits.shift();
         if (deficit <= 0) return false;
 
         // Two consecutive samples can trigger sooner when the deficit exceeds
         // what one 250 ms interruption produces at full guest speed.
-        const sustained = this.recentDeficits.filter(sample => sample > 0).length >= 3;
         const severe = previousDeficit > 0 && previousDeficit + deficit >= 14;
-        if (!sustained && !severe) return false;
+        // Give shallow deficits time to recover before lowering the quality.
+        const recentSlowSamples = this.recentDeficits.slice(-4).filter(sample => sample > 0);
+        const sustained = recentSlowSamples.length >= 3 && recentSlowSamples.reduce((sum, sample) => sum + sample, 0) >= 6;
+        const persistent = this.recentDeficits.length === 6 && this.recentDeficits.every(sample => sample > 0);
+        if (!severe && !sustained && !persistent) return false;
 
         // On smaller displays FSR is already inactive. Lower the render scale
         // immediately instead of waiting through another full sampling period.
