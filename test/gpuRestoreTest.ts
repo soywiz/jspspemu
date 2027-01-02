@@ -324,6 +324,38 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
+    it('keeps four short color snapshots readable while an earlier copy is still mapping', async () => {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) throw new Error('No WebGPU adapter');
+        const device = await adapter.requestDevice();
+        const stats = new GpuStats();
+        const frame = new Framebuffer(device, {} as GPUCanvasContext, createMemory(0x1000), stats, 4, false, {} as LazyFramebufferReadback);
+        const width = 256, first = 2, end = 10, x = 7;
+        const source = device.createBuffer({size: end * drawWidth * 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+        try {
+            const probes = frame['selectColorSurface']({address: Memory.DEFAULT_FRAME_ADDRESS, width, stride: width,
+                rows: end, format: PixelFormat.RGBA_8888, bytes: 4, size: width * end * 4, truncated: false}).probes!;
+            const initialBufferCount = stats.webgpuBufferCount;
+            const colors = [0xff112233, 0x552468ac, 0x16402010, 0xae89cdef];
+            probes.remember(first);
+            const copies = [...colors, 0].map(color => {
+                device.queue.writeBuffer(source, (first * drawWidth + x) * 4, new Uint32Array([color]));
+                const encoder = device.createCommandEncoder();
+                probes.stage(encoder, source, first, end);
+                device.queue.submit([encoder.finish()]);
+                return probes.submitted();
+            });
+            await Promise.all(copies.map(copy => copy?.waitForRow(first)));
+            assert.equal(stats.webgpuBufferCount - initialBufferCount, 4);
+            assert.equal(copies[4], undefined);
+            colors.forEach((color, index) => assert.equal(copies[index]?.read(x, first), color));
+        } finally {
+            source.destroy();
+            frame.dispose();
+            device.destroy();
+        }
+    });
+
     it('maps complete color copies together without replacing concurrent reads or partial snapshots', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');

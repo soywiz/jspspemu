@@ -31,8 +31,10 @@ export class SnapshotRowProbeCache {
     private remaining = 0;
     private staged?: {buffer: GPUBuffer; top: number; height: number; translated: boolean};
     private static readonly maxRows = 96;
+    private static readonly shortColorRows = 16;
 
-    constructor(private device: GPUDevice, private stats: GpuStats, private width: number, private wholePlaneRows = 0) {}
+    constructor(private device: GPUDevice, private stats: GpuStats, private width: number,
+                private wholePlaneRows = 0, private shortColorBursts = false) {}
 
     get hasPrediction() { return this.remaining > 0; }
 
@@ -45,7 +47,7 @@ export class SnapshotRowProbeCache {
             this.high = high;
         }
         // A surface may be submitted several times before the CPU samples it.
-        this.remaining = 4;
+        this.remaining = this.shortColorBursts ? 8 : 4;
     }
 
     stage(encoder: GPUCommandEncoder, source: GPUBuffer, first: number, end: number, planeOffset = 0,
@@ -58,17 +60,22 @@ export class SnapshotRowProbeCache {
         const top = this.wholePlaneRows ? first : Math.max(first, this.low - margin);
         const height = (this.wholePlaneRows ? end : Math.min(end, this.high + margin + 1)) - top;
         if (height <= 0) return;
-        let buffer = this.buffers.find(b => b.mapState === 'unmapped');
+        const translated = layout === 'physicalDepth';
+        const pitch = this.width * (translated ? 2 : 4);
+        const size = height * pitch;
+        let buffer = this.buffers.find(b => b.mapState === 'unmapped' && b.size >= size);
         if (!buffer) {
-            if (this.buffers.length >= 2) return;
-            buffer = this.device.createBuffer({size: (this.wholePlaneRows || SnapshotRowProbeCache.maxRows) * this.width * 4,
+            // A short color band can be packed repeatedly before the first map completes.
+            // Keep the extra buffers small because each color surface has its own pool.
+            const extra = this.buffers.length >= 2;
+            if (extra && (!this.shortColorBursts || height > SnapshotRowProbeCache.shortColorRows || this.buffers.length >= 4)) return;
+            const rows = extra ? SnapshotRowProbeCache.shortColorRows : this.wholePlaneRows || SnapshotRowProbeCache.maxRows;
+            buffer = this.device.createBuffer({size: rows * this.width * 4,
                 usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
             this.stats.webgpuBufferCount++;
             this.buffers.push(buffer);
         }
-        const translated = layout === 'physicalDepth';
-        const pitch = this.width * (translated ? 2 : 4);
-        encoder.copyBufferToBuffer(source, planeOffset + top * pitch, buffer, 0, height * pitch);
+        encoder.copyBufferToBuffer(source, planeOffset + top * pitch, buffer, 0, size);
         this.staged = {buffer, top, height, translated};
     }
 

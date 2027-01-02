@@ -922,7 +922,8 @@ export class Framebuffer {
                 (gpuRestore ? GPUBufferUsage.STORAGE : 0),
         }) : undefined;
         if (stencil) this.stats.webgpuBufferCount++;
-        const probes = gpuRestore && target?.bytes === 4 ? new SnapshotRowProbeCache(this.device, this.stats, drawWidth) : undefined;
+        const probes = gpuRestore && target?.bytes === 4 ? new SnapshotRowProbeCache(this.device, this.stats, drawWidth, 0,
+            !this.webKit && target.width > 64 && target.width <= drawWidth / 2) : undefined;
         // Offscreen effects can evict a surface between every CPU check.
         // Remember the location independently of its GPU attachments.
         if (probes && this.recentColorProbe?.address === target!.address) {
