@@ -1802,7 +1802,9 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('prefetches translated depth in physical VRAM order and preserves CPU stores', async () => {
+    for (const prefetch of [true, false]) it(prefetch
+        ? 'prefetches translated depth in physical VRAM order and preserves CPU stores'
+        : 'maps translated depth on demand and preserves CPU stores', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -1818,7 +1820,7 @@ describe('WebGPU framebuffer restore', () => {
         let latest: FramebufferSnapshot | undefined;
         const lazy = {capture(size: number) {
             const buffer = device.createBuffer({size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
-            const first = captured++ === 0;
+            const first = captured++ === 0 && prefetch;
             latest = new FramebufferSnapshot(() => { throw new Error('Unexpected framebuffer readback'); },
                 () => buffer.destroy(), buffer, () => {
                     if (!first) throw new Error('Unexpected synchronous depth probe');
@@ -1857,19 +1859,21 @@ describe('WebGPU framebuffer restore', () => {
             assert.equal(frame.readback(), true);
         };
         try {
-            submitDepth();
-            for (const address of probes) assert.equal(memory.lhu(address), 0x2000);
-            assert.equal(synchronousReads, 2);
+            if (prefetch) {
+                submitDepth();
+                for (const address of probes) assert.equal(memory.lhu(address), 0x2000);
+            }
 
             submitDepth(true);
             const ready = memory.prepareVramRead(probes[0], 2);
             assert.ok(!!ready);
-            await ready;
-            const expected = new Uint16Array(drawWidth * 272);
-            assert.equal(latest?.prefetchedDepth?.physicalDepth?.()?.byteLength, expected.byteLength);
+            assert.equal(memory.prepareVramRead(probes[1], 2), ready);
             const cpuWrite = probes[0] + 8;
             memory.invalidateVramRanges([{start: cpuWrite, end: cpuWrite + 2}]);
             memory.sh(cpuWrite, 0x1357);
+            await ready;
+            const expected = new Uint16Array(drawWidth * 272);
+            assert.equal(latest?.prefetchedDepth?.physicalDepth?.()?.byteLength, prefetch ? expected.byteLength : undefined);
             const physicalBase = base + offset;
             const mirror = physicalBase + Memory.EDRAM_SIZE * 3;
             for (let y = 0; y < 272; y++) for (let x = 0; x < drawWidth; x++) {
@@ -1880,7 +1884,7 @@ describe('WebGPU framebuffer restore', () => {
             const actual = memory.getPointerU16Array(physicalBase, expected.byteLength);
             assert.equal(expected.findIndex((value, index) => value !== actual[index]), -1);
             assert.equal(memory.lhu(cpuWrite), 0x1357);
-            assert.equal(synchronousReads, 2);
+            assert.equal(synchronousReads, prefetch ? 2 : 0);
         } finally {
             frame.dispose();
             device.destroy();

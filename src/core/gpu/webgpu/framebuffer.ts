@@ -684,7 +684,7 @@ export class Framebuffer {
     private recentTransferRead?: {widthBytes: number; height: number; frame: number};
     private readonly recentNativeColorReads = new Map<number, number>();
     private readonly nativeColorReadbacks: GPUBuffer[] = [];
-    private readonly rgbaReadbacks: GPUBuffer[] = [];
+    private readonly snapshotReadbacks: GPUBuffer[] = [];
     private readonly recentRgbaReads = new Map<number, {frame: number; endRow: number; hits: number}>();
     private stagedNativeColor?: GPUBuffer;
     private pitchedColorReadback?: GPUBuffer;
@@ -2514,12 +2514,12 @@ export class Framebuffer {
             target.width <= drawWidth / 2 && end - first >= minRgbaReadbackRows;
     }
 
-    private acquireRgbaReadback() {
-        const available = this.rgbaReadbacks.find(buffer => buffer.mapState === 'unmapped');
-        if (available || this.rgbaReadbacks.length >= 2) return available;
+    private acquireSnapshotReadback() {
+        const available = this.snapshotReadbacks.find(buffer => buffer.mapState === 'unmapped');
+        if (available || this.snapshotReadbacks.length >= 2) return available;
         const buffer = this.device.createBuffer({size: drawWidth * this.capacity * 4,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
-        this.rgbaReadbacks.push(buffer);
+        this.snapshotReadbacks.push(buffer);
         this.stats.webgpuBufferCount++;
         return buffer;
     }
@@ -2529,7 +2529,7 @@ export class Framebuffer {
         const previous = this.recentRgbaReads.get(target.address + first * target.stride * 4);
         if (!previous || previous.endRow !== end || previous.hits < rgbaReadbackWarmupFrames ||
             this.stats.presentedFrames - previous.frame > 1) return;
-        const staging = this.acquireRgbaReadback();
+        const staging = this.acquireSnapshotReadback();
         if (!staging) return;
         // The RGBA plane has a fixed host pitch even when the PSP draws a narrow target.
         const pitch = drawWidth * 4;
@@ -2560,7 +2560,7 @@ export class Framebuffer {
         if (!source || this.disposed) return;
         const pitch = drawWidth * (rgbaWidth ? 4 : 2);
         let staging: GPUBuffer | undefined;
-        if (rgbaWidth) staging = this.acquireRgbaReadback();
+        if (rgbaWidth) staging = this.acquireSnapshotReadback();
         else {
             if (this.bulkColorReadback && this.bulkColorReadback.mapState !== 'unmapped') return;
             if (!this.bulkColorReadback) {
@@ -2584,6 +2584,21 @@ export class Framebuffer {
                 const pixels = new Uint8Array(staging.getMappedRange(0, size));
                 return rgbaWidth ? this.copyMappedRgba(pixels, rgbaWidth, rows) : pixels.slice();
             } finally { staging.unmap(); }
+        } finally { snapshot.release(); }
+    }
+
+    private async mapPhysicalDepth(depth: DepthWrite, staging: GPUBuffer, size: number) {
+        const {snapshot} = depth;
+        snapshot.keep();
+        try {
+            const encoder = this.device.createCommandEncoder();
+            const packed = this.decodeDepthRows(encoder, depth);
+            encoder.copyBufferToBuffer(packed, 0, staging, 0, size);
+            this.device.queue.submit([encoder.finish()]);
+            await staging.mapAsync(GPUMapMode.READ, 0, size);
+            if (staging.mapState !== 'mapped') return;
+            try { return new Uint8Array(staging.getMappedRange(0, size)).slice(); }
+            finally { staging.unmap(); }
         } finally { snapshot.release(); }
     }
 
@@ -2754,7 +2769,7 @@ export class Framebuffer {
         const rowBytes = width * bytes;
         const rows = endRow - firstRow;
         const size = (rows - 1) * pitch + rowBytes;
-        const stagedRgba = !!nativeColor && this.rgbaReadbacks.includes(nativeColor);
+        const stagedRgba = !!nativeColor && this.snapshotReadbacks.includes(nativeColor);
         const nativeSize = rows * (stagedRgba ? drawWidth * 4 : rowBytes);
         const nativeReady = nativeColor?.mapAsync(GPUMapMode.READ, 0, nativeSize).then(() => {
             if (nativeColor.mapState !== 'mapped') return;
@@ -3005,10 +3020,12 @@ export class Framebuffer {
                 }
             }
         });
+        let mappedDepth: Uint8Array | undefined;
+        let depthReady: Promise<void> | undefined;
         const pending = memory.deferVramWrite(start, size, pitch, destination => {
             if (depth) this.depthWrites.delete(pending);
             if (destination && depth && !partial && first === 0) {
-                const packed = snapshot.prefetchedDepth?.physicalDepth?.();
+                const packed = mappedDepth ?? snapshot.prefetchedDepth?.physicalDepth?.();
                 if (packed?.byteLength === destination.byteLength) {
                     try { destination.set(packed); }
                     finally { copyDepth(); }
@@ -3024,11 +3041,23 @@ export class Framebuffer {
             const prefetched = snapshot.prefetchedDepth;
             const clearValue = (x: number, y: number) =>
                 clear && x >= clear.left && x < clear.right && y >= clear.top && y < clear.bottom ? clear.value : undefined;
-            if (prefetched) pending.prepareRead = (physical, length) => {
+            const canMapDepth = !this.webKit && !partial && stride === drawWidth && first === 0 && end === depth.rows &&
+                start === depth.base && size === end * rowBytes;
+            if (prefetched || canMapDepth) pending.prepareRead = (physical, length) => {
                 if (length !== 2 || (physical & 1) || physical < start || physical + length > start + size) return;
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
                 const y = Math.floor(sample / stride);
-                if (clearValue(sample % stride, y) === undefined) return prefetched.waitForRow(y);
+                if (clearValue(sample % stride, y) !== undefined) return;
+                if (prefetched) return prefetched.waitForRow(y);
+                if (mappedDepth || this.disposed) return;
+                if (depthReady) return depthReady;
+                const staging = this.acquireSnapshotReadback();
+                if (!staging) return;
+                // A visibility check can read two distant parts of the same plane.
+                // Publish this bank in VRAM order and let the next check read it locally.
+                return depthReady = this.mapPhysicalDepth(depth, staging, size).then(pixels => {
+                    mappedDepth = pixels;
+                }, () => { /* Keep the synchronous probe on mapping failure. */ });
             };
             pending.readHalfword = physical => {
                 const sample = depthSampleIndex(physical - depth.base, depth.translation);
@@ -3042,7 +3071,7 @@ export class Framebuffer {
                 }
                 // Materialize the mapped plane once. Resolving each halfword
                 // separately would keep bouncing between CPU and GE workers.
-                if (!prefetched?.pixels() && !prefetched?.physicalDepth?.()) return snapshot.readDepth(x, y);
+                if (!mappedDepth && !prefetched?.pixels() && !prefetched?.physicalDepth?.()) return snapshot.readDepth(x, y);
             };
         }
     }
@@ -3090,8 +3119,8 @@ export class Framebuffer {
             this.bulkColorReadback.destroy();
             this.stats.webgpuBufferCount--;
         }
-        for (const buffer of this.rgbaReadbacks) buffer.destroy();
-        this.stats.webgpuBufferCount -= this.rgbaReadbacks.length;
+        for (const buffer of this.snapshotReadbacks) buffer.destroy();
+        this.stats.webgpuBufferCount -= this.snapshotReadbacks.length;
         for (const buffer of this.nativeColorReadbacks) buffer.destroy();
         this.stats.webgpuBufferCount -= this.nativeColorReadbacks.length;
         if (this.pitchedColorReadback) {
