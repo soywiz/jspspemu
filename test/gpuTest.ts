@@ -3866,7 +3866,16 @@ describe('gpu', () => {
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
             projectionMatrix: mat4.create(), viewMatrix: mat4.create(), worldMatrix: mat4.create(),
             worldViewMatrix: mat4.create(), transformMatrix: mat4.create(),
-        }) as {setMatrices(projection: Float32Array, view: Float32Array, world: Float32Array): void; transformMatrix: Float32Array};
+            state: {viewport: {x: 0, y: 0, width: 1, height: 1}, offset: {x: 0, y: 0}},
+            projectedPositionResult: new Float32Array(4),
+        }) as {
+            setMatrices(projection: Float32Array, view: Float32Array, world: Float32Array): void;
+            trianglePosition(view: DataView, vertex: VertexInfo, index: number): {x: number};
+        };
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float << 7;
+        const vertex = new VertexInfo().setState(state);
+        const position = new DataView(new Float32Array(3).buffer);
         const projection = mat4.create();
         const view = Float32Array.of(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0);
         const world = view.slice();
@@ -3880,16 +3889,16 @@ describe('gpu', () => {
         }
 
         driver.setMatrices(projection, view, world);
-        assert.equal(driver.transformMatrix[12], 0);
+        assert.equal(driver.trianglePosition(position, vertex, 0).x, 0);
         world[9] = 3;
         driver.setMatrices(projection, view, world);
-        assert.equal(driver.transformMatrix[12], 3);
+        assert.equal(driver.trianglePosition(position, vertex, 0).x, 3);
         view[9] = 4;
         driver.setMatrices(projection, view, world);
-        assert.equal(driver.transformMatrix[12], 7);
+        assert.equal(driver.trianglePosition(position, vertex, 0).x, 7);
         projection[0] = 2;
         driver.setMatrices(projection, view, world);
-        assert.equal(driver.transformMatrix[12], 14);
+        assert.equal(driver.trianglePosition(position, vertex, 0).x, 14);
         assert.equal(comparisons, 0);
     });
 
@@ -4069,16 +4078,20 @@ describe('gpu', () => {
         const textureTriangleSetup = new GeTriangleSetup();
         const setTriangle = textureTriangleSetup.set;
         const setupInputs = new Set<Parameters<GeTriangleSetup['set']>[0]>();
+        const samples = new Set<object>();
         let triangleSetups = 0;
         textureTriangleSetup.set = function (vertices) {
             triangleSetups++;
             setupInputs.add(vertices);
+            for (const sample of vertices) samples.add(sample);
             return setTriangle.call(this, vertices);
         };
         const driver = Object.assign(Object.create(WebGpuPspDrawDriver.prototype), {
             state, frame, getScaleRatio: () => frame.ratio, preciseBlending: false,
             texturePlaneIndices: new Uint32Array(3), texturePlaneNormal: new Float32Array(3), texturePlaneVertices: new Map(),
             texturePlanePoints: [],
+            texturePlaneSource: {x: 0, y: 0, reciprocalW: 0},
+            texturePlaneSamples: Array.from({length: 6}, () => ({x: 0, y: 0, s: 0, t: 0, q: 0})),
             textureTriangleSetup,
         }) as {
             preciseBlending: boolean;
@@ -4121,6 +4134,7 @@ describe('gpu', () => {
             assert.equal(JSON.stringify(exact.map(plane => plane.components)), JSON.stringify(updated!.map(plane => plane.components)));
         }
         assert.equal(setupInputs.size, 1);
+        assert.equal(samples.size, 4, 'Only the four scratch vertex samples should be reused across both batches');
     });
 
     it('reads position transform exponents from the matrix words', () => {

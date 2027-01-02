@@ -18,7 +18,7 @@ import {MorphVertexBuffer} from "../gpu_morph";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer, spriteTexturePlaneWords} from "../gpu_sprite";
 import {classifyPatchBounds, ClipVolume, clipPrimitives, GeClipCache, projectLines, projectTriangles} from '../gpu_clipping';
 import {rasterizeFlatRectangle, rasterizeThroughLines, rasterizeThroughTriangles, TriangleFog} from '../gpu_patch_raster';
-import {addFloat24ViewportCenter, geMatrixDot, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
+import {addFloat24ViewportCenter, geMatrixDot, gePositionTransform, geReciprocal, GeTriangleSetup, geTriangleSetup, multiplyGeMatrices, truncateFloat24} from "../gpu_math";
 import {Memory} from "../../memory";
 import type {DisplayFrameBuffer} from "../../display";
 import {PixelConverter, PixelFormat} from "../../pixelformat";
@@ -701,6 +701,8 @@ export class WebGpuPspDrawDriver {
     private worldViewMatrix = mat4.create();
     transformMatrix = mat4.create();
     transformMatrix2d = mat4.create();
+    private projectedPosition?: ReturnType<typeof gePositionTransform>;
+    private readonly projectedPositionResult = new Float32Array(4);
 
     private setMatrices(projectionMatrix: Float32Array, viewMatrix: Float32Array, worldMatrix: Float32Array) {
         // Most consecutive draws share the matrices. Compare the packed view
@@ -727,6 +729,7 @@ export class WebGpuPspDrawDriver {
 
         multiplyGeMatrices(this.worldViewMatrix, this.viewMatrix, this.worldMatrix);
         multiplyGeMatrices(this.transformMatrix, this.projectionMatrix, this.worldViewMatrix);
+        this.projectedPosition = undefined;
     }
 
 
@@ -755,7 +758,8 @@ export class WebGpuPspDrawDriver {
         return stencil;
     }
 
-    private trianglePosition(view: DataView, vertex: VertexInfo, index: number, requireVisibleHalfSpace = false) {
+    private trianglePosition(view: DataView, vertex: VertexInfo, index: number, requireVisibleHalfSpace = false,
+                             output = {x: 0, y: 0, reciprocalW: 0}) {
         const base = index * vertex.size;
         if (base + vertex.size > view.byteLength) return;
         const matrix = this.transformMatrix;
@@ -765,7 +769,12 @@ export class WebGpuPspDrawDriver {
         const scale = vertex.transform2D ? 1 : positionType === NumericEnum.Byte ? 128 : positionType === NumericEnum.Short ? 32768 : 1;
         const x = readVertexComponent(view, position, positionType) / scale;
         const y = readVertexComponent(view, position + vertex.positionSize, positionType) / scale;
-        if (vertex.transform2D) return {x: Math.trunc(x * 16) / 16, y: Math.trunc(y * 16) / 16, reciprocalW: 1};
+        if (vertex.transform2D) {
+            output.x = Math.trunc(x * 16) / 16;
+            output.y = Math.trunc(y * 16) / 16;
+            output.reciprocalW = 1;
+            return output;
+        }
         const sourceZ = readVertexComponent(view, position + vertex.positionSize * 2, positionType) / scale;
         if (requireVisibleHalfSpace) {
             // WebGPU also computes the homogeneous W before the GE's
@@ -780,14 +789,19 @@ export class WebGpuPspDrawDriver {
         }
         const z = truncateFloat24(sourceZ);
         const tx = truncateFloat24(x), ty = truncateFloat24(y);
-        const w = geMatrixDot(matrix, 3, tx, ty, z, 1);
+        const result = this.projectedPositionResult;
+        (this.projectedPosition ??= gePositionTransform(matrix))(result, tx, ty, z);
+        const w = result[3];
         if (!(w > 0) || !Number.isFinite(w)) return;
         const reciprocalW = geReciprocal(w);
-        const ndcX = truncateFloat24(geMatrixDot(matrix, 0, tx, ty, z, 1) * reciprocalW);
-        const ndcY = truncateFloat24(geMatrixDot(matrix, 1, tx, ty, z, 1) * reciprocalW);
+        const ndcX = truncateFloat24(result[0] * reciprocalW);
+        const ndcY = truncateFloat24(result[1] * reciprocalW);
         const screenX = addFloat24ViewportCenter(truncateFloat24(ndcX * viewport.width), viewport.x);
         const screenY = addFloat24ViewportCenter(truncateFloat24(ndcY * viewport.height), viewport.y);
-        return {x: Math.floor(screenX * 16) / 16 - offset.x, y: Math.floor(screenY * 16) / 16 - offset.y, reciprocalW};
+        output.x = Math.floor(screenX * 16) / 16 - offset.x;
+        output.y = Math.floor(screenY * 16) / 16 - offset.y;
+        output.reciprocalW = reciprocalW;
+        return output;
     }
 
     private projectedFeedbackBounds(input: Uint8Array, format: VertexInfo, elements: Uint32Array, ratio: number) {
@@ -962,6 +976,9 @@ export class WebGpuPspDrawDriver {
     private readonly texturePlaneNormal = new Float32Array(3);
     private readonly texturePlaneVertices = new Map<number, TexturePlanePoint>();
     private readonly texturePlanePoints: TexturePlanePoint[] = [];
+    private readonly texturePlaneSource = {x: 0, y: 0, reciprocalW: 0};
+    private readonly texturePlaneSamples = Array.from({length: maxTexturePlaneTriangles * 3},
+        (): TexturePlanePoint => ({x: 0, y: 0, s: 0, t: 0, q: 0}));
     private readonly textureTriangleSetup = new GeTriangleSetup();
     private readonly texturePlaneBuffer = new Int32Array(maxTexturePlaneTriangles * texturePlaneWords);
     private readonly texturePlaneScales = new Float32Array(this.texturePlaneBuffer.buffer);
@@ -993,6 +1010,7 @@ export class WebGpuPspDrawDriver {
         sharedVertices?.clear();
         const setup = this.textureTriangleSetup;
         const points = this.texturePlanePoints;
+        let usedSamples = 0;
         const planes = [];
         for (let triangle = 0; triangle < count; triangle++) {
             writeTriangleIndices(triangleIndices, 0, indices, primitive, 0, triangle);
@@ -1006,7 +1024,7 @@ export class WebGpuPspDrawDriver {
                     points[corner] = shared;
                     continue;
                 }
-                const point = this.trianglePosition(view, vertex, index);
+                const point = this.trianglePosition(view, vertex, index, false, this.texturePlaneSource);
                 if (!point) return;
                 const base = index * vertex.size;
                 let s: number, t: number, q = 1;
@@ -1024,10 +1042,13 @@ export class WebGpuPspDrawDriver {
                     t = vertex.transform2D ? v : addFloat24ViewportCenter(truncateFloat24(v * scaleV), offsetV);
                 }
                 const w = point.reciprocalW;
-                const sample = {x: point.x, y: point.y,
-                    s: truncateFloat24(truncateFloat24(s) * w),
-                    t: truncateFloat24(truncateFloat24(t) * w),
-                    q: truncateFloat24(truncateFloat24(q) * w)};
+                // Each batch keeps one sample per referenced vertex until its planes are built.
+                const sample = this.texturePlaneSamples[usedSamples++];
+                sample.x = point.x;
+                sample.y = point.y;
+                sample.s = truncateFloat24(truncateFloat24(s) * w);
+                sample.t = truncateFloat24(truncateFloat24(t) * w);
+                sample.q = truncateFloat24(truncateFloat24(q) * w);
                 sharedVertices?.set(index, sample);
                 points[corner] = sample;
             }
