@@ -2858,10 +2858,10 @@ export class Framebuffer {
                 }
                 return nativeReady;
             };
-        } else if (this.webKit && snapshot.buffer && format === PixelFormat.RGBA_5650 &&
+        } else if (snapshot.buffer && format === (this.webKit ? PixelFormat.RGBA_5650 : PixelFormat.RGBA_5551) &&
             width === drawWidth && stride === width && rows >= minBulkColorRows) {
-            // A bulk GE barrier can await the packed rows without converting
-            // the WebGPU drawing buffer through a second canvas.
+            // A bulk read such as a DMA to system RAM can use the packed
+            // rows produced by the GPU.
             let bulkReady: Promise<void> | undefined;
             pending.prepareRead = (_physical, length) => {
                 if (length < pitch * minBulkColorRows || write.nativePixels) return;

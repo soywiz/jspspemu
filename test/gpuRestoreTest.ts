@@ -587,14 +587,18 @@ describe('WebGPU framebuffer restore', () => {
         }
     });
 
-    it('maps a wide RGB565 read in WebKit without downloading the canvas', async () => {
+    const wideColorReads = [
+        {name: 'RGB565 read in WebKit', agent: 'AppleWebKit/605.1.15', format: PixelFormat.RGBA_5650, scale: 1},
+        {name: 'RGBA5551 read in Chrome', agent: 'AppleWebKit/537.36 Chrome/130.0.0.0', format: PixelFormat.RGBA_5551, scale: 4},
+    ];
+    for (const {name, agent, format, scale} of wideColorReads) it(`maps a wide ${name} without downloading the canvas`, async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
         const memory = createMemory();
         const frame = Object_definePropertyTemporarilly(navigator, 'userAgent',
-            {configurable: true, value: 'AppleWebKit/605.1.15'},
-            () => new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), 1, false));
+            {configurable: true, value: agent},
+            () => new Framebuffer(device, {} as GPUCanvasContext, memory, new GpuStats(), scale, false));
         const address = Memory.DEFAULT_FRAME_ADDRESS + 0x10000;
         const first = 3, rows = 64, pitch = drawWidth * 2;
         const start = address + first * pitch, size = rows * pitch;
@@ -609,7 +613,7 @@ describe('WebGPU framebuffer restore', () => {
             const snapshot = new FramebufferSnapshot(() => { throw new Error('Unexpected canvas download'); },
                 () => { releases++; }, buffer);
             frame['storeColor']({address, stride: drawWidth, width: drawWidth, rows: first + rows,
-                format: PixelFormat.RGBA_5650, bytes: 2}, snapshot, first, first + rows);
+                format, bytes: 2}, snapshot, first, first + rows);
             snapshot.release();
             memory.invalidateVramRanges([{start: cpuWrite, end: cpuWrite + 2}]);
             memory.sh(cpuWrite, 0x1357);
