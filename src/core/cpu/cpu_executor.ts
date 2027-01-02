@@ -76,6 +76,7 @@ export class CpuExecutor {
 
     private static dispatchWasm(state: CpuState, blocks: WasmBlockCache | undefined, remaining: number) {
         const clock = state.kernelClock;
+        const countHostCycles = !state.insideInterrupt && state.executionDeadline !== Infinity;
         state.jumpCall = null;
         state.syncSequentialPC();
         while (remaining-- > 0) {
@@ -90,7 +91,7 @@ export class CpuExecutor {
             // compile. Each instruction still fetches the current guest word.
             do {
                 interpretCpuInstruction(state);
-                state.checkCycles(1);
+                state.checkCompiledCycles(clock, 1, countHostCycles, 0);
             } while ((state.PC >>> 0) >= start && (state.PC >>> 0) < end && remaining-- > 0);
         }
     }

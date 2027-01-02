@@ -1256,6 +1256,27 @@ describe('shared worker CPU blocks', () => {
         assert.equal(blocks.execute(state, 16), false);
     });
 
+    it('reuses the guest clock while interpreting code awaiting a Wasm block', async () => {
+        const words = [...Array<number>(64).fill(0x24420001), 0x03e00008, 0]; // addiu v0, v0, 1 / jr ra / nop
+        const {memory, clock} = setup(words);
+        const config = new CpuConfig();
+        config.backend = 'wasm';
+        config.vfpuPrecision = 'fast';
+        config.compileWasmRegions = async () => [];
+        const state = new CpuState(memory, new SyscallManager({}), config);
+        let clockReads = 0;
+        Object.defineProperty(state, 'kernelClock', {get: () => { clockReads++; return clock; }});
+        state.setPC(entry);
+        state.RA = CpuSpecialAddresses.EXIT_INTERRUPT;
+
+        CpuExecutor.executeAtPC(state);
+        assert.equal(state.V0, 64);
+        assert.equal(clock.readCpuCount(), 33);
+        assert.equal(clockReads, 1);
+        assert.equal(config.compilation.javascript.count, 0);
+        await state.icache.blocks!.flush();
+    });
+
     it('reuses an enclosing region while its internal entry is queued in the Wasm worker', async () => {
         const {state, memory} = setup([
             0x14800001, // bne a0, zero, entry + 8
