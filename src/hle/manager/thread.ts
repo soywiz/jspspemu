@@ -45,6 +45,8 @@ import type {Uri} from "./file";
 import {Interop} from "./interop";
 
 const console = logger.named('hle.thread');
+// Match the dispatcher budget so compiler replies can run between guest slices.
+const wasmCompilerSliceMs = 1;
 
 export const enum ThreadEvent {
     Create = 1,
@@ -699,7 +701,8 @@ export class Thread {
             this.kernelEntry();
             return;
         }
-        CpuExecutor.executeAtPC(this.state, performance.now() + 4)
+        const sliceMs = this.state.icache.blocks?.hasCompilerWork ? wasmCompilerSliceMs : 4;
+        CpuExecutor.executeAtPC(this.state, performance.now() + sliceMs);
     }
 }
 
@@ -1020,7 +1023,7 @@ export class ThreadManager implements Component {
             const elapsed = window.performance.now() - start;
             // Return to the browser queue sooner while the compiler worker
             // has code to deliver and the CPU can still be interpreting it.
-            if (elapsed >= 8 || (elapsed >= 2 && this.rootCpuState.icache.blocks?.hasCompilerWork)) {
+            if (elapsed >= 8 || (elapsed >= wasmCompilerSliceMs && this.rootCpuState.icache.blocks?.hasCompilerWork)) {
                 this.eventOcurred();
                 Microtask.yieldToHost();
                 return;

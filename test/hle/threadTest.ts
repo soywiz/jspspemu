@@ -2,6 +2,7 @@ import {Emulator} from "../../src/emu/emulator";
 import {Stream} from "../../src/global/stream";
 import {AcceptCallbacks, CpuBreakException, LoggerLevel, loggerPolicies} from "../../src/global/utils";
 import {InterruptHandler, PspInterrupts} from "../../src/core/interrupt";
+import {CpuExecutor} from "../../src/core/cpu/cpu_executor";
 import {sceRtc} from "../../src/hle/module/sceRtc";
 import {Integer64} from "../../src/global/int64";
 import {ThreadManForUser as ThreadModule} from "../../src/hle/module/threadman/ThreadManForUser";
@@ -256,13 +257,41 @@ describe('thread polling', () => {
             Object_definePropertyTemporarilly(thread.state.icache, 'blocks', {configurable: true, value: blocks}, () => {
                 Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => now}, () => {
                     manager.eventOcurredCallback();
-                    assert.equal(steps, 2);
+                    assert.equal(steps, 1);
                     pending = false;
                     steps = 0;
                     manager.eventOcurredCallback();
                     assert.equal(steps, 8);
                 });
             });
+        } finally {
+            emulator.stop();
+        }
+    });
+
+    it('sets the CPU slice deadline to match the host yield while Wasm compiles', () => {
+        const emulator = new Emulator();
+        emulator.start();
+        try {
+            const thread = emulator.context.threadManager.create('wasm slice', 0, 0x20);
+            let pending = true;
+            const blocks = {get hasCompilerWork() { return pending; }};
+            const now = 100;
+            const sliceLengths: number[] = [];
+            const executeAtPC: typeof CpuExecutor.executeAtPC = (_state, deadline = Infinity) => {
+                sliceLengths.push(deadline - now);
+            };
+            Object_definePropertyTemporarilly(thread.state.icache, 'blocks', {configurable: true, value: blocks}, () => {
+                Object_definePropertyTemporarilly(performance, 'now', {configurable: true, value: () => now}, () => {
+                    Object_definePropertyTemporarilly(CpuExecutor, 'executeAtPC', {configurable: true, value: executeAtPC}, () => {
+                        thread.runStep();
+                        pending = false;
+                        thread.runStep();
+                    });
+                });
+            });
+            assert.equal(sliceLengths[0], 1);
+            assert.equal(sliceLengths[1], 4);
         } finally {
             emulator.stop();
         }
