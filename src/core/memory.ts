@@ -175,7 +175,7 @@ export abstract class Memory {
     fillDataCacheLine(_address: number) { }
     fetchInstruction(address: number) { return this.lw(address); }
     readGeWord(address4: number) { return this.lw_2(address4); }
-    readGeBytes(address: number, size: number): Uint8Array { return this.getPointerU8Array(address, size); }
+    readGeBytes(address: number, size: number): Uint8Array { return this.readByteRange(address, size, 'view'); }
 
     read8(addr: number): number {
         return this.lb(addr)
@@ -867,13 +867,15 @@ export abstract class Memory {
         return new Uint8Array(this.getBuffer(start), this.getOffsetInBuffer(start), length);
     }
 
-    readBytes(address: number, length: number) {
+    readBytes(address: number, length: number) { return this.readByteRange(address, length, 'read'); }
+
+    private readByteRange(address: number, length: number, access: 'read' | 'view') {
         // A typed view can only span contiguous backing storage. Gather runs for logical VRAM reads.
-        if (this.vramContiguousBytes(address, length) === length) return this.byteView(address, length, 'read');
+        if (this.vramContiguousBytes(address, length) === length) return this.byteView(address, length, access);
         const out = new Uint8Array(length);
         for (let offset = 0; offset < length;) {
             const size = this.vramContiguousBytes(address + offset, length - offset);
-            out.set(this.byteView(address + offset, size, 'read'), offset);
+            out.set(this.byteView(address + offset, size, access), offset);
             offset += size;
         }
         return out;

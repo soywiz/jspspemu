@@ -136,6 +136,19 @@ describe('memory', function () {
         assert.equal(reads[reads.length - 1], base);
     });
 
+    it('resolves both VRAM runs when the GE reads across a mirror boundary', () => {
+        const {memory} = createSharedMemory(undefined, 4096);
+        const base = Memory.DEFAULT_FRAME_ADDRESS;
+        const address = base + Memory.EDRAM_SIZE * 3 + 30;
+        const first = memory.mapVramAddress(address), second = memory.mapVramAddress(address + 2);
+        memory.sh(first, 0x2211);
+        memory.deferVramWrite(second, 4, 4, dst => dst?.set([0x33, 0x44, 0x55, 0x66]));
+        const reads: string[] = [];
+        memory.setVramAccessHandler((start, size) => reads.push(`${start - base}/${size}`));
+        assert.equal(memory.readGeBytes(address, 6).join(), '17,34,51,68,85,102');
+        assert.equal(reads.join(), `${first - base}/2,${second - base}/4`);
+    });
+
     it('does not probe a framebuffer word containing a newer CPU byte', () => {
         const {memory} = createSharedMemory(undefined, 4096);
         const base = Memory.DEFAULT_FRAME_ADDRESS;

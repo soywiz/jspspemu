@@ -9486,6 +9486,38 @@ describe('gpu', () => {
         }
     });
 
+    it('fetches GE vertices across a translated VRAM mirror boundary', () => {
+        const {memory} = createSharedMemory(undefined, 0x2000);
+        const display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        const op = GpuOpCodes, list = Memory.MAIN_OFFSET + 0x100;
+        const vertices = Memory.DEFAULT_FRAME_ADDRESS + 3 * Memory.EDRAM_SIZE + 24;
+        const positions = Float32Array.of(20, 20, 1, 60, 30, 2, 35, 75, 3);
+        memory.writeUint8Array(vertices, new Uint8Array(positions.buffer));
+        const commands = [
+            (op.BASE << 24) | ((vertices >>> 24) << 16),
+            (op.VADDR << 24) | (vertices & 0xffffff),
+            (op.VERTEXTYPE << 24) | (NumericEnum.Float << 7),
+            (op.PRIM << 24) | (PrimitiveType.Triangles << 16) | 3,
+            op.END << 24,
+        ];
+        commands.forEach((value, i) => memory.sw((list + i * 4) | 0x40000000, value));
+        let captured = '';
+        gpu.onDrawBatches.add((buffer, [batch]) => {
+            const data = buffer.getData();
+            captured = new Float32Array(data.buffer, data.byteOffset + batch.dataLow, positions.length).join();
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(captured, positions.join());
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('uses the fetched vertex count when starting an unindexed strip batch', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();
