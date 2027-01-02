@@ -3,7 +3,7 @@
 import {assert, before, after, it, describe, Object_definePropertyTemporarilly} from "./@microtest";
 import {ProjectedSpriteBuffer, SpriteTexturePlaneBuffer} from "../src/core/gpu/gpu_sprite";
 import {ColorEnum, DisplayListStatus, SyncType, GpuState, NumericEnum, PrimitiveType, renderHeight, TextureEffect, TextureMapMode, VertexInfo} from "../src/core/gpu/gpu_state";
-import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture} from "../src/core/gpu/gpu_vertex";
+import {getResidentTexture, isDisjointScreenGrid, OptimizedBatchTransfer, OptimizedDrawBuffer, OptimizedDrawBufferTransfer, releaseResidentTexture, SpriteExpander} from "../src/core/gpu/gpu_vertex";
 import {MorphVertexBuffer} from "../src/core/gpu/gpu_morph";
 import {rasterizeThroughTriangles, SmallDepthBuffer} from "../src/core/gpu/gpu_patch_raster";
 import {PatchBuffer} from "../src/core/gpu/gpu_bezier";
@@ -349,6 +349,42 @@ describe('gpu', () => {
             Microtask.execute();
             assert.equal(draws, 1);
         } finally { gpu.unregister(); }
+    });
+
+    it('expands vertices from an unaligned sprite source view without reading adjacent bytes', () => {
+        const state = new GpuState();
+        state.data[GpuOpCodes.VERTEXTYPE] = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
+        const vertex = new VertexInfo().setState(state);
+        const expander = SpriteExpander.forVertexInfo(vertex);
+        const endpoints = new Uint8Array(Float32Array.of(1, 2, 20, 30, 3, 8, 9, 70, 80, 4).buffer);
+        const backing = new Uint8Array(endpoints.length + 7);
+        backing.fill(0x5a);
+        backing.set(endpoints, 2);
+        const output = new Uint8Array(vertex.size * 4);
+        expander(backing.subarray(2, 2 + endpoints.length), output, 1);
+        assert.equal(new Float32Array(output.buffer).join(), '1,2,20,30,3,8,9,70,80,4,8,2,70,30,3,1,9,20,80,4');
+
+        const truncated = backing.subarray(2, 2 + endpoints.length - 1);
+        const padded = new Uint8Array(endpoints.length);
+        padded.set(truncated);
+        const expected = new Uint8Array(output.length);
+        expander(padded, expected, 1);
+        expander(truncated, output, 1);
+        assert.equal(output.join(), expected.join());
+
+        backing.fill(0x5a);
+        backing.set(endpoints.subarray(0, truncated.length));
+        expander(backing.subarray(0, truncated.length), output, 1);
+        assert.equal(output.join(), expected.join());
+    });
+
+    it('zeros a truncated vertex range when reusing the draw buffer', () => {
+        const draw = new OptimizedDrawBuffer();
+        draw.addVerticesData(new Uint8Array(12).fill(0x5a), 12);
+        draw.reset();
+        draw.addVerticesData(Uint8Array.of(1, 2, 3, 4, 5), 8);
+        draw.addVerticesData(Uint8Array.of(6, 7, 8, 9, 10), 4);
+        assert.equal(draw.getData().join(), '1,2,3,4,5,0,0,0,6,7,8,9');
     });
 
     it('restarts UV strips on even triangles and stops at state, texture or palette changes', () => {

@@ -60,9 +60,18 @@ export class SpriteExpander {
         const rotateTexture = vi.transform2D && vi.hasTexture &&
             (vi.position === NumericEnum.Short || vi.position === NumericEnum.Float);
 
-        code += `const i8  = new Uint8Array(input.buffer, input.byteOffset);\n`;
+		// A GE view can end before the last vertex, or start at a byte address
+		// unsuitable for the word-copy path. Copy only the supplied bytes in that case.
+		code += `const inputSize = count * ${vi.size * 2};
+if (input.byteLength < inputSize${vi.align >= 4 ? ' || (input.byteOffset & 3)' : ''}) {
+    const padded = new Uint8Array(inputSize);
+    padded.set(input.subarray(0, inputSize));
+    input = padded;
+}
+const i8 = input;
+`;
 		if (vi.align >= 4) {
-			code += `const i32 = new Uint32Array(input.buffer, input.byteOffset);\n`;
+			code += `const i32 = new Uint32Array(input.buffer, input.byteOffset, inputSize / 4);\n`;
 		}
 		code += `const o8  = new Uint8Array(output.buffer, output.byteOffset);\n`;
 		if (vi.align >= 2) {
@@ -846,7 +855,9 @@ export class OptimizedDrawBuffer {
 
 	addVerticesData(vertices:Uint8Array, verticesSize:number) {
 		this.reserveVertices(verticesSize);
-        this.data.set(vertices.length <= verticesSize ? vertices : vertices.subarray(0, verticesSize), this.dataOffset);
+		const bytes = vertices.length <= verticesSize ? vertices : vertices.subarray(0, verticesSize);
+		this.data.set(bytes, this.dataOffset);
+		if (bytes.length < verticesSize) this.data.fill(0, this.dataOffset + bytes.length, this.dataOffset + verticesSize);
 		this.dataOffset += verticesSize;
 	}
 
