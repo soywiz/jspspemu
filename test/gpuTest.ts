@@ -2896,6 +2896,53 @@ describe('gpu', () => {
         assert.ok([...pipelines.keys()].some(key => typeof key === 'string'));
     });
 
+    it('draws mesh and sprite families with the same general pipeline until Chrome has a specialization', async () => {
+        const stats = new GpuStats();
+        const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;
+            reject: (error: Error) => void}[] = [];
+        const commands: Commands = Object.assign(Object.create(Commands.prototype), {
+            params: new DrawParameters(), stats, pipelines: new Map(), deferredBaseRequests: new Set(), deferBaseFamilies: true,
+            device: {
+                createRenderPipeline: (descriptor: GPURenderPipelineDescriptor) => descriptor,
+                createRenderPipelineAsync: (descriptor: GPURenderPipelineDescriptor) =>
+                    new Promise<GPURenderPipeline>((resolve, reject) => requests.push({descriptor, resolve, reject})),
+            },
+        });
+        const state = new GpuState();
+        const mesh = pipelineState(state, PrimitiveType.TriangleStrip, undefined, Effect.Triangle | Effect.Textured);
+        const sprite = pipelineState(state, PrimitiveType.Sprites, undefined,
+            Effect.Through | Effect.Sprite | Effect.Textured | Effect.SpritePlane);
+        const draw = (value: PipelineState) => commands['pipeline'](value);
+        const general = draw(mesh);
+        const descriptor = general as unknown as GPURenderPipelineDescriptor;
+        assert.equal(descriptor.fragment!.constants, undefined);
+        assert.equal(draw(sprite), general);
+        assert.notEqual(draw({...mesh, writeMask: 0}), general);
+        stats.presentedFrames = 7;
+        assert.equal(draw(mesh), general);
+        assert.equal(requests.length, 0);
+
+        stats.presentedFrames++;
+        assert.equal(draw(mesh), general);
+        assert.equal(draw(sprite), general);
+        assert.equal(requests.length, 1);
+        const compiled = requests[0].descriptor;
+        assert.equal(compiled.fragment!.constants!.requiredEffects, Effect.Triangle | Effect.Textured);
+        assert.equal(compiled.depthStencil?.depthCompare, descriptor.depthStencil?.depthCompare);
+        requests[0].resolve(compiled as unknown as GPURenderPipeline);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        assert.equal(draw(mesh), compiled);
+        assert.equal(draw(sprite), general);
+        assert.equal(requests.length, 2);
+        requests[1].reject(new Error('Pipeline creation failed'));
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.equal(draw(sprite), general);
+        assert.equal(requests.length, 2);
+    });
+
     it('draws with the existing mesh pipeline while linear variants compile', async () => {
         const params = new DrawParameters();
         const requests: {descriptor: GPURenderPipelineDescriptor; resolve: (pipeline: GPURenderPipeline) => void;

@@ -21,6 +21,7 @@ const maxSpecializedPipelines = 8;
 const specializedPipelineWarmupDraws = 40;
 const additionalEffectWarmupFrames = 30;
 const projectedAtlasWarmupFrames = 60;
+const baseFamilyWarmupFrames = 8;
 
 interface MappedUploadBuffers {
     owned: Set<GPUBuffer>;
@@ -391,6 +392,7 @@ export class Commands {
     readonly params = new DrawParameters();
     readonly canBufferTexturePlanes: boolean;
     private readonly webKit = isWebKit();
+    private readonly deferBaseFamilies = !this.webKit && /\b(?:Chrome|HeadlessChrome|Chromium)\//.test(globalThis.navigator?.userAgent ?? '');
     // WebKit can serialize GPU work behind compilation of each effect variant.
     readonly dynamicEffects = this.webKit;
     private readonly module: GPUShaderModule;
@@ -398,6 +400,7 @@ export class Commands {
     private readonly inputs: GPUBindGroupLayout;
     private readonly images: GPUBindGroupLayout;
     private readonly pipelines = new Map<string | number, GPURenderPipeline>();
+    private readonly deferredBaseRequests = new Set<string | number>();
     private readonly linearMeshPipelines = Array.from({length: 2}, () => new Map<string | number, GPURenderPipeline | null>());
     private compilingLinearMesh = false;
     private readonly specializedPipelines = new Map<SpecializedEffectShader, Map<string | number, SpecializedPipeline>>();
@@ -490,8 +493,11 @@ export class Commands {
         const key = pipelineKey(state);
         let pipeline = this.pipelines.get(key);
         if (!pipeline) {
-            pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
-            this.pipelines.set(key, pipeline);
+            if (this.deferBaseFamilies && (state.shader === 'mesh' || state.shader === 'sprite') &&
+                typeof this.device.createRenderPipelineAsync === 'function') {
+                return this.deferredBasePipeline(state, key);
+            }
+            pipeline = this.createPipeline(state, key);
         }
         const effectPipeline = this.specializedEffectPipeline(state, key);
         if (this.dynamicEffects || effectPipeline) return effectPipeline ?? pipeline;
@@ -510,6 +516,30 @@ export class Commands {
             ).finally(() => { this.compilingLinearMesh = false; });
         }
         return pipeline;
+    }
+
+    private createPipeline(state: PipelineState, key: string | number) {
+        const pipeline = this.device.createRenderPipeline(this.pipelineDescriptor(state));
+        this.pipelines.set(key, pipeline);
+        return pipeline;
+    }
+
+    private deferredBasePipeline(state: PipelineState, key: string | number) {
+        // The general shader uses the same effects and fixed-function state.
+        // Let the first frames use it before asking Chromium to compile variants.
+        if (this.stats.presentedFrames >= baseFamilyWarmupFrames && !this.deferredBaseRequests.has(key) &&
+            !this.compilingSpecializedPipeline && !this.compilingLinearMesh) {
+            this.deferredBaseRequests.add(key);
+            this.compilingSpecializedPipeline = true;
+            void this.device.createRenderPipelineAsync(this.pipelineDescriptor(state)).then(ready => {
+                this.pipelines.set(key, ready);
+                this.deferredBaseRequests.delete(key);
+            }, () => { /* Keep the general pipeline if compilation fails. */ })
+                .finally(() => { this.compilingSpecializedPipeline = false; });
+        }
+        const fallback = {...state, shader: undefined};
+        const fallbackKey = pipelineKey(fallback);
+        return this.pipelines.get(fallbackKey) ?? this.createPipeline(fallback, fallbackKey);
     }
 
     private specializedEffectPipeline(state: PipelineState, key: string | number) {
