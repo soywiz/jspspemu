@@ -920,9 +920,11 @@ export class OptimizedDrawBuffer {
 	}
 	
 	addVerticesDataSprite(vertices:Uint8Array, verticesSize:number, count:number, vi: VertexInfo) {
+		const expandedSize = verticesSize * 2;
+		this.reserveVertices(expandedSize);
 		const func = SpriteExpander.forVertexInfo(vi)
         func(vertices, this.data.subarray(this.dataOffset), count / 2);
-		this.dataOffset += verticesSize * 2;
+		this.dataOffset += expandedSize;
 	}
 
     addSpriteVertices(vertices: Uint8Array, vertexCount: number, vi: VertexInfo) {

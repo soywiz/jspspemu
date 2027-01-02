@@ -319,6 +319,38 @@ describe('gpu', () => {
         assert.equal(packTriangleList(Uint32Array.from({length: 60}, (_, i) => i), new Uint32Array(60), 60), undefined);
     });
 
+    it('grows the GE vertex buffer for a full through-mode sprite batch', () => {
+        const memory = new TestMemory(0x200000), list = 0x10000, source = 0x20000;
+        const gpu = new PspGpu(memory, new DummyPspDisplay(), new InterruptManager(), new GpuStats());
+        const op = GpuOpCodes, command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const vertexType = NumericEnum.Float | (NumericEnum.Float << 7) | (1 << 23);
+        const count = 54_000, components = 5;
+        const vertices = new Float32Array(count * components);
+        vertices.set([0, 0, 10, 20, 0, 3, 3, 30, 40, 0]);
+        vertices.set([1, 2, 20, 30, 3, 8, 9, 70, 80, 4], vertices.length - 2 * components);
+        memory.writeUint8Array(source, new Uint8Array(vertices.buffer));
+        const commands = Uint32Array.of(command(op.VERTEXTYPE, vertexType), command(op.VADDR, source),
+            command(op.PRIM, (PrimitiveType.Sprites << 16) | count), command(op.FINISH), command(op.END));
+        memory.writeUint8Array(list, new Uint8Array(commands.buffer));
+
+        let draws = 0;
+        gpu.onDrawBatches.add((buffer, batches) => {
+            draws += batches.length;
+            const data = buffer.getData();
+            const expanded = new Float32Array(data.buffer, data.byteOffset, data.byteLength / Float32Array.BYTES_PER_ELEMENT);
+            assert.equal(expanded.length, vertices.length * 2);
+            assert.equal(expanded.subarray(0, 2 * components).join(), '0,0,10,20,0,3,3,30,40,0');
+            assert.equal(expanded.subarray(-4 * components).join(), '1,2,20,30,3,8,9,70,80,4,8,2,70,30,3,1,9,20,80,4');
+            assert.equal(buffer.getIndices().subarray(-6).join(), '107999,107996,107998,107999,107998,107997');
+            gpu.sync();
+        });
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            assert.equal(draws, 1);
+        } finally { gpu.unregister(); }
+    });
+
     it('restarts UV strips on even triangles and stops at state, texture or palette changes', () => {
         const state = new GpuState(), draw = new OptimizedDrawBuffer();
         const image = new Uint8Array(64), palette = new Uint8Array(32);
