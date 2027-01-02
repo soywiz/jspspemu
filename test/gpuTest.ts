@@ -9451,6 +9451,91 @@ describe('gpu', () => {
         }
     });
 
+    it('batches textured GE line strips as independent pairs without joining their endpoints', () => {
+        const memory = new TestMemory(0x4000), display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+        const list = 0x100, vertices = 0x600, stride = 12;
+        for (let vertex = 0; vertex < 160; vertex++) {
+            memory.getPointerDataView(vertices + vertex * stride, 4).setFloat32(0, vertex, true);
+        }
+        const op = GpuOpCodes;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const strip = (count: number) => command(op.PRIM, (PrimitiveType.LineStrip << 16) | count);
+        const commands = [
+            command(op.VERTEXTYPE, NumericEnum.Float << 7), command(op.PSM, PixelFormat.RGBA_8888),
+            command(op.TEXTUREMAPENABLE, 1), command(op.TEXADDR0, 0x3000), command(op.TEXBUFWIDTH0, 4),
+            command(op.VADDR, vertices), strip(3), strip(2),
+            command(op.VADDR, vertices + 7 * stride), strip(2),
+            command(op.PRIM, (PrimitiveType.KeepPrevious << 16) | 2),
+            command(op.PRIM, (PrimitiveType.Lines << 16) | 3), strip(2),
+            // A framebuffer-dependent blend must keep its original boundaries.
+            command(op.ALPHABLENDENABLE, 1), strip(2),
+            // The batch budget also applies to the command decoder's lookahead.
+            command(op.ALPHABLENDENABLE, 0), strip(120), strip(21), command(op.END),
+        ];
+        commands.forEach((value, i) => memory.sw(list + i * 4, value));
+
+        const draws: {type: PrimitiveType; positions: number[]}[] = [];
+        gpu.onDrawBatches.add((buffer, batches) => {
+            const data = buffer.getData(), indices = buffer.getIndices();
+            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+            for (const batch of batches) {
+                const positions = Array.from(indices.subarray(batch.indexLow, batch.indexHigh),
+                    index => view.getFloat32(batch.dataLow + index * stride, true));
+                draws.push({type: batch.primType, positions});
+            }
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(draws.map(draw => draw.type).join(), [PrimitiveType.Lines, PrimitiveType.LineStrip,
+                PrimitiveType.Lines, PrimitiveType.Lines, PrimitiveType.LineStrip, PrimitiveType.Lines, PrimitiveType.Lines].join());
+            assert.equal(draws.slice(0, 5).map(draw => draw.positions.join()).join(';'),
+                '0,1,1,2,3,4,7,8;8,9,10;11,12,13;14,15;16,17');
+            assert.equal(draws[5].positions.length, 238);
+            assert.equal(draws[5].positions[237], 137);
+            assert.equal(draws[6].positions.length, 40);
+            assert.equal(draws[6].positions[0], 138);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
+    it('batches disjoint VRAM line vertices and keeps framebuffer reads outside that batch', () => {
+        const {memory} = createSharedMemory(undefined, 0x4000), display = new DummyPspDisplay();
+        const gpu = new PspGpu(memory, display, new InterruptManager(), new GpuStats());
+        gpu.drawBuffer.setRenderer({fastTextureScale: 4, captureTexture: () => undefined});
+        const list = Memory.MAIN_OFFSET + 0x100;
+        const original = Memory.DEFAULT_FRAME_ADDRESS + 0xc0000;
+        const command = (opcode: GpuOpCodes, value = 0) => (opcode << 24) | value;
+        const strip = command(GpuOpCodes.PRIM, (PrimitiveType.LineStrip << 16) | 2);
+        const op = GpuOpCodes;
+        const commands = [
+            command(op.VERTEXTYPE, NumericEnum.Float << 7), command(op.PSM, PixelFormat.RGBA_8888),
+            command(op.FRAMEBUFPTR, 0), command(op.FRAMEBUFWIDTH, 512), command(op.SCISSOR2, (271 << 10) | 479),
+            command(op.TEXTUREMAPENABLE, 1), command(op.TEXADDR0, 0x3000), command(op.TEXBUFWIDTH0, 0x080004),
+            command(op.BASE, 0x040000), command(op.VADDR, original & 0xffffff), strip, strip,
+            command(op.VADDR, 0), strip, command(op.END),
+        ];
+        commands.forEach((value, i) => memory.sw((list + i * 4) | 0x40000000, value));
+        const draws: string[] = [];
+        gpu.onDrawBatches.add((_, batches) => {
+            for (const batch of batches) draws.push(`${batch.primType}/${batch.indexCount}`);
+        });
+        gpu.register();
+        try {
+            gpu.listEnqueue(list, 0, 0, Stream.INVALID);
+            Microtask.execute();
+            display.vblank.dispatch(1);
+            assert.equal(draws.join(), `${PrimitiveType.Lines}/4,${PrimitiveType.LineStrip}/2`);
+        } finally {
+            gpu.unregister();
+        }
+    });
+
     it('keeps queued primitives on the matrix they were submitted with', () => {
         const memory = new TestMemory(1024);
         const display = new DummyPspDisplay();

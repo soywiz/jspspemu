@@ -4,7 +4,7 @@ import { GpuStats } from './gpu_stats';
 import { Memory } from '../memory';
 import { IPspDisplay } from '../display';
 import { GpuOpCodes as Op } from './gpu_opcodes';
-import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, drawingEnd, lcdHeight, renderHeight } from './gpu_state';
+import { GpuState, VertexInfo, ColorEnum, PrimitiveType, IndexEnum, NumericEnum, DisplayListStatus, SyncType, GuBlendingEquation, GuBlendingFactor, drawingEnd, lcdHeight, renderHeight } from './gpu_state';
 import { OptimizedDrawBuffer, OptimizedBatch, type TextureFootprint, readVertexComponent, releaseResidentTexture } from './gpu_vertex';
 import { continuesDepthStrips, copyGeTransfer, copyVramStrip, DepthStrips, geUploadRange, isTileReduction, prepareGeTransfer, transferUsesVram } from './gpu_transfer';
 import {GpuBoundingBox} from './gpu_bounds';
@@ -54,6 +54,8 @@ let dumpFrameCommands = false;
 const dumpFrameCommandsList: string[] = [];
 const displayListIdBase = 0x35000000;
 const displayListCount = 64;
+// Bound the amount of vertex data retained before submitting the line list.
+const lineStripBatchSegments = 128;
 
 const enum GeSignal {
 	Suspend = 0x01,
@@ -348,6 +350,7 @@ export class PspGpuList {
     }
 
 	primBatchPrimitiveType: number = -1;
+    private batchLinePairs = false;
     private batchCull?: number;
     private batchTextureChecked = false;
 
@@ -355,8 +358,9 @@ export class PspGpuList {
         this.batchTextureChecked = false;
 		if (this.gpu.drawBuffer.hasElements) {
 			this.batchPrimCount = 0;
-            const primitive = this.primBatchPrimitiveType;
+            const primitive = this.batchLinePairs ? PrimitiveType.Lines : this.primBatchPrimitiveType;
             this.primBatchPrimitiveType = -1;
+            this.batchLinePairs = false;
             if (this.gpu.drawBuffer.discardAntialiasLines(this.state, primitive)) return;
             const batch = this.gpu.drawBuffer.createBatch(this.state, primitive, footprint);
             if (this.batchCull !== undefined) {
@@ -757,6 +761,26 @@ export class PspGpuList {
         return indices;
     }
 
+    private canBatchLineStrip(vertex: VertexInfo, count: number) {
+        const {state} = this;
+        if (count < 2 || count > lineStripBatchSegments + 1 || vertex.hasIndex || vertex.transform2D || vertex.hasWeight ||
+            !vertex.hasPosition || vertex.realMorphingVertexCount !== 1 || !this.gpu.drawBuffer.renderer?.fastTextureScale ||
+            !state.isTextured || state.texture.mipmapMaxLevel || state.stencil.enabled || state.logicOp.enabled || state.dithering.enabled ||
+            state.lineSmoothState.enabled || state.drawPixelFormat !== PixelFormat.RGBA_8888 ||
+            (state.data[Op.PMSKC] & 0xffffff) || Memory.isVramAddress(state.texture.mipmap.address) ||
+            this.gpu.readsRenderTarget(state.vertexAddress, count * vertex.size)) return false;
+
+        // These combinations use ordered native blending, without sampling a
+        // snapshot of the destination between the original strips.
+        const blend = state.blending;
+        if (!blend.enabled) return true;
+        const source = blend.functionSource, destination = blend.functionDestination;
+        return blend.equation === GuBlendingEquation.Add && (
+            (source === GuBlendingFactor.GU_SRC_ALPHA && destination === GuBlendingFactor.GU_ONE_MINUS_SRC_ALPHA) ||
+            (source === GuBlendingFactor.GU_FIX && destination === GuBlendingFactor.GU_FIX &&
+                ((state.data[Op.SFIX] ^ state.data[Op.DFIX]) & 0xffffff) === 0xffffff));
+    }
+
 	private prim(p: number, tile?: Uint8Array, queued?: Uint8Array):PrimAction {
         const vertexCount = param16(p, 0);
         const primitiveType = <PrimitiveType>param3(p, 16);
@@ -767,9 +791,12 @@ export class PspGpuList {
         const joinStrip = primitiveType === PrimitiveType.Triangles &&
             this.primBatchPrimitiveType === PrimitiveType.TriangleStrip &&
             this.gpu.drawBuffer.canJoinTriangleList(state, vertexInfo, vertexCount);
+        const batchLines = primitiveType === PrimitiveType.LineStrip && this.canBatchLineStrip(vertexInfo, vertexCount);
         const batchIndexed = vertexInfo.hasIndex && this.gpu.drawBuffer.canBatchIndexedMesh(state, vertexInfo, primitiveType, vertexCount);
         const batchType = batchIndexed ? PrimitiveType.Triangles : primitiveType;
-        if (((!joinStrip && this.primBatchPrimitiveType !== batchType) || (vertexInfo.hasIndex && !batchIndexed)) &&
+        const lineBatchFull = batchLines && this.gpu.drawBuffer.batchIndexCount + (vertexCount - 1) * 2 > lineStripBatchSegments * 2;
+        if (((!joinStrip && this.primBatchPrimitiveType !== batchType) || (vertexInfo.hasIndex && !batchIndexed) ||
+            batchLines !== !!this.batchLinePairs || lineBatchFull) &&
             this.gpu.drawBuffer.hasElements) this.finishPrimBatch();
         if (primitiveType !== PrimitiveType.KeepPrevious) this.continuation.reset(primitiveType);
         if (vertexCount <= 0) return PrimAction.NOTHING;
@@ -787,6 +814,7 @@ export class PspGpuList {
 		}
 
 		if (!joinStrip) this.primBatchPrimitiveType = batchType;
+        this.batchLinePairs = batchLines;
 		
 		//if (vertexState.realWeightCount > 0) debugger;
 		
@@ -797,7 +825,8 @@ export class PspGpuList {
 			default: stats.otherPrimCount++; break;
 		}
 
-        const drawType = DRAW_TYPE_CONV[primitiveType];
+        const drawType = batchLines ? PrimDrawType.BATCH_DRAW : DRAW_TYPE_CONV[primitiveType];
+        if (batchLines && !this.gpu.drawBuffer.hasElements) this.gpu.trackRenderTargets(state.data, PrimitiveType.Lines);
 
         if (primitiveType === PrimitiveType.Sprites && (vertexCount === 2 || isTileReduction(state)) && !tile && this.gpu.canCopyVramStrip) {
             const vertices = queued ?? copyVramStrip(this.memory, state, vertexInfo, this.gpu.fastReductionScale, vertexCount);
@@ -902,7 +931,10 @@ export class PspGpuList {
         const batchFans = (next >>> 24) === Op.PRIM &&
             param3(next, 16) === PrimitiveType.TriangleFan && param16(next, 0) >= 3;
         // Recheck the size and completeness of each list before joining it.
-        const batchEnd4 = joinStrip || (singleDraw && !batchFans) ? this.current4 : this.stall4;
+        // Check each strip's source against pending targets before reading
+        // another PRIM from VRAM into the same line batch.
+        const checkLineSource = this.batchLinePairs && Memory.isVramAddress(vertexAddress);
+        const batchEnd4 = joinStrip || checkLineSource || (singleDraw && !batchFans) ? this.current4 : this.stall4;
         if (batchFans) this.primBatchPrimitiveType = PrimitiveType.Triangles;
         let batchPrimCount = this.batchPrimCount | 0;
         const drawBuffer = this.gpu.drawBuffer;
@@ -929,6 +961,8 @@ export class PspGpuList {
 				}
 			} else if (batchFans) {
 				drawBuffer.addTriangleFanIndices(vertex2Count);
+            } else if (this.batchLinePairs) {
+                drawBuffer.addLineStripIndices(vertex2Count);
 			} else if (joinStrip) {
 				for (let i = 0; i < vertex2Count; i += 3) {
 					drawBuffer.addVerticesIndices(3, reverse);
@@ -945,6 +979,8 @@ export class PspGpuList {
             if (following >>> 24 !== Op.PRIM || param3(following, 16) !== primitiveType) break;
             vertex2Count = param16(following, 0);
             if (batchFans && vertex2Count < 3) break;
+            if (this.batchLinePairs && (vertex2Count < 2 ||
+                drawBuffer.batchIndexCount + (vertex2Count - 1) * 2 > lineStripBatchSegments * 2)) break;
 		}
 
 		this.stats.vertexCount += totalVertexCount;

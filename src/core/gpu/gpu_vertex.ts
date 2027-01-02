@@ -721,6 +721,8 @@ export class OptimizedDrawBuffer {
 	
 	getData() { return this.data.subarray(0, this.dataOffset); }
 	getIndices() { return this.indices.subarray(0, this.indexOffset); }
+
+    get batchIndexCount() { return this.indexOffset - this.batchIndexOffset; }
 	
 	get hasElements() {
 		return this.dataOffset > this.batchDataOffset;
@@ -888,6 +890,16 @@ export class OptimizedDrawBuffer {
 		}
 		this.vertexIndex += vertexCount;
 	}
+
+    addLineStripIndices(vertexCount: number) {
+        this.reserveIndices((vertexCount - 1) * 2);
+        const start = this.vertexIndex;
+        for (let vertex = 1; vertex < vertexCount; vertex++) {
+            this.indices[this.indexOffset++] = start + vertex - 1;
+            this.indices[this.indexOffset++] = start + vertex;
+        }
+        this.vertexIndex += vertexCount;
+    }
 
     repeatNextIndex() {
         this.reserveIndices(1);
