@@ -14,7 +14,7 @@ import {FramebufferSnapshot, LazyFramebufferReadback, snapshotBytesPerPixel} fro
 import {TextureScaler} from '../src/core/gpu/webgpu/texture_scaler';
 
 describe('WebGPU framebuffer restore', () => {
-    it('samples RGB565 rows from overlapping RGBA8888 words and preserves a CPU replacement row', async () => {
+    it('samples RGB565 rows from overlapping RGBA8888 words and preserves CPU replacements', async () => {
         const adapter = await navigator.gpu.requestAdapter();
         if (!adapter) throw new Error('No WebGPU adapter');
         const device = await adapter.requestDevice();
@@ -43,11 +43,18 @@ describe('WebGPU framebuffer restore', () => {
             snapshot(PixelFormat.RGBA_8888, 4, overlay, 3, 5);
             expected.set(new Uint16Array(overlay.buffer), width * 6);
 
-            const patch = base + width * 7 * 2;
-            memory.invalidateVramRanges([{start: patch, end: patch + width * 2}]);
-            const row = memory.physicalViewRange(patch, width * 2);
-            new Uint16Array(row.buffer, row.start, width).fill(0x5169);
-            expected.fill(0x5169, width * 7, width * 8);
+            const patches = [
+                {first: width * 6 + 31, count: 2, value: 0x4137},
+                {first: width * 7, count: width, value: 0x5169},
+                {first: width * 9, count: 2, value: 0x6da4},
+            ];
+            for (const {first, count, value} of patches) {
+                const start = base + first * 2, size = count * 2;
+                memory.invalidateVramRanges([{start, end: start + size}]);
+                const range = memory.physicalViewRange(start, size);
+                new Uint16Array(range.buffer, range.start, count).fill(value);
+                expected.fill(value, first, first + count);
+            }
 
             const state = new GpuState();
             state.data[GpuOpCodes.TEXADDR0] = base - Memory.DEFAULT_FRAME_ADDRESS;
@@ -67,7 +74,8 @@ describe('WebGPU framebuffer restore', () => {
                 const pixels = new Uint32Array(read.getMappedRange());
                 assert.equal(pixels.findIndex((rgba, i) => rgba !== (PixelConverter.unpackToRGBA(format, expected[i]) >>> 0)), -1);
                 read.unmap();
-                assert.equal(stats.webgpuUploadBytes, width * 4, 'Only the row supplied by the CPU should be uploaded');
+                const patchBytes = patches.reduce((sum, {count}) => sum + count * 4, 0);
+                assert.equal(stats.webgpuUploadBytes, patchBytes, 'Only the texels supplied by the CPU should be uploaded');
             } finally {
                 texture.release();
             }

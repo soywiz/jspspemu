@@ -207,6 +207,7 @@ interface SnapshotRows {
     packed16?: {base: number; format: PixelFormat; runs?: Uint32Array};
     reinterpret?: {format: PixelFormat; decode: SnapshotDecoder};
     decodeWords?: SnapshotDecoder;
+    fillMemoryGaps?: boolean;
     depth?: {stride: number; translation: number; linear?: boolean; decode: SnapshotDecoder};
     offset: number;
     first: number;
@@ -262,8 +263,24 @@ export class ResidentFramebufferTexture implements ResidentTextureSource {
                 const start = Math.max(firstRow, first), limit = Math.min(end, filterStart);
                 if (start < limit) captureGap(start, limit);
             });
+            let mixedRows: Set<number> | undefined;
+            for (const {fillMemoryGaps, first} of snapshots) {
+                if (!fillMemoryGaps || first < firstRow || first >= filterStart) continue;
+                (mixedRows ??= new Set()).add(first);
+            }
+            if (mixedRows) for (const y of mixedRows) {
+                // Only fetch the missing texels. Reading the whole row would
+                // resolve the overlapping render target into shared VRAM.
+                const parts = snapshots.filter(part => part.first <= y && y < part.end).sort((a, b) => a.x - b.x);
+                let x = 0;
+                for (const part of parts) {
+                    if (x < part.x) captureGap(y, y + 1, x, part.x);
+                    x = Math.max(x, part.x + part.width);
+                }
+                if (x < width) captureGap(y, y + 1, x);
+            }
             const strip = snapshots[0];
-            if (!wrapLast && snapshots.length === 1 && !strip.x && strip.width < width) {
+            if (!wrapLast && snapshots.length === 1 && !strip.fillMemoryGaps && !strip.x && strip.width < width) {
                 captureGap(strip.first, strip.end, strip.width);
             }
             const captureFilterGaps = (row: number) => {
@@ -1442,8 +1459,7 @@ export class Framebuffer {
             const reinterpret = target.bytes === bytes && target.format !== format ? this.reinterpretColor(write, format) : undefined;
             if (pitch < rowBytes) {
                 // Several texture rows fit inside one older render target row.
-                // Stop each copy at the snapshot's padding and leave partially
-                // overwritten rows to the ordinary memory path.
+                // Stop each copy at the snapshot's padding.
                 if (rowBytes % pitch || (address - target.address) % pitch || width % 64) continue;
                 const rgbaWords = format === PixelFormat.RGBA_5650 && target.format === PixelFormat.RGBA_8888 && this.decode565;
                 if (!rgbaWords && (target.bytes !== bytes || (target.format !== format && !reinterpret))) continue;
@@ -1453,15 +1469,23 @@ export class Framebuffer {
                 const sourceWidth = rowBytes / bytes;
                 const sourcePitch = rgbaWords ? drawWidth * 2 : drawWidth;
                 for (const range of this.memory.pendingVramRanges(pending, address, limit)) {
-                    let first = Math.ceil((range.start - address) / pitch);
-                    const stop = Math.floor((range.end - address) / pitch);
-                    while (first < stop) {
-                        const pixel = (address - target.address) / bytes + first * width;
+                    let left = decodeWords ? Math.ceil((range.start - address) / bytes) : Math.ceil((range.start - address) / pitch) * width;
+                    const right = decodeWords ? Math.floor((range.end - address) / bytes) : Math.floor((range.end - address) / pitch) * width;
+                    while (left < right) {
+                        const first = Math.floor(left / width), x = left % width;
+                        const pixel = (address - target.address) / bytes + left;
                         const column = pixel % sourceWidth;
                         const offset = Math.floor(pixel / sourceWidth) * sourcePitch + column;
-                        const end = Math.min(stop, first + (sourceWidth - column) / width);
+                        if (x || right - left < width) {
+                            const count = Math.min(width - x, right - left);
+                            add({snapshot, offset, first, end: first + 1, x, width: count, decodeWords, fillMemoryGaps: true});
+                            left += count;
+                            continue;
+                        }
+                        const rows = Math.min(Math.floor((right - left) / width), (sourceWidth - column) / width);
+                        const end = first + rows;
                         add({snapshot, offset, first, end, sourceStride: width, x: 0, width, reinterpret, decodeWords});
-                        first = end;
+                        left += rows * width;
                     }
                 }
                 continue;
@@ -1517,10 +1541,12 @@ export class Framebuffer {
                 }
             }
         }
-        // Ownership ranges are disjoint. A CPU write or an unsupported
-        // surface anywhere in a split row leaves that row to captureGap.
+        // Ownership ranges are disjoint. Other split rows still use the
+        // whole-row fallback unless the snapshots cover every texel.
         if (splitRows) for (const parts of splitRows.values()) {
-            if (parts.reduce((sum, part) => sum + part.width, 0) === width) ranges.push(...parts);
+            // Avoid issuing a copy for every pixel of a heavily fragmented row.
+            const fillGaps = parts.some(part => part.fillMemoryGaps);
+            if (fillGaps ? parts.length <= 8 : parts.reduce((sum, part) => sum + part.width, 0) === width) ranges.push(...parts);
         }
     }
 
