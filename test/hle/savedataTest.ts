@@ -55,8 +55,12 @@ describe('PSP message dialogs', () => {
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
         dialog.answer(false);
         await Promise.resolve();
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
+        assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 0);
+        assert.equal(dialog.update(), 0);
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
         assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 2);
+        assert.equal(dialog.opened, 1);
     });
 
     it('uses the game dialog parameter to confirm with circle', () => {
@@ -73,6 +77,17 @@ describe('PSP message dialogs', () => {
         dialog.answer(true);
         await Promise.resolve();
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 2);
+        for (let frame = 0; frame < 7; frame++) dialog.update();
+        assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
+        assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 0);
+    });
+
+    it('can abort after the overlay answers and before the guest consumes the answer', async () => {
+        const dialog = showMessage(0x10);
+        dialog.update();
+        dialog.answer(true);
+        await Promise.resolve();
+        assert.equal(dialog.utility.sceUtilityMsgDialogAbort(), 0);
         for (let frame = 0; frame < 7; frame++) dialog.update();
         assert.equal(dialog.utility.sceUtilityMsgDialogGetStatus(), 3);
         assert.equal(dialog.params.sliceFrom(0x240).readUInt32(), 0);

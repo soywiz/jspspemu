@@ -2271,8 +2271,18 @@ export class sceUtility {
             }
         } else {
             dialog.pointer.sliceFrom(resultOffset).writeInt32(0);
-            if (dialog.aborted && dialog.updates >= 8) dialog.status = DialogStepEnum.SUCCESS;
-            if (!dialog.aborted && this.context.showSystemMessage) this.acknowledgeMessage(dialog, this.context.showSystemMessage);
+            if (dialog.aborted) {
+                if (dialog.updates >= 8) dialog.status = DialogStepEnum.SUCCESS;
+            } else {
+                if (dialog.button === undefined && this.context.showSystemMessage) this.acknowledgeMessage(dialog, this.context.showSystemMessage);
+                // A game can poll RUNNING just before the host receives input. Its next Update still has to succeed.
+                if (dialog.button !== undefined) {
+                    if (dialog.params.base.size >= 580) {
+                        dialog.pointer.sliceFrom(PspUtilityMsgDialogParams.struct.offsetOfField('buttonPressed')).writeInt32(dialog.button);
+                    }
+                    dialog.status = DialogStepEnum.SUCCESS;
+                }
+            }
         }
         return this.delayUtilityCall(thread, 800, 0);
     }
@@ -2290,13 +2300,10 @@ export class sceUtility {
             pending.delete(dialog);
             if (answer === undefined || dialog !== this.message || dialog.aborted ||
                 dialog.status !== DialogStepEnum.PROCESSING || this.context.threadManager.running === false) return;
-            if (params.base.size >= 580) {
-                let button = params.base.size === 708 ? MessageButton.Back : MessageButton.None;
-                if (yesNo) button = answer === null ? MessageButton.Back : answer ? MessageButton.Yes : MessageButton.No;
-                else if (answer && params.base.size === 708 && (params.options & MessageOption.Ok)) button = MessageButton.Yes;
-                dialog.pointer.sliceFrom(PspUtilityMsgDialogParams.struct.offsetOfField('buttonPressed')).writeInt32(button);
-            }
-            dialog.status = DialogStepEnum.SUCCESS;
+            let button = params.base.size === 708 ? MessageButton.Back : MessageButton.None;
+            if (yesNo) button = answer === null ? MessageButton.Back : answer ? MessageButton.Yes : MessageButton.No;
+            else if (answer && params.base.size === 708 && (params.options & MessageOption.Ok)) button = MessageButton.Yes;
+            dialog.button = button;
             this.context.threadManager.eventOcurred?.();
         };
         const response = show(text, {
@@ -3015,6 +3022,7 @@ interface MessageDialog {
     status: DialogStepEnum;
     updates: number;
     aborted: boolean;
+    button?: MessageButton;
 }
 
 enum PspModule {
