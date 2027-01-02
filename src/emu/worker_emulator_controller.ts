@@ -40,14 +40,17 @@ const maxQueuedMicrophoneSeconds = 0.125;
 
 function appendMicrophoneSamples(queued: MicrophoneSamples | undefined, input: MicrophoneSamples): MicrophoneSamples {
     const {samples, sampleRate, token} = input;
+    // Keep the connection signal even when the queue drops the first PCM block.
+    const connect = input.connect ?? (queued?.token === token ? queued.connect : undefined);
+    const next = connect === input.connect ? input : {...input, connect};
     const capacity = Math.floor(sampleRate * maxQueuedMicrophoneSeconds);
-    if (samples.length > capacity) return {...input, samples: samples.slice(-capacity)};
-    if (!queued || queued.token !== token || queued.sampleRate !== sampleRate || samples.length === capacity) return input;
+    if (samples.length > capacity) return {...next, samples: samples.slice(-capacity)};
+    if (!queued || queued.token !== token || queued.sampleRate !== sampleRate || samples.length === capacity) return next;
     const kept = Math.min(queued.samples.length, capacity - samples.length);
     const data = new Float32Array(kept + samples.length);
     data.set(queued.samples.subarray(queued.samples.length - kept));
     data.set(samples, kept);
-    return {token, sampleRate, samples: data};
+    return {...next, samples: data};
 }
 
 interface PlayerSession {

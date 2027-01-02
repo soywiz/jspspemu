@@ -1,5 +1,7 @@
 import {Emulator} from '../../src/emu/emulator';
 import {create as createMemory, Memory} from '../../src/core/memory';
+import {MicrophonePort} from '../../src/core/microphone';
+import {Stream} from '../../src/global/stream';
 import {Microtask} from '../../src/global/utils';
 import {SceKernelErrors} from '../../src/hle/SceKernelErrors';
 import {sceAudio} from '../../src/hle/module/sceAudio';
@@ -8,6 +10,30 @@ import {assert, describe, it} from '../@microtest';
 import {syscallFixture} from './syscallFixture';
 
 describe('PSP audio input', () => {
+    it('makes the first PCM sample available as soon as the microphone connects', () => {
+        const microphone = new MicrophonePort();
+        let token = 0;
+        microphone.onRequest = request => { token = request ?? 0; };
+        const samplesAtConnection: number[] = [];
+        microphone.onConnectionChanged = () => {
+            if (!microphone.connected) return;
+            const pcm = Stream.fromSize(2);
+            microphone.writePcm(pcm, 1, 48000);
+            pcm.position = 0;
+            samplesAtConnection.push(pcm.readInt16());
+        };
+        microphone.offer();
+        microphone.receive({token, sampleRate: 48000, samples: Float32Array.of(0.5)});
+        microphone.receive({token, sampleRate: 48000, samples: new Float32Array(), connect: true});
+        assert.ok(!microphone.connected);
+        microphone.receive({token, sampleRate: 48000, samples: Float32Array.of(0.5, 0.25), connect: true});
+        assert.equal(samplesAtConnection.join(), '16384');
+        microphone.receive({token, connected: false});
+        assert.ok(!microphone.connected);
+        microphone.receive({token, sampleRate: 48000, samples: Float32Array.of(0.25), connect: true});
+        assert.equal(samplesAtConnection.join(), '16384,8192');
+    });
+
     for (const backend of ['javascript', 'interpreter', 'wasm'] as const) {
         it(`tracks the analog input buffer and its single waiter independently of USB on ${backend}`, async () => {
             const emulator = new Emulator(createMemory());

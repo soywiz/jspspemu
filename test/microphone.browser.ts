@@ -26,6 +26,7 @@ export async function checkMicrophone() {
         if (request) throw new Error('Offering a microphone must wait for a user gesture');
         await source.resume();
         await microphone.toggle();
+        if (inputs.length) throw new Error('The guest must wait for the first captured audio block');
         const {audio, video} = (request as MediaStreamConstraints | undefined) ?? {};
         if (!audio || typeof audio !== 'object' || video !== false || audio.channelCount !== 1 ||
             audio.autoGainControl !== false || audio.noiseSuppression !== false || audio.echoCancellation !== false) {
@@ -36,6 +37,10 @@ export async function checkMicrophone() {
         }
         if (!hasSignal()) {
             throw new Error('Expected samples from the synthetic microphone');
+        }
+        const first = inputs[0];
+        if (!first || !('samples' in first) || !('connect' in first) || first.connect !== true || !first.samples.length) {
+            throw new Error('The first microphone packet must connect the guest with PCM ready');
         }
         microphone.configure();
         const last = inputs[inputs.length - 1];

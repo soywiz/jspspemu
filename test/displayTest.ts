@@ -59,8 +59,9 @@ describe('Browser player execution', () => {
         const controller: WorkerEmulatorController = Object.assign(Object.create(WorkerEmulatorController.prototype), {session});
         const acknowledge = () => controller['receive'](session, {kind: 'microphoneSamplesReceived'});
         const write = (samples: number[], token = 7) => controller.sendMicrophone({token, sampleRate: 8000, samples: Float32Array.from(samples)});
-        const sentSamples = () => messages.flatMap(message => message.kind === 'microphoneInput' && 'samples' in message.input
-            ? [message.input.samples.join(',')] : []);
+        const audioPackets = () => messages.flatMap(message => message.kind === 'microphoneInput' && 'samples' in message.input
+            ? [message.input] : []);
+        const sentSamples = () => audioPackets().map(input => input.samples.join(','));
 
         controller.sendMicrophone({token: 7, connected: true});
         write([1, 2]);
@@ -72,10 +73,11 @@ describe('Browser player execution', () => {
 
         write([6]);
         controller.sendMicrophone({token: 7, connected: false});
-        controller.sendMicrophone({token: 8, connected: true});
-        write([7, 8], 8);
+        controller.sendMicrophone({token: 8, sampleRate: 8000, samples: Float32Array.of(7, 8), connect: true});
+        write([9], 8);
         acknowledge();
-        assert.equal(sentSamples().join(';'), '1,2;3,4,5;7,8');
+        assert.equal(sentSamples().join(';'), '1,2;3,4,5;7,8,9');
+        assert.equal(audioPackets().slice(-1)[0].connect, true);
 
         write(Array.from({length: 1600}, (_, i) => i), 8);
         write([1600, 1601], 8);

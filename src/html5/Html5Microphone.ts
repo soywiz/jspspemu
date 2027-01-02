@@ -51,11 +51,14 @@ export class Html5Microphone {
             const track = stream.getAudioTracks()[0];
             track.onended = () => this.stop();
             if (track.readyState === 'ended') throw new Error('Microphone disconnected');
+            let firstBlock = true;
             node.port.onmessage = ({data}: MessageEvent<Float32Array>) => {
-                if (attempt === this.attempt) this.send({token, sampleRate: context.sampleRate, samples: data});
+                if (attempt !== this.attempt || !data.length) return;
+                const connect = firstBlock ? true : undefined;
+                firstBlock = false;
+                this.send({token, sampleRate: context.sampleRate, samples: data, connect});
             };
             context.createMediaStreamSource(stream).connect(node).connect(context.destination);
-            this.send({token, connected: true});
         } catch {
             if (attempt === this.attempt) {
                 this.stop();

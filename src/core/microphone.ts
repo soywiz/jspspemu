@@ -2,7 +2,7 @@ import type {Stream} from '../global/stream';
 
 export type MicrophoneInput =
     {token: number, connected: boolean} |
-    {token: number, sampleRate: number, samples: Float32Array};
+    {token: number, sampleRate: number, samples: Float32Array, connect?: true};
 
 type MicrophoneClient = 'audio' | 'camera';
 const analogRefillSeconds = 0.045;
@@ -58,8 +58,9 @@ export class MicrophonePort {
             if (changed) this.onConnectionChanged?.();
             return;
         }
-        const {sampleRate, samples} = input;
-        if (!this.connected || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return;
+        const {sampleRate, samples, connect} = input;
+        if ((!this.connected && !connect) || !samples.length ||
+            !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000) return;
         if (sampleRate !== this.sampleRate) {
             this.sampleRate = sampleRate;
             // Some games request more than half a second in a single guest read.
@@ -77,6 +78,11 @@ export class MicrophonePort {
         const first = Math.min(chunk.length, capacity - tail);
         this.queue.set(chunk.subarray(0, first), tail);
         this.queue.set(chunk.subarray(first), 0);
+        // A guest can begin recording as soon as the connection is announced.
+        if (!this.connected) {
+            this.connected = true;
+            this.onConnectionChanged?.();
+        }
     }
 
     beginCapture(idleMicroseconds: number) {
