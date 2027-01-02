@@ -61,6 +61,13 @@ function decodeText(bytes: Uint8Array) {
     const text = zero < 0 ? bytes : bytes.subarray(0, zero);
     try { return utf8.decode(text); }
     catch {
+        // Some guest titles use the modified UTF-8 encoding of NUL.
+        // Treat it as a terminator only when the prefix is valid UTF-8.
+        const terminator = text.findIndex((byte, index) => byte === 0xc0 && text[index + 1] === 0x80);
+        if (terminator >= 0) {
+            try { return utf8.decode(text.subarray(0, terminator)); }
+            catch { /* Leave legacy encodings intact for the display fallback. */ }
+        }
         // Some games use Shift JIS in individual savedata fields, even in
         // European releases. Never re-encode this display fallback on disk.
         try { return new TextDecoder('shift_jis', {fatal: true}).decode(text); }
