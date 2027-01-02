@@ -248,7 +248,7 @@ describe('Automatic graphics', () => {
     function playback() {
         const mode = new AutomaticGraphics();
         let time = 0, presented = 0, vblanks = 0, flips = 0;
-        const sample = (guest: number, shown: number, requested = shown, elapsed = 1000, fsrActive = true) => {
+        const sample = (guest: number, shown: number, requested = shown, elapsed = 500, fsrActive = true) => {
             time += elapsed;
             presented += shown;
             vblanks += guest;
@@ -260,17 +260,17 @@ describe('Automatic graphics', () => {
 
     it('lowers FSR before stepping through 2× and 1× when the guest stays slow', () => {
         const {mode, sample} = playback();
-        sample(60, 30);
+        sample(30, 15);
         assert.equal(mode.quality.scale, 4);
         assert.ok(mode.quality.fsr);
-        for (const scale of [4, 2, 1]) {
-            for (let second = 0; second < 4; second++) assert.ok(!sample(46, 23));
-            assert.ok(sample(46, 23));
+        for (const [scale, settling] of [[4, 1], [2, 2], [1, 2]]) {
+            for (let i = 0; i < settling + 2; i++) assert.ok(!sample(26, 13));
+            assert.ok(sample(26, 13));
             assert.equal(mode.quality.scale, scale);
             assert.ok(!mode.quality.fsr);
             assert.equal(mode.quality.fxaa, scale === 4);
         }
-        assert.ok(!sample(30, 15));
+        assert.ok(!sample(15, 8));
         mode.reset();
         assert.equal(mode.quality.scale, 4);
         assert.ok(mode.quality.fsr);
@@ -278,14 +278,14 @@ describe('Automatic graphics', () => {
 
     it('skips inactive FSR and removes FXAA when sustained slowdown requires 2×', () => {
         const {mode, sample} = playback();
-        const slow = () => sample(18, 18, 18, 1000, false);
-        for (let second = 0; second < 3; second++) sample(60, 60);
-        assert.ok(!slow());
+        const slow = () => sample(20, 20, 20, 500, false);
+        sample(30, 30);
+        sample(30, 30);
         assert.ok(!slow());
         assert.ok(slow());
         assert.equal(mode.quality.scale, 2);
         assert.ok(!mode.quality.fsr && !mode.quality.fxaa);
-        for (let second = 0; second < 4; second++) assert.ok(!slow());
+        for (let i = 0; i < 3; i++) assert.ok(!slow());
         assert.ok(slow());
         assert.equal(mode.quality.scale, 1);
         assert.ok(!mode.quality.fsr && !mode.quality.fxaa);
@@ -293,27 +293,38 @@ describe('Automatic graphics', () => {
 
     it('keeps 30 FPS games at full quality and detects missed framebuffer swaps at full guest speed', () => {
         const {mode, sample} = playback();
-        for (let second = 0; second < 12; second++) assert.ok(!sample(60, 30));
-        for (let second = 0; second < 2; second++) assert.ok(!sample(60, 38, 60));
-        assert.ok(!sample(60, 30));
-        for (let second = 0; second < 2; second++) assert.ok(!sample(60, 38, 60));
-        assert.ok(sample(60, 38, 60));
+        for (let i = 0; i < 12; i++) assert.ok(!sample(30, 15));
+        assert.ok(!sample(30, 20, 30));
+        assert.ok(!sample(30, 15));
+        assert.ok(!sample(30, 20, 30));
+        assert.ok(sample(30, 20, 30));
         assert.equal(mode.quality.scale, 4);
         assert.ok(!mode.quality.fsr);
     });
 
+    it('keeps graphics quality after one 250 ms interruption spanning two samples', () => {
+        const {mode, sample} = playback();
+        for (let i = 0; i < 5; i++) assert.ok(!sample(30, 30));
+        assert.ok(!sample(22, 22));
+        assert.ok(!sample(23, 23));
+        for (let i = 0; i < 4; i++) assert.ok(!sample(30, 30));
+        assert.equal(mode.quality.scale, 4);
+        assert.ok(mode.quality.fsr);
+    });
+
     it('discards samples while paused, after long timer gaps, or after a counter reset', () => {
         const {mode, sample} = playback();
-        for (let second = 0; second < 3; second++) sample(60, 30);
-        assert.ok(!sample(40, 20));
-        assert.ok(!sample(40, 20));
+        sample(30, 15);
+        sample(30, 15);
+        assert.ok(!sample(26, 13));
+        assert.ok(!sample(26, 13));
         mode.suspend();
         assert.ok(!sample(0, 0, 0, 3000));
-        assert.ok(!sample(40, 20));
+        assert.ok(!sample(26, 13));
         assert.ok(!sample(4, 2, 2, 7000));
         assert.ok(!sample(-60, -20));
-        assert.ok(!sample(40, 20));
-        assert.ok(!sample(40, 20));
+        assert.ok(!sample(26, 13));
+        assert.ok(!sample(26, 13));
         assert.ok(mode.quality.fsr);
     });
 });

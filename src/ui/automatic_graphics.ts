@@ -5,6 +5,8 @@ const qualityLevels = [
     {scale: 1, fsr: false, fxaa: false},
 ] as const;
 
+export const automaticGraphicsSampleMs = 500;
+
 export interface DisplayActivity {
     vblanks: number;
     flips: number;
@@ -13,20 +15,20 @@ export interface DisplayActivity {
 export class AutomaticGraphics {
     private level = 0;
     private previous?: DisplayActivity & {time: number; presented: number};
-    private slowSamples = 0;
-    private settling = 2;
+    private readonly recentDeficits: number[] = [];
+    private settling = 1;
 
     get quality() { return qualityLevels[this.level]; }
 
     reset() {
         this.level = 0;
-        this.settling = 2;
+        this.settling = 1;
         this.suspend();
     }
 
     suspend() {
         this.previous = undefined;
-        this.slowSamples = 0;
+        this.recentDeficits.length = 0;
     }
 
     sample(time: number, presented: number, activity: DisplayActivity, fsrActive: boolean) {
@@ -38,8 +40,8 @@ export class AutomaticGraphics {
         const vblanks = activity.vblanks - previous.vblanks;
         const flips = activity.flips - previous.flips;
         const frames = presented - previous.presented;
-        if (seconds < 0.5 || seconds > 2.5 || vblanks <= 0 || flips < 0 || frames < 0 || (!flips && !frames)) {
-            this.slowSamples = 0;
+        if (seconds < 0.35 || seconds > 2.5 || vblanks <= 0 || flips < 0 || frames < 0 || (!flips && !frames)) {
+            this.recentDeficits.length = 0;
             return false;
         }
         if (this.settling > 0) {
@@ -49,14 +51,22 @@ export class AutomaticGraphics {
 
         // Full PSP speed is about 60 VBlanks/s, even for games that draw at 30 FPS.
         // For games that swap buffers, also check whether we present the requested frames.
-        const slow = vblanks < 56 * seconds || (flips >= 8 * seconds && frames < flips * 0.88);
-        this.slowSamples = slow ? this.slowSamples + 1 : 0;
-        if (this.slowSamples < 3) return false;
+        const deficit = Math.max(56 * seconds - vblanks, flips >= 8 * seconds ? flips * 0.88 - frames : 0);
+        const previousDeficit = this.recentDeficits[this.recentDeficits.length - 1] ?? 0;
+        this.recentDeficits.push(deficit);
+        if (this.recentDeficits.length > 4) this.recentDeficits.shift();
+        if (deficit <= 0) return false;
+
+        // Two consecutive samples can trigger sooner when the deficit exceeds
+        // what one 250 ms interruption produces at full guest speed.
+        const sustained = this.recentDeficits.filter(sample => sample > 0).length >= 3;
+        const severe = previousDeficit > 0 && previousDeficit + deficit >= 14;
+        if (!sustained && !severe) return false;
 
         // On smaller displays FSR is already inactive. Lower the render scale
         // immediately instead of waiting through another full sampling period.
         this.level += this.quality.fsr && !fsrActive ? 2 : 1;
-        this.slowSamples = 0;
+        this.recentDeficits.length = 0;
         this.settling = 2;
         return true;
     }

@@ -21,7 +21,7 @@ import { artworkFilter, artworkKey } from './ui/artwork_scaler';
 import { setupMemoryStick } from './ui/memory_stick';
 import { setupDropbox } from './ui/cloud';
 import { setupPresentation, type Upscaler } from './ui/presentation';
-import { AutomaticGraphics } from './ui/automatic_graphics';
+import { AutomaticGraphics, automaticGraphicsSampleMs } from './ui/automatic_graphics';
 import { captureConsoleScreenshot, samplePerformance, setConsoleLogLevel, type ConsoleLogLevel } from './ui/developer_console';
 import { installDeveloperBridge } from './ui/developer_bridge';
 import { Html5Camera } from './html5/Html5Camera';
@@ -151,6 +151,7 @@ let currentSharedGame: SharedGameLaunch | undefined;
 let launchSequence = 0;
 let changingState = false;
 let frameRateTimer: number | undefined;
+let automaticGraphicsTimer: number | undefined;
 let debugLogLevel: ConsoleLogLevel | undefined;
 let gameSharingReceiver: AbortController | undefined;
 
@@ -600,8 +601,19 @@ async function changeState(saving: boolean) {
 
 function watchFrameRate(emulator?: PlayerController) {
     clearInterval(frameRateTimer);
+    clearInterval(automaticGraphicsTimer);
     frameRate.hidden = true;
     if (!emulator) return;
+    automaticGraphicsTimer = window.setInterval(() => {
+        if (!automaticRendering()) return;
+        const activity = emulator.displayActivity;
+        if (!activity || document.hidden || !launcher.hidden || pspDialog.open || changingState ||
+            fastForward.getAttribute('aria-pressed') === 'true') {
+            automaticGraphics.suspend();
+        } else if (automaticGraphics.sample(performance.now(), emulator.presentedFrames, activity, presentation.isFsrActive(renderScale()))) {
+            applyRenderQuality();
+        }
+    }, automaticGraphicsSampleMs);
     let frames = emulator.presentedFrames;
     let generated = emulator.generatedFrames;
     let time = performance.now();
@@ -611,15 +623,6 @@ function watchFrameRate(emulator?: PlayerController) {
         const count = presented - frames;
         const fps = Math.round(count * 1000 / (now - time));
         frameRate.hidden = document.hidden || (count === 0 && frameRate.hidden);
-        if (automaticRendering()) {
-            const activity = emulator.displayActivity;
-            if (!activity || document.hidden || !launcher.hidden || pspDialog.open || changingState ||
-                fastForward.getAttribute('aria-pressed') === 'true') {
-                automaticGraphics.suspend();
-            } else if (automaticGraphics.sample(now, presented, activity, presentation.isFsrActive(renderScale()))) {
-                applyRenderQuality();
-            }
-        }
         const extra = emulator.generatedFrames;
         const added = Math.round((extra - generated) * 1000 / (now - time));
         frameRateValue.textContent = added > 0 ? `${fps} FPS + ${added} ${t('interpolados')}` : `${fps} FPS`;
