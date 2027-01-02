@@ -986,6 +986,12 @@ export async function runPspAutotest(name: string, backend: CpuBackend,
         });
         const exitCode = await Promise.race([run(), timeout]);
         if (exitCode !== 0) throw new Error(`PSP autotest exited with code ${exitCode}`);
+        if (backend === 'wasm') {
+            const {javascript, wasmFailures} = emulator.cpuConfig.compilation;
+            if (javascript.count || wasmFailures) {
+                throw new Error(`Wasm autotest recorded ${javascript.count} JavaScript compilations and ${wasmFailures} Wasm failures`);
+            }
+        }
         compareOutput(emulator.emulatorVfs.output, expected, name);
         if (expectedImage) {
             const captured = emulator.emulatorVfs.screenshot;
